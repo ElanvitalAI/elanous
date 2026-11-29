@@ -1,5 +1,6 @@
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import type { GraphEdgeSpec, GraphTemplateSpec } from '../self-implement/graph-yaml.js';
+import { evaluateOverlayCondition, type OverlayConditionVerdict } from '../self-implement/graph-overlay-condition.js';
+import type { GraphEdgeSpec, GraphNodeSpec, GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 
 export type PlannedStep = { outcome?: string; to: string };
 
@@ -52,16 +53,82 @@ export function planHarnessLoopRoute(graph: GraphTemplateSpec, unitSuccessExit: 
   return route;
 }
 
-/** Production edge selection shared by runGraph and the graph simulator device. */
-export function nextNode(edges: readonly GraphEdgeSpec[], nodeId: string, exitOutcome: 'ok' | 'fail', namedOutcome?: string): string | undefined {
-  const edge = edges.find((item) => item.from === nodeId);
-  if (!edge) return undefined;
+/** One `when` condition the selector evaluated, in declared order. */
+export interface GraphEdgeConditionCheck {
+  readonly when: string;
+  readonly to: string;
+  readonly verdict: OverlayConditionVerdict['kind'];
+}
+
+/** GRAPH-WHEN-EVAL — the edge the selector chose and why.
+ *  `edge` = node has no `when` edge (legacy first-edge rule, unchanged) · `when` = first true condition ·
+ *  `default` = no condition held, the unconditional edge decided · `no-route` = no condition held and no
+ *  unconditional edge exists · `unevaluable` = a declared condition could not be compared (never folded to false). */
+export interface GraphEdgeChoice {
+  readonly to: string | undefined;
+  readonly via: 'edge' | 'when' | 'default' | 'no-route' | 'unevaluable';
+  readonly condition?: string;
+  readonly checked: readonly GraphEdgeConditionCheck[];
+}
+
+/** A `map`/`to` edge routed by the node exit (the pre-`when` rule). */
+function routeEdge(edge: GraphEdgeSpec, exitOutcome: 'ok' | 'fail', namedOutcome?: string): string | undefined {
   // A static edge is the success continuation. A failed node must not run
   // downstream side effects and later turn the whole graph into a false done.
   if (edge.to !== undefined) return exitOutcome === 'ok' ? edge.to : undefined;
   if (edge.on !== 'outcome') throw new Error(`unsupported edge condition: ${edge.on}`);
   if (namedOutcome !== undefined && edge.map && Object.hasOwn(edge.map, namedOutcome)) return edge.map[namedOutcome];
   return edge.map?.[exitOutcome] ?? edge.fallback?.[0]?.node;
+}
+
+/** The state a `when` condition may read: scalar run input keys plus the previous node's **declared**
+ *  contract output fields (an undeclared field is invisible). A declared output field shadows a run key
+ *  of the same name — the node that just ran is the fresher observation. */
+export function graphWhenConditionState(input: unknown, node: Pick<GraphNodeSpec, 'contract'> | undefined,
+  output: Readonly<Record<string, unknown>> | undefined): Record<string, unknown> {
+  const state: Record<string, unknown> = Object.create(null);
+  const scalar = (value: unknown): boolean => typeof value === 'string' || typeof value === 'boolean'
+    || (typeof value === 'number' && Number.isFinite(value));
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    for (const [key, value] of Object.entries(input as Record<string, unknown>)) if (scalar(value)) state[key] = value;
+  }
+  for (const key of node?.contract?.outputs ?? []) {
+    if (output && Object.hasOwn(output, key) && scalar(output[key])) state[key] = output[key];
+  }
+  return state;
+}
+
+/** Production edge selection shared by runGraph and the graph simulator device.
+ *  A node with `when` edges evaluates them in declared order with the shared overlay-condition evaluator
+ *  (one grammar · `key op literal`); the first true one wins, otherwise the unconditional edge routes with
+ *  the unchanged `to`/`on: outcome` rules. `when` edges are success continuations — a failed node goes
+ *  straight to its unconditional edge. A node without `when` edges keeps the legacy first-edge rule. */
+export function selectNextEdge(edges: readonly GraphEdgeSpec[], nodeId: string, exitOutcome: 'ok' | 'fail', namedOutcome?: string,
+  conditionState: Readonly<Record<string, unknown>> = {}): GraphEdgeChoice {
+  const outgoing = edges.filter((item) => item.from === nodeId);
+  const conditional = outgoing.filter((item) => item.when !== undefined && item.to !== undefined);
+  if (conditional.length === 0) {
+    const edge = outgoing[0];
+    return { to: edge ? routeEdge(edge, exitOutcome, namedOutcome) : undefined, via: 'edge', checked: [] };
+  }
+  const checked: GraphEdgeConditionCheck[] = [];
+  if (exitOutcome === 'ok') {
+    for (const edge of conditional) {
+      const verdict = evaluateOverlayCondition(edge.when, conditionState).kind;
+      checked.push({ when: edge.when!, to: edge.to!, verdict });
+      if (verdict === 'unparseable') return { to: undefined, via: 'unevaluable', condition: edge.when!, checked };
+      if (verdict === 'applies') return { to: edge.to, via: 'when', condition: edge.when!, checked };
+    }
+  }
+  const fallback = outgoing.find((item) => item.when === undefined);
+  // Only a success with no matching condition and no unconditional edge is a routing hole; a failed node just stops.
+  if (!fallback) return { to: undefined, via: exitOutcome === 'ok' ? 'no-route' : 'edge', checked };
+  return { to: routeEdge(fallback, exitOutcome, namedOutcome), via: 'default', checked };
+}
+
+export function nextNode(edges: readonly GraphEdgeSpec[], nodeId: string, exitOutcome: 'ok' | 'fail', namedOutcome?: string,
+  conditionState?: Readonly<Record<string, unknown>>): string | undefined {
+  return selectNextEdge(edges, nodeId, exitOutcome, namedOutcome, conditionState).to;
 }
 
 export function releaseRouteReachesKnownIssues(edges: readonly GraphEdgeSpec[], startAt: string): boolean {

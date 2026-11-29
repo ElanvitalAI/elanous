@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Command } from 'commander';
 import { registerTriggerCommands, triggerTickCommand } from './trigger-cli.js';
+import { openTriggerRegistry, registerTrigger, type TriggerDecl } from './trigger-registry.js';
 
 let dir: string;
 let logs: string[];
@@ -57,4 +58,46 @@ test('default package root ignores cwd and schedule-registry fallback checkout',
   await p.parseAsync(['loop', 'trigger', 'install', '--yes'], { from: 'user' });
   const cmd = String(calls.find(c => c.action === 'create')?.command);
   expect(cmd).toContain(`cd ${resolve(import.meta.dir, '../..')} &&`);
+});
+
+// LOOP-TABS-IN-SUP — `loop trigger tabs --dry-run` against an els that already has the one list tab in the declared space.
+describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.yaml · SUP)', () => {
+  const decl = (graphId: string, owner: string): TriggerDecl => ({ graphId, file: `graphs/${graphId}.yaml`, owner, cron: '*/5 * * * *',
+    goal: { kind: 'file-mtime', path: '/tmp/x' }, goalDeadlineMin: 10, maxAttempts: 1, backoffSec: [60], cutoverAfter: 1, staleAfterMin: 30 });
+  const seed = (): void => { const db = openTriggerRegistry(dir); try { registerTrigger(db, decl('op-pulse', 'OP')); registerTrigger(db, decl('space-advisor-tc', 'TC')); } finally { db.close(); } };
+  const lsOf = (panes: unknown[], workspaces: unknown[]) => JSON.stringify({ hosts: [], workspaces, remoteWorkspaces: [], tabs: [], panes });
+  const run = async (ls: string, args: string[]): Promise<{ calls: string[][]; errors: string[] }> => {
+    const calls: string[][] = [];
+    const errors: string[] = [];
+    const origErr = console.error;
+    console.error = (...a: unknown[]) => { errors.push(a.join(' ')); };
+    const prior = process.exitCode;
+    try {
+      const p = new Command().exitOverride();
+      registerTriggerCommands(p.command('loop'), { root: resolve(import.meta.dir, '../..'), stateRoot: dir, els: (a) => { calls.push(a); return a[0] === 'ls' ? { status: 0, stdout: ls, stderr: '' } : { status: 0, stdout: '', stderr: '' }; } });
+      await p.parseAsync(['loop', 'trigger', 'tabs', ...args], { from: 'user' });
+    } finally { console.error = origErr; process.exitCode = prior ?? 0; }
+    return { calls, errors };
+  };
+
+  test('placed in SUP: --dry-run says open 0 · close 0 («loop tabs in sync») and calls only ls', async () => {
+    seed();
+    const r = await run(lsOf([{ tab: 'a', title: '↻ loops (2)', workspace: 'SUP', address: 'els:wsup1/a/p1' }], [{ id: 'wop', name: 'OP' }, { id: 'wsup1', name: 'SUP' }]), ['--dry-run']);
+    expect(logs).toEqual(['loop tabs in sync']);
+    expect(r.calls).toEqual([['ls']]);
+  });
+
+  test('a tab in a wrong space: one close · one open into SUP (dry run prints, writes nothing)', async () => {
+    seed();
+    const r = await run(lsOf([{ tab: 'a', title: '↻ loops (2)', workspace: 'OP', address: 'els:wop/a/p1' }], [{ id: 'wop', name: 'OP' }, { id: 'wsup1', name: 'SUP' }]), ['--dry-run']);
+    expect(logs).toEqual(['open\tSUP\t↻ loops (2)', 'close\ta\t↻ loops']);
+    expect(r.calls).toEqual([['ls']]);
+  });
+
+  test('the declared space is missing from els: a named error and no close / open call', async () => {
+    seed();
+    const r = await run(lsOf([{ tab: 'a', title: '↻ loops (2)', workspace: 'OP', address: 'els:wop/a/p1' }], [{ id: 'wop', name: 'OP' }]), []);
+    expect(r.errors).toEqual(['loop trigger: loop-tabs policy space «SUP» is not an els space (graphs/policies/loop-tabs.yaml tabs.space) — no loop tab changed']);
+    expect(r.calls).toEqual([['ls']]);
+  });
 });

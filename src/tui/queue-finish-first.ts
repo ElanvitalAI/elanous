@@ -38,6 +38,7 @@
  * (pure); repair = the release rules above (no mail is ever dropped — held mail stays queued and is peeked).
  */
 
+import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../chat/internal-turn-contract.js';
 import type { NextTuiQueueItem } from './core/queue-contract.js';
 
 export type QueueHoldClass = 'P0' | 'related' | 'P1' | 'P2';
@@ -379,6 +380,42 @@ export function relatedJoinBlock(related: readonly QueueClassItem[]): string | n
   return [`[joined to current work · ${related.length} related]`, ...related.map((item) => item.text)].join('\n\n');
 }
 
+/**
+ * QUEUE-FINISH-FIRST — the continuation turn the idle door actually opens. `startContinuationTurn` in `tui/entry.ts`
+ * is this function: the continuation prompt plus {@link QueueFinishFirst.continuationExtras} of the still-queued items,
+ * then the idle gate. Held information mail rides that suffix (a peek, or the related body); it is not a second string
+ * glued on afterwards. Pure aside from the gate and the two note hooks.
+ */
+export function openContinuationTurn(input: {
+  readonly text: string;
+  readonly opts: StartTurnIfIdleOptions;
+  readonly queued: readonly QueueClassItem[];
+  readonly finishFirst: {
+    continuationExtras(items: readonly QueueClassItem[]): { suffix: string; relatedIds: string[]; peeked: number; heldIds: string[] };
+    noteContinuationOpened(): void;
+    notePeeked(ids: readonly string[]): void;
+  };
+  readonly startTurnIfIdle: (text: string, opts: StartTurnIfIdleOptions) => StartTurnIfIdleResult;
+  readonly takeNotices?: (ids: readonly string[]) => readonly { readonly msgId?: number }[];
+  readonly log?: (event: string, data: Record<string, unknown>) => void;
+}): StartTurnIfIdleResult & { readonly turnText: string } {
+  const extras = input.finishFirst.continuationExtras(input.queued);
+  const turnText = `${input.text}${extras.suffix}`;
+  const result = input.startTurnIfIdle(turnText, input.opts);
+  if (result.opened) {
+    input.finishFirst.noteContinuationOpened();
+    if (extras.relatedIds.length > 0) {
+      const joined = input.takeNotices?.(extras.relatedIds) ?? [];
+      input.log?.('joined', { count: joined.length, msgIds: joined.flatMap((one) => (one.msgId === undefined ? [] : [one.msgId])), turnId: result.turnId });
+    }
+    if (extras.peeked > 0) {
+      input.finishFirst.notePeeked(extras.heldIds);
+      input.log?.('peeked', { count: extras.peeked, turnId: result.turnId });
+    }
+  }
+  return { ...result, turnText };
+}
+
 /** Status chip while mail is held — «held in TUI queue» (this TUI’s own wait line), not the inbox ledger’s «unacked in inbox» (MsgList `total`). Empty when nothing is held. */
 export function heldChip(count: number): string {
   return count > 0 ? `📩 ${count} held in TUI queue` : '';
@@ -521,7 +558,12 @@ export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFi
     continuationExtras(items: readonly QueueClassItem[]): { suffix: string; relatedIds: string[]; peeked: number; heldIds: string[] } {
       const related = items.filter((item) => item.kind === 'notice' && classOf(item, waits) === 'related');
       const held = items.filter((item) => isHoldable(classOf(item, waits)));
-      const blocks = [relatedJoinBlock(related), heldPeekBlock(orderReleased(held, waits, opBatch), peekedIds)].filter((b): b is string => b !== null);
+      // NOTICE-QUIET-CLOSE-CORE — information mail held beside work already in progress is not a quiet close.
+      // Its produced notice rides this same continuation (the idle door's one turn), so the close stays conditional.
+      const quietCloseHeld = workInProgress
+        ? held.filter((item) => item.source === 'seat-mail' && item.passive === true)
+        : [];
+      const blocks = [relatedJoinBlock(related), quietCloseHeld.length > 0 ? quietCloseHeld.map((item) => item.text).join('\n\n') : null, heldPeekBlock(orderReleased(held, waits, opBatch), peekedIds)].filter((b): b is string => b !== null);
       return { suffix: blocks.length ? `\n\n${blocks.join('\n\n')}` : '', relatedIds: related.map((item) => item.id), peeked: held.length,
         heldIds: held.map((item) => item.id) };
     },

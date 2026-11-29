@@ -32,6 +32,25 @@ const memoryEvents = (event: string) => events.filter(e => e.category === 'memor
 // 비밀 꼴 표본은 실행 중에만 조립한다(저장소에 비밀 꼴 문자열을 남기지 않는다).
 const fakeKey = (): string => ['sk', '-', 'Z'.repeat(8), '9'.repeat(12)].join('');
 
+describe('crown turn recall validity', () => {
+  test('expiry is exclusive; supersession is independent of query and retains old files', () => {
+    const dir = temp('validity');
+    const card = (name: string, expiry: string, body: string) => saveSeatMemory({ name, description: `MK 만료 ${expiry}`, type: 'feedback', body }, dir, 'OP');
+    const past = new Date(Date.now() - 60_000).toISOString();
+    const future = new Date(Date.now() + 60_000).toISOString();
+    card('crown-old', future, 'MK docs old');
+    card('crown-new', future, '대체: crown-old');
+    card('crown-expired', past, 'MK docs expired');
+    card('crown-live', future, 'MK docs live');
+    const names = recallSeatMemoriesForTurn({ seat: 'OP', dir, text: 'MK docs 배정' })?.names ?? [];
+    expect(names).not.toContain('crown-old');
+    expect(names).not.toContain('crown-expired');
+    expect(names).toContain('crown-live');
+    expect(findSeatMemory(dir, 'crown-old')).not.toBeNull();
+    expect(findSeatMemory(dir, 'crown-expired')).not.toBeNull();
+  });
+});
+
 describe('자리 기억 저장소 — 저장·고쳐 쓰기·지우기', () => {
   test('같은 name 은 새 파일을 만들지 않고 고친다 · 지우면 색인 줄도 빠진다', () => {
     const dir = temp('crud');

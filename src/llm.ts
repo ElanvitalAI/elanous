@@ -13369,6 +13369,7 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
           // The cap protects TEXT context: inline image payloads are not counted (they have their own budget above).
           let requestChars = requestTextChars(serializedWireBody);
           const initialRequestChars = requestChars;
+          const initialWireChars = serializedWireBody.length;
           const compactAtChars = Number.isFinite(requestGuard.compactAtChars)
             && requestGuard.compactAtChars! > 0
             ? Math.min(requestGuard.maxChars, requestGuard.compactAtChars!)
@@ -13505,9 +13506,10 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
             }
           }
           requestGuard.onMeasured?.({
-            provider: 'openai-codex', requestChars, maxChars: requestGuard.maxChars,
+            // Report the actual wire size; enforcement above excludes image payloads.
+            provider: 'openai-codex', requestChars: serializedWireBody.length, maxChars: requestGuard.maxChars,
             compacted: requestCompacted, reason: requestCompactReason,
-            ...(requestCompacted ? { previousChars: initialRequestChars } : {}),
+            ...(requestCompacted ? { previousChars: initialWireChars } : {}),
           });
           debug.log('llm.request', 'request-size-compact', {
             provider: 'openai-codex',
@@ -13636,7 +13638,9 @@ async function* withAnthropicKeyRejection(events: AsyncGenerator<LLMStreamEvent,
 }
 
 function makeAnthropicProvider(cfg: UCLLMConfig): LLMProvider {
-  const apiKey = cfg.apiKey;
+  // Explicit provider config wins; otherwise use the same cache/env route as
+  // the registered Anthropic provider (including keys installed by setup).
+  const apiKey = cfg.apiKey || getAnthropicApiKey();
   const model = cfg.model || ANTHROPIC_MODEL;
   return {
     name: 'anthropic',

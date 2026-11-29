@@ -52,7 +52,7 @@ describe('goal-interim: next plan', () => {
   ];
 
   test('the reply before a continuation folds, the last one stays, the internal input is its origin line', () => {
-    const plan = planInterimDisplay(msgs);
+    const plan = planInterimDisplay([msgs[0]!, { ...msgs[1]!, goalInterim: true }, ...msgs.slice(2)]);
     expect(plan.get(1)).toEqual({ kind: 'folded', line: '· in progress — 1단계 렌더를 진행했습니다. (folded)' });
     expect(plan.get(2)).toEqual({ kind: 'internal-input', origin: 'goal-continue' });
     expect(plan.has(3)).toBe(false);
@@ -60,7 +60,7 @@ describe('goal-interim: next plan', () => {
   });
 
   test('log view: no «나: [골 이어가기]», «not done» once, each step visible', () => {
-    const screen = logViewLines(msgs, 100).join('\n');
+    const screen = logViewLines([msgs[0]!, { ...msgs[1]!, goalInterim: true }, ...msgs.slice(2)], 100).join('\n');
     expect(screen).not.toContain('나: [골 이어가기]');
     expect(screen).toContain('↻ Continuing');
     expect(screen.split('보고할 수 없습니다').length - 1).toBe(1);
@@ -76,7 +76,15 @@ describe('goal-interim: next plan', () => {
     expect(screen.match(/· in progress —/g)).toHaveLength(2);
     expect(screen).not.toContain('보고할 수 없습니다');
     expect(screen).toContain('완료 영상: /tmp/final.mp4');
-    expect(screen).toContain('Tool: ScheduleWakeup');
+    expect(screen).toContain('▸ Tool ScheduleWakeup · 1 lines (folded)');
+  });
+
+  test('an unmarked answer remains visible after a continuation (#40108)', () => {
+    const plan = planInterimDisplay(msgs);
+    expect(plan.has(1)).toBe(false);
+    expect(plan.get(2)).toEqual({ kind: 'internal-input', origin: 'goal-continue' });
+    const screen = logViewLines(msgs, 100).join('\n');
+    expect(screen.split('보고할 수 없습니다').length - 1).toBe(2);
   });
 
   test('unrelated assistant replies without an internal continuation remain visible', () => {

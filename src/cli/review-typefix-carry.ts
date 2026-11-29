@@ -1,4 +1,4 @@
-import { mergeTree } from '../git-smart/merge-tree.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';

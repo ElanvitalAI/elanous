@@ -170,6 +170,7 @@ export interface SeatMessageSource {
 
 /** The queue surface per-message mode needs on top of the notice surface — `onTransition` is the «seen» source. */
 export type SeatMailWatchQueue = ChildNoticeQueue & {
+  readonly mailGroupRoom?: number;
   onTransition?: (listener: NextTuiQueueTransitionListener) => () => void;
   cancel?: (id: string, reason?: string) => unknown;
 };
@@ -420,17 +421,18 @@ export function createSeatMailArrivalWatcher(
    * 우편은 큐에 들가지 않고(가이드 항목이 우편 msgId 를 가로채는 일 없이) pending 으로 남아
    * 다음 poll 이 다시 제공한다.
    */
+  const logicalItems = () => queue.logicalItems ?? queue.items;
   const queueNoticeRoom = (): number =>
-    Math.max(0, NEXT_TUI_NOTICE_CAP - queue.items.filter((item) => item.kind === 'notice').length);
+    Math.max(0, NEXT_TUI_NOTICE_CAP - logicalItems().filter((item) => item.kind === 'notice').length);
   const noteTurnFinished = (responded: boolean, outcome?: TurnEventOutcome): void => {
     // Another running turn may have acknowledged a message after the watcher
     // queued it. Recheck the authoritative cursor at the idle boundary so that
     // an already-acknowledged notice does not start a second turn.
-    if (source && queue.cancel && queue.items.some(item => item.source === 'seat-mail' && typeof item.msgId === 'number')) {
+    if (source && queue.cancel && logicalItems().some(item => item.source === 'seat-mail' && typeof item.msgId === 'number')) {
       try {
         const cursor = source.read(cwd, lastMsgId ?? 0)?.cursor;
         if (typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0) {
-          for (const item of queue.items) {
+          for (const item of logicalItems()) {
             if (item.source !== 'seat-mail' || typeof item.msgId !== 'number' || item.msgId > cursor) continue;
             queue.cancel(item.id, 'mail-already-acknowledged');
             try { turnLifeLog('turn-life:event-while-busy', { source: 'seat-mail', action: 'drop', reason: 'already-acknowledged', eventId: item.msgId, itemId: item.id }); } catch { /* observability is fail-open */ }
@@ -486,7 +488,7 @@ export function createSeatMailArrivalWatcher(
         state: seen.has(mapped.msgId) ? 'seen' : retry.has(mapped.msgId) ? 'retry' : 'gave-up' }); } catch { /* observability is fail-open */ }
     }
     // Cancelled / stopped: due now (no back-off) — back in the queue for the next turn. Failed: the next poll after retryAt.
-    const waiting = queue.items.filter((item) => item.source === 'seat-mail' && typeof item.msgId === 'number').length;
+    const waiting = logicalItems().filter((item) => item.source === 'seat-mail' && typeof item.msgId === 'number').length;
     if (reofferParked(Math.max(0, Math.min(queueCap - waiting, queueNoticeRoom()))) > 0) deps.onArrived?.();
     bellRecheck();
   };
@@ -514,7 +516,7 @@ export function createSeatMailArrivalWatcher(
     if (first && ((read.cursor ?? 0) > 0 || (read.seenSkipped ?? 0) > 0)) {
       log('seat-mail-replay-skipped', { seat: read.seat, cursor: read.cursor ?? 0, seenSkipped: read.seenSkipped ?? 0, unacked: read.messages.length });
     }
-    const queuedIds = new Set(queue.items.flatMap((item) => (item.source === 'seat-mail' && typeof item.msgId === 'number' ? [item.msgId] : [])));
+    const queuedIds = new Set(logicalItems().flatMap((item) => (item.source === 'seat-mail' && typeof item.msgId === 'number' ? [item.msgId] : [])));
     // OP #129667 ① — reoffer 전에 잰다: reoffered 는 이 방에서 나간다(큐 항목이 되니까).
     const queueRoom = queueNoticeRoom();
     const reoffered = reofferParked(Math.max(0, Math.min(queueCap - queuedIds.size, queueRoom)));

@@ -35,7 +35,8 @@ describe('SEAT-NOTICE-BUNDLE-DRAIN — notice cap', () => {
     const events: string[] = [];
     const queue = createNextTuiQueue({ log: (event) => { events.push(event); } });
     for (let i = 1; i <= 100; i += 1) queue.enqueueNotice(`우편 ${i}`, 'seat-mail', { msgId: i });
-    const waiting = queue.items.filter((item) => item.kind === 'notice' && item.status === 'queued');
+    expect(queue.items.filter((item) => item.kind === 'notice')).toHaveLength(20);
+    const waiting = queue.logicalItems.filter((item) => item.kind === 'notice' && item.status === 'queued');
     expect(waiting).toHaveLength(100);
     expect(waiting.map((item) => item.text)).toEqual(Array.from({ length: 100 }, (_, i) => `우편 ${i + 1}`));
     expect(waiting.every((item) => item.source === 'seat-mail')).toBe(true);

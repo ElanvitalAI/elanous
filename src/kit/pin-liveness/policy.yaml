@@ -1,0 +1,26 @@
+# kit/pin-liveness policy — PIN-LIVENESS (대표 11-29 22:2x «중간 이탈·마무리 안 됐을 때 맵만 계속 칠해져 있으면 지금 draft PR 과
+# 같은 사태 · 둘 다 같은 꼴로 이 피닝 현상을 해소» · 22:4x «이 안에 워크트리도 · git refs 도»).
+# Read by src/kit/pin-liveness/index.ts (loadLivenessPolicy). Every number lives here — the code keeps only the shape.
+# A missing or malformed file is an error (fail-closed: a pin with no liveness rule is the bug this kit removes).
+schema: pin-liveness-policy/1
+
+# One rule per pin kind. A pin keeps its full weight while its freshest «alive» evidence is younger than grace_min; after that
+# the weight halves every half_life_min; below suspect_below it is «abandon suspect» and the caller's dispose runs (the existing
+# door of that kind — never a new one). An end ritual (tab closed · released · cell green · PR landed/closed) removes it at once.
+# unknown_weight = the weight of a pin with no readable evidence at all (never disposed on «unknown» — that is a read fault).
+kinds:
+  # feature-overlap map nodes (kit/feature-overlap) — one kind per stage; the further a feature got, the longer it may rest
+  overlap.claimed:       { grace_min: 60,   half_life_min: 60,   suspect_below: 0.25, unknown_weight: 0.5 }
+  overlap.wip:           { grace_min: 60,   half_life_min: 90,   suspect_below: 0.25, unknown_weight: 0.5 }
+  overlap.pr-opened:     { grace_min: 360,  half_life_min: 360,  suspect_below: 0.25, unknown_weight: 0.5 }
+  overlap.ready:         { grace_min: 720,  half_life_min: 720,  suspect_below: 0.25, unknown_weight: 0.5 }
+  overlap.landing-queue: { grace_min: 1440, half_life_min: 1440, suspect_below: 0.25, unknown_weight: 1 }
+  # the same rule for git debris (API ⊕ kinds now · real disposal in the next PRs — this PR only plans):
+  #   worktree — evidence: owner seat tab alive · last commit / file change · an open PR on its branch · dispose: the hand
+  #              return ritual (kit/hand-release · unpushed work archived, then the tree removed)
+  #   branch   — evidence: an open PR · commits not in main · dispose: landed, or PR closed with 0 own commits → delete ·
+  #              own commits → move to an archive ref
+  #   ref      — special refs (train-manager/pr/<n> …) · evidence: the PR it names is open · dispose: as branch
+  worktree:              { grace_min: 1440, half_life_min: 1440, suspect_below: 0.25, unknown_weight: 1 }
+  branch:                { grace_min: 4320, half_life_min: 2880, suspect_below: 0.25, unknown_weight: 1 }
+  ref:                   { grace_min: 1440, half_life_min: 1440, suspect_below: 0.25, unknown_weight: 1 }

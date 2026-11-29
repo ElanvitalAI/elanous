@@ -370,8 +370,8 @@ export function liveDeps(stateRoot: string, address: string, storePath?: string)
     post: (key, to, body, kind) => {
       if (!posting) {
         const { livePorts } = require('../live.js') as typeof import('../live.js');
-        const { loadCard } = require('../card.js') as typeof import('../card.js');
-        const card = loadCard('silence-watch');
+        const { readGraphBody } = require('../v3/graph-body.js') as typeof import('../v3/graph-body.js');
+        const card = readGraphBody('silence-watch-agent').card; // LOOP-AGENT-DEMOTE: the graph body card
         posting = livePorts({ ...card, address }, { stateRoot, llm: false }).post;
       }
       return posting(key, to, body, kind);

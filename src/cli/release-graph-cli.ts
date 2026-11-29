@@ -21,7 +21,8 @@ import { userConfigPath } from '../user-config.js';
 import { defaultConditionProbes } from '../loops/trigger-conditions.js';
 import { readSchedule } from '../release-loop/feature-store.js';
 import { dispatchScheduledGraph } from '../release-loop/scheduled-graph-dispatch.js';
-import { announceBoardFlip, flipBoardAfterPublish } from '../release-loop/current-board.js';
+import { announceBoardFlip, flipBoardAfterPublish, nextBoardVersion } from '../release-loop/current-board.js';
+import { rolloverPublishedYellow } from '../release-loop/placement.js';
 import {
   compareTable, configuredMode, createRun, criticalPath, defaultDetect, defaultStart, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
   releaseHome, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock,
@@ -96,6 +97,7 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
     },
     planOptions,
     // CURRENT-RELEASE-ONE-SOURCE: the one current-board record (release ledger root) + one bus/fact announcement per flip.
+    rolloverAtCut: (version) => rolloverPublishedYellow(version, nextBoardVersion(version)),
     flipBoard: (published, input) => {
       const r = flipBoardAfterPublish({ published, by: input.by, cause: input.cause, now: input.now });
       const announced = r.kind === 'flipped' ? announceBoardFlip(r.record, { stateRoot }) : undefined;

@@ -1,0 +1,145 @@
+// REMOTE-HAND-TABS (대표 11-29 16:3x «증설분은 전부 원격 탭 · HND 공간에 원격 탭을 같이») — sim edges for the hand door:
+// ① HQ under local_max → local tab · at local_max → the first remote host under remote_max · every host full → skipped
+// ② a renamed hand whose tab still runs under its old name is live (no duplicate tab) — the 11-29 16:2x HAND-03~16 shape
+// ③ a hand row bound to another host is never reopened here ④ the pool sees a remote pane by its cwd and an old-name pane
+// under its new name ⑤ wake: a remote eln seat is typed into (its TUI watches its own host's inbox) ⑥ the remote kit's
+// wrapper · command · registry target ⑦ the closer is `els pane close`. Expected values are literals (rule 11).
+import { expect, test } from 'bun:test';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pickBurstHands } from '../kit/seat-area/contract.js';
+import { loadSeatRoles } from '../kit/seat-area/index.js';
+import { burstActuatorPolicyPath, parseBurstActuatorPolicy } from '../loops/op-pulse-burst-actuate.js';
+import { paneSeatOf, paneStatesOf } from '../seat/hand-pool-live.js';
+import { openRemoteHand, remoteHandCommand, remoteHandWrapper, remoteTargetOf } from '../kit/remote-hand/index.js';
+import { bindRemoteSeatRow, wakeRecipient } from '../loops/msg-wake.js';
+
+const policy = loadSeatRoles();
+const spaces = [{ name: 'HND', id: 'w-hnd' }];
+const row = (address: string, extra: Record<string, unknown> = {}) => ({ address, host: 'local', wake: 'els', ...extra });
+const place = { localMax: 2, remoteHosts: ['hostb', 'hostc'], remoteMax: 1 };
+
+test('① placement: local under local_max, then hostb, then hostc, then skipped', () => {
+  const bindings = [row('HAND-01')];
+  const live = [{ seat: 'HAND-01', address: 'w-hnd/t1/p1', kind: 'eln' }];
+  const r = pickBurstHands({ bindings, policy, live, taken: new Set(['HAND-01']), workspaces: spaces, count: 4, placement: place });
+  expect(r.picks).toEqual([
+    { seat: 'HAND-02', ws: 'w-hnd', mint: true },
+    { seat: 'HAND-03', ws: 'w-hnd', mint: true, host: 'hostb' },
+    { seat: 'HAND-04', ws: 'w-hnd', mint: true, host: 'hostc' },
+  ]);
+  expect(r.skipped).toEqual(['placement full (local_max · every remote host at remote_max)']);
+  // no placement in the policy = the old local-only door
+  expect(pickBurstHands({ bindings, policy, live, taken: new Set(['HAND-01']), workspaces: spaces, count: 1 }).picks).toEqual([{ seat: 'HAND-02', ws: 'w-hnd', mint: true }]);
+});
+
+test('② a renamed hand running under its old name is live — no second tab, counted against local_max', () => {
+  const bindings = [row('HAND-03', { aliases: ['OLD-A'] }), row('HAND-04', { aliases: ['OLD-B'] })];
+  const live = [{ seat: 'OLD-A', address: 'w-hnd/t3/p3', kind: 'eln' }, { seat: 'OLD-B', address: 'w-hnd/t4/p4', kind: 'eln' }];
+  const r = pickBurstHands({ bindings, policy, live, taken: new Set(['HAND-03', 'HAND-04', 'OLD-A', 'OLD-B']), workspaces: spaces, count: 1, placement: place });
+  expect(r.picks).toEqual([{ seat: 'HAND-01', ws: 'w-hnd', mint: true, host: 'hostb' }]);
+});
+
+test('③ a hand row bound to another host is that host\'s hand — never reopened here, counted for that host', () => {
+  const bindings = [row('HAND-01'), row('HAND-02'), { address: 'HAND-03', host: 'hostb', wake: 'els', target: 'els:w9/t9/p9' }];
+  const live = [{ seat: 'HAND-01', address: 'w-hnd/t1/p1' }, { seat: 'HAND-02', address: 'w-hnd/t2/p2' }];
+  const r = pickBurstHands({ bindings, policy, live, taken: new Set(['HAND-01', 'HAND-02', 'HAND-03']), workspaces: spaces, count: 1, placement: place });
+  expect(r.picks).toEqual([{ seat: 'HAND-04', ws: 'w-hnd', mint: true, host: 'hostc' }]);
+});
+
+test('④ the pool: a remote pane by its cwd · an old-name pane under its new name', () => {
+  expect(paneSeatOf({ seat: null, cwd: '/Users/x/hq/seats/HAND-17' })).toBe('HAND-17');
+  expect(paneSeatOf({ cwd: '/tmp/work' })).toBeUndefined();
+  const panes = paneStatesOf([
+    { seat: 'OLD-C', status: { state: 'IDLE', since: 10 } },
+    { seat: null, cwd: '/Users/x/hq/seats/HAND-17', status: { state: 'WORKING', since: 20 } },
+  ], new Map([['OLD-C', 'HAND-09']]));
+  expect([...panes.entries()]).toEqual([['HAND-09', { state: 'IDLE', since: 10 }], ['HAND-17', { state: 'WORKING', since: 20 }]]);
+});
+
+test('⑤ wake: a remote eln seat is typed into; a local eln seat is left to its own mail watch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'remote-hand-wake-'));
+  try {
+    const registryPath = join(dir, 'seat-registry.json');
+    bindRemoteSeatRow('HAND-17', 'hostb', 'els:w6/t6/p6', { registryPath });
+    const reg = JSON.parse(readFileSync(registryPath, 'utf8'));
+    expect(reg.seats).toEqual([{ address: 'HAND-17', host: 'hostb', target: 'els:w6/t6/p6', wake: 'els', replyBody: 'agent', optIn: true, runtime: 'eln' }]);
+    const requests: Array<{ host: string; op: string }> = [];
+    const remote = await wakeRecipient('HAND-17', 7, { from: 'OP', kind: 'request' }, {
+      registryPath, seatStateRoot: dir, live: true, localHostAliases: [],
+      elsRequestForHost: async (host, r) => {
+        requests.push({ host, op: r.op });
+        if (r.op === 'ls') return { exitCode: 0, message: JSON.stringify({ panes: [{ address: 'w6/t6/p6', pane: 'p6' }] }) };
+        if (r.op === 'status') return { exitCode: 0, message: JSON.stringify({ state: 'idle', inputEmpty: true }) };
+        return { exitCode: 0, message: 'delivered · turn started' };
+      },
+    } as Parameters<typeof wakeRecipient>[3]);
+    expect(remote.result).not.toBe('eln-mail-watch');
+    expect(requests.map((r) => `${r.host} ${r.op}`)).toContain('hostb send-verified');
+    bindRemoteSeatRow('HAND-18', 'local', 'els:w1/t1/p1', { registryPath });
+    const local = await wakeRecipient('HAND-18', 8, { from: 'OP', kind: 'request' }, { registryPath, seatStateRoot: dir, live: true } as Parameters<typeof wakeRecipient>[3]);
+    expect(local.result).toBe('eln-mail-watch');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑥ remote kit: wrapper routes the federation verbs to HQ · tab command · registry target · one open', () => {
+  const timeoutSec = parseBurstActuatorPolicy(readFileSync(burstActuatorPolicyPath(), 'utf8')).lanes.hands.timeoutSec!;
+  const w = remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats');
+  expect(w.startsWith('#!/bin/zsh\n')).toBe(true);
+  expect(w).toContain('  msg|work|release|checklist)');
+  expect(w).toContain('SEAT=HAND-17\n');
+  expect(w).toContain('exec ssh -o BatchMode=yes -o ConnectTimeout=8 hqhost "cd /Users/x/hq/seats/$SEAT && ELANOUS_TRACK=$SEAT');
+  expect(() => remoteHandWrapper('bad host', 'HAND-17', '/Users/x/hq/seats')).toThrow('remote hand: invalid hq ssh name bad host');
+  expect(() => remoteHandWrapper('hqhost', 'hand 17', '/Users/x/hq/seats')).toThrow('remote hand: invalid seat hand 17');
+  expect(remoteHandCommand('HAND-17', '/Users/x/hq/seats/HAND-17')).toEqual(['/bin/zsh', '-lc', 'export PATH=/Users/x/hq/seats/HAND-17/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=HAND-17; exec eln']);
+  expect(remoteTargetOf('hostb:w6086efe8/t651c639d/p76aae861', 'hostb')).toBe('els:w6086efe8/t651c639d/p76aae861');
+  expect(() => remoteTargetOf('hostb:oops', 'hostb')).toThrow('remote hand: unexpected pane address hostb:oops');
+  const calls: string[][] = [];
+  const out = openRemoteHand({ seat: 'HAND-17', host: 'hostb', ws: 'HND', seatsRoot: '/Users/x/hq/seats', hqSsh: 'hqhost', elsBin: '/bin/els', timeoutSec }, {
+    run: (argv) => { calls.push([...argv]); return argv[0] === 'ssh' ? { status: 0, stdout: '', stderr: '' } : { status: 0, stdout: '{"address":"hostb:w6/t6/p6","pane":"p6","host":"hostb"}\n', stderr: '' }; },
+  });
+  expect(out).toEqual({ address: 'hostb:w6/t6/p6', pane: 'p6' });
+  expect(calls[1]!.slice(0, 10)).toEqual(['/bin/els', 'new', '--host', 'hostb', '--ws', 'HND', '--cwd', '/Users/x/hq/seats/HAND-17', '--title', 'HAND-17']);
+  // the host refuses the seat folder → the step is named, no tab opened
+  const calls2: string[][] = [];
+  expect(() => openRemoteHand({ seat: 'HAND-18', host: 'hostb', ws: 'HND', seatsRoot: '/Users/x/hq/seats', hqSsh: 'hqhost', elsBin: '/bin/els', timeoutSec }, {
+    run: (argv) => { calls2.push([...argv]); return { status: 255, stdout: '', stderr: 'ssh: connect to host hostb port 22: Operation timed out' }; },
+  })).toThrow('remote hand HAND-18@hostb: seat folder (ssh exit 255: ssh: connect to host hostb port 22: Operation timed out)');
+  expect(calls2.length).toBe(1);
+});
+
+test('⑥b the wrapper keeps its seat after `cd` (a call from a worktree still goes to HQ as HAND-17)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'remote-hand-cd-'));
+  try {
+    const bin = join(dir, 'bin'); const seat = join(dir, 'seats', 'HAND-17', '.hq-bin'); const work = join(dir, 'worktrees', 'fix-x');
+    for (const d of [bin, seat, work]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(bin, 'ssh'), '#!/bin/sh\nfor a in "$@"; do last="$a"; done\nprintf "%s\\n" "$last"\n'); chmodSync(join(bin, 'ssh'), 0o755);
+    writeFileSync(join(seat, 'eln'), remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats')); chmodSync(join(seat, 'eln'), 0o755);
+    const r = spawnSync('/bin/zsh', ['-fc', `cd ${work} && ${join(seat, 'eln')} msg list --to HAND-17`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir } });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('cd /Users/x/hq/seats/HAND-17 && ELANOUS_TRACK=HAND-17 ');
+    expect(r.stdout).not.toContain('FIX-X');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('②b a remote row holds its host place only while its pane lives and it is not quarantined', () => {
+  const bindings = [row('HAND-01'), row('HAND-02'), { address: 'HAND-03', host: 'hostb', wake: 'els', target: 'els:w9/t9/p9' }];
+  const live = [{ seat: 'HAND-01', address: 'w-hnd/t1/p1' }, { seat: 'HAND-02', address: 'w-hnd/t2/p2' }];
+  const base = { bindings, policy, live, taken: new Set(['HAND-01', 'HAND-02', 'HAND-03']), workspaces: spaces, count: 1, placement: place };
+  // pane gone on hostb → its place is free again
+  expect(pickBurstHands({ ...base, remoteLive: new Set(['HAND-01', 'HAND-02']) }).picks).toEqual([{ seat: 'HAND-04', ws: 'w-hnd', mint: true, host: 'hostb' }]);
+  // pane alive but quarantined → free
+  expect(pickBurstHands({ ...base, remoteLive: new Set(['HAND-03']), quarantined: new Set(['HAND-03']) }).picks).toEqual([{ seat: 'HAND-04', ws: 'w-hnd', mint: true, host: 'hostb' }]);
+  // pane alive → hostb full, next host
+  expect(pickBurstHands({ ...base, remoteLive: new Set(['HAND-03']) }).picks).toEqual([{ seat: 'HAND-04', ws: 'w-hnd', mint: true, host: 'hostc' }]);
+});
+
+test('⑦ the policy carries the placement · the closer is `els pane close`', () => {
+  const p = parseBurstActuatorPolicy(readFileSync(burstActuatorPolicyPath(), 'utf8'));
+  expect(p.lanes.hands.placement).toEqual({ localMax: 16, remoteMax: 8 });
+  expect(() => parseBurstActuatorPolicy(readFileSync(burstActuatorPolicyPath(), 'utf8').replace('remote_max: 8', 'remote_max: -1'))).toThrow('burst-actuators policy: invalid lanes.hands.remote_max');
+  const src = readFileSync(join(import.meta.dir, '../loops/op-pulse-live.ts'), 'utf8');
+  expect(src).toContain("['pane', 'close', l.id]");
+});

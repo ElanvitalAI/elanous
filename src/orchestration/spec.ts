@@ -16,7 +16,7 @@ const PATTERN_ALIASES: Record<string, OrchestrationPattern> = {
   'loop-until': 'loop-until', loop: 'loop-until',
 };
 export const WORKER_KINDS = ['eln', 'codex', 'claude'] as const;
-export type WorkerKind = (typeof WORKER_KINDS)[number];
+export type OrchestrationWorkerRuntime = (typeof WORKER_KINDS)[number];
 export const REDUCE_METHODS = ['consensus', 'concat', 'vote', 'llm-summary', 'last'] as const;
 export type ReduceMethod = (typeof REDUCE_METHODS)[number];
 export const TILE_GRIDS = ['auto', '2x2', '3x3', '4x3'] as const;
@@ -26,7 +26,7 @@ export const HARD_CAPS = { workers: 12, maxParallel: 8, rounds: 5, timeoutSec: 1
 export const DEFAULT_LIMITS = { maxParallel: 4, timeoutSec: 300, budgetUsd: 2, maxRounds: 2 } as const;
 
 export interface WorkerSpec {
-  readonly id: string; readonly kind: WorkerKind; readonly role: string; readonly persona?: string; readonly model?: string;
+  readonly id: string; readonly kind: OrchestrationWorkerRuntime; readonly role: string; readonly persona?: string; readonly model?: string;
   /** Optional local shell command whose output is handed to the worker as data (e.g. `eln research "…"`). Runs on this
    *  machine only, inside the worker's own tab, with the existing secret resolver — never a paid VM. */
   readonly fetch?: string;
@@ -91,7 +91,7 @@ export function validateSpec(raw: unknown): ValidationResult {
     const fetch = str(w.fetch);
     if (fetch && fetch.length > 400) errors.push(`workers[${i}].fetch is longer than 400 characters`);
     if (fetch && /\b(gcloud|aws|terraform)\b.*\b(start|create|run-instances|apply)\b/u.test(fetch)) errors.push(`workers[${i}].fetch: starting cloud machines is not allowed`);
-    workers.push({ id, kind: kind as WorkerKind, role, ...(str(w.persona) ? { persona: str(w.persona)! } : {}), ...(str(w.model) ? { model: str(w.model)! } : {}), ...(fetch ? { fetch } : {}) });
+    workers.push({ id, kind: kind as OrchestrationWorkerRuntime, role, ...(str(w.persona) ? { persona: str(w.persona)! } : {}), ...(str(w.model) ? { model: str(w.model)! } : {}), ...(fetch ? { fetch } : {}) });
   });
   const tasksRaw = Array.isArray(raw.tasks) ? raw.tasks : Array.isArray(raw.items) ? raw.items : [];
   const tasks = tasksRaw.map((t) => isRecord(t) ? str(t.task) ?? str(t.item) ?? str(t.title) ?? '' : String(t ?? '').trim()).filter(Boolean);

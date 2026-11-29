@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendRetro, beginSmart, failureCause, fileSmartStore, humanMemory, readRetros, retro, retroDue, retroLine, shellIntent, shellPlan, type ActionRow, type RetroEntry, type ShellPlan, type SmartConfig } from './v3/smart.js';
 import type { AgentSoul } from './v3/agent-yaml.js';
+import { checkReadbacks, readback as incidentReadback, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
 import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, recall, type AgentLevel, type AgentMemory, type AgentState, type Recall } from './memory.js';
 
 export interface Subject { readonly id: string; readonly kind: string; readonly summary: string; readonly ageMin?: number }
@@ -30,7 +31,12 @@ export interface Observation {
   readonly patterns?: readonly { readonly key: string; readonly lesson: string }[];
 }
 export interface PlannedAction { readonly action: string; readonly target: string; readonly why: string }
-export interface ActionResult { readonly ok: boolean; readonly line: string; readonly ref?: string; readonly undo?: string; readonly before?: string; readonly after?: string }
+export interface ActionResult {
+  readonly ok: boolean; readonly line: string; readonly ref?: string; readonly undo?: string; readonly before?: string; readonly after?: string;
+  /** LOOP-AGENT-V3-CLOSED-LOOP: the receipt this action expects (assign → claimed · wake → turn opened · request → reply/ack).
+   *  Registered in kit/incident when the runtime has the `incidents` port; the body's `readback` probe answers it on later ticks. */
+  readonly readback?: { readonly action: string; readonly target?: string; readonly ref?: string; readonly deadlineMin?: number; readonly owner?: string; readonly severity?: string };
+}
 export interface BodyCtx { readonly now: Date; readonly card: AgentCard; readonly state: AgentState; readonly recall: Recall | null; readonly level: AgentLevel }
 export interface ActionDef {
   readonly describe: string;
@@ -41,6 +47,8 @@ export interface AgentBody {
   observe(ctx: BodyCtx): Promise<Observation> | Observation;
   plan(obs: Observation, ctx: BodyCtx): readonly PlannedAction[];
   readonly actions: Readonly<Record<string, ActionDef>>;
+  /** LOOP-AGENT-V3-CLOSED-LOOP: did the receipt an earlier action expected arrive? true = met · false = not yet · null = unknown. */
+  readback?(rb: import('../kit/incident/index.js').Readback, ctx: BodyCtx & { readonly obs: Observation }): boolean | null;
 }
 
 export interface VoiceLlm { complete(system: string, user: string): Promise<{ text: string; model: string }> }
@@ -56,6 +64,8 @@ export interface AgentPorts {
   readonly rollup?: import('./journal.js').RollupSink;
   /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the active HOLD over an act's target («<id> (<owner>)») · null = none · absent = no ledger. */
   holdOn?(target: string, now: Date): string | null;
+  /** INCIDENT-ONE-OWNER-CLOCK ⊕ CLOSED-LOOP: the shared incident ledger (kit/incident). Absent = no readbacks, no incidents (v2). */
+  readonly incidents?: import('../kit/incident/index.js').IncidentIo;
 }
 
 export interface TickReport {
@@ -73,6 +83,8 @@ export interface TickReport {
   readonly plan?: ShellPlan;
   readonly learned?: { readonly created: string[]; readonly promoted: string[] };
   readonly retro?: string;
+  /** LOOP-AGENT-V3-CLOSED-LOOP: this tick's readback walk (met · retried · failed → incident) ⊕ the incident ladder climbs. */
+  readonly readback?: { readonly met: number; readonly retried: string[]; readonly failed: string[]; readonly waiting: number; readonly climbed: string[] };
 }
 
 export const beatName = (id: string): string => `loop:${id}`;
@@ -117,7 +129,7 @@ export function isParked(state: AgentState, key: string, now: Date): boolean {
 }
 
 /** Run one action through the rights gate (closed set ⊕ policy-narrowed ⊕ cooldown) and record it. */
-export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPorts, ctx: BodyCtx, obs: Observation, pa: PlannedAction, by: string, opts: { ignoreCooldown?: boolean } = {}): Promise<{ status: 'acted' | 'refused' | 'failed' | 'cooldown' | 'parked' | 'held'; line: string; ref?: string; journal?: JournalRow }> {
+export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPorts, ctx: BodyCtx, obs: Observation, pa: PlannedAction, by: string, opts: { ignoreCooldown?: boolean } = {}): Promise<{ status: 'acted' | 'refused' | 'failed' | 'cooldown' | 'parked' | 'held'; line: string; ref?: string; readback?: ActionResult['readback']; journal?: JournalRow }> {
   const mem = ports.memory; const at = ctx.now.toISOString();
   const def = body.actions[pa.action];
   if (!def || !card.rights.actions.includes(pa.action)) {
@@ -162,7 +174,7 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
   // self-learning: the outcome of an action is a pattern too (`act:<action>:fail` 3× → «this action keeps failing» candidate)
   if (!r.ok && notePattern(ctx.state, `act:${pa.action}:fail`, ctx.now.getTime()))
     addCandidate(mem, `act:${pa.action}:fail`, `${pa.action} 이 일주일에 3번 실패했다 (마지막: ${r.line.slice(0, 160)}) — 같은 대상에 반복하기 전에 원인을 먼저 본다.`, ctx.now);
-  return { status: r.ok ? 'acted' : 'failed', line: r.line, ...(r.ref ? { ref: r.ref } : {}), journal: journalRow(card, at, r.ok ? 'acted' : 'failed', pa, r.line, by, obs, r) };
+  return { status: r.ok ? 'acted' : 'failed', line: r.line, ...(r.ref ? { ref: r.ref } : {}), ...(r.ok && r.readback ? { readback: r.readback } : {}), journal: journalRow(card, at, r.ok ? 'acted' : 'failed', pa, r.line, by, obs, r) };
 }
 
 /** SUPERVISOR-CORRECTION-JOURNAL: one journal row for one decided correction (before = what the body saw of the target). */
@@ -213,6 +225,7 @@ interface TickRun {
   breach: TickReport['breach']; escalated: boolean; walked: string[];
   /** DETECT-TO-ACTION: why each planned action waits (cooldown · parked) — the 11-27 journals counted these as «거절». */
   deferred: string[];
+  readback: TickReport['readback'] | null;
 }
 
 const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
@@ -237,6 +250,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
   async act(r) {
     const { card, ports, now, at, state } = r; const mem = ports.memory; const obs = r.obs; const ctx = r.ctx;
     if (!obs || !ctx) return 'ok';
+    if (ports.incidents && r.lvl !== 'shadow') await closedLoop(r, obs, ctx);
     // A planned action outside the card's rights (not granted yet · narrowed by policy) is recorded as «planned», not refused —
     // once per target per cooldown — so a body can carry an action its L0 has not switched on.
     const planned = r.lvl === 'shadow' ? [] : r.smart ? smartPlan(r, r.body.plan(obs, ctx)) : r.body.plan(obs, ctx);
@@ -254,6 +268,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     for (const [k, v] of Object.entries(state.failStreak ?? {})) if (now.getTime() - Date.parse(v.since) > PARK_KEEP_DAYS * 86_400_000) delete state.failStreak![k];
     for (const pa of r.plan) {
       const res = await runAction(card, r.body, ports, ctx, obs, pa, card.address);
+      if (res.status === 'acted' && res.readback && ports.incidents) expectReadback(ports.incidents, card, pa, res.readback, res.ref, now);
       if (res.status === 'cooldown' || res.status === 'parked' || res.status === 'held') r.deferred.push(res.line); // the line names the key and why («a:b: 60분 쿨다운 안 (마지막 21:28Z)»)
       else (res.status === 'acted' ? r.acted : res.status === 'failed' ? r.failed : r.refused).push(`${pa.action}:${pa.target}`);
       // v3 (LOOP-AGENT-V3-SMART-2): every decided action is an outcome row the reflection reads — a failure carries its cause
@@ -323,6 +338,36 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
   },
 };
 
+// ── closed loop (LOOP-AGENT-V3-CLOSED-LOOP · 대표 11-29 10:3x readback) ────────────────────────────────────────────────
+
+/** Register the receipt an acted action expects (kit/incident readback · one per action · target · ref). */
+function expectReadback(io: IncidentIo, card: AgentCard, pa: PlannedAction, rb: NonNullable<ActionResult['readback']>, ref: string | undefined, now: Date): void {
+  try {
+    incidentReadback(io, { action: rb.action, target: rb.target ?? pa.target, by: card.address, act: pa.action, actTarget: pa.target, ref: rb.ref ?? ref ?? `${pa.action}:${pa.target}@${now.toISOString()}`,
+      ...(rb.owner ? { owner: rb.owner } : {}), ...(rb.severity ? { severity: rb.severity } : {}), ...(rb.deadlineMin ? { deadlineMin: rb.deadlineMin } : {}) }, now);
+  } catch { /* fail-soft: the action happened; a missing readback is visible as «no readback row» */ }
+}
+
+/** Walk this agent's pending readbacks (met → closed · past deadline → one retry of the same action → incident) and climb
+ *  the clocks of the incidents this agent raised or joined. No body probe = every receipt is unknown (never «met»). */
+async function closedLoop(r: TickRun, obs: Observation, ctx: BodyCtx): Promise<void> {
+  const { card, ports, now } = r; const io = ports.incidents!;
+  try {
+    const probe = (rb: Readback): boolean | null => (r.body.readback ? r.body.readback(rb, { ...ctx, obs }) : null);
+    const chk = checkReadbacks(io, now, probe, { by: card.address });
+    const retried: string[] = [];
+    for (const rb of chk.retry) {
+      if (!rb.act) continue;
+      const res = await runAction(card, r.body, ports, ctx, obs, { action: rb.act, target: rb.actTarget ?? rb.target, why: `readback retry ${rb.attempt} — ${rb.why ?? ''}` }, card.address, { ignoreCooldown: true });
+      retried.push(`${rb.act}:${rb.target}:${res.status}`);
+      if (res.journal) r.journal.push(res.journal);
+    }
+    const climbed = incidentTick(io, now, { only: i => i.meta.detectors.includes(card.address) });
+    r.readback = { met: chk.met.length, retried, failed: chk.failed.map(f => f.id), waiting: chk.waiting, climbed: [...climbed.climbed, ...climbed.carded] };
+    for (const f of chk.failed) ports.memory.appendCase({ at: r.at, kind: 'readback-failed', subject: `${f.action}:${f.target}`, why: f.why ?? 'no readback', refs: [`incident:readback:${f.id}`], decidedBy: card.address, supervisedBy: card.supervisor });
+  } catch { /* fail-open: a broken ledger never stops the tick */ }
+}
+
 // ── v3 hooks on the shell (LOOP-AGENT-V3-SMART-2) — every one fail-open: a broken store never stops the tick ─────────────
 
 /** plan: the body's plan rewritten by what the agent learned (knowhow ⊕ lesson ⊕ agent.yaml fallback) and refused by its soul. */
@@ -382,7 +427,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     const mem = ports.memory; const card = nowCard(baseCard, mem); const at = now.toISOString();
     const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state: mem.readState(), ctx: null, obs: null, ok: null, err: null, subjectLost: false,
       plan: [], acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],
-      smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null };
+      smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null };
     const g = opts.graph ?? DEFAULT_TICK_GRAPH;
     const visits = new Map<string, number>();
     let node = g.entry;
@@ -403,7 +448,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     const kpi = r.obs?.kpi ?? null;
     return { ...base, kpi, kpiOk: r.ok, kpiLine: kpiLine(card.kpi, kpi), subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
       breach: r.breach, escalated: r.escalated, ...(r.subjectLost ? { subjectLost: true } : {}),
-      ...(r.planOut ? { plan: r.planOut } : {}), ...(r.learned && (r.learned.created.length || r.learned.promoted.length) ? { learned: r.learned } : {}), ...(r.retro ? { retro: retroLine(r.retro) } : {}) };
+      ...(r.planOut ? { plan: r.planOut } : {}), ...(r.learned && (r.learned.created.length || r.learned.promoted.length) ? { learned: r.learned } : {}), ...(r.retro ? { retro: retroLine(r.retro) } : {}), ...(r.readback ? { readback: r.readback } : {}) };
   });
 }
 

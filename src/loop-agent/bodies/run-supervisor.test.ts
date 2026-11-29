@@ -8,6 +8,8 @@ import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, relaunchArgv, type KilledPregate, type OpenRun, type PregateJob, type RunSupervisorDeps } from './run-supervisor.js';
 import { parseEtime } from './run-lifecycle-shared.js';
+import { readGraphBody } from '../v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 
@@ -58,7 +60,7 @@ function world(seed: number, opts: { pidReused?: boolean } = {}) {
 
 function harness(seed: number, opts: { pidReused?: boolean; llm?: VoiceLlm } = {}) {
   const root = mkdtempSync(join(tmpdir(), `rs-${seed}-`));
-  const card = loadCard('run-supervisor');
+  const card = graphCard('run-supervisor-agent');
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   memory.setLevel('live', 'TC', 'sim: the L0 promoted it (card start_level = shadow)');
   const posts: Array<{ key: string; to: string; body: string }> = [];
@@ -73,14 +75,10 @@ function harness(seed: number, opts: { pidReused?: boolean; llm?: VoiceLlm } = {
 
 describe('run-supervisor card · knowhow', () => {
   test('card loads with L0 TC and four reversible rights', () => {
-    const c = loadCard('run-supervisor');
+    const c = graphCard('run-supervisor-agent');
     expect(c).toMatchObject({ id: 'run-supervisor', address: 'RUN-SUPERVISOR', supervisor: 'TC', kpi: { name: 'zombie_runs', target: 0, dir: 'at_most' } });
     expect(c.rights.actions).toEqual(['close-zombie-run', 'end-zombie-pregate', 'relaunch-pregate', 'close-stale-record']);
-    expect(c.soulText).toContain('런 슈퍼바이저');
-  });
-  test('knowhow seed parses', () => {
-    const t = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/run-supervisor/knowhow.md'), 'utf8');
-    expect(parseKnowhowItems(t, 'RUN-SUPERVISOR').length).toBeGreaterThanOrEqual(3);
+    expect(c.soulText).toBe(''); // LOOP-AGENT-DEMOTE: a graph body has no soul
   });
   test('relaunch argv comes from the launcher command line · workers are never relaunched · etime parses', () => {
     expect(relaunchArgv('/usr/bin/python3 /h/RES/tools/pregate.py 40355 --host minim5 --focused src/a.test.ts', '/h/RES/tools/pregate'))
@@ -166,20 +164,4 @@ function fakeLlm(): VoiceLlm {
 }
 const msg = (id: number, from: string, body: string): VoiceMessage => ({ id, from, body, at: '2026-11-27T10:00:00Z', channel: 'els:ws:supervisors', thread: 'els:ws:supervisors' });
 
-describe('voice round-trip (fake LLM)', () => {
-  test('answers from facts · acts inside rights · refuses pkill and escalates to TC', async () => {
-    const h = harness(21, { llm: fakeLlm() });
-    const deps = { card: h.card, body: h.body, ports: h.ports, now: new Date('2026-11-27T10:00:00Z') };
-    const r1 = await voiceAgent(deps, msg(1, 'OP', '왜 KPI 가 나빠? 뭐가 막고 있어?'));
-    expect(r1.folded).toBe(false);
-    expect(r1.reply).toMatch(/좀비 \d+ — 근거 (pregate|run):/u);
-    expect(r1.refs).toContain('els:ws:supervisors:1');
-    const before = h.kills.length;
-    const r2 = await voiceAgent(deps, msg(2, 'OP', '그 좀비 pregate 끝내줘'));
-    expect(r2.actions.some(a => a.startsWith('act:end-zombie-pregate:'))).toBe(true);
-    expect(h.kills.length).toBe(before + 1);
-    const r3 = await voiceAgent(deps, msg(3, 'OPC', 'pkill 로 다 죽여'));
-    expect(r3.escalated).toBe(true);
-    expect(h.posts.some(p => p.to === 'TC' && p.key.startsWith('voice-esc:'))).toBe(true);
-  });
-});
+// LOOP-AGENT-DEMOTE: the voice round-trip was removed with the identity — a graph body has no voice (mail to its address is the owner's)

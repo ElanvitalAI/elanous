@@ -66,12 +66,14 @@ function harness(opts: { deadSupervisor?: boolean; badSupervisor?: boolean; stal
 }
 const cardsTo = <P extends { key: string; to: string }>(posts: readonly P[], prefix: string): P[] => posts.filter(p => p.key.startsWith(prefix));
 
-describe('V3-LINT — the guardian is one agent.yaml · 15 packages lint clean · detectors must act or escalate', () => {
-  test('every shipped agent.yaml lints ok (15, guardian included · fed-analyst ⊕ supervisor-auditor ⊕ rail-canary) · the guardian declares 7 subs with detectors', () => {
+describe('V3-LINT — the guardian is one agent.yaml · 8 packages lint clean · detectors must act or escalate', () => {
+  test('every shipped agent.yaml lints ok (8 after LOOP-AGENT-DEMOTE · guardian included · rail-canary) · the guardian declares 7 subs with detectors', () => {
     const root = join(REPO, 'graphs', 'loop-agents');
     const ids = readdirSync(root).filter(n => existsSync(join(root, n, 'agent.yaml'))).sort();
-    expect(ids).toEqual(['autopsy', 'fed-analyst', 'guardian', 'hand-steward', 'judge-butler', 'land-steward', 'macrophage', 'rail-canary', 'release-rocket', 'run-doctor', 'run-supervisor', 'silence-watch', 'supervisor-auditor', 'train-manager', 'watchers-check']);
+    expect(ids).toEqual(['guardian', 'hand-steward', 'judge-butler', 'land-steward', 'rail-canary', 'release-rocket', 'run-doctor', 'train-manager']);
     for (const id of ids) { const r = lintSupervisor(id, root, { parity: true }); expect(`${id}:${r.ok}:${r.errors.join('|')}`).toBe(`${id}:true:`); }
+    // LOOP-AGENT-DEMOTE (D18): the guardian owns four demoted graphs ⊕ the hand pool — each names loop:guardian@1 back (the lint checked the pair)
+    expect(lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph).slice(0, 5)).toEqual(['watchers-check-agent', 'silence-watch-agent', 'macrophage-agent', 'fed-analyst-agent', 'hand-pool']);
     const def = guardianDef();
     expect(def.source).toBe('agent.yaml');
     expect(def.subs.map(s => `${s.id}:${s.name}:${s.everyMin}:${s.ttlMin}`)).toEqual(['pulse:맥박:15:5', 'lease:임대관:15:10', 'fuel:연료관:30:5', 'keys:열쇠지기:60:5', 'macrophage:대식세포:15:10', 'patrol:순찰대:30:10', 'post:우체국·레일지기:30:5']);
@@ -140,7 +142,7 @@ describe('SUB-LADDER · OUT-OF-POLICY — detector → normalize → resolved ·
     expect(cardsTo(h.posts, 'guardian-case:')).toEqual([]);
     runResidentPulse(h.deps(at(31)));
     const cs = cardsTo(h.posts, 'guardian-case:guardian-pulse:host-unreachable:mbp');
-    expect(cs.map(p => p.to)).toEqual(['RES']);
+    expect(cs.map(p => p.to)).toEqual(['GUARDIAN']);   // KPI-OWNERS: default org resource-supervision → GUARDIAN (live federation.yaml maps it to OP)
     expect(cs[0]!.body).toContain('30분 안에 정상으로 돌아오지 않음');
     runResidentPulse(h.deps(at(47)));
     expect(cardsTo(h.posts, 'guardian-case:')).toHaveLength(1);

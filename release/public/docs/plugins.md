@@ -57,6 +57,27 @@ elanous plugin market update                            # refresh the signed ind
 
 For the git form, the URL must end in `.git` and `<commit>` must be the full 40-character commit hash; a subfolder is only accepted with a pinned commit.
 
+### A loop-agent plugin from a source checkout
+
+Some plugins package a loop agent rather than a collection of skills. For example, the `supervisor-auditor` plugin in the elanous source checkout points to its agent definition instead of duplicating it:
+
+```yaml
+apiVersion: elanous.dev/plugin/v2
+loopAgent: ../../graphs/loop-agents/supervisor-auditor/agent.yaml
+trust: builtin
+capabilities: [proc:elanous]
+```
+
+From the checkout root, review the manifest and the agent definition before installing:
+
+```bash
+elanous plugin add plugins/supervisor-auditor
+elanous plugin list
+elanous plugin remove supervisor-auditor
+```
+
+Installation asks you to approve the declared capabilities; `--yes` skips that prompt. These paths refer to a source checkout, not a marketplace package. See [Build a loop agent](build-a-loop-agent.md) for agent definitions.
+
 ### Install in the web app
 
 Open **마켓** (Market) in the web app, choose **공식 마켓 받기** (get the official marketplace), open a plugin and press **동의하고 설치** (approve and install) after reading its capabilities. The progress shows each step — download, signature check, consent, registration. Installed plugins can be removed from the same page.

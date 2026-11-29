@@ -13,10 +13,10 @@
  * 판정은 구조 필드로만 한다(R-SIG): 이벤트 `refs.seat` · 결정 `raisedBy.track` · 기억 `seat`/`status`/`updatedAt`
  * · retro-daily 조치 `owner`. 문장 정규식·키워드 분기 없음.
  *
- * 모드 = config `context.seatRetro.mode` = shadow(기본) | live. 입력 `mode: 'shadow'` 는 더 안전한 쪽으로만 강제한다.
- *   shadow — 모두 계산하고 이벤트를 내되, 쓰기는 그림자 경로 `<root>/context-memory/seat-retro-<day>.json` 하나뿐(자리 파일 0).
- *   live   — 자리 파일 ①②③ 을 쓰고 같은 day 파일에 `briefing: true` 를 찍어 아침 카드가 싣게 한다.
- *   dry-run(`ELANOUS_GRAPH_DRY_RUN=1`) — 어떤 파일도 쓰지 않는다.
+ * 늘 live 다(CEO 11-29 21:0x «그림자 모드 없음 — 시뮬 월드를 통과하면 바로 실가동» · 설정·입력 손잡이 없음).
+ *   live    — 자리 파일 ①②③ 을 쓰고 `<root>/context-memory/seat-retro-<day>.json` 에 `briefing: true` 를 찍어 아침 카드가 싣게 한다.
+ *   dry-run(`ELANOUS_GRAPH_DRY_RUN=1`) — 모두 계산하고 이벤트를 내되 어떤 파일도 쓰지 않는다(자리 결과 = 'dry-run').
+ *   착지 조건 = 시뮬 월드 memory/SEAT-RETRO-* (src/ux-sim/sim-world/memory/seat-retro-live.ts).
  *
  * 아침 카드 배선점: main 에 OP 아침 카드 입력이 아직 없다(검색: `rg -n 'morning' src/briefing` = 대표 08:30 브리핑만).
  * 그래서 retro-daily 의 `retroBriefingLines()` 와 같은 꼴로 day 파일 ⊕ 읽기 함수 `seatRetroMorningCard(root, day)` ⊕
@@ -51,14 +51,13 @@ const CAS_TRIES = 3;
 const SEAT_ADDRESS = /^[A-Z][A-Z0-9_-]{0,63}$/;
 const DAY = /^\d{4}-\d\d-\d\d$/;
 
-export type SeatRetroMode = 'shadow' | 'live';
+export type SeatRetroMode = 'live';
 export type SeatRetroFs = Pick<typeof nodeFs, 'existsSync' | 'readFileSync' | 'writeFileSync' | 'renameSync' | 'unlinkSync' | 'mkdirSync'
   | 'readdirSync' | 'statSync' | 'chmodSync' | 'linkSync'>;
 export type SeatRetroDeps = {
   now?: Date;
   /** 자리 상태 뿌리(`<SEAT>/ROLE.md` 들이 사는 곳). 없으면 런 우주에서 정한다(prod = ~/elanous-hq/seat-state). */
   seatStateRoot?: string;
-  readConfig?: () => unknown;
   fs?: SeatRetroFs;
   acquireLock?: typeof acquireLockAsync;
 };
@@ -76,8 +75,8 @@ export type SeatFacts = {
 };
 export type SeatResult = {
   seat: string; counts: { events: number; decisions: number; memory: number; actions: number };
-  retro: 'written' | 'unchanged' | 'shadow' | 'error'; memory: 'written' | 'unchanged' | 'retracted' | 'shadow' | 'none' | 'error';
-  proposal: 'written' | 'unchanged' | 'retracted' | 'shadow' | 'none' | 'error'; roleSha256: string | null; error?: string;
+  retro: 'written' | 'unchanged' | 'dry-run' | 'error'; memory: 'written' | 'unchanged' | 'retracted' | 'dry-run' | 'none' | 'error';
+  proposal: 'written' | 'unchanged' | 'retracted' | 'dry-run' | 'none' | 'error'; roleSha256: string | null; error?: string;
 };
 export type MorningLine = { seat: string; text: string; evidence: string[] };
 export type SeatRetroDay = {
@@ -108,11 +107,6 @@ export const seatMemoryEndMarker = (day: string): string => `<!-- /seat-retro-ca
 /** context-memory 바로 아래 «파일»이다 — 그 아래 «폴더»는 nightly 가 project 기억 원장으로 전수 읽으니(storedItems) 폴더를 만들지 않는다. */
 export const seatRetroDayFile = (root: string, day: string): string => join(root, 'context-memory', `seat-retro-${day}.json`);
 export const roleProposalName = (day: string): string => `ROLE.proposal-${day}.md`;
-
-export function resolveSeatRetroMode(input: Record<string, unknown>, readConfig: () => unknown): SeatRetroMode {
-  if (input.mode === 'shadow') return 'shadow';
-  try { return rec(rec(rec(readConfig()).context).seatRetro).mode === 'live' ? 'live' : 'shadow'; } catch { return 'shadow'; }
-}
 
 /** 런 우주의 자리 상태 뿌리 — msg-wake `resolveSeatStateRoot` 와 같은 규칙을 «런 원장 우주»로 적용한다. */
 export function seatStateRootFor(root: string): string {
@@ -390,7 +384,7 @@ export function morningLines(results: ReadonlyArray<{ facts: SeatFacts; retroLin
     .slice(0, SEAT_RETRO_MORNING_MAX_LINES);
 }
 
-/** OP 아침 카드 입력 — live 로 쓴 day 파일만 읽는다(shadow 는 카드에 안 나간다). 줄 ≤2 · 줄마다 근거 링크 ≥1. */
+/** OP 아침 카드 입력 — `briefing: true` 인 day 파일만 읽는다(briefing 없는 옛 기록은 카드에 안 나간다). 줄 ≤2 · 줄마다 근거 링크 ≥1. */
 export function seatRetroMorningCard(root: string, day: string, fs: SeatRetroFs = nodeFs): { title: string; lines: MorningLine[] } | null {
   try {
     const file = rec(JSON.parse(String(fs.readFileSync(seatRetroDayFile(root, day), 'utf8'))));
@@ -439,7 +433,7 @@ export async function runSeatRetroStage(ctx: Ctx, root: string, dryRun: boolean,
   if (!DAY.test(day)) throw new Error('seat-retro: collect day missing');
   if (!Array.isArray(collect.events) || !Array.isArray(collect.decisions)) throw new Error('seat-retro: collect output missing');
   if (!Array.isArray(record.memoryItems)) throw new Error('seat-retro: record output missing');
-  const mode = resolveSeatRetroMode(input, deps.readConfig ?? (() => ({})));
+  const mode: SeatRetroMode = 'live';
   const window = collectWindow(collect);
   if (!window) {
     // 로컬 하루 창을 모르면 사실을 고르지 않는다 — 크게 알리고 아무것도 쓰지 않는다(조용한 0 금지). 다음 노드는 막지 않는다.
@@ -454,7 +448,7 @@ export async function runSeatRetroStage(ctx: Ctx, root: string, dryRun: boolean,
   let seats: string[] = [];
   let seatListError: string | undefined;
   try { seats = discoverSeats(seatRoot, fs); } catch (error) { seatListError = errorText(error); }
-  const write = mode === 'live' && !dryRun;
+  const write = !dryRun;
   emit('start', { day, mode, dryRun, seatRoot, seats: seats.length, retroDaily: { day: retroDay, status: retro.status } });
   if (retro.status === 'unreadable') emit('retro-daily-unreadable', { day, retroDay, file: retroDayFile(root, retroDay) }, 'error');
   if (seatListError) emit('skip', { day, reason: 'seat-list-unreadable', seatRoot, error: seatListError }, 'error');
@@ -478,7 +472,7 @@ export async function runSeatRetroStage(ctx: Ctx, root: string, dryRun: boolean,
       const counts = { events: facts.events.length, decisions: facts.decisions.length, memory: facts.memory.length, actions: facts.actions.length };
       const dir = join(seatRoot, seat);
       const retroFile = join(dir, 'RETRO.md');
-      const result: SeatResult = { seat, counts, retro: write ? 'unchanged' : 'shadow', memory: 'none', proposal: 'none', roleSha256: null };
+      const result: SeatResult = { seat, counts, retro: write ? 'unchanged' : 'dry-run', memory: 'none', proposal: 'none', roleSha256: null };
       if (counts.events + counts.decisions + counts.memory + counts.actions === 0) emit('seat-empty', { day, seat, window });
       try {
         if (lockError) throw new Error(`seat-retro write lock unavailable: ${lockError}`);
@@ -489,8 +483,8 @@ export async function runSeatRetroStage(ctx: Ctx, root: string, dryRun: boolean,
         const section = retroSection(facts, day, window, retroDay, proposal !== null);
         const memory = memoryBlock(facts, day);
         if (!write) {
-          result.memory = memory ? 'shadow' : 'none';
-          result.proposal = proposal ? 'shadow' : 'none';
+          result.memory = memory ? 'dry-run' : 'none';
+          result.proposal = proposal ? 'dry-run' : 'none';
         } else {
           const proposalFile = join(dir, roleProposalName(day));
           const proposalBefore = readMaybe(fs, proposalFile);
@@ -541,8 +535,10 @@ export async function runSeatRetroStage(ctx: Ctx, root: string, dryRun: boolean,
   }
   emit('morning-card', { day, mode, briefing: write && !dayFileError, title: SEAT_RETRO_CARD_TITLE, lines });
   const failed = results.filter(r => r.error).map(r => r.seat);
+  // 크게 알린 run 단위 건너뜀의 이유(위 emit('skip') 의 reason 과 같은 글자) — 출력에도 싣는다(그래프·시뮬이 읽는다).
+  const skipped = seatListError ? 'seat-list-unreadable' : seats.length === 0 ? 'no-seats-with-role' : lockError ? 'lock-unavailable' : undefined;
   emit('done', { day, mode, dryRun, seats: results.length, failed });
-  return { outcome: 'ok', day, mode, dryRun, file: dryRun || dayFileError ? null : file, seats: results, failedSeats: failed,
+  return { outcome: 'ok', day, mode, dryRun, file: dryRun || dayFileError ? null : file, seats: results, failedSeats: failed, ...(skipped ? { skipped } : {}),
     ...(dayFileError ? { dayFileError } : {}), ...(seatListError ? { seatListError } : {}), ...(lockError ? { lockError } : {}), retroDaily: dayFile.retroDaily, morningCard: dayFile.morningCard };
 }
 
@@ -553,7 +549,5 @@ if (import.meta.main) {
   if (ctx.graphId !== SEAT_RETRO_GRAPH_ID || ctx.nodeId !== SEAT_RETRO_NODE_ID) throw new Error('seat-retro graph context mismatch');
   // <root>/graph-runs/<graphId>/<runId>.json.contexts/<n>.json — 런 원장의 우주가 곧 자리 상태의 우주다.
   const root = resolve(path, '..', '..', '..', '..');
-  const { getUserConfig } = await import('../user-config/reader.js');
-  console.log(JSON.stringify(await runSeatRetroStage(ctx, root, process.env.ELANOUS_GRAPH_DRY_RUN === '1',
-    { readConfig: () => getUserConfig().raw })));
+  console.log(JSON.stringify(await runSeatRetroStage(ctx, root, process.env.ELANOUS_GRAPH_DRY_RUN === '1')));
 }

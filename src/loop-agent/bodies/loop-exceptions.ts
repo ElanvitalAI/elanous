@@ -7,7 +7,8 @@
 //          (`{stateRoot}/graph-runs/<graph>/<run>.json`: the failing node and its error/output tail) ⊕ the rail fact from
 //          레일지기 (`{stateRoot}/land-graph/rail-watch.json` at · the installed build's install.json mtime).
 //   판단 근거 = reconcile (대표 «1. 본다 2. 문제가 있을 경우 정상화를 한다» · kit/case-ledger): NORMAL = the loop's last fire is
-//          `done`. Every exception is a case (domain `loop-exception` · owner = the trigger owner · SLA `loop_case_sla_min`).
+//          `done`. Every exception is a case (domain `loop-exception` · owner = the trigger's owner supervisor `loop:<agent>` (KPI-OWNERS) ·
+//          else the trigger owner seat · SLA `loop_case_sla_min`).
 //          NORMALIZE ladder (agent.yaml policies): ① retry once through the registry — only for a restart casualty (began
 //          within `rail_window_min` after a rail) or the loop's first failure of the day · ② retry again with the reason
 //          captured (the failed run's node output is read into the case) — up to `loop_normalize_attempts`. The case is
@@ -31,6 +32,9 @@ const DAY_MS = 86_400_000; // 출처: «first failure» = no retry/card for this
 
 export interface LoopFault {
   readonly graphId: string; readonly owner: string; readonly window: string;
+  /** KPI-OWNERS: the loop agent accountable for this detector (the trigger's `supervisors:` primary · TriggerDecl.supervisor) —
+   *  the case is owned by it (`loop:<agent>`); the card still goes to `owner` (the seat). Absent = an old registry row. */
+  readonly supervisor?: string;
   /** When the fire entered its current state (ms). */
   readonly at: number;
   readonly attempt: number; readonly runId: string | null;
@@ -73,7 +77,7 @@ const graphOf = (caseId: string): string => caseId.replace(/^loop:/u, '').replac
 export function reconcileLoopCases(deps: Pick<LoopExceptionDeps, 'caseRoot'>, scan: LoopScan, by: string, now: Date): { open: Case[]; unresolved: number; resolved: string[]; settled: string[] } {
   const resolved: string[] = []; const settled: string[] = [];
   const retired = new Set(scan.retired ?? []);
-  for (const f of scan.faults) openCase(deps.caseRoot, { domain: LOOP_CASE_DOMAIN, id: loopTarget(f), subject: `${f.graphId} 예외 (창 ${f.window})`, owner: f.owner,
+  for (const f of scan.faults) openCase(deps.caseRoot, { domain: LOOP_CASE_DOMAIN, id: loopTarget(f), subject: `${f.graphId} 예외 (창 ${f.window})`, owner: f.supervisor ? `loop:${f.supervisor}` : f.owner,
     slaMin: pn('loop_case_sla_min'), by, why: `last fire exception · run ${f.runId ?? '?'} · node ${f.node ?? '?'}${f.tail ? '' : ' · no-reason'}`, ...(f.runId ? { refs: [`run:${f.runId}`] } : {}) }, now);
   const faultIds = new Set(scan.faults.map(loopTarget));
   for (const c of unresolvedCases(readCases(deps.caseRoot, LOOP_CASE_DOMAIN))) {
@@ -108,7 +112,7 @@ export function loopFactLine(r: LoopScan | null, now: number, open: number | nul
 /** The owner card body (run id · failing node · output tail, or «no-reason» said aloud). */
 export function loopCardBody(f: LoopFault, attempts: number, now: number): string {
   const reason = f.tail ? `출력 끝: ${f.tail.slice(-400)}` : '이유 출력 없음(no-reason) — 관측 결함: 실패한 노드가 이유를 남기지 않는다(노드가 {"outcome":"fail","why":…} 를 내야 한다)';
-  return [`[런 닥터 → L0 ${f.owner}] 루프 ${f.graphId} 예외 ${ageMin(f, now)}분 (창 ${f.window} · 시도 ${f.attempt})`,
+  return [`[런 닥터 → L0 ${f.owner}] 루프 ${f.graphId} 예외 ${ageMin(f, now)}분 (창 ${f.window} · 시도 ${f.attempt})${f.supervisor ? ` · 책임 감독 loop:${f.supervisor}` : ''}`,
     attempts ? `정상화 ${attempts}번(레지스트리로 다시 돌림) 했으나 정상(done)으로 돌아오지 않았다 — 마지막 수단으로 올린다` : '정책 밖(레일 재기동 창이 아니고 같은 루프가 하루 안에 이미 실패했다) 또는 SLA 초과 — 재시도 없이 올린다',
     `런 ${f.runId ?? '?'} · 실패 노드 ${f.node ?? '?'}${f.error ? ` · 레지스트리 오류 ${f.error.slice(0, 160)}` : ''}`,
     reason, `다시 돌리기: eln loop trigger retry ${f.graphId} --window ${f.window}`].join('\n');
@@ -157,7 +161,7 @@ export function liveLoopDeps(stateRoot: string, post: LoopExceptionDeps['post'])
             const fire = r.listFires(db, t.graphId, 1)[0];
             const runId = fire?.runId ?? t.lastRunId;
             const rf = runFailure(stateRoot, t.graphId, runId);
-            return { graphId: t.graphId, owner: t.owner, window: fire?.window ?? t.lastWindow ?? '', at: Date.parse(t.lastAt ?? '') || Date.now(),
+            return { graphId: t.graphId, owner: t.owner, ...(t.supervisor ? { supervisor: t.supervisor } : {}), window: fire?.window ?? t.lastWindow ?? '', at: Date.parse(t.lastAt ?? '') || Date.now(),
               attempt: fire?.attempt ?? 0, runId, error: fire?.error ?? null, node: rf.node, tail: rf.tail || (fire?.error ?? '').trim() };
           });
           return { total: rows.length, faults, status: Object.fromEntries(rows.map(t => [t.graphId, t.lastStatus ?? null])), retired: [...r.retiredTriggerIds(db)].sort() };

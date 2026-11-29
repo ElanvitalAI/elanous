@@ -103,7 +103,7 @@ test('tick: resolves with owner ⊕ deadline (a real outcome), overrides a leade
   expect(runWriterCheckResolver(store, d).resolved).toEqual([]);
 });
 
-test('shadow (live=false) computes the same answers and writes nothing', () => {
+test('live=false (a non-live advisor stage) computes the same answers and writes nothing', () => {
   const store = freshStore();
   setSystemTime(new Date(T0));
   store.append(hand('MOB-1', 'blk-m', 'APPROVAL_PENDING'));

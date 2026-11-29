@@ -23,7 +23,7 @@
 //          a hint the hand has not taken in claim_after_hint_min → claim-for: the steward claims that cell FOR the hand through
 //          the same `eln work next` door (writer/owner lease · work-pull writer.lease_min) and wakes it once — never a second
 //          hint. Undo = unclaim (compare-and-set back) · the lease also lapses by itself. A HOLD over the cell → no claim.
-import { pickByArea } from '../../kit/seat-area/index.js';
+import { areaCellOf, pickByArea } from '../../kit/seat-area/index.js';
 import type { AgentCard } from '../card.js';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
@@ -43,7 +43,10 @@ export interface Cell { readonly id: string; readonly title: string; readonly st
   readonly lane?: 'judge' | 'evidence';
   /** WORK-PULL-REACHES-ROSTER — place in the shared order (kit/work-pull comparePull: roster class → roster rank → priority ·
    *  0 = first). Absent = by priority. */
-  readonly rank?: number }
+  readonly rank?: number;
+  /** SEAT-AREA-GUARD-ALL-PATHS — every repo path the cell names (kit/seat-area cellAreaPaths over title ⊕ body ⊕ done-when),
+   *  the same signal `eln seat assign` checks. Absent = only the labelled `paths`. */
+  readonly areaPaths?: readonly string[] }
 export interface Hint { readonly seat: string; readonly until: string }
 
 export interface HandStewardDeps {
@@ -65,11 +68,17 @@ export interface HandStewardDeps {
   /** SUPERVISORS-EXECUTE-NOT-PROPOSE: claim the hand's next cell through `eln work next` (the hinted cell ranks first for it) —
    *  the claimed cell id, or why not. Absent (a world without the claim door) = hints only, as before. */
   claimFor?(seat: string, now: Date): { ok: true; cell: string; line: string } | { ok: false; line: string };
+  /** STEWARDS-LIVE — the wake after claimFor: the one claim-for door (kit/work-pull/claim-for) already claimed the shared
+   *  wake ledger, so this only types into the pane. Absent = `wake` (a world whose claimFor does not touch the ledger). */
+  wakeClaimed?(seat: string, cell: string, mailId: number | string): Promise<string> | string;
   /** Undo of claimFor: compare-and-set the cell's writer / owner `seat` → none (false = it is no longer the hand's). */
   unclaim?(cell: string, seat: string): boolean;
   /** SEAT-AREA-GUARD (graphs/policies/seat-roles.yaml · kit/seat-area seatTakesCell): may this hand be handed this cell?
    *  Absent = every pair fits (pre-policy). */
   seatFit?(seat: string, cell: Cell): { ok: true; rule: string; area?: boolean } | { ok: false; reason: string };
+  /** HAND-POOL-LEDGER-SCALE — the demand signal (signal only): ready cells · idle hands · live hands, one fed-state row per
+   *  observe. The guardian's hand-pool graph reads it and decides the scale. Absent = no signal. Fail-open. */
+  recordDemand?(s: { ready: number; idle: number; hands: number }): void;
 }
 
 export const isReady = (c: Cell, closed: ReadonlySet<string>): boolean =>
@@ -142,6 +151,7 @@ export function createBody(env: BodyEnv, deps: HandStewardDeps = liveDeps(env.st
       const idleMin = Math.round(idle.reduce((s, h) => s + (h.since ? Math.max(0, nowMs - h.since) / 60_000 : 0), 0));
       const held = ready.filter(c => c.coordinatorHeld).length;
       const judgeLane = board.cells.filter(c => c.status === 'yellow' && c.lane === 'judge').length;
+      try { deps.recordDemand?.({ ready: ready.length, idle: idle.length, hands: hands.filter(h => h.state !== 'no-pane' && !h.judge).length }); } catch { /* a signal never blocks the tick */ }
       facts.push(`판 ${board.version} · 놀고 있는 손 ${idle.length}(힌트 대기 ${idle.length - idleFree.length}) · 준비 칸 ${ready.length}(조율자 보유 ${held} · 힌트 ${ready.length - readyFree.length}) · 유휴 손-분 ${idleMin}${judgeLane ? ` · 판정 줄(a) ${judgeLane} 제외(JUD)` : ''}`);
       const subjects: Subject[] = [
         ...idleFree.map(h => ({ id: h.seat, kind: 'idle-hand', summary: `idle${h.since ? ` ${Math.round((nowMs - h.since) / 60_000)}분` : ''}`, ...(h.since ? { ageMin: (nowMs - h.since) / 60_000 } : {}) })),
@@ -201,7 +211,7 @@ export function createBody(env: BodyEnv, deps: HandStewardDeps = liveDeps(env.st
           deps.unhint(p.cell); // the hint did its job (or another cell was first for the hand) — never re-hinted
           const id = deps.post(`hand-steward-claim:${c.cell}:${p.seat}`, p.seat,
             `[${ctx.card.name} · 대신 잡음] ${c.cell} 를 네 이름으로 잡았다(${lastVersion} · 힌트 ${Math.round(st.ageMin)}분 무응답 · 임대 ${pn('claim_hold_min')}분 — 진행 신호가 없으면 보드로 돌아간다). 지금 시작: eln release checklist evidence ${c.cell} --json · 못 하면 eln work block ${c.cell}`);
-          const woke = id !== null ? await deps.wake(p.seat, c.cell, id) : 'mail deduped · no wake';
+          const woke = id !== null ? await (deps.wakeClaimed ?? deps.wake)(p.seat, c.cell, id) : 'mail deduped · no wake';
           return { ok: true, line: `${c.cell} → ${p.seat} 대신 잡음(${c.line})${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`, ref: `cell:${c.cell}`, undo: `unclaim ${target(c.cell, p.seat)}`,
             before: `hint ${p.cell}@${p.seat} ${Math.round(st.ageMin)}분 무응답`, after: `claimed ${c.cell} by ${p.seat}` };
         },
@@ -253,14 +263,11 @@ function liveCoordinatorTest(): (owner: string) => boolean {
 export function liveDeps(stateRoot: string, card?: AgentCard): HandStewardDeps {
   const post = livePost(stateRoot, card, AGENT_ID);
   const instanceRoot = (): string => (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
-  /** The board in play (current-version resolver · «-dev.N» dropped) — readCells and unclaim read the same one. */
-  const boardVersion = (): string => {
-    const { homedir } = require('node:os') as typeof import('node:os');
-    const { join } = require('node:path') as typeof import('node:path');
-    const cv = require('../../ops-dashboard/current-version.js') as typeof import('../../ops-dashboard/current-version.js');
-    return cv.resolveCurrentVersion({ hqRoot: join(homedir(), 'elanous-hq'), graphVersion: cv.readReleaseGraphVersion() }).version.replace(/-.*$/u, '');
-  };
+  /** WORK-NEXT-AFTER-CUT — the board hands work on (release-loop/working-version.ts: the current board, or the next scheduled
+   *  version once its cut is done) — readCells, claim-for (`eln work next`) and unclaim read the same one. */
+  const boardVersion = (): string => (require('../../release-loop/working-version.js') as typeof import('../../release-loop/working-version.js')).workingBoardVersion();
   return {
+    recordDemand: (d) => { (require('../../kit/hand-pool-scale/live.js') as typeof import('../../kit/hand-pool-scale/live.js')).recordDemandSignal(d); },
     async readHands(now) {
       try {
         const { liveHandPool } = require('../../seat/hand-pool-live.js') as typeof import('../../seat/hand-pool-live.js');
@@ -298,6 +305,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard): HandStewardDeps {
           ...(i.owner && isCoordinator(i.owner) ? { coordinatorHeld: true } : {}), ...(lanes[i.id] ? { lane: lanes[i.id] } : {}),
           ...(i.predecessors ? { predecessors: i.predecessors } : {}), ...(i.dispatchKind ? { dispatchKind: i.dispatchKind } : {}),
           paths: (() => { try { return cl.parseChecklistTargetPaths([i.body ?? '', i.doneCriterion ?? ''].join('\n')); } catch { return []; } })(),
+          ...(() => { try { const sa = require('../../kit/seat-area/index.js') as typeof import('../../kit/seat-area/index.js'); const p = sa.cellAreaPaths({ id: i.id, title: i.title, body: i.body ?? '', doneCriterion: i.doneCriterion ?? '' }); return p.length ? { areaPaths: p } : {}; } catch { return {}; } })(),
         }));
         return { version, cells };
       } catch { return null; }
@@ -336,16 +344,16 @@ export function liveDeps(stateRoot: string, card?: AgentCard): HandStewardDeps {
       return { line: m.directiveLine(d), tier: d.tier };
     },
     claimFor(seat, now) {
-      try {
-        const { workNext } = require('../../steward/space/work-next.js') as typeof import('../../steward/space/work-next.js');
-        const { liveWorkNextDeps } = require('../../steward/space/work-next-cli.js') as typeof import('../../steward/space/work-next-cli.js');
-        const r = workNext(seat, liveWorkNextDeps(seat, { now: now.getTime() }));
-        return r.code === 0 ? { ok: true, cell: r.cell.id, line: `work next${r.from ? ` · from ${r.from}` : ''}` } : { ok: false, line: `work next rc ${r.code} — ${r.line.slice(0, 120)}` };
-      } catch (e) { return { ok: false, line: (e instanceof Error ? e.message : String(e)).slice(0, 120) }; }
+      // STEWARDS-LIVE — the one claim-for door steward:hq calls too (shared wake ledger first → `eln work next`): two
+      // supervisors never pair the same hand inside the ledger's window.
+      const { claimForHandLive } = require('../../kit/work-pull/claim-for-live.js') as typeof import('../../kit/work-pull/claim-for-live.js');
+      const r = claimForHandLive(seat, { by: AGENT_ID.toUpperCase(), nowMs: now.getTime() });
+      return r.ok ? { ok: true, cell: r.cell, line: r.line } : { ok: false, line: `${r.reason} — ${r.line.slice(0, 120)}` };
     },
+    wakeClaimed: (seat, _cell, mailId) => (require('../../kit/work-pull/claim-for-live.js') as typeof import('../../kit/work-pull/claim-for-live.js')).wakeClaimedHand(seat, Number(mailId), AGENT_ID.toUpperCase()),
     seatFit(seat, cell) {
       const sa = require('../../kit/seat-area/index.js') as typeof import('../../kit/seat-area/index.js');
-      const f = sa.liveSeatFit()(seat, cell);
+      const f = sa.liveSeatFit()(seat, areaCellOf(cell));
       return f.ok ? { ok: true, rule: f.rule, area: f.area } : { ok: false, reason: f.reason };
     },
     unclaim(cell, seat) {

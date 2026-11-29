@@ -3,7 +3,7 @@ import { mkdtempSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recordFact, readFacts } from './ledger.js';
-import { computeFedKpi, fedKpi, hqBlockLines, parseGitLandLog } from './kpi.js';
+import { computeFedKpi, fedKpi, hqBlockLines, idleWithWorkHands, parseGitLandLog } from './kpi.js';
 import { fedSeat, turnOpenerOf } from './turn-writer.js';
 
 const at = (m: number) => new Date(Date.UTC(2026, 10, 25, 20, m)).toISOString();
@@ -13,7 +13,10 @@ describe('fed-state ledger + KPI', () => {
     const p = join(mkdtempSync(join(tmpdir(), 'fed-')), 'facts.jsonl');
     // hands: TC idle+work (still idle at end), UX idle+work then busy, MK idle no work, RES idle+work before window
     recordFact({ ts: '2026-11-25T19:50:00.000Z', type: 'hand', seat: 'RES', state: 'idle', workReady: true }, p);
-    recordFact({ ts: at(5), type: 'hand', seat: 'TC', state: 'idle', workReady: true }, p);
+    recordFact({ ts: at(5), type: 'hand', seat: 'TC-H-01', state: 'idle', workReady: true }, p);
+    // HAND-TAB-ONE-CONTRACT ⓐ — a coordinator (TC) and a judge (JUD-3) idle are not «hands idle with work».
+    recordFact({ ts: at(6), type: 'hand', seat: 'TC', state: 'idle', workReady: true }, p);
+    recordFact({ ts: at(6), type: 'hand', seat: 'JUD-3', state: 'idle', workReady: true }, p);
     recordFact({ ts: at(10), type: 'hand', seat: 'UX', state: 'idle', workReady: true }, p);
     recordFact({ ts: at(20), type: 'hand', seat: 'UX', state: 'busy' }, p);
     recordFact({ ts: at(30), type: 'hand', seat: 'MK', state: 'idle', workReady: false }, p);
@@ -31,7 +34,7 @@ describe('fed-state ledger + KPI', () => {
     recordFact({ ts: at(19), type: 'steward', state: 'reclaim', cell: 'B2' }, p);
     appendFileSync(p, 'not json\n');
     const k = fedKpi({ window: '1h', now: new Date(at(60)), path: p });
-    expect(k.idleWithWorkSeats).toEqual(['RES', 'TC']);
+    expect(k.idleWithWorkSeats).toEqual(['RES', 'TC-H-01']);
     expect(k.idleWithWorkHands).toBe(2);
     expect(k.landed).toBe(3);
     expect(k.landedPerHour).toBe(3);
@@ -42,6 +45,17 @@ describe('fed-state ledger + KPI', () => {
     expect(k.opTurnsByMailPct).toBe(75);
     expect(k.aux).toEqual({ workNext: 2, claims: 1, stewardWakes: 1, reclaims: 1, blocks: 1, greens: 0 });
     expect(readFacts({ path: p }).skipped).toBe(1);
+  });
+
+  test('IDLE-WITH-WORK-CLAIM-FOR: an idle hand whose background capsule runs is not idle-with-work · it counts again at 0', () => {
+    const end = Date.parse(at(60));
+    const facts = [
+      { ts: at(5), type: 'hand' as const, seat: 'HAND-1', state: 'idle', background: 1 },
+      { ts: at(5), type: 'hand' as const, seat: 'HAND-2', state: 'idle' },
+      { ts: at(5), type: 'hand' as const, seat: 'HAND-3', state: 'idle', background: 2 },
+      { ts: at(30), type: 'hand' as const, seat: 'HAND-3', state: 'idle' },   // its capsule finished while idle
+    ];
+    expect(idleWithWorkHands(facts, end).map((h) => h.seat)).toEqual(['HAND-2', 'HAND-3']);
   });
 
   test('30m window halves the denominator', () => {

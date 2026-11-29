@@ -4,12 +4,12 @@
 // spawn cap, parallel cap, budget check BEFORE each launch, stop closes every worker.
 import type { LlmText } from './planner.js';
 import { goalLanguage, type VoiceResult } from './voice.js';
-import { HARD_CAPS, type OrchestrationSpec, type WorkerKind, type WorkerSpec } from './spec.js';
+import { HARD_CAPS, type OrchestrationSpec, type OrchestrationWorkerRuntime, type WorkerSpec } from './spec.js';
 import { sourcesSection, withoutSources, type DeskResult } from './sources.js';
 
 export interface WorkerJob { readonly id: string; readonly worker: WorkerSpec; readonly prompt: string; readonly title: string; readonly round: number }
 export interface WorkerOutcome {
-  readonly jobId: string; readonly workerId: string; readonly kind: WorkerKind; readonly ok: boolean; readonly text: string;
+  readonly jobId: string; readonly workerId: string; readonly kind: OrchestrationWorkerRuntime; readonly ok: boolean; readonly text: string;
   readonly durationMs: number; readonly costUsd: number; readonly pane?: string; readonly error?: string;
   /** DEMO-SOURCES-VIA-SECRET: the data desk this worker fetched (source records, or «unavailable»). */
   readonly source?: DeskResult;
@@ -17,14 +17,14 @@ export interface WorkerOutcome {
 export interface WorkerBackend {
   readonly name: 'els' | 'headless' | 'sim';
   /** Is this worker kind runnable here (CLI installed)? */
-  available(kind: WorkerKind): Promise<boolean>;
+  available(kind: OrchestrationWorkerRuntime): Promise<boolean>;
   run(job: WorkerJob, signal: AbortSignal): Promise<WorkerOutcome>;
   /** Close every tab/child this backend opened (stop · Ctrl-C · end of run when asked). */
   closeAll(): Promise<void>;
   /** Final publish node: run a local command in its own tab with the result in $ORCH_RESULT_FILE. */
   runCommand?(job: { readonly id: string; readonly title: string }, command: string, result: string, signal: AbortSignal, extraEnv?: Readonly<Record<string, string>>): Promise<{ readonly ok: boolean; readonly text: string }>;
 }
-export type ControlCommand = { readonly op: 'stop' } | { readonly op: 'add-workers'; readonly count: number; readonly kind?: WorkerKind } | { readonly op: 'spotlight'; readonly target: string };
+export type ControlCommand = { readonly op: 'stop' } | { readonly op: 'add-workers'; readonly count: number; readonly kind?: OrchestrationWorkerRuntime } | { readonly op: 'spotlight'; readonly target: string };
 export type FeedEvent = Record<string, unknown>;
 export interface RunDeps {
   readonly backend: WorkerBackend;
@@ -45,7 +45,7 @@ export interface RunReport {
 }
 
 /** Estimated cost per worker call (USD, planning number — subscription CLIs are flat-rate, this keeps the cap honest). */
-export const EST_COST_USD: Record<WorkerKind, number> = { eln: 0.01, codex: 0.03, claude: 0.03 };
+export const EST_COST_USD: Record<OrchestrationWorkerRuntime, number> = { eln: 0.01, codex: 0.03, claude: 0.03 };
 export const tabTitle = (job: { worker: WorkerSpec; round: number }): string => `ORCH·${job.worker.id}${job.round > 1 ? `·r${job.round}` : ''}`;
 
 class StopSignal extends Error {}

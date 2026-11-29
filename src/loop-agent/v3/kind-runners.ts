@@ -71,13 +71,15 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
     beatSafe({ name: 'judge-butler', saw: ctx.view.cells.filter(c => c.status === 'yellow').length, everyMin: 10, last: new Date().toISOString() });
     // JUDGE-BUTLER-V3-LISTED: the KPI values agent.yaml `kpis[].from` reads (greens/h = the same count `eln loop butler status` shows)
     const mem = fileMemory(ctx.stateRoot); const st = mem.readState();
-    const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, Date.now(), HOUR_MS), frozenHands: res.tick.frozenHands };
+    const q = res.tick.queueKpi; // JUD-LOOP-SIGN: judge queue lanes ⊕ wait age (judge_queue_median_wait reads judgeQueueMedianWaitMin)
+    const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, Date.now(), HOUR_MS), frozenHands: res.tick.frozenHands,
+      ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}) };
     const summary = { ...res.tick, kpi, ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })) };
     mkdirSync(butlerHome(ctx.stateRoot), { recursive: true });
     writeFileSync(join(butlerHome(ctx.stateRoot), 'last-tick.json'), JSON.stringify(summary));
     await (await import('../live.js')).liveJournalRollup('judge-butler'); // SUPERVISOR-CORRECTION-JOURNAL
     const reasons = res.tick.notSigned.slice(0, 12).map(x => `\n  not signed ${x.cell} — ${x.why.slice(0, 200)}`).join('');
-    return { summary, text: `judge-butler ${res.tick.level} · signed ${res.tick.signed.length}${res.tick.signed.length ? ` (${res.tick.signed.slice(0, 8).join(',')})` : ''} · refused ${res.tick.signRefused.length} · not signed ${res.tick.notSigned.length} · HOLD expired ${res.tick.expired.length} · proposed ${res.tick.proposed.length} · ✋ answered ${res.tick.answered.length} · → JUD ${res.tick.escalated.length} · freed ${res.tick.freed.length} · frozen ${res.tick.frozenHands} · voice ${res.voice.length}${reasons}` };
+    return { summary, text: `judge-butler ${res.tick.level} · signed ${res.tick.signed.length}${res.tick.signed.length ? ` (${res.tick.signed.slice(0, 8).join(',')})` : ''} · refused ${res.tick.signRefused.length} · not signed ${res.tick.notSigned.length} · HOLD expired ${res.tick.expired.length} · proposed ${res.tick.proposed.length} · ✋ answered ${res.tick.answered.length} · → JUD ${res.tick.escalated.length}${q ? ` · queue butler ${q.butler}·JUD ${q.jud}·evidence ${q.evidence} (median wait ${q.judgeQueueMedianWaitMin}m) · woke ${res.tick.woke?.length ?? 0}` : ''} · freed ${res.tick.freed.length} · frozen ${res.tick.frozenHands} · voice ${res.voice.length}${reasons}` };
   } catch (e) { beatSafe({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
   finally { ctx.close(); lock.release(); }
 };

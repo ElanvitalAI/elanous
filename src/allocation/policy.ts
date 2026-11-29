@@ -2,6 +2,7 @@
 // the values below are only the fallback when no such row exists yet (OPS «운영 config 최소화 · 기본값은 코드로»).
 import type { AllocBudgetPolicy, AllocBudgetPolicyEvent, AllocPurposeKind } from './alloc-events.js';
 import { ALLOC_PURPOSE_KINDS } from './alloc-events.js';
+import { loadOpsPolicyPack } from '../definitions/ops-policy.js';
 
 /** Who may author a budget row that the allocator trusts (others are kept in the ledger but ignored). */
 export const POLICY_WRITERS = ['OP', 'RES', 'GUARDIAN', 'loop:guardian'] as const;
@@ -54,8 +55,11 @@ export function mergePolicy(base: AllocBudgetPolicy, p: Partial<AllocBudgetPolic
 export function effectivePolicy(events: readonly { event: string }[]): AllocBudgetPolicy & { source: string } {
   const row = [...events].reverse().find((e): e is AllocBudgetPolicyEvent =>
     e.event === 'alloc-budget-policy' && (POLICY_WRITERS as readonly string[]).includes((e as AllocBudgetPolicyEvent).by));
-  const base = row ? mergePolicy(DEFAULT_ALLOC_POLICY, row.policy) : DEFAULT_ALLOC_POLICY;
-  const source = row ? `${row.by}@${row.at}` : 'default';
+  let pack = DEFAULT_ALLOC_POLICY;
+  let packSource = 'default';
+  try { pack = loadOpsPolicyPack().allocationBudget; packSource = 'ops-policy-pack'; } catch { /* preserve defaults on invalid pack */ }
+  const base = row ? mergePolicy(pack, row.policy) : pack;
+  const source = row ? `${row.by}@${row.at} ⊕ ${packSource}` : packSource;
   // LLM-ACCOUNT-POLICY-WIRING: the grok weekly cap is the policy pack's (one source) — a trusted budget row overrides it
   // only when that row itself sets grok's windowCapPct; the code default is the last fallback.
   if (row?.policy.providers?.grok?.windowCapPct !== undefined) return { ...base, source };

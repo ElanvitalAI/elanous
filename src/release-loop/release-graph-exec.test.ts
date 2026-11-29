@@ -25,6 +25,7 @@ let hang: Set<string>;
 let security: Set<string>;
 let detected: Record<string, Detected>;
 let pollRows: string[];
+let nextNotes: string | null;
 const procs = new Map<number, { step: string; logPath: string }>();
 
 function probes(): ConditionProbes {
@@ -56,6 +57,7 @@ function deps(mode: Mode): ExecDeps {
     alive: (p) => hang.has(procs.get(p)?.step ?? ''),
     post: (to, kind, body) => { mail.push({ to, kind, body }); return `msg#${mail.length}`; },
     planOptions: OPTS,
+    readNextNotes: () => nextNotes,
   };
 }
 
@@ -68,11 +70,41 @@ const op = (answer: 'GO' | 'NO-GO') => JSON.stringify({ poll: '0.3.36:L-3', vote
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'release-graph-'));
-  mail = []; started = []; exits = {}; hang = new Set(); security = new Set(); detected = {}; pollRows = [op('GO')]; procs.clear();
+  mail = []; started = []; exits = {}; hang = new Set(); security = new Set(); detected = {}; pollRows = [op('GO')]; nextNotes = '## What you get\nA benefit\n'; procs.clear();
   at('2026-11-25T12:00:00.000Z');
   createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: '/h/notes.md', prepDir: '/h/prep' }, now);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+test('empty What you get emits one advisory and does not stop cut', async () => {
+  nextNotes = '# Next\n## What you get\n<!-- fill this in -->\n\n## Feat\n- Other changes\n';
+  await tickFor('live', 10 * 60);
+  expect(started.filter(x => x === 'cut')).toHaveLength(1);
+  expect(mail.filter(x => x.body.includes('What you get is empty or missing'))).toHaveLength(1);
+  expect(loadRun(root, V)!.hardStop).toBeFalsy();
+});
+
+test('populated What you get does not emit the empty-section advisory', async () => {
+  nextNotes = '# Next\n## What you get\n- A user benefit\n\n## Feat\n';
+  await tickFor('live', 10 * 60);
+  expect(started.filter(x => x === 'cut')).toHaveLength(1);
+  expect(mail.filter(x => x.body.includes('What you get'))).toHaveLength(0);
+});
+
+test('rollover follows actual cut, retries failure, and does not wait for publish', async () => {
+  let calls = 0;
+  const d = { ...deps('live'), rolloverAtCut: () => { calls++; if (calls === 1) throw Error('temporary'); return ['C']; } };
+  await tickRelease(V, d);
+  expect(calls).toBe(0);
+  markDone(root, V, 'cut', 'REL', 'cut receipt', now);
+  await tickRelease(V, d);
+  expect(calls).toBe(1);
+  expect(loadRun(root, V)!.steps.publish!.status).not.toBe('done');
+  await tickRelease(V, d);
+  await tickRelease(V, d);
+  expect(calls).toBe(2);
+  expect(readLedger(root, V).filter(x => x.kind === 'cut-rollover')).toHaveLength(1);
+});
 
 test('rejects a missing required clock before creating a run', () => {
   for (const field of ['rehearsalAt', 'cutAt', 'publishAt'] as const) {

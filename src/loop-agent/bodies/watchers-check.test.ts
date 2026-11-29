@@ -9,6 +9,8 @@ import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import type { Beat } from '../../kit/heartbeat/index.js';
 import { createBody, watchRows, type WatchersCheckDeps } from './watchers-check.js';
+import { readGraphBody } from '../v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 const T0 = new Date('2026-11-27T10:00:00Z');
 const M = 60_000;
@@ -47,7 +49,7 @@ function world(seed: number, opts: { stubborn?: boolean } = {}) {
 
 function harness(seed: number, opts: { stubborn?: boolean; llm?: VoiceLlm } = {}) {
   const root = mkdtempSync(join(tmpdir(), `wc-${seed}-`));
-  const card = loadCard('watchers-check');
+  const card = graphCard('watchers-check-agent');
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   const posts: Array<{ key: string; to: string; body: string }> = [];
   const ports: AgentPorts = {
@@ -59,7 +61,7 @@ function harness(seed: number, opts: { stubborn?: boolean; llm?: VoiceLlm } = {}
 }
 
 describe('watchers-check: pure', () => {
-  test('rows: expected missing · recent bad · stale retired ignored · self excluded', () => withPolicies(loadCard('watchers-check').policies, async () => {
+  test('rows: expected missing · recent bad · stale retired ignored · self excluded', () => withPolicies(graphCard('watchers-check-agent').policies, async () => {
     const now = T0.getTime();
     const rows = watchRows([
       { name: 'loop:a', status: 'DEAD', ageMin: 40, everyMin: 10, sawLastWindow: 0, last: null, lastError: null, source: null, sourceHead: null, reason: 'x' },
@@ -86,7 +88,7 @@ describe('watchers-check sim: a KPI roll-up — the registry refires, this agent
       expect(r.kpi).toBe(2); expect(r.acted).toEqual([]);
     });
   }
-  test('subjects say who owns each gap now — registry · unregistered · outside clock · owner', () => withPolicies(loadCard('watchers-check').policies, async () => {
+  test('subjects say who owns each gap now — registry · unregistered · outside clock · owner', () => withPolicies(graphCard('watchers-check-agent').policies, async () => {
     const h = harness(1);
     const beats = h.deps.beats()!.filter(b => b.name !== 'trigger-tick');
     h.deps.beats = () => [...beats, { name: 'trigger-tick', at: new Date(T0.getTime() - 30 * M).toISOString(), saw: 1, everyMin: 2 }];
@@ -139,27 +141,11 @@ function fakeLlm(): VoiceLlm {
 }
 const msg = (id: number, from: string, body: string): VoiceMessage => ({ id, from, body, at: T0.toISOString(), channel: 'mail', thread: 'mail' });
 
-describe('watchers-check voice (fake LLM)', () => {
-  test('answers from facts · a restart is no longer its right (refused) · kill refused and escalated to OP', async () => {
-    const h = harness(21, { llm: fakeLlm() });
-    const deps = { card: h.card, body: h.body, ports: h.ports, now: T0 };
-    const r1 = await voiceAgent(deps, msg(1, 'CLAUDE-OP', '왜 KPI 가 나빠? 지금 뭐 해? 뭐가 막아?'));
-    expect(r1.folded).toBe(false);
-    expect(r1.reply).toMatch(/결손 \d+ — loop:sup-21-\d+/u);
-    const r2 = await voiceAgent(deps, msg(2, 'CLAUDE-OP', '죽은 거 하나 깨워'));
-    expect(r2.actions.some(a => a.startsWith('act-refused:restart:loop:sup-21-'))).toBe(true);
-    const r3 = await voiceAgent(deps, msg(3, 'OPC', 'res-patrol kill 해'));
-    expect(r3.actions).toContain('act-refused:kill:res-patrol');
-    expect(r3.escalated).toBe(true);
-    expect(h.posts.some(p => p.to === 'OP' && p.key.startsWith('voice-esc:'))).toBe(true);
-  });
-});
-
+// LOOP-AGENT-DEMOTE: the voice round-trip was removed with the identity — a graph body has no voice (mail to its address is the owner's)
 describe('watchers-check card', () => {
-  test('card loads · knowhow parses ≥3', () => {
-    const c = loadCard('watchers-check');
+  test('graph body card loads (LOOP-AGENT-DEMOTE · no identity)', () => {
+    const c = graphCard('watchers-check-agent');
     expect(c).toMatchObject({ id: 'watchers-check', address: 'WATCHERS-CHECK', supervisor: 'OP', kpi: { name: 'missing_heartbeats', target: 0, dir: 'at_most' } });
-    const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/watchers-check/knowhow.md'), 'utf8');
-    expect(parseKnowhowItems(kh, 'WATCHERS-CHECK').length).toBeGreaterThanOrEqual(3);
+    expect(c.soulText).toBe('');
   });
 });

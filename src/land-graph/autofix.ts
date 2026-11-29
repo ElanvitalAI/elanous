@@ -25,8 +25,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js';
-import { acquirePrLock, lockHolder } from '../git-smart/smart-refresh.js';
-import { SHA40 } from '../git-smart/delta.js';
+import { acquirePrLock, lockHolder } from '../kit/smart-merge/smart-refresh.js';
+import { SHA40 } from '../kit/smart-merge/delta.js';
 import { AUTOFIX_STEPS } from './finisher.js';
 
 /** The author is «quiet» once the RED head is this old — before that the hand may still be pushing its own fix. */

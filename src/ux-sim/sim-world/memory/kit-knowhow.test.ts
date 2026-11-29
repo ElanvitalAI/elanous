@@ -34,6 +34,19 @@ describe('kit/knowhow scenarios (seeds 1–5)', () => {
   }
 });
 
+test('caller agreement rejects the old OP-only K3 and unexpected extra cards', async () => {
+  const scenario = simWorldScenarios.find((s) => s.id === 'KIT-KNOWHOW-CALLERS-AGREE')!;
+  const { ctx } = makeCtx(1);
+  const real = ctx.device<any>('KIT-KNOWHOW-PARSER');
+  for (const k3 of [
+    (body: string) => real.k3(body).filter((item: { id: string }) => item.id.startsWith('K-OP-')),
+    (body: string) => [...real.k3(body), { id: 'K-UX-999' }],
+  ]) {
+    const broken = { ...ctx, device: () => ({ ...real, k3 }) } as unknown as SimWorldScenarioContext;
+    expect(await scenario.run(broken)).toMatchObject({ ok: false, reason: 'k3-pack-disagrees' });
+  }
+});
+
 describe('generator', () => {
   test('five distinct generator seeds per run seed, stable across calls', () => {
     const a = kitKnowhowSeeds(1);

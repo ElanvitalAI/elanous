@@ -39,11 +39,13 @@ export interface RotationCheck {
   lastHumanTurnAnswered: boolean;
 }
 
-/** 교대 판정: no-op 연속 ≥2 또는 턴수 상한 도달. 진행 턴·미응답 사람 턴은 금지. */
-export function shouldRotate(check: RotationCheck): boolean {
+/** 교대 판정: no-op 연속 ≥2 또는 턴수 상한 도달. 진행 턴·미응답 사람 턴은 금지.
+ *  `limits` = graphs/policies/session-rotation.yaml `trigger` (defaults = the constants above). */
+export function shouldRotate(check: RotationCheck, limits: { noOpStreak?: number; turnCap?: number } = {}): boolean {
   if (check.turnInFlight) return false;
   if (!check.lastHumanTurnAnswered) return false;
-  return check.noOpStreak >= CONTEXT_ROTATION_NO_OP_STREAK || check.turnCount >= CONTEXT_ROTATION_TURN_CAP;
+  return check.noOpStreak >= (limits.noOpStreak ?? CONTEXT_ROTATION_NO_OP_STREAK)
+    || check.turnCount >= (limits.turnCap ?? CONTEXT_ROTATION_TURN_CAP);
 }
 
 /** 기록 토큰 측정(교대 로그·판정 보조) — 콘텐츠 문자열 기준 합. */

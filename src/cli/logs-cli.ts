@@ -78,6 +78,8 @@ export interface LogsCliOpts {
   listEvents?: boolean;
   event?: string;
   grep?: string;
+  /** Exact structured callId, e.g. for turn-life wakeup calls. */
+  trace?: string;
   /** rework-budget data.recurrenceDisagreement 값 필터. */
   reworkRecurrenceDisagreement?: string;
   since?: string;
@@ -685,9 +687,9 @@ export function quoteShellArg(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** `--grep`은 OR 문법이 아닌 단일 연속 문자열 검색임을 오해하기 쉬운 인자다. */
+/** `--grep`의 공백은 OR 구분자가 아니라 분기 안의 연속 문자열이다. */
 export function grepPhraseWarning(grep?: string): string | null {
-  if (!grep) return null;
+  if (!grep || grep.includes('|')) return null;
   const tokens = tokenizeGrepPhrase(grep);
   if (tokens.length < 2) return null;
   return `경고: --grep은 OR 검색이 아니라 단일 연속 문자열 검색입니다: ${quoteShellArg(grep)}. 분리 토큰: ${tokens.map(quoteShellArg).join(', ')}. 0건이면 이 해석 때문일 수 있습니다.`;
@@ -1107,7 +1109,17 @@ export function buildQuery(opts: LogsCliOpts): { query: LogQuery; error?: string
   }
   if (exactCategories.length > 0) q.exactCategories = [...new Set(exactCategories)];
   if (opts.event) q.events = opts.event.split(',').map((s) => s.trim()).filter(Boolean);
-  if (opts.grep) q.grep = opts.grep;
+  if (opts.grep !== undefined) {
+    if (!opts.grep || opts.grep.length > 4096) return { query: q, error: '--grep 은 1~4096자여야 한다' };
+    const terms = opts.grep.split('|');
+    if (terms.length > 32 || terms.some((term) => !term)) return { query: q, error: '--grep 은 빈 분기 없이 최대 32개 분기를 지원한다' };
+    q.grep = opts.grep;
+    if (terms.length > 1) q.grepAlternation = true;
+  }
+  if (opts.trace !== undefined) {
+    if (!opts.trace.trim()) return { query: q, error: '--trace requires a non-empty callId' };
+    q.trace = opts.trace;
+  }
   if (opts.session) q.sessionId = opts.session;
   if (opts.since) {
     const ms = parseSince(opts.since);
@@ -1875,6 +1887,7 @@ async function runLogsCoverageRecompute(
 export async function runLogsCli(opts: LogsCliOpts, deps: RunLogsCliDeps = {}): Promise<number> {
   const remoteFlag = resolveLogsRemoteFlag(opts);
   if (remoteFlag !== undefined) {
+    if (opts.grep?.includes('|')) { console.error('elanous logs: 원격 --grep OR 검색은 지원하지 않습니다'); return 1; }
     if (opts.topFailures) { console.error('elanous logs: --top-failures 는 로컬 스토어 조회에서만 지원'); return 1; }
     // 조인 재계산은 «여러 스토어의 원장 행»을 합치는 일이다 — 원격 한 번 조회로는 성립하지 않는다.
     if (opts.recompute) { console.error('elanous logs: --recompute 는 로컬 스토어에서만 지원 — 원격은 로컬 원장을 못 본다'); return 1; }
@@ -2386,7 +2399,8 @@ const logsCmd = program.command('logs')
   .option('--axis <name>', `축 이름을 정확 카테고리 묶음으로 조회 (${knownLogAxes().join('|')})`)   // ⛔ 목록을 손으로 적지 않는다 — 축이 늘면 도움말이 낡는다(A3)
   .option('--explain', '축 미지정이면 축·카테고리를 발견, --axis와 함께면 매핑·미분류·최근 창 발화 0을 설명')
   .option('--event <e>', 'event 정확 일치 필터 CSV')
-  .option('--grep <q>', 'event/data/category 부분 일치')
+  .option('--grep <q>', 'event/data/category 부분 일치 (| 로 OR, 최대 32분기)')
+  .option('--trace <callId>', '구조화 data.callId 정확 일치 (세션과 함께 사용 권장)')
   .option('--rework-recurrence-disagreement <true|false>', 'rework-budget data.recurrenceDisagreement 값 필터')
   .option(...LOGS_SINCE_OPTION)
   .option('--until <t>', '끝 시각 — --since 와 대칭 (30s|15m|2h|7d 상대 또는 ISO/epoch)')

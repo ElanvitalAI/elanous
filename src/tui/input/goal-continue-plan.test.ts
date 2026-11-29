@@ -204,6 +204,28 @@ test('progress across a ten-turn window resumes once, then routes stagnation to 
   expect(h.blocks[0]).toEqual(['HUMAN_DECISION', 'plan-limit', expect.stringContaining('10/10'), 'plan-limit']);
 });
 
+test('large artifact progress among many rows resumes the plan cap once, then the cap still stops stagnation', () => {
+  const openPlan = plan([{ status: 'pending', step: 'build' }]);
+  const h = harness({ planContinueLimit: 1 });
+  h.gc.noteTurnEnded({ lines: [], plan: openPlan });
+  expect(h.gc.check()).toEqual({ opened: true, reason: 'plan-open' });
+
+  const rows = Array.from({ length: 4096 }, () => ({ role: 'tool', toolName: 'Read', toolResult: { ok: true } }));
+  rows.push({ role: 'tool', toolName: 'Edit', toolResult: { ok: true, output: 'artifact-data'.repeat(100_000) } } as typeof rows[number]);
+  h.gc.noteTurnEnded({ lines: [], plan: openPlan, rows });
+  expect(h.gc.check()).toEqual({ opened: true, reason: 'plan-open' });
+  expect(h.blocks).toHaveLength(0);
+  h.gc.noteTurnEnded({ lines: [], plan: openPlan });
+  expect(h.gc.check()).toEqual({ opened: false, reason: 'plan-limit' });
+  expect(h.blocks).toHaveLength(1);
+
+  const noArtifact = harness({ planContinueLimit: 1 });
+  noArtifact.gc.noteTurnEnded({ lines: [], plan: openPlan });
+  expect(noArtifact.gc.check()).toEqual({ opened: true, reason: 'plan-open' });
+  noArtifact.gc.noteTurnEnded({ lines: [], plan: openPlan, rows: rows.slice(0, -1) });
+  expect(noArtifact.gc.check()).toEqual({ opened: false, reason: 'plan-limit' });
+});
+
 test('plan cap policy may be disabled even when an artifact changed', () => {
   const old = process.env.ELANOUS_TUI_PLAN_CAP_AUTO_RESUME;
   process.env.ELANOUS_TUI_PLAN_CAP_AUTO_RESUME = '0';

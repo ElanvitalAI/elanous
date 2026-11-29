@@ -11,9 +11,10 @@
 export const WORKER_SOURCE_KINDS = ['eln', 'shell', 'pod', 'mission'] as const;
 export type WorkerSourceKind = (typeof WORKER_SOURCE_KINDS)[number];
 
-/** §4-2 상태 여섯 — nexus worker-registry 어휘와 동일. */
-export const WORKER_STATES = ['working', 'idle', 'needs-approval', 'done', 'failed', 'stalled'] as const;
-export type WorkerState = (typeof WORKER_STATES)[number];
+/** §4-2 상태는 공통 계약을 정본으로 사용한다. */
+import type { WorkerState } from '../worker/contract';
+export { WORKER_STATES } from '../worker/contract';
+export type { WorkerState } from '../worker/contract';
 
 /** 완료 사건 결과 — done(자연 완료) · failed(실패) · stopped(한 문 중지). */
 export const WORKER_COMPLETION_OUTCOMES = ['done', 'failed', 'stopped'] as const;

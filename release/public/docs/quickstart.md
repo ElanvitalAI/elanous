@@ -4,11 +4,15 @@ From an installed `elanous` to a first change made for you. The first time takes
 
 ## 1. See what is missing
 
+If you have not installed Elanous yet, follow the [installation guide](install.md) for your operating system first. Open a new terminal after installation so `elanous` is on your PATH.
+
 ```bash
 elanous doctor
 ```
 
 `doctor` is a report, not a gate: it exits 0 even with nothing configured. For each credential it says whether it resolves, where it came from, what it unlocks, and whether a free fallback exists. Its readiness section names anything that would trip you up next, with one command each; `elanous doctor --fix` shows the repairs it can make for you, and `--fix --yes` applies them.
+
+Read the readiness report before proceeding. If the command is not found, return to the [installation guide](install.md) and check your PATH. If the report identifies a setup step needed for the task you want to run, resolve it before continuing; optional integrations can be configured when you need them.
 
 ## 2. Sign in to a model
 
@@ -51,7 +55,9 @@ elanous agent "why is the build failing?" # one turn with file and shell tools
 elanous                                    # the terminal UI
 ```
 
-## 5. Open the web app
+## 5. Open the web app (optional)
+
+To use the web app, start the local daemon and open its link. This is separate from asking a question in the terminal above.
 
 ```bash
 elanous nexus run      # start the daemon; the web app is served with it

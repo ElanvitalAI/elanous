@@ -13,14 +13,49 @@
 # Seat rule fields:
 #   kind  — coordinator | hand | judge. judge: the maker ≠ judge rules (isJudgeRole) decide; this file does not narrow them.
 #   pool  — true = the seat may be handed cells by the planner / stewards / work next. false = never (its own cells only).
-#   areas — optional. Present = the seat only gets cells that match one entry:
-#             paths: globs matched against the cell's target paths (the «대상 경로:» line ⊕ repo paths in title/body/done-when)
+#   areas — optional. Present = the seat only gets a cell whose id matches `cells` OR whose known paths ALL match `paths`:
+#             paths: globs over the cell's target paths (the «대상 경로:» line ⊕ repo paths in title/body/done-when) —
+#                    EVERY path must fit; one docs path beside code paths is a code cell (SEAT-AREA-GUARD-ALL-PATHS 11-29:
+#                    RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337 reached MK twice on «release/public/내부 문서 `0.3.37`»)
 #             cells: globs matched against the cell id (the board's id namespaces)
 #           Absent = any cell (a general pool hand).
+#   scope — optional (HAND-TAB-ONE-CONTRACT 0.3.40 · 대표 11-29 «손 탭 공용화»). The coordinator whose board the seat pulls from
+#           (`eln work next` home tier). Absent = a coordinator-kind seat (or an HQ / space coordinator of the ladder) is its
+#           own scope · any other seat = its ladder parent (the els workspace its pane sits in — 11-29 measured: UX/MK/REL/RES
+#           sit at ladder depth 3 under OP and 40 hands sit under OP only because their pane is outside the TC workspace).
+#           The same declaration is the seat's place on the federation ladder (msg/hand-raise-ladder.ts loadFederationLadder):
+#           a `kind: coordinator` row is a coordinator and a `scope` row is that coordinator's hand wherever its pane sits — so
+#           `eln work next`, the hand pool, the ✋ ladder and the idle-with-work KPI share ONE coordinator definition (PR 2).
+#           A ✋ goes to the ladder parent; a claim's lease is work-pull.yaml writer.lease_min (no per-seat override).
+# runtime (eln | codex | claude-code), host and the pane binding stay in the live registry <seat-state>/seat-registry.json
+# (written by `els seat` / `els up` / els tab and pane close from the live els panes · read by `els seat` to launch) — the seat contract (kit/seat-area/contract.ts) joins that row
+# with the rule here; `eln seat boot <seat>` renders it and `eln seat contract` lists every bound seat ⊕ anomalies.
 # A cell that declares no target path and matches no id glob goes to general hands only. A seat's own cell (it is the
 # owner) always fits — waking an owner on its cell is never an area question.
 # Keys are seat ids or globs (`TC-H-*`); the first exact id wins, then the longest matching glob, then `default`.
 version: 1
+
+# HAND-NAME-GENERAL (0.3.40 P0 · 11-29 · 대표 11:5x «이름을 그냥 HAND-01 식으로»): a hand's name says which one it is —
+#   never its runtime, its use, or a space (TC-H-CX-* / HAND-GROK-* / HAND-ELN-ELS named a runtime that later changed: 8
+#   «eln» hands ran codex). Hands are one shared pool: the coordinator a hand works for is a TAG (the `scope` of its row ·
+#   none = the shared pool · the owner of each cell it writes changes per cell), never part of the name.
+#   hand  = <prefix>-<nn>   (HAND-01)
+#   judge = <prefix>-<n>    (JUD-1 · a different role with different rights)
+# The burst door and `eln seat rename` only make names of this form; `eln seat contract` flags other hand / judge names
+# (`legacy-name`). An old name lives on as an alias on the renamed row of <seat-state>/seat-registry.json.
+naming:
+  hand:
+    prefix: HAND
+    digits: 2
+  judge:
+    prefix: JUD
+
+# Where hands live (대표 12:2x): the shared pool's own space, not a coordinator's — every hand tab sits in this els workspace,
+# pulls from every coordinator's board from there and never moves. A workspace name, resolved to the els workspace's id
+# (the els journal is the id ledger); when it does not exist yet the first hand the burst door opens creates it. The pool's
+# owner-supervisor is the guardian (HAND-POOL-LEDGER-SCALE).
+hands:
+  home_workspace: HND
 
 default:
   kind: hand
@@ -79,6 +114,33 @@ seats:
   JUD*:
     kind: judge
     pool: false
+    scope: JUD
   REVIEW*:
     kind: judge
     pool: false
+    scope: JUD
+  # Shared hands (HAND-NAME-GENERAL): HAND-<nn> · no scope = the shared pool — `eln work next` pulls from every coordinator's
+  # board (the working board first · board walk), areas / skills decide fit, a ✋ goes to the owner of the cell.
+  HAND-*:
+    kind: hand
+    pool: true
+  # Legacy hand tabs (HAND-TAB-ONE-CONTRACT) until `eln seat rename` moves them to HAND-<nn>: the TC hand pool.
+  TC-H-*:
+    kind: hand
+    pool: true
+    scope: TC
+  # TUI hands and MVP-B sit in the TC workspace today (ladder 11-29) — declared so a pane moved out of it keeps its board.
+  HAND-TUI-*:
+    kind: hand
+    pool: true
+    scope: TC
+  MVP-B:
+    kind: hand
+    pool: true
+    scope: TC
+  # ADMIN (seat-state/ADMIN/ROLE.md): company administration under OP — deadlines, filings, renewals. Never a pool hand
+  # (11-29: 113 steward assigns refused, KPI counted it «idle with work»); its ✋ and reports go to OP.
+  ADMIN:
+    kind: hand
+    pool: false
+    scope: OP

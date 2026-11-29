@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultCapabilityRegistryForGraph } from '../plugin-graph-providers.js';
+import { withInstalledTestPlugin } from '../fixtures/install-test-plugin.js';
 import { runGraph } from '../runner.js';
 import { createRichSourceBuildWithApprovalRegistry } from './app-build-rich-traversal.js';
 import { createBookforgeAppDocsRegistry, runBoundedBookforgeProcess } from './bookforge-app-docs.js';
@@ -29,13 +30,15 @@ const BOOKFORGE_PYTHON = [
 ].join('\n');
 
 test('bundled Bookforge graph resolves one provider and refuses missing design paths', async () => {
-  const graph = join(import.meta.dir, '../../../plugins/bookforge/graphs/app-docs-pdf.yaml');
+  await withInstalledTestPlugin(join(import.meta.dir, '../../../plugins/bookforge'), async installed => {
+  const graph = join(installed, 'graphs/app-docs-pdf.yaml');
   const registry = await defaultCapabilityRegistryForGraph(graph);
   const providers = registry.providers.filter(provider => provider.provides.includes('bookforge.app-docs-pdf@1'));
   expect(providers).toHaveLength(1);
   const result = await providers[0]!.invoke({ graphId: 'bookforge-app-docs-pdf', runId: 'test',
     nodeId: 'reflow', requires: 'bookforge.app-docs-pdf@1', input: {}, graphInput: {}, outputs: {} });
   expect(result).toMatchObject({ ok: false, outcome: 'failed' });
+  });
 });
 
 test('app-build file output supplies ARCHITECTURE.md without a direct design path', async () => {
@@ -111,7 +114,8 @@ test('cancellation kills a running renderer and its child before either can leav
 });
 
 test('the production app-build registry runs architecture-pdf through the graph and renders one PDF', async () => {
-  const appGraph = join(import.meta.dir, '../../../plugins/elanous-app-build/graph/app-build.yaml');
+  await withInstalledTestPlugin(join(import.meta.dir, '../../../plugins/elanous-app-build'), async installed => {
+  const appGraph = join(installed, 'graph/app-build.yaml');
   const registry = await defaultCapabilityRegistryForGraph(appGraph);
   const providers = registry.providers.filter(provider => provider.provides.includes('bookforge.app-docs-pdf@1'));
   expect(providers).toHaveLength(1);
@@ -156,6 +160,7 @@ test('the production app-build registry runs architecture-pdf through the graph 
     rmSync(root, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
   }
+  });
 });
 
 test('a repair loop visits architecture-pdf twice and the second render replaces the project', async () => {

@@ -32,9 +32,11 @@ export interface CrownDirectivePolicy {
   readonly memoryScope: string;
   /** The seat store the cards go to (the coordinator that assigns · seat recall reads only its own store). */
   readonly memorySeat: string;
-  /** S2 — `crown-` cards carried at the tail of every turn until they expire (count ⊕ chars). */
+  /** S2 — `crown-` cards carried at the tail of every turn until they expire (count ⊕ chars · one description line per card,
+   *  clipped to turnCardChars). */
   readonly turnMaxCards: number;
   readonly turnMaxChars: number;
+  readonly turnCardChars: number;
   /** S1 — index lines added since the session-start snapshot, carried at the turn tail (chars). */
   readonly updateMaxChars: number;
   readonly roleFile: string;
@@ -54,7 +56,7 @@ export function parseCrownDirectivePolicy(text: string): CrownDirectivePolicy {
   if (typeof y.memory?.pinned !== 'boolean') throw new Error('crown-directives policy: memory.pinned must be true|false');
   return { defaultExpiryH: pos(y.card, 'default_expiry_h'), guardedActions: acts as string[], memoryPinned: y.memory.pinned,
     memoryKind: str(y.memory, 'kind'), memoryScope: str(y.memory, 'scope'), memorySeat: str(y.memory, 'seat').toUpperCase(),
-    turnMaxCards: Math.floor(pos(y.memory, 'turn_max_cards')), turnMaxChars: Math.floor(pos(y.memory, 'turn_max_chars')), updateMaxChars: Math.floor(pos(y.memory, 'update_max_chars')),
+    turnMaxCards: Math.floor(pos(y.memory, 'turn_max_cards')), turnMaxChars: Math.floor(pos(y.memory, 'turn_max_chars')), turnCardChars: Math.floor(pos(y.memory, 'turn_card_chars')), updateMaxChars: Math.floor(pos(y.memory, 'update_max_chars')),
     roleFile: str(y.roles, 'file'), roleSummaryChars: Math.floor(pos(y.roles, 'summary_chars')) };
 }
 export function loadCrownDirectivePolicy(path = crownDirectivePolicyPath()): CrownDirectivePolicy {
@@ -187,7 +189,9 @@ export function crownCardName(c: DirectiveCard): string {
   const day = kstDay(c.recordedAt);
   if (!c.seats.length) return `ceo-decision-${day}-${slug(c.source)}`.slice(0, 96);
   const gist = c.only.length ? `${c.only.map(slug).filter(Boolean).slice(0, 2).join('-')}-only` : c.never.length ? `${c.never.map(slug).filter(Boolean).slice(0, 2).join('-')}-never` : 'directive';
-  return `${CROWN_CARD_PREFIX}${day}-${c.seats.map(slug).join('-')}-${gist}-${c.id.slice(3, 9)}`.slice(0, 96);
+  const suffix = `-${c.id.slice(3, 9)}`;
+  const stem = `${CROWN_CARD_PREFIX}${day}-${c.seats.map(slug).join('-')}-${gist}`;
+  return `${stem.slice(0, 96 - suffix.length).replace(/-+$/u, '')}${suffix}`;
 }
 
 /** The memory body (what eln OP reads when the card is carried). */

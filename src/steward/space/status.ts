@@ -1,5 +1,5 @@
 // STEWARD-SPACE — `eln steward space status|tick`: last tick per scope (counts · rollup · age), and a one-shot run of the
-// graph for one scope or all (`--shadow` = «would do» rows only).
+// graph for one scope or all. A scope is off or live (no shadow stage · CEO 11-29); one state file per scope.
 
 import { recordFact } from '../../fed-state/ledger.js';
 import { existsSync, readdirSync } from 'node:fs';
@@ -8,7 +8,6 @@ import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { getUserConfig } from '../../user-config/reader.js';
 import { resolveScope } from './config.js';
-import type { ScopeState } from './model.js';
 import { readScopeState } from './tick.js';
 
 export const STEWARD_SPACE_GRAPH = resolve(import.meta.dir, '../../../graphs/steward/space.yaml');
@@ -21,17 +20,15 @@ export function stewardSpaceStatusRows(root: string, nowMs: number, hqGuess = 'O
   const config = getUserConfig().loops?.stewardSpace;
   return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && /^[A-Z]/.test(d.name)).flatMap((d) => {
     const resolved = resolveScope(d.name, hqGuess, config);
-    const states: Array<{ mode: 'shadow' | 'live'; state: ScopeState }> = (['live', 'shadow'] as const).map((mode) => ({ mode, state: readScopeState(root, d.name, mode) }));
-    const latest = states.filter((s) => s.state.lastTick).sort((a, b) => Date.parse(b.state.lastTick!.at) - Date.parse(a.state.lastTick!.at))[0];
-    const last = latest?.state.lastTick;
-    return [{ instance: `steward:${d.name}`, mode: last ? `${resolved.mode} (last tick ${latest!.mode})` : resolved.mode, profile: resolved.profile,
+    const last = readScopeState(root, d.name).lastTick;
+    return [{ instance: `steward:${d.name}`, mode: resolved.mode, profile: resolved.profile,
       lastTickAt: last?.at ?? null, ageMin: last ? Math.floor((nowMs - Date.parse(last.at)) / 60_000) : null,
       counts: last?.counts ?? {}, rollup: last?.rollup ?? '', idleLeft: last?.idleLeft ?? [], escalations: last?.escalations.length ?? 0 }];
   });
 }
 
 export function renderStewardSpaceStatus(rows: readonly ScopeStatusRow[]): string {
-  if (!rows.length) return 'steward space: no tick yet (eln steward space tick --shadow)';
+  if (!rows.length) return 'steward space: no tick yet (a scope ticks once loops.stewardSpace.scopes.<SCOPE>.mode is live · eln steward space tick [--scope <SCOPE>])';
   return rows.map((r) => {
     const counts = Object.entries(r.counts).map(([k, v]) => `${k} ${v}`).join(' · ') || 'no rows';
     return `${r.instance} [${r.mode} · ${r.profile}] last ${r.lastTickAt ? `${r.ageMin}m ago` : 'never'} — ${counts}${r.escalations ? ` · escalated ${r.escalations}` : ''}\n  ${r.rollup || '-'}`;
@@ -45,9 +42,9 @@ export function runStewardSpaceStatusCli(opts: { json?: boolean; scope?: string 
 }
 
 /** One run of the graph now (same path the cron takes), for one scope or all. */
-export function runStewardSpaceTickCli(opts: { scope?: string; shadow?: boolean; json?: boolean }): number {
-  const input = JSON.stringify({ ...(opts.scope ? { scope: opts.scope.toUpperCase() } : {}), ...(opts.shadow ? { shadow: true } : {}) });
+export function runStewardSpaceTickCli(opts: { scope?: string; json?: boolean }): number {
+  const input = JSON.stringify({ ...(opts.scope ? { scope: opts.scope.toUpperCase() } : {}) });
   const result = spawnElanousSync(['graph', 'run', STEWARD_SPACE_GRAPH, '--input', input, ...(opts.json ? ['--json'] : [])], { stdio: 'inherit' });
-  if (!opts.shadow) recordFact({ type: 'steward', state: 'wake', seat: opts.scope?.toUpperCase(), ref: String(result.status ?? 1), source: 'steward-tick' });
+  recordFact({ type: 'steward', state: 'wake', seat: opts.scope?.toUpperCase(), ref: String(result.status ?? 1), source: 'steward-tick' });
   return result.status ?? 1;
 }

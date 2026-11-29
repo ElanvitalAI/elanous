@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { readReceipt } from '../cli/land-graph-cli.js';
 import { matchCell } from './cell-link.js';
 import { FINISH_CONCURRENCY, finishKindFor, readBook, stalePrs } from './finisher.js';
-import { appendLedger, decide, tickLand, type Facts, type Focused, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
+import { appendLedger, decide, readLedger, tickLand, type Facts, type Focused, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
 
 const ORG = join(mkdtempSync(join(tmpdir(), 'lf-org-')), 'federation.yaml');
 writeFileSync(ORG, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
@@ -206,12 +206,78 @@ describe('LAND-OWNS-RECEIPT · 07:3x queue replay', () => {
   });
 });
 
+describe('finisher restart and graph handoff', () => {
+  function setup(n: number, conflict = false) {
+    const stateRoot = mkdtempSync(join(tmpdir(), 'lf-restart-'));
+    const p = mk(n, { author: 'MK' });
+    let available = conflict;
+    let launches = 0;
+    const posts: string[] = [];
+    if (conflict) appendLedger(stateRoot, { at: new Date().toISOString(), pr: p.number, head: p.head, mode: 'live', event: 'refused', cls: 'merge-conflict', why: 'conflict' });
+    const deps = (): LandDeps => ({
+      now: () => new Date(), stateRoot, mode: 'live', slots: 0, org: { path: ORG },
+      listPrs: async () => [p], prNow: async () => p,
+      receipt: (n, h) => available && n === p.number && h === p.head ? rc(n, h) : null,
+      olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
+      land: async () => ({ rc: 99, text: '' }), post: (to, body) => { posts.push(`${to} ${body}`); }, record: () => {},
+      finisher: { launchPregate: () => { launches++; return { ok: true, pid: 1 }; }, alive: () => false,
+        refresh: () => ({ result: 'conflict', why: 'src/a.ts' }) },
+    });
+    return { stateRoot, p, deps, posts, supply: () => { available = true; }, launches: () => launches };
+  }
+  test('normal: same-head receipt survives restart and reaches graph', async () => {
+    const x = setup(45001);
+    await tickLand(x.deps());
+    expect(x.launches()).toBe(1);
+    x.supply();
+    const result = await tickLand(x.deps());
+    expect(readBook(x.stateRoot).jobs[`${x.p.number}@${x.p.head}`]?.state).toBe('pass');
+    expect(result.decisions[0]?.why).toContain('slots');
+    await tickLand(x.deps());
+    expect(x.launches()).toBe(1);
+  });
+  test('edge: dead pregate records reason and durable recipients without relaunch after restart', async () => {
+    const x = setup(45002);
+    await tickLand(x.deps());
+    await tickLand(x.deps());
+    const cards = readLedger(x.stateRoot).filter(r => r.event === 'card' && r.cls === 'needs-finisher');
+    expect(readBook(x.stateRoot).jobs[`${x.p.number}@${x.p.head}`]?.why).toContain('without a green receipt');
+    expect(cards[0]?.to).toContain('MK');
+    expect(cards[0]?.to).toContain('TC');
+    await tickLand(x.deps());
+    expect(readLedger(x.stateRoot).filter(r => r.event === 'card' && r.cls === 'needs-finisher')).toHaveLength(1);
+    expect(x.launches()).toBe(1);
+  });
+  test('edge: refresh conflict preserves files and recipients after restart', async () => {
+    const x = setup(45003, true);
+    await tickLand(x.deps());
+    await tickLand(x.deps());
+    const job = readBook(x.stateRoot).jobs[`${x.p.number}@${x.p.head}`];
+    const cards = readLedger(x.stateRoot).filter(r => r.event === 'card' && r.cls === 'needs-finisher');
+    expect(job?.state).toBe('conflict');
+    expect(job?.why).toContain('src/a.ts');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.to).toContain('MK');
+    expect(cards[0]?.to).toContain('TC');
+  });
+});
+
 describe('STALE-PR-24H reap', () => {
   const base = (s: string, prs: PrInfo[], closed: number[]): LandDeps => ({
     now: () => new Date('2026-11-27T08:00:00Z'), stateRoot: s, mode: 'shadow', slots: 1, org: { path: ORG },
     listPrs: async () => prs, prNow: async () => null, receipt: () => null, olderReceiptHead: () => null, focused: () => 'unreadable', security: () => [],
     land: async () => ({ rc: 99, text: '' }), post: () => {}, record: () => {},
     superseded: p => p.number === 2, closePr: p => { closed.push(p.number); return { ok: true }; },
+  });
+  test('synthetic reap apply reports without invoking close on any PR', async () => {
+    const runId = 'stale-pr-24h-synth-40432-guard-v1';
+    const prs = [mk(1, { createdAt: '2026-11-25T08:00:00Z' }), mk(2, { createdAt: '2026-11-25T08:00:00Z' }), mk(3, { createdAt: '2026-11-26T08:00:00Z' })];
+    const closed: number[] = [];
+    const result = await tickLand({ ...base(mkdtempSync(join(tmpdir(), 'lf-synth-')), prs, closed), synthetic: true, reap: 'apply' });
+    expect(result.stale?.map(x => x.pr)).toEqual([1, 2]);
+    expect(result.reaped?.map(x => [x.pr, x.action])).toEqual([[2, 'would-close']]);
+    expect(closed).toEqual([]);
+    console.log(JSON.stringify({ runId, stale: result.stale, reaped: result.reaped, closeCalls: closed.length }));
   });
   test('dry lists only provably superseded stale PRs · apply closes them', async () => {
     const prs = [mk(1, { createdAt: '2026-11-25T08:00:00Z' }), mk(2, { createdAt: '2026-11-25T08:00:00Z' }), mk(3, { createdAt: '2026-11-27T07:00:00Z' })];

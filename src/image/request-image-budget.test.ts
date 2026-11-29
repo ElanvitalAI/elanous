@@ -143,6 +143,19 @@ test('inline image payloads are measured apart from text', () => {
   expect(requestTextChars(body)).toBe(body.length - 50_000);
 });
 
+test('only image parts get a text-budget exemption, not data URLs in user or tool text', () => {
+  const body = JSON.stringify({ input: [
+    { role: 'user', content: [
+      { type: 'input_text', text: 'data:image/png;base64,AAAA' },
+      { type: 'input_image', image_url: 'data:image/png;base64,BBBBBB' },
+    ] },
+    { type: 'function_call_output', output: 'data:image/png;base64,CCCC' },
+  ] });
+  expect(body.length).toBe(233);
+  expect(requestTextChars(body)).toBe(227);
+  expect(requestTextChars('{"input": "data:image/png;base64,AAAA"')).toBe(38);
+});
+
 test('wire budget: newest 8 images kept, older ones and oversize ones become a text note', () => {
   const img = (n: number) => ({ type: 'input_image', image_url: `data:image/jpeg;base64,${'B'.repeat(n)}`, detail: 'auto' });
   const input = [

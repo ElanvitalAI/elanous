@@ -52,7 +52,7 @@ export const DEFAULT_NUMBERS: AnalystNumbers = {
 };
 
 export const DEFAULT_LISTS: AnalystLists = {
-  coordinators: ['OP', 'TC', 'JUD', 'UX', 'MK', 'RES', 'REL'],
+  coordinators: ['OP', 'TC', 'JUD', 'UX', 'MK'],   // KPI-OWNERS (OP 11-29): RES·REL have no reader (loop agents now)
   machineSenders: ['ORCHESTRATOR', 'LAND-GRAPH'],
   agentSenders: ['ORCHESTRATOR', 'LAND-GRAPH', 'LAND-STEWARD', 'JUDGE-BUTLER', 'GUARDIAN', 'SIGNAL-DIGEST', 'GRAPH-TRIGGER', 'POSTOFFICE', 'TC-ADV', 'FED-ANALYST'],
   notDormant: ['CLAUDE-OP', 'OP', 'CEO'],

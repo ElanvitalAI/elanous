@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withInstalledTestPlugin } from '../fixtures/install-test-plugin.js';
 import { runGraph } from '../runner.js';
 import type { InProcessHandlerContext } from '../in-process-registry.js';
 import { defaultCapabilityRegistryForGraph } from '../plugin-graph-providers.js';
@@ -166,11 +167,13 @@ const result = (value: unknown): Record<string, unknown> => {
 };
 
 test('manifest default factory provides actual planning and build capabilities without a missing-host injection requirement', async () => {
-  const registry = await defaultCapabilityRegistryForGraph(graph);
+  await withInstalledTestPlugin(fileURLToPath(new URL('../../../plugins/elanous-app-build', import.meta.url)), async installed => {
+  const registry = await defaultCapabilityRegistryForGraph(join(installed, 'graph/app-build.yaml'));
   expect(registry.contracts['source-planning.architecture@1']).toBeDefined();
   expect(registry.contracts['source-build.materialize@1']).toBeDefined();
   expect(registry.contracts['source-build.grounding@1']).toBeDefined();
   expect(registry.providers.map(provider => provider.id)).toContain('source-build');
+  });
 });
 
 test('default graph grounding node consumes a measured receipt and feeds B1 and B2', async () => {

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHmac } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { createWebhookSource } from '../workflow-runtime/triggers/webhook-source.js';
 import { dispatchGraphTriggerRun } from '../loops/graph-trigger-dispatch.js';
@@ -68,7 +69,7 @@ test('unrelated broken installed graphs are isolated, while a duplicate target I
 test('API trigger binds concurrent and restarted delivery to one run and rejects a changed body', async () => {
   const file = fixture();
   const root = dirname(file);
-  writeFileSync(file, `${readFileSync(file, 'utf8')}version: 1\nentry_node: done\nterminal_nodes: [done]\nnodes:\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges: []\n`);
+  writeFileSync(file, readFileSync(file, 'utf8') + 'version: 1\nentry_node: done\nterminal_nodes: [done]\nnodes:\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges: []\n');
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
   const deliveries: Array<ReturnType<typeof dispatchGraphTriggerRun>> = [];
   const dispatch: typeof dispatchGraphTriggerRun = (input, options) => {
@@ -105,24 +106,121 @@ test('API trigger binds concurrent and restarted delivery to one run and rejects
   expect(state.status).toBe('done');
 });
 
-test('graph webhook uses shared router auth and forwards body to graph tick', async () => {
+test('unkeyed authenticated webhook deliveries each use the trigger registry', async () => {
   const file = fixture();
-  const inputs: unknown[] = [];
-  const tick = (async (_file: string, options: unknown) => {
-    inputs.push(options);
-    return { action: 'started', runId: 'graph-run-1' };
-  }) as Parameters<typeof handlePluginGraphWebhook>[2];
+  const root = dirname(file);
+  writeFileSync(file, readFileSync(file, 'utf8') + 'version: 1\nentry_node: done\nterminal_nodes: [done]\nnodes:\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges: []\n');
+  writeFileSync(join(root, 'recipes.yaml'), '{}\n');
+  const deliveries: Array<ReturnType<typeof dispatchGraphTriggerRun>> = [];
+  const dispatch: typeof dispatchGraphTriggerRun = (input, options) => {
+    const result = dispatchGraphTriggerRun(input, options); deliveries.push(result); return result;
+  };
   const source = createWebhookSource();
-  source.subscribeGraph(file, request => handlePluginGraphWebhook(file, request, tick));
+  source.subscribeGraph(file, request => handlePluginGraphWebhook(file, request, undefined, { stateRoot: root, dispatch }));
   await source.start();
   const request = { method: 'POST', path: '/hooks/fixture', body: '{"item":"ok"}' };
   expect((await source.dispatch({ ...request, headers: {} }))?.status).toBe(401);
-  expect(inputs).toHaveLength(0);
-  const accepted = await source.dispatch({ ...request, headers: { authorization: 'Bearer test-secret' } });
-  expect(accepted?.status).toBe(202);
-  expect(inputs).toEqual([{ startIfIdle: true, input: { webhook: { method: 'POST', path: '/hooks/fixture', body: { item: 'ok' } } } }]);
-  const waiting = await handlePluginGraphWebhook(file, request,
-    (async () => ({ action: 'waiting', runId: 'old-run' })) as Parameters<typeof handlePluginGraphWebhook>[2]);
-  expect(waiting.ok).toBe(false);
+  expect(deliveries).toHaveLength(0);
+  const first = await source.dispatch({ ...request, headers: { authorization: 'Bearer test-secret' } });
+  const second = await source.dispatch({ ...request, headers: { authorization: 'Bearer test-secret' } });
+  expect(first?.status).toBe(202);
+  expect(second?.status).toBe(202);
+  const firstRunId = JSON.parse(first!.body).runId as string;
+  const secondRunId = JSON.parse(second!.body).runId as string;
+  expect(firstRunId).not.toBe(secondRunId);
+  console.info(`intake-evidence webhook-unkeyed first=${firstRunId} second=${secondRunId}`);
+  await Promise.all(deliveries);
+  expect(listGraphRuns(root).runs.filter(run => run.graphId === 'fixture')).toHaveLength(2);
+  for (const runId of [firstRunId, secondRunId]) {
+    const state = JSON.parse(readFileSync(join(root, 'graph-runs', 'fixture', `${runId}.json`), 'utf8'));
+    expect(state.runId).toBe(runId);
+    expect(state.status).toBe('done');
+    expect(state.input).toEqual({ webhook: { method: 'POST', path: '/hooks/fixture', body: { item: 'ok' } } });
+  }
   await source.stop();
+});
+
+test('authenticated graph webhook pins delivery identity and rejects changed bodies', async () => {
+  const file = fixture();
+  const root = dirname(file);
+  writeFileSync(file, readFileSync(file, 'utf8') + 'version: 1\nentry_node: done\nterminal_nodes: [done]\nnodes:\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges: []\n');
+  writeFileSync(join(root, 'recipes.yaml'), '{}\n');
+  const deliveries: Array<ReturnType<typeof dispatchGraphTriggerRun>> = [];
+  const dispatch: typeof dispatchGraphTriggerRun = (input, options) => {
+    const delivery = dispatchGraphTriggerRun(input, options);
+    deliveries.push(delivery);
+    return delivery;
+  };
+  const source = createWebhookSource();
+  source.subscribeGraph(file, request => handlePluginGraphWebhook(file, request, undefined, { stateRoot: dirname(file), dispatch }));
+  await source.start();
+  const request = { method: 'POST', path: '/hooks/fixture', body: '{"item":"ok"}', headers: { authorization: 'Bearer test-secret', 'Idempotency-Key': 'delivery-0001' } };
+  expect((await source.dispatch({ ...request, headers: { 'Idempotency-Key': 'delivery-0001' } }))?.status).toBe(401);
+  const first = await source.dispatch(request);
+  const retry = await source.dispatch(request);
+  expect(first?.status).toBe(202);
+  expect(retry?.body).toBe(first?.body);
+  expect(deliveries).toHaveLength(2);
+  expect((await source.dispatch({ ...request, body: '{"item":"changed"}' }))?.status).toBe(500);
+  expect(deliveries).toHaveLength(2);
+  expect((await source.dispatch({ ...request, headers: { ...request.headers, 'Idempotency-Key': 'short' } }))?.status).toBe(500);
+  await Promise.all(deliveries);
+  expect(listGraphRuns(root).runs.filter(run => run.graphId === 'fixture')).toHaveLength(1);
+  const runId = JSON.parse(first!.body).runId as string;
+  const state = JSON.parse(readFileSync(join(root, 'graph-runs', 'fixture', `${runId}.json`), 'utf8'));
+  expect(state.input).toEqual({ webhook: { method: 'POST', path: '/hooks/fixture', body: { item: 'ok' } } });
+  expect(state.status).toBe('done');
+  await source.stop();
+});
+
+test('body-only HMAC rejects an unauthenticated idempotency header', async () => {
+  const file = fixture();
+  writeFileSync(file, readFileSync(file, 'utf8').replace('{ type: bearer, token: test-secret }', '{ type: hmac, header: x-signature, secretRef: fixture-secret, prefix: "sha256=" }'));
+  const source = createWebhookSource({ resolveSecret: () => 'test-secret' });
+  let fired = false;
+  source.subscribeGraph(file, async () => { fired = true; return { ok: true, runId: 'unexpected' }; });
+  await source.start();
+  const body = '{"value":1}';
+  const signature = `sha256=${createHmac('sha256', 'test-secret').update(body).digest('hex')}`;
+  const response = await source.dispatch({ method: 'POST', path: '/hooks/fixture', body,
+    headers: { 'x-signature': signature, 'idempotency-key': 'delivery-0001' } });
+  expect(response?.status).toBe(500);
+  expect(fired).toBe(false);
+  await source.stop();
+});
+
+test('basic auth and sequential idempotency key boundaries cannot poison later deliveries', async () => {
+  const file = fixture();
+  const root = dirname(file);
+  writeFileSync(file, readFileSync(file, 'utf8').replace(
+    '{ type: bearer, token: test-secret }', '{ type: basic, username: user, password: pass }',
+  ));
+  const calls: unknown[] = [];
+  const dispatch = (async (input: unknown) => { calls.push(input); return {} as never; }) as typeof dispatchGraphTriggerRun;
+  const source = createWebhookSource();
+  source.subscribeGraph(file, request => handlePluginGraphWebhook(file, request, undefined, { stateRoot: root, dispatch }));
+  await source.start();
+  try {
+    const auth = `Basic ${Buffer.from('user:pass').toString('base64')}`;
+    const send = (key: string, body = '{"item":"ok"}', authorization = auth) => source.dispatch({
+      method: 'POST', path: '/hooks/fixture', body,
+      headers: { authorization, 'IdEmPoTeNcY-kEy': key },
+    });
+    expect((await send('a'.repeat(8), '{"item":"wrong"}', 'Basic bad'))?.status).toBe(401);
+    for (const key of ['a'.repeat(7), 'a'.repeat(129), 'bad key!']) {
+      expect((await send(key))?.status).toBe(500);
+    }
+    expect(calls).toHaveLength(0);
+    const first = await send('a'.repeat(8));
+    expect(first?.status).toBe(202);
+    const firstId = JSON.parse(first!.body).runId;
+    expect((await send('a'.repeat(8), '{"item":"changed"}'))?.status).toBe(500);
+    expect(JSON.parse((await send('a'.repeat(8)))!.body).runId).toBe(firstId);
+    const other = await send('a'.repeat(128));
+    expect(other?.status).toBe(202);
+    expect(JSON.parse(other!.body).runId).not.toBe(firstId);
+    expect(calls).toHaveLength(3);
+  } finally {
+    await source.stop();
+  }
 });

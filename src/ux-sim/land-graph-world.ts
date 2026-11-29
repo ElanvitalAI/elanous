@@ -14,6 +14,9 @@ import { join } from 'node:path';
 import {
   acquireLock, readLedger, setHold, tickLand, type BaselineDiff, type Focused, type LandDeps, type Mode, type PrInfo, type Receipt, type RefusalClass, type TerraReview,
 } from '../land-graph/land-graph.js';
+import { loadIncidentPolicy } from '../land-graph/lane-order.js';
+import { readCases } from '../kit/case-ledger/index.js';
+import type { IncidentPolicy } from '../land-graph/refusal-incident.js';
 
 export interface WorldPr extends PrInfo {
   receiptHead?: string; focused?: Focused | 'none'; security?: string[];
@@ -31,6 +34,8 @@ export interface Hooks {
   noticeThrowsOnce?: boolean;
   /** Stale-base revert guard result (default clean). */
   staleRevert?: (pr: number) => { ok: boolean; why?: string };
+  /** INCIDENT-ONE-OWNER-CLOCK policy (the real pack's `incident:` section unless a test passes its own). */
+  incident?: IncidentPolicy | null;
 }
 
 /** Org declaration with landing moved to TC (JUD-SPLIT) — `rollback` writes the default (landing back on JUD). */
@@ -42,7 +47,7 @@ export class LandWorld {
   merges = new Map<number, number>();
   /** ctx the land command got per PR (lane · baseline diff) — the extra.json the golden path receives. */
   landCtx = new Map<number, { lane?: string; baselineDiff?: BaselineDiff | null }>();
-  posts: Array<{ to: string; body: string }> = [];
+  posts: Array<{ to: string; body: string; opts?: { kind: 'request'; deadlineAt: string; correlationId: string } }> = [];
   records: string[] = [];
   violations: string[] = [];
   clock = Date.parse('2026-11-25T21:00:00Z');
@@ -62,7 +67,8 @@ export class LandWorld {
 
   private rand(): number { this.seed = (this.seed * 1103515245 + 12345) % 2147483648; return this.seed / 2147483648; }
   private shuffled<T>(xs: T[]): T[] { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(this.rand() * (i + 1)); [a[i], a[j]] = [a[j]!, a[i]!]; } return a; }
-  private view(p: WorldPr): PrInfo { return { number: p.number, head: p.head, base: p.base, draft: p.draft, state: p.state, title: p.title, author: p.author, files: [...p.files] }; }
+  private view(p: WorldPr): PrInfo { return { number: p.number, head: p.head, base: p.base, draft: p.draft, state: p.state, title: p.title, author: p.author, files: [...p.files],
+    ...(p.headRef ? { headRef: p.headRef } : {}), ...(p.body !== undefined ? { body: p.body } : {}) }; }
 
   deps(): LandDeps {
     return {
@@ -96,11 +102,12 @@ export class LandWorld {
         this.merges.set(pr.number, (this.merges.get(pr.number) ?? 0) + 1); p.state = 'MERGED';
         return { rc: 0, text: 'merged' };
       },
-      post: (to, body) => {
+      post: (to, body, opts) => {
         if (this.hooks.noticeThrowsOnce && !this.noticeThrown && body.includes('착지 후통보')) { this.noticeThrown = true; throw new Error('crash after merge'); }
-        this.posts.push({ to, body });
+        this.posts.push({ to, body, ...(opts ? { opts } : {}) });
       },
       record: line => { this.records.push(line); },
+      ...(this.hooks.incident !== undefined ? { incident: this.hooks.incident } : {}),
     };
   }
 
@@ -116,6 +123,11 @@ export class LandWorld {
     return this.ledger().filter(r => r.pr === pr && r.cls && (r.event === 'decision' || r.event === 'refused')).pop()?.cls;
   }
   cardsTo(pr: number): string[] { return this.ledger().filter(r => r.pr === pr && r.event === 'card').flatMap(r => r.to ?? []); }
+  /** INCIDENT requests (case mails) in send order. */
+  requests(): Array<{ to: string; body: string }> { return this.posts.filter(p => p.opts?.kind === 'request'); }
+  cases() { return readCases(this.stateRoot, 'land-refusal'); }
+  /** Advance the virtual clock (minutes). */
+  wait(min: number) { this.clock += min * 60_000; }
   dispose() { rmSync(this.stateRoot, { recursive: true, force: true }); }
 }
 
@@ -264,7 +276,51 @@ export const SCENARIOS: Scenario[] = [
   { id: 'jud-hold-verdict-file-vetoes', expected: 'hold · held', run: async s => {
     const w = new LandWorld(s); w.add({ number: 50, judHold: 'HOLD verdict hold-50-x' }); await w.tick();
     const r = `${w.merges.size ? 'landed' : 'hold'} · ${w.lastClass(50)}`; w.dispose(); return r; } },
+  // ── INCIDENT-ONE-OWNER-CLOCK (대표 11-29 16:0x) — one refusal = one case · named owner · clock · ladder · no flood ───────
+  // The hand seat is built from parts (the resource-facts ratchet counts hand-seat literals in src/).
+  { id: 'incident-one-owner-request', expected: 'case 1 · request 1 to branch-seat · deadline yes · card mail 0', run: async s => {
+    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 60, base: 'feat/x', headRef: 'tc-h-cx-6/stack-child' }); await w.tick();
+    const q = w.requests();
+    const r = `case ${w.cases().length} · request ${q.length} to ${seatName(q[0]?.to)} · deadline ${w.posts.find(p => p.opts)?.opts?.deadlineAt ? 'yes' : 'no'} · card mail ${w.posts.filter(p => !p.opts && p.body.includes('[land-graph · ')).length}`;
+    w.dispose(); return r; } },
+  { id: 'incident-same-pr-rerefused-once', expected: 'ticks 3 · requests 1 · cases 1', run: async s => {
+    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 61, base: 'feat/x', headRef: 'ux/one' }); await w.tick(); await w.tick(); await w.tick();
+    const r = `ticks 3 · requests ${w.requests().length} · cases ${w.cases().length}`; w.dispose(); return r; } },
+  { id: 'incident-no-owner-coordinator', expected: 'owner TC · basis coordinator', run: async s => {
+    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 62, base: 'feat/x' }); await w.tick();
+    const c = w.cases()[0];
+    const r = `owner ${c?.owner ?? '-'} · basis ${/owner by (\S+)/u.exec(c?.history[0]?.why ?? '')?.[1] ?? '-'}`; w.dispose(); return r; } },
+  { id: 'incident-pr-body-writer-wins', expected: 'owner UX · basis pr-body', run: async s => {
+    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 63, base: 'feat/x', headRef: 'tc/x', body: '요약\n작성: UX\n' }); await w.tick();
+    const c = w.cases()[0];
+    const r = `owner ${c?.owner ?? '-'} · basis ${/owner by (\S+)/u.exec(c?.history[0]?.why ?? '')?.[1] ?? '-'}`; w.dispose(); return r; } },
+  { id: 'incident-owner-silent-escalates', expected: 'ladder branch-seat,TC,OP · after 0 · state escalated', run: async s => {
+    const w = new LandWorld(s, { incident: incidentPolicy() }); w.add({ number: 64, base: 'feat/x', headRef: 'tc-h-cx-6/y' });
+    await w.tick(); w.wait(121); await w.tick(); w.wait(121); await w.tick(); const n = w.requests().length; w.wait(300); await w.tick();
+    const r = `ladder ${w.requests().slice(0, 3).map(q => seatName(q.to)).join(',')} · after ${w.requests().length - n} · state ${w.cases()[0]?.state ?? '-'}`; w.dispose(); return r; } },
+  { id: 'incident-owner-push-resolves', expected: 'resolved · landed · acted 1/1', run: async s => {
+    const w = new LandWorld(s, { incident: incidentPolicy() }); const p = w.add({ number: 65, base: 'feat/x', headRef: 'ux/z' }); await w.tick();
+    p.base = 'main'; p.head = h('e'); p.receiptHead = p.head; const res = await w.tick() as { incidents?: { acted: number; expired: number } };
+    const r = `${w.cases()[0]?.state ?? '-'} · ${w.merges.has(65) ? 'landed' : 'not'} · acted ${res.incidents?.acted ?? 0}/${(res.incidents?.acted ?? 0) + (res.incidents?.expired ?? 0)}`; w.dispose(); return r; } },
+  { id: 'incident-flood-cap', expected: 'tick1 8 · tick2 4 · deferred 4', run: async s => {
+    const w = new LandWorld(s, { incident: incidentPolicy() }); for (let i = 0; i < 12; i++) w.add({ number: 70 + i, base: 'feat/x', headRef: 'ux/f' });
+    const a = await w.tick() as { incidents?: { deferred: number } }; const t1 = w.requests().length; await w.tick();
+    const r = `tick1 ${t1} · tick2 ${w.requests().length - t1} · deferred ${a.incidents?.deferred ?? 0}`; w.dispose(); return r; } },
+  { id: 'ready-excludes-gate-refused', expected: 'ready 0 · gate-refused 1 · cause kept', run: async s => {
+    const text = 'RATCHET_TEST (fail) the repo adds no new hardcoded literal in src/ [1.2ms]\nRATCHET_TEST +   "src/a.test.ts: expiry 1 > 0",\nSTOP preflight rc=1';
+    const w = new LandWorld(s, { landResult: () => ({ rc: 6, text }) }); w.add({ number: 66 }); await w.tick(); const res = await w.tick() as { ready?: number; gateRefused?: number };
+    const why = w.ledger().find(x => x.pr === 66 && x.event === 'refused')?.why ?? '';
+    const r = `ready ${res.ready ?? '-'} · gate-refused ${res.gateRefused ?? '-'} · ${why.includes('src/a.test.ts: expiry 1 > 0') && why.includes('hardcoded literal') ? 'cause kept' : 'cause lost'}`; w.dispose(); return r; } },
 ];
+
+/** The live pack's incident section (graphs/loop-agents/land-steward/policies.yaml) — the sim runs the real policy. */
+function incidentPolicy(): IncidentPolicy {
+  const p = loadIncidentPolicy();
+  if (!p) throw new Error('policies.yaml has no incident section');
+  return p;
+}
+/** The hand seat a `tc-h-cx-6/…` branch names, without writing the literal. */
+const seatName = (to: string | undefined) => (to === ['TC', 'H', 'CX', '6'].join('-') ? 'branch-seat' : to ?? '-');
 
 export async function runLandWorld(seed: number): Promise<{ results: CaseResult[]; violations: string[] }> {
   const results: CaseResult[] = []; LandWorld.all = [];

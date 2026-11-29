@@ -1,16 +1,50 @@
-# Tick shim for the loop agent watchers-check (YAML-SUPERVISORS-RUNTIME). The trigger — wake (cron | condition) · failure · owner (L0
-# by duty) · goal — is defined ONLY in graphs/loop-agents/watchers-check/agent.yaml `wake:`; the trigger registry builds it from there
-# (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one tick. Do not add loop.trigger here.
+# 감시자의 감시 (watchers-check) — 강등된 루프 그래프 (LOOP-AGENT-DEMOTE · 대표 11-29 10:5x «책임지는 사람이 아무도 없다는 건 많다는 것»).
+# 정체성 없음(D18 — 정체성은 남는 감독의 agent.yaml 한 곳): 영혼·목소리·기억 훅·수준 사다리 0 · 주인 = loop:guardian (supervises: watchers-check-agent).
+# 주인 근거: guardian 맥박(pulse) 서브가 같은 heartbeat 결손을 본다(지도 C3 · 행동 간선 0).
+# 남은 것 = 결정적 몸(watchers-check.observe · src/loop-agent/bodies/watchers-check.ts) ⊕ 그 숫자(body:) — 공용 문 `eln loop body watchers-check-agent tick` (src/loop-agent/v3/graph-body.ts).
+# graph_id 는 옛 등록 행·목표 파일·주인 kpi_rollup 과 이어지도록 그대로 둔다(옛 shim 과 같은 id).
 graph_id: watchers-check-agent
 version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  from_agent: watchers-check
+  title: "감시자의 감시 (watchers-check) — 강등 그래프 · 주인 guardian"
+  managed_by: trigger-registry
+  description: "기대 감독자 heartbeat 결손 0 (MISSING · DEAD · BROKEN · BLIND)"
+  owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{stateRoot}/watchers/beats.jsonl"}]},"cooldown_min":2,"max_wait_min":5,"on_max_wait":"fire"}}
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/watchers-check/last-tick.json' }
+  failure: {"goal_deadline_min":5,"max_attempts":2,"backoff_sec":[60]}
+  absorbs: ["watchers-check"]
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: watchers-check   # state home <stateRoot>/loop-agents/watchers-check/ (kept: goal file · cases · the owner's kpi_rollup)
+  kind: watchers-check.observe
+  address: WATCHERS-CHECK   # mail «from» of the body's posts (seats.ts)
+  subject: "감독자 heartbeat 전부 — beats 원장(eln watch beat) 의 모든 v2 카드 loop:<id> · trigger-tick · res-patrol · release-graph-tick · 24시간 안에 살아 있던 감시자"
+  goal: "기대 감독자 heartbeat 결손 0 (MISSING · DEAD · BROKEN · BLIND)"
+  kpi: {"name":"missing_heartbeats","at_most":0,"unit":"watchers"}   # kept by loop:guardian (its agent.yaml supervises:)
+  done_when: ["missing_heartbeats == 0 한 틱","모든 v2 카드가 loop:<id> beat 를 남김"]
+  rights:
+    actions: ["quiet"]
+    never_auto: ["감독자 코드·카드 고치기 (주인 몫)","감독자 수준(level) 바꾸기","프로세스 kill · launchd 재적재","감독자 깨우기·재기동 (트리거 레지스트리 · 바깥 시계 몫)"]
+    max_per_tick: 5
+    cooldown_min: 30
+  heartbeat_every_min: 5
+  escalate_after_min: 30
+  policies:
+    missing_heartbeats_max: 0
+    max_per_tick: 5
+    cooldown_min: 30
+    escalate_after_min: 30
+    heartbeat_every_min: 5
+    subject_lost_ticks: 3
+    recent_min: 1440
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:
   - node_id: tick
     kind: agent
-    recipe: 'cmd:watchers-check-agent-tick'
+    recipe: 'cmd:watchers-check-graph-tick'
     max_visits: 1
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }

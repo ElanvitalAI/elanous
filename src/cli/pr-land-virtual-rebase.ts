@@ -6,8 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { delimiter, resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { stablePatchId } from '../git-smart/delta.js';
-import { mergeTree } from '../git-smart/merge-tree.js';
+import { stablePatchId } from '../kit/smart-merge/delta.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 
 const SHA40 = /^[a-f0-9]{40}$/iu;
 type Verdict = { ok: true; oldBase: string; patchId: string }

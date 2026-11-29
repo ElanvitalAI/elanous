@@ -312,9 +312,8 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
   let cardFailed = false;
   if (card && !opts.dryRun) {
     const key = `res-patrol:${createHash('sha256').update(batched ? card.body : result.fresh.map((f) => f.key).sort().join('\n')).digest('hex').slice(0, 16)}:${now.toISOString().slice(0, 16)}`;
-    // Shadow findings are visible to both seats even when RES is active.
-    // Retry the whole batch if either delivery fails rather than losing findings.
-    const recipients = batched ? ['RES', 'OP'] : [card.to];
+    // KPI-OWNERS (OP 11-29): one card to OP (RES has no reader) — was RES ⊕ OP. A failed delivery retries the whole batch.
+    const recipients = [card.to];
     const delivered: string[] = [];
     for (const to of recipients) {
       try { deps.postCard({ ...card, to }, `${key}:${to}`); delivered.push(to); }

@@ -16,7 +16,7 @@
  * exit 0 = clean · 1 = refused (card on stdout) · 2 = usage / git error (fail closed: callers treat ≠0 as STOP).
  */
 import { spawnSync } from 'node:child_process';
-import { mergeTree } from '../git-smart/merge-tree.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 
 export interface RevertHit { file: string; commit: string; subject: string; lines: number }
 export interface DeclaredRemovals { paths: string[]; prs: number[] }
@@ -70,8 +70,7 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
   const mergeBase = git(repo, ['merge-base', main, head]).trim();
   const tree = mergeTree((args) => git(repo, args), main, head, [], []).split('\n')[0]!.trim();
   const ownCommits = new Set(git(repo, ['log', '--format=%H', `${main}..${head}`]).split('\n').filter(Boolean));
-  // A file the PR's own (non-merge) commit deleted is an intended removal (#40444 removing tests #40373 added): only
-  // lines silently missing without an own deletion are a stale copy.
+  // Explicit deletion by an own non-merge commit retains the existing exemption.
   const ownDeleted = new Set(git(repo, ['log', '--no-merges', '--diff-filter=D', '--name-only', '--format=', `${main}..${head}`]).split('\n').map((x) => x.trim()).filter(Boolean));
   const counts = new Map<string, RevertHit>();
   for (const file of git(repo, ['diff', '--name-only', '--diff-filter=MD', main, tree]).split('\n').filter(Boolean)) {
@@ -119,7 +118,7 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
   const card = [
     `REFUSE stale-base-revert: landing ${head.slice(0, 12)} would wipe out every line other recent PRs own in these files — a stale copy in the branch (merge-base ${mergeBase.slice(0, 12)}).`,
     ...rows,
-    ...(suggestions.length ? ['PR 수정 파일의 선언 후보 (실제 의도를 검토한 경우에만 본문에 추가):', ...suggestions] : []),
+    ...(suggestions.length ? [`PR 수정 파일의 선언 후보 · HEAD ${head} (승인 아님; 사용자 확인 필요; HEAD 변경 시 후보 무효):`, ...suggestions] : []),
     'Fix: rebase/merge main first (git fetch origin main && git merge origin/main), keep their lines, push, then land again.',
     `Meant to remove it on purpose (a supersede / revert)? Add to the PR body: 의도된 삭제: ${hits[0]!.file} (<reason>)${subjectPr(hits[0]!.subject) ? `  — or the whole PR: 의도된 삭제: #${subjectPr(hits[0]!.subject)} (<reason>)` : ''}`,
   ].join('\n');

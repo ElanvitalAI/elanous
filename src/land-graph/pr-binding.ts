@@ -103,7 +103,7 @@ export function receiptNameBindsPrHead(name: string, pr: number, head: string | 
 
 /** SIM-RECEIPT-CARRY: the PR and head12 a receipt name carries («<pr>-<head12>…» per `pattern`) — null when it is not that
  *  shape. The head may differ from the landed head; whether that receipt still stands for it is the carry rule's
- *  (src/git-smart/delta.ts carryProof), never this parser's. Pure. */
+ *  (src/kit/smart-merge/delta.ts carryProof), never this parser's. Pure. */
 export function receiptNameParts(name: string, pattern = '{pr}-{head12}'): { readonly pr: number; readonly head12: string } | null {
   const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const parts = pattern.split(/(\{pr\}|\{head12\})/u);

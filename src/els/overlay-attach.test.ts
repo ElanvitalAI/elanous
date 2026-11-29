@@ -20,7 +20,7 @@ const TAB_ROW_Y = 1;
 const P1_TAB_X = 32;
 const P2_TAB_X = 40;
 
-function harness(listing: string, size = { cols: 120, rows: 30 }) {
+function harness(listing: string, size = { cols: 120, rows: 30 }, viewerId?: string) {
   const requests: ElsRequest[] = [];
   const acts: { action: string; id: string }[] = [];
   const attachments: { pane: string; typed: string[] }[] = [];
@@ -28,6 +28,7 @@ function harness(listing: string, size = { cols: 120, rows: 30 }) {
   let push: ((stack: OverlayStack) => void) | undefined;
   let closed = false;
   const overlays: OverlayDeps = {
+    viewerId,
     watch: (onStack) => { push = onStack; return { close: () => { closed = true; } }; },
     act: (one) => { acts.push(one); },
     renderers: { memo: (layer, s) => frameRows('memo', [String((layer.props as { text?: string } | undefined)?.text ?? '')], s) },
@@ -56,6 +57,39 @@ function harness(listing: string, size = { cols: 120, rows: 30 }) {
 
 const memoAt = (stack: OverlayStack, rect: Parameters<typeof openLayer>[1]['rect'], text = 'hello memo') =>
   openLayer(stack, { kind: 'memo', key: 'm', rect, props: { text } });
+
+test('another viewer popup is not drawn or given input, but is marked in its workspace', async () => {
+  const h = harness(listOf(row('w1', 'p1', 'one')), { cols: 120, rows: 30 }, 'viewer-a');
+  await h.app.start('p1');
+  const opened = openLayer(emptyStack(), { kind: 'memo', key: 'foreign', ownerWorkspace: 'w1', rect: { anchor: 'center', w: 30, h: 5 }, props: { text: 'foreign secret' } }).stack;
+  h.push({ ...opened, layers: opened.layers.map((layer) => ({ ...layer, ownerViewerId: 'viewer-b' })) });
+  expect(plain(h.last())).not.toContain('foreign secret');
+  expect(plain(h.last())).toContain('다른 기기에서 열림');
+  h.app.key('m');
+  expect(h.attachments[0]?.typed).toContain('m');
+  h.app.key('\u0002d');
+});
+
+test('two viewers in one workspace see their own popup and the other-device marker', async () => {
+  const listing = listOf(row('w1', 'p1', 'one'));
+  const a = harness(listing, { cols: 120, rows: 30 }, 'device-a');
+  const b = harness(listing, { cols: 120, rows: 30 }, 'device-b');
+  await a.app.start('p1');
+  await b.app.start('p1');
+  const one = openLayer(emptyStack(), { kind: 'memo', key: 'a', ownerWorkspace: 'w1', rect: { anchor: 'center', w: 30, h: 5 }, props: { text: 'device A memo' } }).stack;
+  const two = openLayer(one, { kind: 'memo', key: 'b', ownerWorkspace: 'w1', rect: { anchor: 'center', w: 30, h: 5 }, props: { text: 'device B memo' } }).stack;
+  const stack = { ...two, layers: two.layers.map((layer) => ({ ...layer, ownerViewerId: layer.key === 'a' ? 'device-a' : 'device-b' })) };
+  a.push(stack);
+  b.push(stack);
+  expect(plain(a.last())).toContain('device A memo');
+  expect(plain(a.last())).not.toContain('device B memo');
+  expect(plain(a.last())).toContain('다른 기기에서 열림');
+  expect(plain(b.last())).toContain('device B memo');
+  expect(plain(b.last())).not.toContain('device A memo');
+  expect(plain(b.last())).toContain('다른 기기에서 열림');
+  a.app.key('\u0002d');
+  b.app.key('\u0002d');
+});
 
 test('a pushed layer is drawn over the pane in the same frame; the next push without it erases it', async () => {
   const h = harness(listOf(row('w1', 'p1', 'one'), row('w1', 'p2', 'two')));
@@ -276,7 +310,15 @@ test('hardening: the pane cursor is hidden while a popup has focus and comes bac
   expect(h.last().endsWith('\u001b[?25l')).toBe(true);                   // the fake pane never sent a frame: no cursor to show
 });
 
-test('ctrl+b o toggles the Obsidian popup: opens one when none is shown, closes the shown one (server acts)', async () => {
+test('ctrl+b / opens sidechat in the current workspace', async () => {
+  const h = harness(listOf(row('w1', 'p1', 'one')));
+  await h.app.start('p1');
+  h.app.key('\u0002/');
+  await Promise.resolve();
+  expect(h.requests).toContainEqual({ op: 'overlay', action: 'open', kind: 'sidechat', props: { pane: 'p1' }, ws: 'w1' });
+});
+
+test('ctrl+b o opens or raises the Obsidian popup instead of closing it', async () => {
   const h = harness(listOf(row('w1', 'p1', 'one')));
   await h.app.start('p1');
   h.app.key('\u0002o');
@@ -289,6 +331,6 @@ test('ctrl+b o toggles the Obsidian popup: opens one when none is shown, closes 
   h.push(openLayer(emptyStack(), { kind: 'obsidian', key: 'default', rect: { anchor: 'center', w: 40, h: 10 }, props: { dir: '', cursor: 0, scroll: 0 } }).stack);
   h.app.key('\u0002o');
   await Promise.resolve();
-  expect(overlayActs()).toEqual([{ action: 'open', kind: 'obsidian' }, { action: 'close', id: 'ov1' }]);
+  expect(overlayActs()).toEqual([{ action: 'open', kind: 'obsidian' }, { action: 'open', kind: 'obsidian' }]);
   expect(h.attachments.at(-1)!.typed.join('')).toBe('');
 });

@@ -645,6 +645,40 @@ export function addItem(v: string, input: ChecklistAddInput, options: { allowDup
   });
 }
 
+/** Copy yellow work in one fenced transaction. Never alter either the source verdict or an existing target. */
+export function rolloverYellowAtCut(from: string, to: string): string[] {
+  const copied: string[] = [];
+  store.mutate(to, store.releasedVersion(), devVersion(), (target, _otherItems, readVersion) => {
+    const source = readVersion(from);
+    const marker = `[rollover:${from}]`;
+    const open = source.items.filter(item => item.status === 'yellow');
+    for (const item of open) {
+      const existing = target.items.find(row => row.id === item.id);
+      if (existing && !existing.source?.startsWith(`${marker}\n`))
+        throw new CliUserError(`이월 충돌: ${item.id} · ${to}`);
+    }
+    const by = process.env.ELANOUS_TRACK || 'cli';
+    const at = new Date().toISOString();
+    for (const item of open) {
+      if (target.items.some(row => row.id === item.id)) continue;
+      const input: ChecklistAddInput = {
+        id: item.id, title: item.title, owner: item.owner, priority: item.priority,
+        kind: item.kind, dispatchKind: item.dispatchKind, predecessors: item.predecessors,
+        deadlineVersion: item.deadlineVersion, ceoMinutes: item.ceoMinutes, ceoDate: item.ceoDate,
+        accelerator: item.accelerator, refs: item.refs, doneCriterion: item.doneCriterion,
+        source: `${marker}\n${item.source ?? ''}`,
+        body: [item.body, item.evidence ? `이전 판 ${from} 근거 (참고):\n${item.evidence}` : undefined].filter(Boolean).join('\n\n') || undefined,
+      };
+      const added = buildAddedItem(input, validateAddInput(input), by, at);
+      target.items.push(added);
+      change(target, added.id, 'add', null, added, by, at);
+      copied.push(added.id);
+    }
+    return copied.length > 0;
+  });
+  return copied;
+}
+
 /** One rejected row of a bulk add: its 1-based position in the input, its id (if any) and every reason. */
 export interface ChecklistBulkAddError { row: number; id: string | null; errors: string[] }
 export interface ChecklistBulkAddResult { version: string; dryRun: boolean; added: ChecklistItem[]; errors: ChecklistBulkAddError[]; checklist?: Checklist }

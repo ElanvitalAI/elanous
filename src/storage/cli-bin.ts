@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { gcloudSearchPaths } from '../cli/role-cli.js';
 
-export type CliBinName = 'gcloud' | 'aws' | 'az' | 'wrangler';
+export type CliBinName = 'gcloud' | 'aws' | 'az' | 'wrangler' | 'gh';
 
 export interface CliBinDeps {
   /** 후보 경로가 실행 파일로 있나. 없으면 existsSync. */

@@ -184,9 +184,9 @@ describe('patrol thresholds trigger once', () => {
     expect(r.fresh.map((f) => [f.key, f.rule])).toEqual([['unknown-vm-running:gcp3', 'unknown-vm']]);
     expect(r.vm).toEqual([]);
   });
-  test('card goes to RES, or to OP when RES is dormant; nothing new = no card', () => {
+  test('card goes to OP (RES has no reader · KPI-OWNERS 11-29); nothing new = no card', () => {
     const fresh = [{ key: 'load-warn:node-b', rule: 'load-warn', subject: 'node-b', severity: 'warn' as const, detail: 'load1 70.0 ≥ 60' }];
-    expect(patrolCard(fresh, false)?.to).toBe('RES');
+    expect(patrolCard(fresh, false)?.to).toBe('OP');
     expect(patrolCard(fresh, false)?.body.startsWith('[수호자 · RES] 정책 밖 1건')).toBe(true);
     expect(patrolCard(fresh, true)?.to).toBe('OP');
     expect(patrolCard([], false)).toBeNull();
@@ -359,12 +359,13 @@ describe('patrol run (fake world · no signals · no network)', () => {
 
 describe('wiring', () => {
   const repo = new URL('../../', import.meta.url).pathname;
-  test('graphs/ops/res-patrol.yaml runs `res patrol --json` every 5 minutes as a RES-owned shadow loop', () => {
+  test('graphs/ops/res-patrol.yaml runs `res patrol --json` every 5 minutes as a guardian-owned shadow loop (cards to OP · RES has no reader)', () => {
     const yaml = readFileSync(join(repo, 'graphs/ops/res-patrol.yaml'), 'utf8');
     expect(parseGraphTemplateYaml(yaml, 'graphs/ops/res-patrol.yaml').errors).toEqual([]);
     const graph = parseYaml(yaml);
     expect(graph.loop.trigger.cron).toBe('*/5 * * * *');
-    expect(graph.loop.owner).toBe('RES');
+    expect(graph.loop.owner).toBe('OP');
+    expect(graph.supervisors).toEqual([{ ref: 'loop:guardian@1', role: 'primary', scope: 'run', authority: ['repair', 'hitl'] }]);
     expect(graph.loop.stage).toBe('shadow');
     expect(graph.nodes[0].recipe).toBe('cmd:res-patrol');
     const recipes = parseYaml(readFileSync(join(repo, 'graphs/ops/recipes.yaml'), 'utf8'));

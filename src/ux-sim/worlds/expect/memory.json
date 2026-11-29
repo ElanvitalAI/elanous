@@ -86,6 +86,21 @@
       "reason": "same seed ⇒ same document and parse · next seed ⇒ another · CRLF and LF parse alike",
       "greenSince": "#40414 (kit/knowhow)"
     },
+    "memory/MEM-RECALL-JEV-LIVE": {
+      "expect": "green",
+      "reason": "the shipped memory-recall site reads jev · a fake Jev picking m2 puts exactly that memory in the injection · luna is not called",
+      "greenSince": "JEV-MEMORY-RECALL live (CEO 11-29 21:0x no shadow stage · this PR)"
+    },
+    "memory/MEM-RECALL-JEV-DOWN": {
+      "expect": "green",
+      "reason": "Jev past the site timeout (kit reason timeout · recall-jev-fallback observed) → luna decides · luna also down → the keyword fallback",
+      "greenSince": "JEV-MEMORY-RECALL live (CEO 11-29 21:0x no shadow stage · this PR)"
+    },
+    "memory/MEM-RECALL-LEGACY-SHADOW": {
+      "expect": "green",
+      "reason": "a legacy state override with mode shadow and the old flip gate reads as jev · no shadow ledger under the universe · no shadow exports",
+      "greenSince": "JEV-MEMORY-RECALL live (CEO 11-29 21:0x no shadow stage · this PR)"
+    },
     "memory/MC1-SAVE-RECALL": {
       "expect": "green",
       "reason": "MEMORY-CONTRACT acceptance scene (docs/conductor/MEMORY-CONTRACT.md §5–§8) through the real product door",
@@ -207,14 +222,14 @@
       "greenSince": "MEMORY-CONTRACT (this PR)"
     },
     "memory/ME1-EXPIRY-JUST-AFTER": {
-      "expect": "red",
-      "reason": "MEMORY-BITEMPORAL — turn recall ignores the card expiry (valid_to)",
-      "redReason": "expectation-mismatch: recalled"
+      "expect": "green",
+      "reason": "MEMORY-BITEMPORAL — expired crown cards are excluded from turn recall",
+      "greenSince": "MEMORY-BITEMPORAL (this PR)"
     },
     "memory/ME1-SUPERSEDED": {
-      "expect": "red",
-      "reason": "MEMORY-BITEMPORAL — no superseded_by: the replaced directive is still recalled",
-      "redReason": "expectation-mismatch: names"
+      "expect": "green",
+      "reason": "MEMORY-BITEMPORAL — explicitly replaced crown cards are excluded from turn recall",
+      "greenSince": "MEMORY-BITEMPORAL (this PR)"
     },
     "memory/ME2-PIN-NEXT-TURN": {
       "expect": "green",
@@ -272,9 +287,9 @@
       "redReason": "expectation-mismatch: cards"
     },
     "memory/ME4-ACK-DIGEST-TO-SEAT": {
-      "expect": "red",
-      "reason": "MEMORY-ACK-DIGEST-TO-SEAT — saveAckDigestMemory writes the global store, not the seat store",
-      "redReason": "expectation-mismatch: seat"
+      "expect": "green",
+      "reason": "bulk ack digest is saved to the recipient seat, not global memory",
+      "greenSince": "MEMORY-ACK-DIGEST-TO-SEAT"
     },
     "memory/ME5-SEAT-ONE-STORE": {
       "expect": "green",
@@ -313,8 +328,8 @@
     },
     "memory/MX3-CORE-BLOCK-CAP": {
       "expect": "green",
-      "reason": "ELN-OP-CROWN-MEMORY S2 — the turn tail carries live directive cards under the YAML caps (turn_max_cards · turn_max_chars)",
-      "greenSince": "#40727 (ELN-OP-CROWN-MEMORY)"
+      "reason": "MEMORY-CORE-BLOCK (closed by the ELN-OP-CROWN-MEMORY FU) — 40 hand cards with no expiry: the turn tail carries pinned first, then the newest write, one description line each, no superseded card, under the YAML caps",
+      "greenSince": "ELN-OP-CROWN-MEMORY FU 11-29 (crownTurnTail pin → updatedAt · description line)"
     },
     "memory/MX4-STEWARD-CANARY": {
       "expect": "red",
@@ -355,6 +370,11 @@
       "expect": "green",
       "reason": "MEMORY-INDEX-HYGIENE — upsertIndexLine puts a new line at the end of the leading live list, above the first heading",
       "greenSince": "MEMORY-INDEX-HYGIENE (upsertIndexLine above the first heading)"
+    },
+    "memory/MH4-INDEX-CHARTER-BUNDLE-FIRST": {
+      "expect": "green",
+      "reason": "MEMORY-INDEX-HYGIENE FU — an overflowing session-start index reserves the headed charter bundle first, then fills the rest newest write first",
+      "greenSince": "MEMORY-INDEX-HYGIENE FU 11-29 (buildSeatMemoryIndexBlock charter bundle ⊕ newest first)"
     },
     "memory/MH3-HOME-ISOLATED-RECALL": {
       "expect": "green",
@@ -412,14 +432,24 @@
       "greenSince": "MEMORY-CONTRACT (this PR)"
     },
     "memory/MV10-PROJECT-PERSONAL": {
-      "expect": "red",
-      "reason": "MEMORY-AGENT-SCOPE-PROJECT-PERSONAL — a seat resolves to one store whatever the repo; no seat × project (project-personal) scope",
-      "redReason": "expectation-mismatch: separate"
+      "expect": "green",
+      "reason": "project-personal seat memories are isolated by canonical project, without leaking to shared or global scopes",
+      "greenSince": "#40864 (project-personal scope)"
     },
     "memory/MV10-DELETE-ONE-SCOPE-OTHER-STAYS": {
       "expect": "green",
       "reason": "MEMORY-CONTRACT acceptance scene (docs/conductor/MEMORY-CONTRACT.md §5–§8) through the real product door",
       "greenSince": "MEMORY-CONTRACT (this PR)"
+    },
+    "memory/SEAT-RETRO-LIVE-DEFAULT": {
+      "expect": "green",
+      "reason": "nightly seat-retro with no mode input writes live: one marked RETRO section per seat · memory candidates · ROLE.proposal · ROLE.md untouched · same-day rerun idempotent",
+      "greenSince": "2026-11-29 NO-BUILTIN-SHADOW (this PR)"
+    },
+    "memory/SEAT-RETRO-LOCK-OR-EMPTY": {
+      "expect": "green",
+      "reason": "write lock unavailable → no seat file changes, ok with skipped lock-unavailable · no ROLE.md seats → ok with skipped no-seats-with-role, nothing written",
+      "greenSince": "2026-11-29 NO-BUILTIN-SHADOW (this PR)"
     }
   }
 }

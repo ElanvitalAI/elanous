@@ -3,7 +3,7 @@ import { Command } from 'commander';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assembleSeatQuickPath, assembleSeatTacitKnowledge, collectSeatBootSections, collectSeatLadderSections, registerSeatBootCommands, renderSeatBootCard, SEAT_QUICKSTART_MANUAL, SEAT_TRUST_LADDER } from './seat-cli.js';
+import { assembleSeatQuickPath, assembleSeatTacitKnowledge, collectSeatBootSections, collectSeatLadderSections, registerSeatBootCommands, renderSeatBootCard, SEAT_QUICKSTART_MANUAL, SEAT_TRUST_LADDER, seatStateRootOf } from './seat-cli.js';
 import { PROJECT_ANCHOR_LAST_SESSION_FILE as LAST_SESSION_FILE } from '../prompt-library/universal-preamble.js';
 import { MsgStore } from '../msg/msg-store.js';
 
@@ -390,4 +390,42 @@ test('L1·L3 read the manual and KNOWHOW inside the repo but not through a link 
     expect(l1!.rows).toContain('착지 → eln pr land --pr <N> · … --dry-run ⛔ `gh pr merge` 직접');
     expect(l3!.rows).toContain('[문서] K-MK-02 항목 2');
   } finally { for (const dir of [home, repo, outside]) rmSync(dir, { recursive: true, force: true }); }
+});
+
+// HAND-TAB-ONE-CONTRACT — `seat boot` renders any registered hand from its registry row · `seat contract` lists anomalies.
+test('seat boot renders a hand tab card from its registry row; an unregistered seat is refused', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'seat-contract-'));
+  const state = seatStateRootOf(home);
+  mkdirSync(join(state, 'TC-H-11'), { recursive: true });
+  writeFileSync(join(state, 'seat-registry.json'), JSON.stringify({ version: 1, seats: [
+    { address: 'TC-H-11', host: 'local', target: 'w8:p3', wake: 'herdr', replyBody: 'agent', optIn: true, runtime: 'codex' },
+    { address: 'NM-1', host: 'local', target: 'w5:p9', wake: 'herdr', replyBody: 'agent', optIn: true },
+  ] }));
+  const output: string[] = [];
+  const errors: string[] = [];
+  const log = spyOn(console, 'log').mockImplementation((line: string) => output.push(line));
+  const error = spyOn(console, 'error').mockImplementation((line: string) => errors.push(line));
+  const prior = process.exitCode;
+  process.exitCode = 0;
+  const cli = new Command();
+  registerSeatBootCommands(cli.command('seat'), { home: () => home, contextNow: () => ({}), livePanes: async () => [{ seat: 'TC-H-11', address: 'w1/t1/p9', kind: 'codex' }] });
+  try {
+    await cli.parseAsync(['seat', 'boot', 'TC-H-11'], { from: 'user' });
+    const card = output.at(-1)!;
+    expect(card).toContain('## 자리 계약');
+    expect(card).toContain('- 등록: seat-roles.yaml TC-H-* · kind hand · pool true');
+    expect(card).toContain('- runtime: codex · host local · 결속 herdr w8:p3');
+    expect(card).toContain('- 범위(work next): TC (seat-roles.yaml scope) — 일 받기 = `eln work next`');
+    expect(card).toContain('- 깨움: mail-request (mail waits in the box — read at the next turn)');
+    expect(process.exitCode).toBe(0);
+    await cli.parseAsync(['seat', 'boot', 'NOPE-9'], { from: 'user' });
+    expect(errors.at(-1)).toContain('seat boot: unknown seat NOPE-9 — unregistered');
+    expect(process.exitCode).toBe(2);
+    process.exitCode = 0;
+    output.length = 0;
+    await cli.parseAsync(['seat', 'contract'], { from: 'user' });
+    expect(output.at(-1)).toBe('contracts 2 · unregistered 1 · no-runtime 1 · stale-target 0 · runtime-mismatch 0 · legacy-name 1 · live els 1 panes');
+    expect(output[0]).toBe('TC-H-11 · TC-H-* hand · scope TC (declared) · runtime codex · wake mail-request · ✋ TC · lease 45m · ⚠ legacy-name');
+    expect(process.exitCode).toBe(3);
+  } finally { process.exitCode = prior ?? 0; log.mockRestore(); error.mockRestore(); rmSync(home, { recursive: true, force: true }); }
 });

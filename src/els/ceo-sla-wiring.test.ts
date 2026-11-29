@@ -49,7 +49,7 @@ for (const opCase of ['busy', 'tab-dead'] as const) {
     expect(wiring).toBeDefined();
     const resEvents: string[] = [];
     const resIntakes: Array<(item: { id: string; status: 'accepted' }) => void> = [];
-    const res = await wireCeoIngressEntry(wiring!.envFor('RES'), {
+    const res = await wireCeoIngressEntry(wiring!.envFor('CLAUDE-OP'), {
       enqueueNotice: (text) => { resEvents.push(text); return { id: `res-${resEvents.length}` }; },
       knock: () => {}, onTransition: () => () => {}, onIntake: (notify) => { resIntakes.push(notify); return () => {}; },
     });
@@ -100,7 +100,7 @@ test('untrusted CEO sender never arms the five-minute external failover or reach
   });
   expect(wiring).toBeDefined();
   const resEvents: string[] = [];
-  const res = await wireCeoIngressEntry(wiring!.envFor('RES'), {
+  const res = await wireCeoIngressEntry(wiring!.envFor('CLAUDE-OP'), {
     enqueueNotice: (text) => { resEvents.push(text); return { id: 'res-1' }; },
     knock: () => {}, onTransition: () => () => {}, onIntake: () => () => {},
   });

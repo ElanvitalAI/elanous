@@ -40,6 +40,9 @@ export interface FleetAuditDeps {
   bus(key: string, body: string, now: Date): 'posted' | 'duplicate' | 'failed';
   /** The CEO channel (telegram) — true = delivered. */
   notify(line: string, key: string): Promise<boolean> | boolean;
+  /** KPI-OWNERS (대표 11-29 16:2x): the accountability line — unowned KPIs · detectors nobody owns · detect→act ratio
+   *  (kit/supervisor-index/owners) over `windowH` · absent = not wired (sims that do not exercise it). */
+  owners?(now: Date, windowH: number): string;
 }
 
 const HEAL_DESCRIBE: Readonly<Record<HealStep['action'], string>> = {
@@ -71,6 +74,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
     const n = (f: FleetFlag) => verdicts.filter(v => v.flags.includes(f)).length;
     const facts = [
       `루프 에이전트 ${members.length} · 읽음 ${readings.length}${unread.length ? ` · 못 읽음 ${unread.join(',')}` : ''} · 보기만 함 ${watchOnly} · 거짓 초록 ${n('false-green')} · 틱 정지 ${n('tick-stale')} · KPI 없음 ${n('kpi-missing')}`,
+      ...(deps.owners ? [(() => { try { return `책임 배선: ${deps.owners!(ctx.now, pn('owners_window_h'))}`; } catch (e) { return `책임 배선 모름 — ${e instanceof Error ? e.message.slice(0, 120) : String(e)}`; } })()] : []),
       `audit_age_min ${auditAge ?? '?'} · 빨강 ${red.red ? `예(${Math.round(red.sinceMin ?? 0)}분)` : '아님'} · 사다리 ${steps.map(s => `${s.action}:${s.target}`).join(', ') || '없음'}`,
     ];
     // no outcome patterns: the ladder itself is the memory (one rung per episode) — a lesson candidate per tick would be L0 noise
@@ -220,6 +224,11 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
         const r = busPost(stateRoot, { type: 'status', from: env.card.address, body, key }, { space: BUS_HQ_SPACE, now: now.getTime() });
         return r.kind === 'posted' ? 'posted' : 'duplicate';
       } catch { return 'failed'; }
+    },
+    owners(now, windowH) {
+      const o = require('../../kit/supervisor-index/owners.js') as typeof import('../../kit/supervisor-index/owners.js');
+      const { cardsRoot } = require('../card.js') as typeof import('../card.js');
+      return o.ownersLine(o.accountability(join(cardsRoot(), '..', '..')), o.detectActRatio(stateRoot, now, windowH));
     },
     async notify(line) {
       const [{ sendTelegramReport }, { getUserConfig }] = await Promise.all([import('../../telegram-report.js'), import('../../user-config.js')]);

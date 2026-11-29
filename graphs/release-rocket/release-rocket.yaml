@@ -1,5 +1,8 @@
 graph_id: release-rocket
 version: 1
+# LOOP-AGENT-DEMOTE (D18): the countdown executor names its owner supervisor — release-rocket (its agent.yaml supervises:)
+supervisors:
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: Release countdown executor (rocket launch L-0…L-9 · quick-pass replay)
   root: 발행국

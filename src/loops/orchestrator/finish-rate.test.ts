@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
+import { _setCliBinSearchForTesting } from '../../storage/cli-bin.js';
 import { finishAdvice, finishHistoryPath, finishTrend, measureFinish, recordFinishHistory, type FinishMetrics, type MeasureFinishDeps } from './finish-rate.js';
 
 const now = new Date('2026-10-04T16:00:00Z');
@@ -428,9 +429,11 @@ function withFakeGh(pathMode: 'fake-only' | 'fake-then-system', run: (paths: { r
   chmodSync(join(bin, 'gh'), 0o755);
   const prevPath = process.env.PATH;
   process.env.PATH = pathMode === 'fake-only' || !prevPath ? bin : `${bin}:${prevPath}`;
+  _setCliBinSearchForTesting(name => name === 'gh' ? [join(bin, 'gh')] : []);
   try {
     run({ root, repo, log, args });
   } finally {
+    _setCliBinSearchForTesting(null);
     if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
     rmSync(root, { recursive: true, force: true });
   }

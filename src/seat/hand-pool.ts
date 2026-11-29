@@ -64,6 +64,9 @@ export interface HandPoolInput {
    */
   readonly panes?: ReadonlyMap<string, PoolPane>;
   readonly idleCloseHours?: number;
+  /** BLOCK-CHURN-AT-DOOR ⑤ — registry aliases (old name → current). An old name is the renamed hand's: its pane is folded into
+   *  the current name (paneStatesOf), so the old row is a tab that is gone — not a pool row. Absent = no aliases. */
+  readonly aliases?: ReadonlyMap<string, string>;
 }
 
 export interface HandPoolEntry {
@@ -120,7 +123,9 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
     return stamps.length ? Math.max(...stamps) : undefined;
   };
   const out: HandPoolEntry[] = [];
+  const oldNames = new Set([...(input.aliases ?? new Map<string, string>()).entries()].filter(([from, to]) => up(from) !== up(to)).map(([from]) => up(from)));
   for (const seat of poolHands(input.seats, input.ladder)) {
+    if (oldNames.has(seat)) continue;
     const home = up(input.ladder.parentOf(seat));
     const owned = input.cells.filter((c) => c.owner && up(c.owner) === seat);
     const open = owned.filter((c) => (c.status === 'yellow' || c.status === 'red') && !cellLanded(c.evidence, input.landedPrs))

@@ -1,12 +1,13 @@
 // SIM-WORLD smart-merge — SMART-MERGE (CEO 11-27 10:0x · 10:2x) on real temp git repos with synthetic events.
 // Each scenario replays one of today's stacks or one edge: a bare origin, a land-side clone (the finisher) and an author
 // clone (hands). Seeds pick file names and landing orders; expected values are literals written from the scenario
-// (file lists, line texts, results), never re-derived from src/git-smart.
+// (file lists, line texts, results), never re-derived from src/kit/smart-merge.
 import { planStalePrCards, type CardReceipt } from '../../../steward/stale-pr-reap.js';
-import { GitWorld } from '../../../git-smart/fixture.js';
-import { deltaSince, prDelta } from '../../../git-smart/delta.js';
+import { GitWorld } from '../../../kit/smart-merge/fixture.js';
+import { deltaSince, prDelta } from '../../../kit/smart-merge/delta.js';
 import { preflightMergeHistory } from '../../../agent-substrate/review-runner-guard.js';
-import { discoverParents, smartRefresh, smartRefreshSync, type SmartRefreshResult } from '../../../git-smart/smart-refresh.js';
+import { discoverParents, smartRefresh, smartRefreshSync, type SmartRefreshResult } from '../../../kit/smart-merge/smart-refresh.js';
+import { refresh as kitRefresh, refreshSync as kitRefreshSync, deletionLines as kitDeletionLines, type SmartMergePolicy } from '../../../kit/smart-merge/api.js';
 import { carriesOwnDiff, patchIdOf, reuseByPatchId } from '../../../cli/land-graph-cli.js';
 import { detectStaleBaseRevert, parseDeclaredRemovals } from '../../../land-guard/stale-base-revert.js';
 import { reviewRangeDelta } from '../../../agent-substrate/self-review-cli.js';
@@ -574,6 +575,82 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.event('smart-merge:rehearsal-regression', { culprit: pr, cells: cells.map(c => c.status) });
       if (hit?.firstFailingCommit !== c2 || pr !== bad) return fail('bisect-culprit', JSON.stringify({ found, pr }));
       return cells.length === 1 && cells[0]!.status === 'delivered' && posts[0]!.includes(`#${bad}`) ? { ok: true } : fail('regression-cell', JSON.stringify(cells));
+    }),
+  },
+  // SUP-SMART-MERGE-ONE (대표 11-29 21:5x): every edge through the ONE kit/smart-merge API on real git — mechanical · LLM within
+  // the cap with both features' context · over the cap → card · FEATURE-CLASH → card · hand-busy · needs-force · one of two
+  // concurrent calls · intended-removal line · genuine revert stays refused. Expected values are scene literals.
+  {
+    id: 'SUP-SMART-MERGE-ONE',
+    title: 'one smart-merge API: mechanical · LLM cap · feature context / clash · hand-busy · never force · one lock · intended vs genuine removal · unparsable union never pushed',
+    devices: [DEVICE],
+    run: (ctx) => withDevice(ctx, async (d) => {
+      const t = tagOf(ctx);
+      const policy: SmartMergePolicy = { llmCap: { maxHunkLines: 12, maxFiles: 2, maxHunks: 3 }, historyDepth: 30,
+        incident: { domain: 'smart-merge', severity: 'P2', by: 'train-manager', caseResults: ['conflict', 'guard', 'needs-force', 'needs-llm', 'error'], genuineRevertClass: 'stale-base-revert' } };
+      const free = () => null;
+      const base = (w: GitWorld, pr: number, head: string, branch: string) => ({ repo: w.land, pr, head, branch, lockDir: w.lockDir, handBusyCheck: free, policy, caller: 'sim' });
+      // (1) mechanical: both sides append to one list
+      { const w = d.world({ 'src/reg.ts': "export const R = [\n  'a',\n];\n" });
+        const h = w.onBranch('m', { 'src/reg.ts': `export const R = [\n  'a',\n  'pr-${t}',\n];\n` }, 'pr', 'main');
+        w.onMain({ 'src/reg.ts': `export const R = [\n  'a',\n  'main-${t}',\n];\n` });
+        const r = kitRefreshSync(base(w, 1, h, 'm'));
+        ctx.recorder.event('smart-merge-one:mechanical', { result: r.result });
+        if (r.result !== 'merged') return fail('mechanical', res(r));
+        if (w.show('m', 'src/reg.ts') !== `export const R = [\n  'a',\n  'main-${t}',\n  'pr-${t}',\n];`) return fail('mechanical-content', w.show('m', 'src/reg.ts')); }
+      const sameLine = (w: GitWorld) => { const h = w.onBranch('f', { 'src/t.ts': `const t = 'pr-${t}';\n` }, 'pr', 'main'); w.onMain({ 'src/t.ts': `const t = 'main-${t}';\n` }); return h; };
+      // (2) LLM within the cap sees both features' context
+      { const w = d.world({ 'src/t.ts': "const t = 'base';\n" }); const h = sameLine(w); const seen: Array<string | undefined> = [];
+        const r = await kitRefresh({ ...base(w, 2, h, 'f'), feature: { block: `A wants pr-${t} · B wants main-${t}` }, llm: async (_p, _x, _w, c) => { seen.push(c); return `const t = 'pr-${t}';\nconst u = 'main-${t}';\n`; } });
+        ctx.recorder.event('smart-merge-one:llm', { result: r.result, context: seen.length });
+        if (r.result !== 'merged' || !same(seen.map(String), [`A wants pr-${t} · B wants main-${t}`])) return fail('llm-context', `${res(r)} ${JSON.stringify(seen)}`); }
+      // (3) over the cap → card, LLM never called
+      { const big = (g: string) => Array.from({ length: 8 }, (_, i) => `const x${i} = '${g}-${t}';`).join('\n') + '\n';
+        const w = d.world({ 'src/big.ts': big('base') }); const h = w.onBranch('b', { 'src/big.ts': big('pr') }, 'pr', 'main'); w.onMain({ 'src/big.ts': big('main') });
+        let calls = 0; const r = await kitRefresh({ ...base(w, 3, h, 'b'), llm: async () => { calls++; return ''; } });
+        ctx.recorder.event('smart-merge-one:cap', { result: r.result, calls });
+        if (r.result !== 'conflict' || calls !== 0 || r.llmCapped !== 'src/big.ts hunk of 24 line(s) > llm_cap.max_hunk_lines 12' || w.remoteHead('b') !== h) return fail('llm-cap', `${res(r)} calls=${calls}`); }
+      // (4) the two cells' done-when clash → card «feature decision», nothing pushed
+      { const w = d.world({ 'src/t.ts': "const t = 'base';\n" }); const h = sameLine(w);
+        const r = await kitRefresh({ ...base(w, 4, h, 'f'), feature: { block: `A done-when t=pr-${t} · B done-when t=main-${t}` }, llm: async () => 'FEATURE-CLASH' });
+        ctx.recorder.event('smart-merge-one:clash', { result: r.result });
+        if (r.result !== 'conflict' || !r.featureClash || !r.card.includes('FEATURE DECISION NEEDED') || w.remoteHead('f') !== h) return fail('feature-clash', res(r)); }
+      // (5) a hand works on the branch → hand-busy · (6) a refused plain push → needs-force (never forced)
+      { const w = d.world({ 'a.txt': 'a\n' }); const h = w.onBranch('h', { 'a.txt': `a\n${t}\n` }, 'pr', 'main'); w.onMain({ 'z.txt': 'z\n' });
+        const busy = kitRefreshSync({ ...base(w, 5, h, 'h'), handBusyCheck: () => 'hand worktree has uncommitted changes on h' });
+        const nf = kitRefreshSync({ ...base(w, 6, h, 'h'), gitFor: (cwd: string) => { const g = cwd === w.land ? w.landRun : (args: readonly string[], o?: Parameters<GitRun>[1]) => w.landRun(['-C', cwd, ...args], o); return (args, o) => args[0] === 'push' ? { status: 1, stdout: '', stderr: ' ! [rejected] h -> h (non-fast-forward)' } : g(args, o); } });
+        ctx.recorder.event('smart-merge-one:refusals', { busy: busy.result, nf: nf.result });
+        if (busy.result !== 'hand-busy' || nf.result !== 'needs-force' || w.remoteHead('h') !== h) return fail('refusals', `${res(busy)} · ${res(nf)}`); }
+      // (7) two calls on one PR at once → one merged, one busy
+      { const w = d.world({ 'a.txt': 'a\n' }); const h = w.onBranch('c', { 'a.txt': `a\n${t}\n` }, 'pr', 'main'); w.onMain({ 'z.txt': 'z\n' });
+        const first = kitRefresh({ ...base(w, 7, h, 'c'), llm: async () => '' }); const second = kitRefreshSync(base(w, 7, h, 'c')); const r1 = await first;
+        if (!same([r1.result, second.result].sort(), ['busy', 'merged'])) return fail('one-lock', `${res(r1)} · ${res(second)}`); }
+      // (8) intended rewrite → declaration line · (9) stale copy → refusal stays
+      const lines = (g: string) => Array.from({ length: 12 }, (_, i) => `export const ${g}${i} = ${i};`).join('\n') + '\n';
+      for (const [kind, own] of [['intended', 'export const keep = 1;\nexport const replaced = true;\n'], ['genuine', 'export const keep = 1;\n']] as const) {
+        const w = d.world({ 'src/x.ts': 'export const keep = 1;\n' });
+        w.onBranch('d', { 'b.txt': 'b\n' }, 'start', 'main');
+        w.onMain({ 'src/x.ts': `export const keep = 1;\n${lines('other')}` }, 'feat: other PR (#9001)');
+        w.mergeMainInto('d');
+        const h = w.onBranch('d', { 'src/x.ts': own, 'b.txt': `b-${t}\n` }, `${kind} edit`);
+        w.l(['fetch', '-q', 'origin']);
+        const v = kitDeletionLines(w.land, { mainRef: 'origin/main', head: h, body: '', policy });
+        ctx.recorder.event('smart-merge-one:deletion', { kind, ok: v.ok, lines: v.lines.length, genuine: v.genuine.length });
+        if (kind === 'intended' && (!v.ok || !same(v.lines, ['의도된 삭제: src/x.ts (smart-merge: the PR rewrites these lines — no stale copy of main)']))) return fail('intended-line', JSON.stringify(v));
+        if (kind === 'genuine' && (v.ok || v.lines.length !== 0 || v.genuine[0]?.file !== 'src/x.ts')) return fail('genuine-revert', JSON.stringify(v));
+      }
+      // (10) SMART-MERGE-APPEND-UNION-CORRUPT (#40165 shape): both sides add the same test, one line different — the old line
+      // union tore that line out of its test → no union now · sync → needs-llm · async with an unparsable answer → card · push 0.
+      { const top = "import { expect, test } from 'bun:test';\n";
+        const par = (a: string) => `${top}\ntest('parity ${t}', () => {\n  const parsed = { hits: 7 };\n  ${a}\n});\n`;
+        const w = d.world({ 'src/bench.test.ts': top });
+        const h = w.onBranch('u', { 'src/bench.test.ts': par('expect(parsed.hits).toBe(7);') }, 'pr', 'main');
+        w.onMain({ 'src/bench.test.ts': par('expect(parsed.hits).not.toBe(0);') });
+        const s = kitRefreshSync(base(w, 10, h, 'u'));
+        const a = await kitRefresh({ ...base(w, 11, h, 'u'), llm: async () => `test('parity ${t}', () => {\n  expect(parsed.hits).toBe(7);\n` });
+        ctx.recorder.event('smart-merge-one:append-union-unparsable', { sync: s.result, async: a.result });
+        if (s.result !== 'needs-llm' || a.result !== 'conflict' || w.remoteHead('u') !== h) return fail('append-union-unparsable', `${res(s)} · ${res(a)}`); }
+      return { ok: true };
     }),
   },
   // GH-BUDGET-GOVERNOR (0.3.39 P0): the one gh door — shared open-PR snapshot · global cooldown · per-seat budget.

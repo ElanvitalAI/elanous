@@ -1,6 +1,6 @@
 // SIM-WORLD supervisors · the delegated bodies (decision 11-27 «3 planes: guardian = infra · land-steward = landing»):
 //   SUP-MACROPHAGE    — the macrophage card reaps through the guardian reaper (real planReap) · a target the guardian already
-//                       reaped is never reaped again · an unkillable orphan cards RES once.
+//                       reaped is never reaped again · an unkillable orphan cards OP once (the macrophage graph's escalation seat).
 //   SUP-REAP-OVERLAP  — guardian sanitize and the macrophage card on the same orphans, both orders: one kill per target.
 //   SUP-TRAIN-MANAGER — the train-manager card proposes a lane pin for the land-steward policy pack (mail only) · a pinned
 //                       lane is left alone · churn that outlives escalate_after_min cards TC once.
@@ -20,6 +20,8 @@ import { tickAgent, type AgentPorts } from '../../../loop-agent/runtime.js';
 import { createBody as macrophageBody, type MacrophageDeps } from '../../../loop-agent/bodies/macrophage.js';
 import { createBody as trainBody, type TrainManagerDeps } from '../../../loop-agent/bodies/train-manager.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 const seedsOf = (ctx: SimWorldScenarioContext): number[] => [0, 1, 2, 3, 4].map(i => ctx.seed + i);
@@ -101,13 +103,13 @@ export const pr = (n: number, files: string[]): PrInfo => ({ number: n, head: hx
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'SUP-MACROPHAGE',
-    title: 'macrophage card → guardian reaper: the 3 h test-universe orphan is reaped once by exact PID (young orphan and seat untouched) · an unkillable orphan cards RES once',
+    title: 'macrophage card → guardian reaper: the 3 h test-universe orphan is reaped once by exact PID (young orphan and seat untouched) · an unkillable orphan cards OP once (the demoted graph\'s escalation seat · LOOP-AGENT-DEMOTE)',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
         const w = reaperWorld(seed);
         const root = join(ctx.universeRoot, `mac-s${seed}`);
-        const card = loadCard('macrophage');
-        const { p, posts } = ports(root, 'macrophage', 'RES');
+        const card = graphCard('macrophage-agent');
+        const { p, posts } = ports(root, 'macrophage', 'OP');
         const body = macrophageBody({ stateRoot: root, card }, w.deps);
         const r1 = await tickAgent(card, body, p, at(0));
         const r2 = await tickAgent(card, body, p, at(31));
@@ -116,14 +118,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (r1.kpi !== 1 || r2.kpi !== 0) return fail('kpi-stuck', `seed ${seed}: kpi ${r1.kpi} → ${r2.kpi}`);
         if (!p.memory.cases(50).some(c => c.kind === 'tick' && c.why.includes('orphans_over_2h 1'))) return fail('kpi-line-missing', `seed ${seed}`);
         if (posts.length) return fail('in-policy-escalation', `seed ${seed}: ${JSON.stringify(posts)}`);
-        // fault: the reaper cannot kill it → one card to RES after escalate_after_min
+        // fault: the reaper cannot kill it → one card to OP (graph loop.owner · LOOP-AGENT-DEMOTE) after escalate_after_min
         const f = reaperWorld(seed, { unkillable: true });
         const fr = join(ctx.universeRoot, `mac-f${seed}`);
-        const fp = ports(fr, 'macrophage', 'RES');
+        const fp = ports(fr, 'macrophage', 'OP');
         const fb = macrophageBody({ stateRoot: fr, card }, f.deps);
         for (let i = 0; i < 6; i++) await tickAgent(card, fb, fp.p, at(i * 31));
         const cards = fp.posts.filter(x => x.key.startsWith('kpi-breach:'));
-        if (cards.length !== 1 || cards[0]!.to !== 'RES') return fail('escalation', `seed ${seed}: ${JSON.stringify(cards.map(c => c.to))}`);
+        if (cards.length !== 1 || cards[0]!.to !== 'OP') return fail('escalation', `seed ${seed}: ${JSON.stringify(cards.map(c => c.to))}`);
       }
       ctx.recorder.event('sup:macrophage', { seeds: 5 });
       return { ok: true };
@@ -134,16 +136,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'the real guardian sanitize (runGuardian) and the macrophage card on the same orphan, both orders and a slow death (still in ps after SIGTERM), under the shared reaper lock: exactly one signal and one audit row per target',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
-        const card = loadCard('macrophage');
+        const card = graphCard('macrophage-agent');
         // order A: guardian first, then the card
         const a = reaperWorld(seed);
         a.guardianSanitize(at(0), join(ctx.universeRoot, `ov-ga${seed}`));
-        const ra = join(ctx.universeRoot, `ov-a${seed}`); const pa = ports(ra, 'macrophage', 'RES');
+        const ra = join(ctx.universeRoot, `ov-a${seed}`); const pa = ports(ra, 'macrophage', 'OP');
         const tA = await tickAgent(card, macrophageBody({ stateRoot: ra, card }, a.deps), pa.p, at(1));
         if (JSON.stringify(a.kills) !== JSON.stringify([{ pid: 4100 + seed, by: 'GUARDIAN' }]) || tA.acted.length) return fail('double-reap', `seed ${seed} A: kills ${JSON.stringify(a.kills)} · acted ${JSON.stringify(tA.acted)}`);
         // order B: the card first, then the guardian
         const b = reaperWorld(seed);
-        const rb = join(ctx.universeRoot, `ov-b${seed}`); const pb = ports(rb, 'macrophage', 'RES');
+        const rb = join(ctx.universeRoot, `ov-b${seed}`); const pb = ports(rb, 'macrophage', 'OP');
         await tickAgent(card, macrophageBody({ stateRoot: rb, card }, b.deps), pb.p, at(0));
         b.guardianSanitize(at(1), join(ctx.universeRoot, `ov-gb${seed}`));
         if (JSON.stringify(b.kills) !== JSON.stringify([{ pid: 4100 + seed, by: 'MACROPHAGE' }])) return fail('double-reap', `seed ${seed} B: ${JSON.stringify(b.kills)}`);
@@ -151,7 +153,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         // order C (Terra #40447 must-fix 2): the card signals first and the orphan is STILL in ps when the guardian plans —
         // the guardian re-checks the shared audit inside the lock and skips it: one signal, one audit row
         const c = reaperWorld(seed, { slowDeath: true });
-        const rc = join(ctx.universeRoot, `ov-c${seed}`); const pc = ports(rc, 'macrophage', 'RES');
+        const rc = join(ctx.universeRoot, `ov-c${seed}`); const pc = ports(rc, 'macrophage', 'OP');
         await tickAgent(card, macrophageBody({ stateRoot: rc, card }, c.deps), pc.p, at(0));
         c.guardianSanitize(at(1), join(ctx.universeRoot, `ov-gc${seed}`));
         if (JSON.stringify(c.kills) !== JSON.stringify([{ pid: 4100 + seed, by: 'MACROPHAGE' }])) return fail('double-signal', `seed ${seed} C: ${JSON.stringify(c.kills)}`);

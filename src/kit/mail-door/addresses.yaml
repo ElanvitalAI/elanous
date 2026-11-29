@@ -1,0 +1,39 @@
+# KIT mail-door · address book — «who answers this address?» (MAIL-DEAD-ADDRESS-GUARD · CEO 11-29 16:0x)
+#
+# S: TC-H-POOL-2 waited ✋ on «RES 의 영수 회신» — there is no RES seat (resources = the guardian loop agent · a pregate
+#    receipt is written by the tool under seat-state/RES/evidence/PREGATE-GREEN). 11-29: 11 mails to RES (GUARDIAN · MVP-B ·
+#    OP · TC) and 3 to REL sat unread; the seat registry still lists RES/REL els panes that no longer exist, so the live
+#    probe called them live and the dormant reroute never ran.
+# A: the msg store (the one ledger write path) reads THIS table on every post to the canonical ledger:
+#    answer: none  — nobody answers here. A seat's own post (`eln msg post` · MsgPost tool, no automatic door) is REFUSED
+#                    with `guide` (where to go instead). Mail an automatic door posts (loops · graphs · producers) goes to
+#                    `automation` (never back to the sender → `fallback`).
+#    forward: X    — an old address with an answering party: every post goes to X (`forwarded-from:<address>` ref).
+#    passKinds     — kinds that stay at the address (REL `coord` = release proofs the release waiver reads in REL's box).
+# Change routing HERE, not in TypeScript. An override `<state>/msg/mail-addresses.yaml` (same shape · each address it
+# names replaces the built-in row; `answer: seat` removes a row — a revived seat) is read when present.
+version: 1
+fallback: OP
+addresses:
+  RES:
+    answer: none
+    guide: "RES 자리는 없다 — pregate 영수는 도구가 만든다(eln pr pregate · seat-state/RES/evidence/PREGATE-GREEN) · 자원 결정(호스트·VM·임대·자격·한도)은 수호자 GUARDIAN 루프(--to GUARDIAN) · 막힘 ✋ 는 내 조율자에게"
+    automation: GUARDIAN
+  RES-INFRA:
+    answer: none
+    guide: "RES-INFRA 는 옛 주소다 — 자원 결정은 수호자 GUARDIAN 루프(--to GUARDIAN) · pregate 영수는 도구(eln pr pregate) · 막힘 ✋ 는 내 조율자에게"
+    automation: GUARDIAN
+  REL:
+    answer: none
+    guide: "REL 자리는 없다 — 발행은 발행 로켓 RELEASE-ROCKET 루프(--to RELEASE-ROCKET · eln release …) · 발행 증명(--kind coord)만 REL 원장에 남는다"
+    automation: RELEASE-ROCKET
+    passKinds: [coord]
+  # LOOP-AGENT-DEMOTE (CEO 11-29): demoted graph bodies have no voice — their old address goes to the owner supervisor that
+  # keeps their KPI (agent.yaml `supervises:`).
+  WATCHERS-CHECK: { forward: GUARDIAN }
+  SILENCE-WATCH: { forward: GUARDIAN }
+  MACROPHAGE: { forward: GUARDIAN }
+  FED-ANALYST: { forward: GUARDIAN }
+  RUN-SUPERVISOR: { forward: RUN-DOCTOR }
+  AUTOPSY: { forward: RUN-DOCTOR }
+  SUPERVISOR-AUDITOR: { forward: JUDGE-BUTLER }

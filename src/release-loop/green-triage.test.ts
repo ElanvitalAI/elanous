@@ -89,3 +89,28 @@ test('a shallow history is flagged in the result and the rendered head', () => {
     '⚠ shallow git history (/w) — merges older than its first commit read as supply',
   ]);
 });
+
+test('JUD-LOOP-SIGN: the butler queue splits «judge now» — butler / JUD stay · an evidence gap moves to (b) with the butler reason', () => {
+  const items = [
+    cell('BUTLER-SIGNS', '#39933 merged · PREGATE-GREEN/39933-0123456789ab-lanehost'),
+    cell('SEC-CELL', '#39933 merged · PREGATE-GREEN/39933-0123456789ab-lanehost'),
+    cell('X-E4', '#39905 merged · PREGATE-GREEN/39905-0123456789ab-lanehost'),
+  ];
+  const butlerQueue = { at: '2026-11-29T02:00:00.000Z', rows: [
+    { cell: 'SEC-CELL', lane: 'jud' as const, reason: 'security-4' as const, why: 'remote-exec' },
+    { cell: 'X-E4', lane: 'evidence' as const, reason: 'missing' as const, why: 'E4 cell: its own E4 evidence run' },
+  ] };
+  const result = triageGreen('0.3.40', items, { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [], butlerQueue });
+  expect(result.counts).toEqual({ judge: 2, evidence: 1, supply: 0 });
+  expect(result.rows.judge.map((row) => [row.id, row.judge ?? null, row.butlerReason ?? null])).toEqual([['BUTLER-SIGNS', 'butler', null], ['SEC-CELL', 'JUD', 'security-4']]);
+  expect(result.rows.evidence.map((row) => [row.id, row.reason])).toEqual([['X-E4', '#39905 merged + receipt · butler: missing — E4 cell: its own E4 evidence run']]);
+  expect(renderGreenTriage(result).split('\n')[1]).toBe('(a) judge now — merged + receipt: 2 (butler 1 · JUD 1)');
+});
+
+test('JUD-LOOP-SIGN: no butler queue → judge rows unsplit (no lane) · a stale queue note is a warning', () => {
+  const items = [cell('A', '#39933 merged · PREGATE-GREEN/39933-0123456789ab-lanehost')];
+  const plain = triageGreen('0.3.40', items, { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [] });
+  expect(plain.rows.judge.map((row) => row.judge ?? null)).toEqual([null]);
+  const stale = triageGreen('0.3.40', items, { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [], butlerQueue: null, butlerQueueNote: 'judge butler queue stale (40 min > 30) — lanes not applied' });
+  expect(stale.warnings).toEqual(['judge butler queue stale (40 min > 30) — lanes not applied']);
+});

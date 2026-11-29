@@ -1,7 +1,7 @@
 // SIM-WORLD supervisors — SIM-RECEIPT-CARRY (11-28 19:xx · greens 3/h vs 10: «시뮬 영수 미충족 — 장면 … 영수 없음» on cells whose
 // authors ran the scene, because the land graph's merges moved the head, and the butler's own run said «this tree does not
 // contain …» for every squash-landed PR). Each scene drives the REAL judge-butler wake (wakeButler → runTick → the kit's
-// assessSimEvidence) over a REAL git repo in the universe: the carry door is src/git-smart/delta.ts carryProofAt and the
+// assessSimEvidence) over a REAL git repo in the universe: the carry door is src/kit/smart-merge/delta.ts carryProofAt and the
 // butler's own run is src/kit/requirement-judge/sim-run.ts runNamedScene (landedIn on the build commit) — only the scene runner, the
 // LLM and gh are faked. Five seeds per scene, both engines. Expectations are independent literals (rule 11).
 //   JB-SIM-CARRY-MERGE        receipt on head A · landed head B = A ⊕ a clean main merge → signed, the line says «승계 ← A»
@@ -14,7 +14,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitAt, type GitRun } from '../../../git-fs/smart-run.js';
-import { carryProofAt } from '../../../git-smart/delta.js';
+import { carryProofAt } from '../../../kit/smart-merge/delta.js';
 import { runNamedScene } from '../../../kit/requirement-judge/sim-run.js';
 import { loadSimEvidencePolicy, type SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
 import { extractTestFlag, resolveTestRoot } from '../../../cli/test-flag.js';
@@ -24,9 +24,9 @@ import { declared, full, runs, side, withCriterion } from './judge-sim-receipt.j
 
 const CRIT = 'JB-CRIT-EMPTY 장면이 5 seeds · 두 엔진에서 초록';
 const ID = ['-c', 'user.name=sim', '-c', 'user.email=sim@elanous.local', '-c', 'commit.gpgsign=false'];
-interface Repo { readonly dir: string; readonly git: GitRun; readonly a: string; readonly b: string; readonly c: string; readonly squash: string; readonly beforeSquash: string }
+export interface Repo { readonly dir: string; readonly git: GitRun; readonly a: string; readonly b: string; readonly c: string; readonly squash: string; readonly beforeSquash: string }
 /** main M0 → PR commit A (own.ts) · main M1 (other.txt) · PR merges main → B · PR own commit → C · main squashes B «(#pr)». */
-function repo(dir: string, pr: number, seed: number): Repo {
+export function repo(dir: string, pr: number, seed: number): Repo {
   mkdirSync(dir, { recursive: true });
   const git = gitAt(dir, { timeoutMs: 30_000 });
   const must = (args: string[]): string => { const r = git(args); if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr.trim()}`); return r.stdout.trim(); };

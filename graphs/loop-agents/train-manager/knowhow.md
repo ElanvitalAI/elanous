@@ -41,3 +41,11 @@
 - 종류: heuristic
 - 검증: 2026-11-18 참 (LANDING-KNOWHOW L14)
 - 출처: LANDING-KNOWHOW L14 · 상태: active
+
+## K-TRAIN-MANAGER-006 같은 head GREEN 영수가 있는 draft 는 줄을 굶긴다 — ready 로 (2026-11-29)
+- 상황: 열린 PR 267 중 draft 225 · 그중 68 이 같은 head pregate GREEN 영수를 갖고도 draft 에 머물렀다 — land-graph 는 draft 를 건너뛴다.
+- 처방(힐링): PR 트리아지 그래프(graphs/triggers/pr-triage.yaml)가 KPI green_draft_prs 를 재고, 0 이 아니면 같은 head GREEN ⊕ base main ⊕ 충돌 신호 없음인 draft 를 gh pr ready 한다. 7일+ 무활동은 칸 상태를 먼저 보고(진행 중 칸 = 닫지 않음) 닫는다.
+- 재는 명령: eln land triage count --json
+- 종류: playbook
+- 검증: 2026-11-29 참 (src/kit/pr-aging/pr-aging.test.ts PR triage 시뮬 엣지)
+- 출처: 대표 11-29 21:4x · 상태: active

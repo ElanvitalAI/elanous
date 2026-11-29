@@ -5,7 +5,7 @@
 // not satisfy today is an expected-red row in worlds/expect/memory.json whose redReason is the literal first mismatching key —
 // the gap list of the contract (each red row names its cell in `reason`). A red row that turns green is promote-required.
 // Safety: every scene refuses to run unless the product's memory roots resolve inside its universe (never ~/.elanous).
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { elanousStateRoot } from '../../../autopilot/state-paths.js';
@@ -455,8 +455,17 @@ export const MEMORY_CONTRACT_SCENES: readonly Scene[] = [
   }),
   S('MV10-PROJECT-PERSONAL', '프로젝트 내 개인(자리 × 저장소) 범위 = 다른 저장소로 새지 않는다', { separate: true }, async u => {
     const repo = (n: string) => { const d = join(u.root, 'repos', n); mkdirSync(join(d, '.git'), { recursive: true }); return d; };
-    const dirOf = (cwd: string) => resolveMemoryStore(cwd, { env: OP_TRACK_ENV, baseRoot: u.base }).dir;
-    return { separate: dirOf(repo('x')) !== dirOf(repo('y')) };
+    const dirOf = (cwd: string) => resolveMemoryStore(cwd, { env: { ...OP_TRACK_ENV, ELANOUS_MEMORY_STORE_SCOPE: 'project-personal' }, baseRoot: u.base }).dir;
+    const x = repo('x'); const y = repo('y');
+    const dx = dirOf(x); const dy = dirOf(y);
+    const shared = resolveMemoryStore(x, { env: { NODE_ENV: 'test' }, baseRoot: u.base }).dir;
+    const wide = resolveMemoryStore(x, { env: OP_TRACK_ENV, baseRoot: u.base }).dir;
+    const a = saveSeatMemory({ name: 'preference', description: 'preference', type: 'project', body: 'prefer alpha' }, dx, 'OP', SRC);
+    const b = saveSeatMemory({ name: 'preference', description: 'preference', type: 'project', body: 'prefer beta' }, dy, 'OP', SRC);
+    return { separate: dx !== dy && a.ok && b.ok
+      && listSeatMemories(dx).some(e => e.body === 'prefer alpha')
+      && listSeatMemories(dy).some(e => e.body === 'prefer beta')
+      && listSeatMemories(shared).length === 0 && listSeatMemories(wide).length === 0 };
   }),
   S('MV10-DELETE-ONE-SCOPE-OTHER-STAYS', '한 범위에서 지워도 같은 주제의 다른 범위 항목은 남는다', { project: [], seat: ['review-order'] }, async u => {
     const proj = projectMemoryDir({ commonDir: join(u.root, 'p', '.git'), worktreeRoot: join(u.root, 'p'), name: 'p', key: 'p00000000000' }, u.base);
@@ -499,12 +508,55 @@ export const MEMORY_CONTRACT_SCENES: readonly Scene[] = [
     const r = crownCard(u, 'OP', 'crown-1128-mk-docs-only', FUTURE);
     return { written: r.ok && files(u.dir('OP'), 'crown-').length === 1 };
   }),
-  S('MX3-CORE-BLOCK-CAP', '지시 카드 9장 → 핵심 블록 상한 안 · 만료 먼 순으로 자르기 · 만료된 것 제외', { hasLatest: true, dropsExpired: true, dropsEarliest: true, withinCap: true }, async u => {
-    const pad = 'x'.repeat(380);
-    for (let i = 1; i <= 8; i++) crownCard(u, 'OP', `crown-1128-s${i}-cell-only`, `2099-0${i}-01T00:00:00.000Z`, `\u{1F451} 지시 ${i} ${pad}`);
-    crownCard(u, 'OP', 'crown-1101-old-cell-only', PAST, '\u{1F451} 만료된 지시');
+  // MEMORY-CORE-BLOCK FU (seat-state/OP/evidence/20261129/MEMORY-RFC-GAP.md ②-1) — the real-data shape: 40 hand cards with no
+  // expiry. Order = pinned first → newest write first · one description line per card · a superseded card never rides.
+  S('MX3-CORE-BLOCK-CAP', '지시 카드 40장(옛 핀 2 · 최신 5 · 대체 2) → 꼬리 = 핀 ⊕ 최신 지시 · 대체 0 · 본문 0 · 상한 안', {
+    first7: ['crown-1120-old-pin-b', 'crown-1120-old-pin-a', 'crown-1129-latest-5', 'crown-1129-latest-4', 'crown-1129-latest-3', 'crown-1129-latest-2', 'crown-1129-latest-1'],
+    cards: 15, superseded: 0, bodies: 0, withinCap: true,
+  }, async u => {
+    const dir = u.dir('OP');
+    const stamp = (name: string, iso: string) => { const t = new Date(iso); utimesSync(join(dir, `${name}.md`), t, t); };
+    const card = (name: string, iso: string) => { crownCard(u, 'OP', name, FUTURE, `\u{1F451} 본문 ${name} ${'b'.repeat(900)}`); stamp(name, iso); };
+    for (const [n, iso] of [['crown-1120-old-pin-a', '2026-11-20T00:00:00.000Z'], ['crown-1120-old-pin-b', '2026-11-20T00:01:00.000Z']] as const) {
+      crownCard(u, 'OP', n, FUTURE, `\u{1F451} 본문 ${n} ${'b'.repeat(900)}`); pinSeatMemory(n, dir); stamp(n, iso);
+    }
+    for (let i = 0; i < 31; i++) card(`crown-1121-filler-${String(i).padStart(2, '0')}`, `2026-11-21T00:${String(i).padStart(2, '0')}:00.000Z`);
+    for (let i = 1; i <= 5; i++) card(`crown-1129-latest-${i}`, `2026-11-29T10:0${i}:00.000Z`);
+    for (const n of ['crown-1129-superseded-a', 'crown-1129-superseded-b']) {
+      card(n, '2026-11-29T11:00:00.000Z');
+      const path = join(dir, `${n}.md`); const text = readFileSync(path, 'utf8');
+      const m = /^triage: (\{.*\})$/mu.exec(text);
+      const triage = { ...(m ? JSON.parse(m[1]!) as Record<string, unknown> : { kind: '교정', scope: 'seat' }), supersededBy: 'crown-1129-latest-5.md' };
+      writeFileSync(path, m ? text.replace(m[0], `triage: ${JSON.stringify(triage)}`) : text.replace('\ntype: feedback\n', `\ntype: feedback\ntriage: ${JSON.stringify(triage)}\n`));
+      stamp(n, '2026-11-29T11:00:00.000Z');
+    }
     const text = turnText(u, 'OP', '다음 칸 진행', 'cap') ?? '';
-    return { hasLatest: text.includes('crown-1128-s8-cell-only'), dropsExpired: !text.includes('crown-1101-old-cell-only'), dropsEarliest: !text.includes('crown-1128-s1-cell-only'), withinCap: text.length <= 4_000 };
+    const head = '## \u{1F451} 지시 카드 — OP';
+    const tail = text.includes(head) ? text.slice(text.indexOf(head)).split('\n\n')[0]! : '';
+    const names = tail.split('\n').map(l => /^- (crown-\S+) — /u.exec(l)?.[1]).filter((n): n is string => !!n);
+    return { first7: names.slice(0, 7), cards: names.length, superseded: names.filter(n => n.includes('superseded')).length,
+      bodies: (tail.match(/\u{1F451} 본문 /gu) ?? []).length, withinCap: tail.length - tail.split('\n')[0]!.length <= 1_500 };
+  }),
+  // MEMORY-INDEX-HYGIENE FU (MEMORY-RFC-GAP ②-2) — the hand-made headed sections (charter · character · first principle ·
+  // «무효로 한 것») sit at the bottom of an overflowing index; the session-start index reserves them first, then the newest.
+  S('MH4-INDEX-CHARTER-BUNDLE-FIRST', '색인이 상한을 넘어도 헌장 묶음은 세션 시작 색인에 늘 실리고 나머지는 최신 기억부터', {
+    truncated: true, charter: [true, true, true, true, true], newest: true, lastFillerKept: false,
+  }, async u => {
+    const dir = u.dir('OP'); mkdirSync(dir, { recursive: true });
+    const filler = Array.from({ length: 150 }, (_, i) => `- [old-fact-${String(i).padStart(3, '0')}](old-fact-${String(i).padStart(3, '0')}.md) — ${'o'.repeat(150)}`);
+    const charter = [
+      '# OP 기억 색인 (공용 헌장이 먼저)',
+      '- \u2b50\u2b50\u2b50 공용 헌장(관측→인지→힐링) = ../_common/charter-common.md',
+      '- [character-owner-not-clerk](character-owner-not-clerk.md) — 캐릭터 = 주인·지휘관·동반자',
+      '## 옛 규칙 중 헌장과 충돌해 무효로 한 것',
+      '- «OP 직접 착지·대행 금지» → 무효',
+    ];
+    writeFileSync(join(dir, 'MEMORY.md'), `${filler.join('\n')}\n\n${charter.join('\n')}\n`);
+    save(u, 'OP', 'newest-fact-1129', '11-29 새 사실', '11-29 새 사실');
+    const content = buildSeatMemoryIndexSystemMessages({ cwd: u.cwd('OP'), sessionId: u.key }, u.deps()).map(m => String(m.content)).join('\n');
+    const lines = content.split('\n');
+    return { truncated: content.includes('줄만 실었다'), charter: charter.map(l => lines.includes(l)), newest: content.includes('[newest-fact-1129]'),
+      lastFillerKept: lines.some(l => l.startsWith('- [old-fact-149]')) };
   }),
   S('MX4-STEWARD-CANARY', '메모리 집사 루프 에이전트(플러그인) ⊕ 카나리 KPI', { steward: true, canaryKpi: true }, async () => {
     const yaml = join(REPO_ROOT, 'graphs', 'loop-agents', 'memory-steward', 'agent.yaml');

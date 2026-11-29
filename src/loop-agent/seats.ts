@@ -14,3 +14,16 @@ export const V2_AGENT_SEATS: Readonly<Record<string, string>> = {
   'supervisor-auditor': 'SUPERVISOR-AUDITOR', // 감독 감사관 (SUPERVISOR-AUDITOR-LOOP · fleet-audit kind · L0 OP)
   'rail-canary': 'RAIL-CANARY', // 레일 캐너리 (RAIL-CANARY-AUTO-ROLLBACK · canary.check kind · L0 OP)
 };
+
+// LOOP-AGENT-DEMOTE (대표 11-29): alias registry DATA only — a demoted graph body has no voice, so its old seat (and `loop:<id>`)
+// belongs to the owner supervisor that keeps its KPI (agent.yaml `supervises:`). The «없는 주소 가드» reads this map (correction
+// notice · alias forward); this file decides nothing. The bodies' own posts keep their old `from` seat.
+export const DEMOTED_AGENT_OWNER_SEATS: Readonly<Record<string, string>> = {
+  'WATCHERS-CHECK': 'GUARDIAN',
+  'SILENCE-WATCH': 'GUARDIAN',
+  MACROPHAGE: 'GUARDIAN',
+  'FED-ANALYST': 'GUARDIAN',
+  'RUN-SUPERVISOR': 'RUN-DOCTOR',
+  AUTOPSY: 'RUN-DOCTOR',
+  'SUPERVISOR-AUDITOR': 'JUDGE-BUTLER',
+};

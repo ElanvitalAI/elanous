@@ -80,6 +80,7 @@ export function pipelineGraphIdentity(): { graphId: string; graphVersion: string
  *  (RFC §4: *"이 RFC 가 정작 원하는 셋(도달 불가 · 미정의 목적지 · 종료 불가 순환)은 TS 가 원리적으로 못 한다"*).
  *  ⛔ 셋은 «서로 다른 사유»여야 한다 — 한 사유로 접히면 「무엇이 깨졌나」를 못 가른다. */
 export type PipelineGraphDefect =
+  | { kind: 'missing-entry'; node: string }
   | { kind: 'unreachable-node'; node: string }
   | { kind: 'undefined-destination'; from: string; to: string }
   | { kind: 'inescapable-cycle'; nodes: readonly string[] };
@@ -109,6 +110,7 @@ export function inspectPipelineGraph(
 ): PipelineGraphDefect[] {
   const nodes = new Set(Object.keys(edges));
   const defects: PipelineGraphDefect[] = [];
+  if (!nodes.has(entry)) defects.push({ kind: 'missing-entry', node: entry });
 
   // ⑵ 미정의 목적지 — 선언에 «없는» 노드로 가는 엣지
   for (const from of nodes) {

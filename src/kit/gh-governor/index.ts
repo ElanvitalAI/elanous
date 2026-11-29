@@ -1,6 +1,6 @@
 // Kit gh-governor — GH-BUDGET-GOVERNOR (0.3.39 P0 · 11-28 19:0x · 20:0x KST). The one gh door (src/git-fs/gh-cli.ts) asks this
-// kit before and after every GitHub call: a global secondary-limit cooldown every caller honours (no retry storm), a per-seat
-// GraphQL budget per rolling hour with a ledger, and (open-pr-snapshot.ts) one shared open-PR snapshot instead of N seats each
+// kit before and after every GitHub call: a global secondary-limit cooldown every caller honours (no retry storm), a per-actor
+// GraphQL budget per rolling hour under a per-seat ceiling, reserved lanes (land graph · release graph) with a ledger, and (open-pr-snapshot.ts) one shared open-PR snapshot instead of N seats each
 // paging the whole PR list. Numbers live in graphs/policies/gh-governor.yaml — this file holds none.
 //
 // Incident: `API rate limit already exceeded for user ID …` on GraphQL while `gh api rate_limit` showed ~4,600/5,000 left =
@@ -13,7 +13,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import { resolveCallerIdentity } from '../../allocation/identity.js';
+import { resolveCallerIdentity, type AllocEnv } from '../../allocation/identity.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 
 export interface GhGovernorPolicy {
@@ -22,8 +22,15 @@ export interface GhGovernorPolicy {
     readonly lockStaleSec: number; readonly listLimit: number; readonly filesBatch: number;
   };
   readonly cooldown: { readonly defaultSec: number; readonly maxSec: number; readonly escalateFactor: number; readonly escalateWindowSec: number };
-  readonly budget: { readonly graphqlPerSeatPerHour: number; readonly overrides: Readonly<Record<string, number>> };
+  readonly budget: {
+    readonly graphqlPerSeatPerHour: number; readonly overrides: Readonly<Record<string, number>>;
+    /** GH-BUDGET-PER-ACTOR: the inner cap — one actor (governorActor) of a seat, per rolling hour. */
+    readonly graphqlPerActorPerHour: number; readonly actorOverrides: Readonly<Record<string, number>>;
+  };
+  /** Reserved lanes: an actor listed here is metered against its lane only — never the seat ceiling or the actor cap. */
+  readonly lanes: readonly GhBudgetLane[];
 }
+export interface GhBudgetLane { readonly name: string; readonly actors: readonly string[]; readonly graphqlPerHour: number }
 
 export const ghGovernorPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'gh-governor.yaml');
 
@@ -43,6 +50,29 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       overrides[seat.toUpperCase()] = n;
     }
   }
+  const actorOverrides: Record<string, number> = {};
+  const rawActorOverrides = v?.budget?.actor_overrides;
+  if (rawActorOverrides && typeof rawActorOverrides === 'object') {
+    for (const [actor, n] of Object.entries(rawActorOverrides)) {
+      if (!isActorKey(actor) || typeof n !== 'number' || !Number.isFinite(n) || n < 0) throw new Error(`gh-governor policy: invalid budget.actor_overrides.${actor}`);
+      actorOverrides[actor] = n;
+    }
+  }
+  const lanes: GhBudgetLane[] = [];
+  const rawLanes = (v as Record<string, unknown> | null)?.lanes;
+  if (rawLanes !== undefined && rawLanes !== null) {
+    if (typeof rawLanes !== 'object' || Array.isArray(rawLanes)) throw new Error('gh-governor policy: invalid lanes');
+    const seen = new Set<string>();
+    for (const [name, raw] of Object.entries(rawLanes as Record<string, unknown>)) {
+      const l = raw as { actors?: unknown; graphql_per_hour?: unknown } | null;
+      const actors = l?.actors;
+      const n = l?.graphql_per_hour;
+      if (!Array.isArray(actors) || actors.length === 0 || !actors.every(a => typeof a === 'string' && isActorKey(a) && !seen.has(a))) throw new Error(`gh-governor policy: invalid lanes.${name}.actors`);
+      if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) throw new Error(`gh-governor policy: invalid lanes.${name}.graphql_per_hour`);
+      for (const a of actors as string[]) seen.add(a);
+      lanes.push({ name, actors: actors as string[], graphqlPerHour: n });
+    }
+  }
   return {
     snapshot: {
       ttlSec: num('open_pr_snapshot', 'ttl_sec'), staleMaxSec: num('open_pr_snapshot', 'stale_max_sec'),
@@ -53,7 +83,11 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       defaultSec: num('cooldown', 'default_sec'), maxSec: num('cooldown', 'max_sec'),
       escalateFactor: num('cooldown', 'escalate_factor'), escalateWindowSec: num('cooldown', 'escalate_window_sec', 0),
     },
-    budget: { graphqlPerSeatPerHour: num('budget', 'graphql_per_seat_per_hour', 0), overrides },
+    budget: {
+      graphqlPerSeatPerHour: num('budget', 'graphql_per_seat_per_hour', 0), overrides,
+      graphqlPerActorPerHour: num('budget', 'graphql_per_actor_per_hour', 0), actorOverrides,
+    },
+    lanes,
   };
 }
 
@@ -131,8 +165,10 @@ export function detectRateLimit(output: string): RateLimitHit | null {
 export interface GovernorDeps {
   readonly stateRoot: string;
   readonly now: () => number;
-  /** The caller's seat (budget key). */
+  /** The caller's seat — the outer ceiling (GH-BUDGET-GOVERNOR). */
   readonly seat: string;
+  /** The caller's actor — the budget key (GH-BUDGET-PER-ACTOR · governorActor). Absent = the seat itself (`seat:<SEAT>`). */
+  readonly actor?: string;
   readonly policy: GhGovernorPolicy;
 }
 
@@ -189,7 +225,12 @@ export function noteRateLimit(d: GovernorDeps, hit: RateLimitHit, label: string)
 
 /** `cache` = the gh-proxy door answered an identical read from its shared cache (kit/gh-proxy/door.ts) — no GitHub call, never budgeted. */
 export type LedgerOutcome = 'ok' | 'fail' | 'rate-limited' | 'cooldown' | 'budget' | 'cache';
-export interface LedgerRow { readonly t: number; readonly s: string; readonly k: GhCallKind; readonly w: 0 | 1; readonly l: string; readonly o: LedgerOutcome }
+/** s = seat (outer ceiling) · a = actor (budget key · GH-BUDGET-PER-ACTOR · rows before it carry none = the seat) · ln = the
+ *  reserved lane the actor belongs to (its rows never count against the seat). */
+export interface LedgerRow {
+  readonly t: number; readonly s: string; readonly a?: string; readonly ln?: string;
+  readonly k: GhCallKind; readonly w: 0 | 1; readonly l: string; readonly o: LedgerOutcome;
+}
 
 export function appendLedger(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, row: Omit<LedgerRow, 't'>): void {
   const t = d.now();
@@ -210,16 +251,83 @@ export function readLedgerWindow(stateRoot: string, fromMs: number, toMs: number
   return rows;
 }
 
-/** GraphQL calls of this seat that reached GitHub in the last hour (refusals do not count). */
+const reachedGitHub = (r: LedgerRow): boolean => r.k === 'graphql' && (r.o === 'ok' || r.o === 'fail' || r.o === 'rate-limited');
+const lastHour = (d: Pick<GovernorDeps, 'stateRoot' | 'now'>): LedgerRow[] => { const now = d.now(); return readLedgerWindow(d.stateRoot, now - 3_600_000, now).filter(reachedGitHub); };
+/** The actor a ledger row is billed to (rows written before GH-BUDGET-PER-ACTOR carry no `a` = the seat itself). */
+export const rowActor = (r: Pick<LedgerRow, 's' | 'a'>): string => r.a ?? seatActor(r.s);
+
+/** GraphQL calls of this seat that reached GitHub in the last hour (refusals and reserved-lane rows do not count). */
 export function graphqlUsedLastHour(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, seat: string): number {
-  const now = d.now();
-  return readLedgerWindow(d.stateRoot, now - 3_600_000, now).filter(r => r.s === seat && r.k === 'graphql' && (r.o === 'ok' || r.o === 'fail' || r.o === 'rate-limited')).length;
+  return lastHour(d).filter(r => r.s === seat && !r.ln).length;
+}
+
+export interface GraphqlUse { readonly seat: number; readonly actor: number; readonly lane: number }
+/** One ledger read → this caller's three counters for the last hour (seat ceiling · actor cap · lane). */
+export function graphqlUseLastHour(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, who: GovernorWho): GraphqlUse {
+  let seat = 0; let actor = 0; let lane = 0;
+  for (const r of lastHour(d)) {
+    if (r.s === who.seat && !r.ln) seat++;
+    if (rowActor(r) === who.actor && !r.ln) actor++;
+    if (who.lane && r.ln === who.lane.name) lane++;
+  }
+  return { seat, actor, lane };
 }
 
 export const seatBudget = (policy: GhGovernorPolicy, seat: string): number => policy.budget.overrides[seat.toUpperCase()] ?? policy.budget.graphqlPerSeatPerHour;
+export const actorBudget = (policy: GhGovernorPolicy, actor: string): number => policy.budget.actorOverrides[actor] ?? policy.budget.graphqlPerActorPerHour;
+
+// ── Actor (GH-BUDGET-PER-ACTOR · 0.3.40 P1) ───────────────────────────────────────────────────────────────────────────
+// 11-28 night: one pregate pump started from seats/OP spent OP's whole 300/h — the land graph and eln OP (same seat by cwd)
+// were refused for the rest of the hour. The budget key is now the actor; the seat stays the outer ceiling.
+
+/** The env an actor names itself in (kind:id · e.g. `graph:land-graph/<runId>` stamped by the graph runner on its cmd children). */
+export const GH_ACTOR_ENV = 'ELANOUS_ACTOR';
+const ACTOR_KIND = /^[a-z][a-z0-9-]{0,31}$/;
+const ACTOR_ID = /^[A-Za-z0-9][A-Za-z0-9._@/:+-]{0,159}$/;
+/** A well-formed actor key: `<kind>:<id>` (kind lower-case word · id without spaces). */
+export function isActorKey(v: string): boolean {
+  const i = v.indexOf(':');
+  return i > 0 && ACTOR_KIND.test(v.slice(0, i)) && ACTOR_ID.test(v.slice(i + 1));
+}
+export const seatActor = (seat: string): string => seat === 'unattributed' ? 'unattributed' : `seat:${seat}`;
+/** The actor key the graph runner stamps on every cmd child of one run: the graph id is the lane handle, the run id the actor. */
+export const graphRunActor = (graphId: string, runId: string): string => `graph:${graphId}/${runId}`;
+
+/** The budget key of this process: ELANOUS_ACTOR (a launcher named it) → the innermost non-seat identity link (loop agent ·
+ *  graph run · capsule · TA card) → the els pane (the worker registry's pane id) → the seat → unattributed. Pure over (env, cwd). */
+export function governorActor(env: AllocEnv = process.env, cwd: string = process.cwd()): string {
+  const named = (env[GH_ACTOR_ENV] ?? '').trim();
+  if (named) {
+    if (isActorKey(named)) return named;
+    if (ACTOR_ID.test(named) && !named.includes(':')) return `actor:${named}`;
+  }
+  const id = resolveCallerIdentity(env, cwd);
+  const inner = [...id.chain].reverse().find(l => l.kind !== 'seat');
+  if (inner) return `${inner.kind}:${inner.id}`;
+  const pane = (env.ELANOUS_ELS_PANE ?? '').trim();
+  if (pane && ACTOR_ID.test(pane)) return `pane:${pane}`;
+  const seat = id.chain.find(l => l.kind === 'seat');
+  return seat ? seatActor(seat.id) : 'unattributed';
+}
+
+/** The reserved lane of an actor: listed as is, or a run of a listed graph (`graph:<id>` matches `graph:<id>/<runId>`). */
+export function laneOf(policy: GhGovernorPolicy, actor: string): GhBudgetLane | null {
+  return policy.lanes.find(l => l.actors.some(a => actor === a || actor.startsWith(`${a}/`))) ?? null;
+}
+
+export interface GovernorWho { readonly seat: string; readonly actor: string; readonly lane: GhBudgetLane | null }
+export function governorWho(d: GovernorDeps): GovernorWho {
+  const actor = d.actor && isActorKey(d.actor) ? d.actor : seatActor(d.seat);
+  return { seat: d.seat, actor, lane: laneOf(d.policy, actor) };
+}
+/** The who-fields of one ledger row. */
+export function ledgerWho(d: GovernorDeps): Pick<LedgerRow, 's' | 'a' | 'ln'> {
+  const w = governorWho(d);
+  return { s: w.seat, a: w.actor, ...(w.lane ? { ln: w.lane.name } : {}) };
+}
 
 /** The budget key of this process: its seat (ELANOUS_TRACK · ELANOUS_SEAT · cwd seats/<X> · COORD_ID), else the principal. */
-export function governorSeat(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
+export function governorSeat(env: AllocEnv = process.env, cwd: string = process.cwd()): string {
   const id = resolveCallerIdentity(env, cwd);
   const seat = id.chain.find(l => l.kind === 'seat');
   return seat ? seat.id : id.kind === 'unattributed' ? 'unattributed' : `${id.kind}:${id.id}`;
@@ -230,7 +338,7 @@ export function governorSeat(env: NodeJS.ProcessEnv = process.env, cwd: string =
 export function liveGhGovernorDeps(): GovernorDeps | null {
   const policy = liveGhGovernorPolicy();
   if (!policy) return null;
-  try { return { stateRoot: effectiveInstanceRoot(), now: Date.now, seat: governorSeat(), policy }; } catch { return null; }
+  try { return { stateRoot: effectiveInstanceRoot(), now: Date.now, seat: governorSeat(), actor: governorActor(), policy }; } catch { return null; }
 }
 
 // ── The door's decision ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -246,21 +354,31 @@ export type Preflight = { readonly allow: true } | { readonly allow: false; read
 
 const clock = (ms: number): string => new Date(ms).toISOString().slice(11, 19) + 'Z';
 
-/** Before one gh call: cooldown (every caller, read or write) → budget (reads only). Writes the ledger row of a refusal. */
+/** Before one gh call: cooldown (every caller, read or write) → budget (reads only: the reserved lane, else the actor cap
+ *  then the seat ceiling). Writes the ledger row of a refusal. */
 export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
   if (c.kind === 'meta') return { allow: true };
   const cool = activeCooldown(d);
   if (cool) {
-    appendLedger(d, { s: d.seat, k: c.kind, w: c.write ? 1 : 0, l: c.label, o: 'cooldown' });
+    appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: 'cooldown' });
     return { allow: false, outcome: 'cooldown', message: `[gh-governor] SKIPPED ${c.label} · GitHub cooldown until ${clock(cool.until)} (${Math.ceil((cool.until - d.now()) / 1000)}s left · ${cool.reason || 'rate limit'} · set by ${cool.seat} at ${clock(cool.at)}) — 재시도 금지, 만료 뒤 다시 · 대안: ${GIT_ALTERNATIVES}` };
   }
-  // An unattributed caller (daemon · no seat) is metered, never refused — the allocation identity rule (allocation/identity.ts).
-  if (c.kind === 'graphql' && !c.write && d.seat !== 'unattributed') {
-    const cap = seatBudget(d.policy, d.seat);
-    const used = graphqlUsedLastHour(d, d.seat);
-    if (used >= cap) {
-      appendLedger(d, { s: d.seat, k: c.kind, w: 0, l: c.label, o: 'budget' });
-      return { allow: false, outcome: 'budget', message: `[gh-governor] REFUSED ${c.label} · seat ${d.seat} GraphQL budget ${used}/${cap} per hour (graphs/policies/gh-governor.yaml) — 반복 조회 대신: ${GIT_ALTERNATIVES}` };
+  // An unattributed caller (daemon · no seat) is metered, never refused — the allocation identity rule (allocation/identity.ts) —
+  // unless it is a reserved-lane actor (it then has its own lane number). A lane actor is never refused by a seat or actor cap.
+  const who = governorWho(d);
+  if (c.kind === 'graphql' && !c.write && (who.lane || d.seat !== 'unattributed')) {
+    const use = graphqlUseLastHour(d, who);
+    const refuse = (what: string): Preflight => {
+      appendLedger(d, { ...ledgerWho(d), k: c.kind, w: 0, l: c.label, o: 'budget' });
+      return { allow: false, outcome: 'budget', message: `[gh-governor] REFUSED ${c.label} · ${what} per hour (graphs/policies/gh-governor.yaml) — 반복 조회 대신: ${GIT_ALTERNATIVES}` };
+    };
+    if (who.lane) {
+      if (use.lane >= who.lane.graphqlPerHour) return refuse(`lane ${who.lane.name} (${who.actor}) GraphQL budget ${use.lane}/${who.lane.graphqlPerHour}`);
+    } else {
+      const actorCap = actorBudget(d.policy, who.actor);
+      if (use.actor >= actorCap) return refuse(`actor ${who.actor} GraphQL budget ${use.actor}/${actorCap} (seat ${d.seat} ${use.seat}/${seatBudget(d.policy, d.seat)})`);
+      const cap = seatBudget(d.policy, d.seat);
+      if (use.seat >= cap) return refuse(`seat ${d.seat} GraphQL budget ${use.seat}/${cap}`);
     }
   }
   return { allow: true };
@@ -270,7 +388,7 @@ export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
 export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exitCode: number; readonly output: string }): Cooldown | null {
   if (c.kind === 'meta') return null;
   const hit = r.exitCode === 0 ? null : detectRateLimit(r.output);
-  appendLedger(d, { s: d.seat, k: c.kind, w: c.write ? 1 : 0, l: c.label, o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : 'fail' });
+  appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : 'fail' });
   return hit ? noteRateLimit(d, hit, c.label) : null;
 }
 

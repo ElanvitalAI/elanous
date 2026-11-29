@@ -24,6 +24,10 @@ export async function runFedAnalyzeCli(o: { at?: string; window?: string; mail?:
     try { cases = syncCases(root, a, new Date(), numbers.recheck_min); } catch (e) { console.error(`fed analyze: cases skipped (${e instanceof Error ? e.message : String(e)})`); }
   }
   if (o.json) console.log(JSON.stringify({ ...row, topology: a.topology, pass: a.pass, cases }, null, 1));
-  else console.log([...lines, ...(unread.length ? [`- unread (shown as ?): ${unread.join(', ')}`] : [])].join('\n'));
+  else {
+    // OP-TURN-STATE-FIRST — a live run leads with the saved snapshot's one ranked blocker (same line as op world · fed snapshot).
+    const top = !o.at && !o.mail && !o.panes ? (await import('../fed-observe/fed-observe-cli.js')).savedTopBlockerLines({ now: at }) : [];
+    console.log([...top, ...lines, ...(unread.length ? [`- unread (shown as ?): ${unread.join(', ')}`] : [])].join('\n'));
+  }
   return 0;
 }

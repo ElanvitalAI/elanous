@@ -44,7 +44,11 @@ export async function armMessageFollowUp(message: Message, pr: number | undefine
     text: isWatch ? `Watch ${condition} (message #${message.id} to ${message.to})` : `Follow up on message #${message.id} to ${message.to}`,
     evidence: `MsgPost #${message.id}`, source: 'explicit',
     ...(isWatch || pr !== undefined ? { doneWhen: condition } : {}), checkAt, assignee: message.to }).entry;
-  const armed = armWaker({ seat: message.from, commitmentId: commitment.id, condition, withinMs, ...(isWatch ? { autoClose: true } : {}) }, { ...deps.timer, ledger });
+  // Only propagate an explicit, unambiguous causal identifier; PR/cell proximity is not causality.
+  const causes = (message.refs ?? []).filter(ref => /^(?:causeRef|dedupKey):/i.test(ref));
+  const cause = causes.length === 1 && /^causeRef:[^\s:][^\s]*$/i.test(causes[0]!)
+    ? `causeRef:${causes[0]!.slice(causes[0]!.indexOf(':') + 1)}` : undefined;
+  const armed = armWaker({ seat: message.from, commitmentId: commitment.id, condition, withinMs, ...(isWatch ? { autoClose: true } : {}), ...(cause ? { causeRef: cause } : {}) }, { ...deps.timer, ledger });
   let alive = false;
   if (armed.waker.watcherPid !== undefined) { try { process.kill(armed.waker.watcherPid, 0); alive = true; } catch { /* stale watcher can be restarted */ } }
   const key = `${message.from}/${armed.waker.id}`;

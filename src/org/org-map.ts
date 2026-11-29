@@ -55,18 +55,20 @@ export interface OrgMap {
 }
 
 /** Today's organization (11-25), unchanged: OP = COO runs HQ and holds every HQ duty; REL/RES/JUD hold their kingdoms. */
+// KPI-OWNERS (OP 11-29): the release · resource kingdoms are loop agents — RELEASE-ROCKET · GUARDIAN hold their seats, spaces and
+// duties (the REL · RES seats have no reader · kit/mail-door addresses.yaml). A federation.yaml that maps a duty elsewhere still wins.
 export const DEFAULT_ORG: OrgMap = {
   seats: {
     OP: { role: 'coo' }, TC: { role: 'cto' }, MK: { role: 'cmo' }, UX: { role: 'cxo' },
-    JUD: { role: 'judge' }, REL: { role: 'steward' }, RES: { role: 'steward' }, 'TC-ADV': { role: 'advisor' },
+    JUD: { role: 'judge' }, 'RELEASE-ROCKET': { role: 'steward' }, GUARDIAN: { role: 'steward' }, 'TC-ADV': { role: 'advisor' },
     'CLAUDE-OP': { role: 'proxy' },
   },
   spaces: {
     hq: { leader: 'OP' }, tc: { leader: 'TC', advisor: 'TC-ADV' }, mk: { leader: 'MK' }, ux: { leader: 'UX' },
-    judge: { leader: 'JUD' }, release: { leader: 'REL' }, resource: { leader: 'RES' },
+    judge: { leader: 'JUD' }, release: { leader: 'RELEASE-ROCKET' }, resource: { leader: 'GUARDIAN' },
   },
   duties: {
-    'board': 'OP', 'beacon-watch': 'OP', 'release-supervision': 'REL', 'resource-supervision': 'RES', 'landing': 'JUD', 'veto': 'JUD',
+    'board': 'OP', 'beacon-watch': 'OP', 'release-supervision': 'RELEASE-ROCKET', 'resource-supervision': 'GUARDIAN', 'landing': 'JUD', 'veto': 'JUD',
     'pulse-owner': 'OP', 'digest-recipient': 'OP', 'escalation-parent': 'OP', 'trigger-owner': 'OP', 'steward-cards': 'OP',
     'brand': 'MK', 'digital-marketing': 'MK', 'promotion': 'MK',
     'surface-owner:mobile': 'UX', 'surface-owner:desktop': 'UX', 'surface-owner:messenger': 'UX', 'surface-owner:web': 'UX',

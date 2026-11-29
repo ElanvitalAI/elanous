@@ -12,7 +12,8 @@ import { type Analysis, type AnalystLists, type AnalystNumbers, DEFAULT_LISTS, D
 const req = <T>(p: string): T => require(p) as T;
 
 export const POLICY_FILE = join(import.meta.dir, '..', '..', 'graphs', 'policies', 'fed-analyst.yaml');
-export const AGENT_YAML = join(import.meta.dir, '..', '..', 'graphs', 'loop-agents', 'fed-analyst', 'agent.yaml');
+// LOOP-AGENT-DEMOTE: fed-analyst is a supervised graph body (owner loop:guardian) — its numbers are the graph's body.policies
+export const AGENT_YAML = join(import.meta.dir, '..', '..', 'graphs', 'triggers', 'fed-analyst-agent.yaml');
 
 /** Lists from graphs/policies/fed-analyst.yaml (missing keys → defaults in analyze.ts). */
 export function loadLists(path = POLICY_FILE): AnalystLists & { collectorSeats: readonly string[] } {
@@ -32,7 +33,8 @@ export function loadLists(path = POLICY_FILE): AnalystLists & { collectorSeats: 
 /** Numbers from agent.yaml `policies:` (the CLI path · the tick path reads them through pv()). */
 export function loadNumbers(path = AGENT_YAML): AnalystNumbers {
   try {
-    const p = ((parse(readFileSync(path, 'utf8')) as { policies?: Record<string, unknown> })?.policies ?? {});
+    const doc = parse(readFileSync(path, 'utf8')) as { policies?: Record<string, unknown>; body?: { policies?: Record<string, unknown> } } | null;
+    const p = doc?.body?.policies ?? doc?.policies ?? {};
     const out: Record<string, number> = { ...DEFAULT_NUMBERS };
     for (const k of Object.keys(DEFAULT_NUMBERS)) if (typeof p[k] === 'number' && Number.isFinite(p[k])) out[k] = p[k] as number;
     return out as unknown as AnalystNumbers;
@@ -106,8 +108,8 @@ export async function gatherInputs(o: GatherOpts = {}): Promise<{ inputs: Inputs
   // fed kpi at the window end (1 h · and the window)
   let kpi1h: Inputs['kpi1h'] = null; let kpiWin: Inputs['kpiWin'] = null;
   try {
-    const { fedKpi } = req<typeof import('../fed-state/kpi.js')>('../fed-state/kpi.js');
-    const k1 = fedKpi({ window: '1h', now: end });
+    const { fedKpi, liveHasWork } = req<typeof import('../fed-state/kpi.js')>('../fed-state/kpi.js');
+    const k1 = fedKpi({ window: '1h', now: end, hasWork: liveHasWork(end) });
     kpi1h = { landedPerHour: k1.landedPerHour, idleWithWorkHands: k1.idleWithWorkHands, idleWithWorkSeats: k1.idleWithWorkSeats, greens: k1.aux.greens };
     const kw = fedKpi({ window: `${winMin}m`, now: end });
     kpiWin = { claims: kw.aux.claims, greens: kw.aux.greens };

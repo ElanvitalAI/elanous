@@ -1,5 +1,9 @@
 graph_id: rail-watch
 version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 레일 뒤 회귀 감시 (JUD-RELAX 안전망) — 수호자 우체국(post) sub 가 absorbs: rail-watch 로 이미 쥔 일 (subs_kpi_breached).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: Post-rail regression watch (JUD-RELAX safety net)
   root: 판정국
@@ -19,7 +23,6 @@ loop:
     goal_deadline_min: 8
     max_attempts: 2
     backoff_sec: [60]
-  cutover_after: 2
 entry_node: watch
 terminal_nodes: [done, failed]
 nodes:

@@ -1,16 +1,62 @@
-# Tick shim for the loop agent fed-analyst (YAML-SUPERVISORS-RUNTIME). The trigger — wake (cron) · failure · owner (L0 by
-# duty) · goal — is defined ONLY in graphs/loop-agents/fed-analyst/agent.yaml `wake:`; the trigger registry builds it from there
-# (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one tick. Do not add loop.trigger here.
+# 연방 분석관 (fed-analyst) — 강등된 루프 그래프 (LOOP-AGENT-DEMOTE · 대표 11-29 10:5x «책임지는 사람이 아무도 없다는 건 많다는 것»).
+# 정체성 없음(D18 — 정체성은 남는 감독의 agent.yaml 한 곳): 영혼·목소리·기억 훅·수준 사다리 0 · 주인 = loop:guardian (supervises: fed-analyst-agent).
+# 주인 근거: KPI 가 자기 보고 나이(자기 참조) · 연방 맥박 소유(pulse-owner) = 수호자.
+# 남은 것 = 결정적 몸(fed-analyst.observe · src/loop-agent/bodies/fed-analyst.ts) ⊕ 그 숫자(body:) — 공용 문 `eln loop body fed-analyst-agent tick` (src/loop-agent/v3/graph-body.ts).
+# graph_id 는 옛 등록 행·목표 파일·주인 kpi_rollup 과 이어지도록 그대로 둔다(옛 shim 과 같은 id).
 graph_id: fed-analyst-agent
 version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  from_agent: fed-analyst
+  title: "연방 분석관 (fed-analyst) — 강등 그래프 · 주인 guardian"
+  managed_by: trigger-registry
+  description: "30분마다 연방 분석 여섯 줄(발견 → 누가 · 무엇을 · 재확인) ⊕ 토폴로지 합격판이 원장과 OP 세계 카드에 있다"
+  owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: {"cron":"2,32 * * * *"}
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/fed-analyst/last-tick.json' }
+  failure: {"goal_deadline_min":10,"max_attempts":2,"backoff_sec":[60]}
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: fed-analyst   # state home <stateRoot>/loop-agents/fed-analyst/ (kept: goal file · cases · the owner's kpi_rollup)
+  kind: fed-analyst.observe
+  address: FED-ANALYST   # mail «from» of the body's posts (seats.ts)
+  subject: "지난 30분 창의 자리 사이 우편(우편 원장) ⊕ fed kpi(착지·초록·점유·일 있는 유휴 손) ⊕ 처리량 제어기 판정 ⊕ 열린 ✋ ⊕ 트리거 예외 ⊕ 지금 판(P0 노랑)"
+  goal: "30분마다 연방 분석 여섯 줄(발견 → 누가 · 무엇을 · 재확인) ⊕ 토폴로지 합격판이 원장과 OP 세계 카드에 있다"
+  kpi: {"name":"analysis_age_min","at_most":35,"unit":"분"}   # kept by loop:guardian (its agent.yaml supervises:)
+  done_when: ["analysis_age_min <= 35 한 틱 (지난 창이 발행됨)","기준 밖 줄마다 조치 주인 ⊕ 사건(cases/fed-analyst)"]
+  rights:
+    actions: ["publish","case"]
+    never_auto: ["칸 배정·주인 바꾸기 (조치 주인에게 사건으로 넘긴다)","자리에 우편으로 지시 (사건 원장 ⊕ 세계 카드만 · 말은 L0 채널)","숫자를 LLM 으로 만들기 (문장만 · 숫자는 결정적 줄)","사람 탭에 키 입력·주입"]
+    max_per_tick: 7
+    cooldown_min: 20
+  heartbeat_every_min: 30
+  escalate_after_min: 70
+  policies:
+    analysis_age_max_min: 35
+    max_per_tick: 7
+    cooldown_min: 20
+    escalate_after_min: 70
+    heartbeat_every_min: 30
+    subject_lost_ticks: 3
+    window_min: 30
+    publish_slack_min: 3
+    prose_llm_per_tick: 1
+    op_inbound_per_h_max: 20
+    machine_ratio_max_pct: 10
+    edge_min_requests: 3
+    edge_answer_min_pct: 80
+    dormant_edges_max: 0
+    hand_to_tc_per_h_max: 10
+    coord_eigen_max_pct: 40
+    hand_stale_min: 15
+    lands_per_h_min: 10
+    greens_per_h_min: 10
+    recheck_min: 30
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:
   - node_id: tick
     kind: agent
-    recipe: 'cmd:fed-analyst-agent-tick'
+    recipe: 'cmd:fed-analyst-graph-tick'
     max_visits: 1
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }

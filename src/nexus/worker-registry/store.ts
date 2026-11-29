@@ -175,6 +175,15 @@ export class WorkerRegistryStore {
       if (!hostRow) throw new Error(`unknown host: ${input.host} — worker_hosts 에 먼저 등록하라`);
       if (hostRow.revokedAt) throw new Error(`host revoked: ${input.host} (revokedAt ${hostRow.revokedAt})`);
     }
+    // OP #105253 ⓐ — 재등록 소유자 가드: 존재하는 worker id 는 같은 owner(둘 다 null 포함)만
+    // 재등록할 수 있다. 다른 owner 의 재등록은 소유/주체 위조이므로 거부(fail-closed).
+    const existing = this.db
+      .query('-- FU re-register: same-owner only (prevents identity takeover)\n'
+        + 'SELECT owner FROM workers WHERE id = ?')
+      .get(input.id) as { owner: string | null } | undefined;
+    if (existing && (existing.owner ?? null) !== (input.owner ?? null)) {
+      throw new Error(`worker ${input.id} already registered by ${existing.owner}`);
+    }
     const at = nowIso(this.now);
     // r2 ⑤ — generation: 같은 id 의 'registered' watch 사건 수 + 1. 삭제 후 재등록도
     // watch 원장은 남으므로 항상 새(증가) 세대 번호를 받는다.

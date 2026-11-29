@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { OAuth2Client } from "google-auth-library";
@@ -181,6 +181,10 @@ export interface MembersApi {
     scope: string,
     audience?: string,
   ): MemberAccessMatch | null;
+  /** Verified browser session binding. Only the token digest leaves this API. */
+  sessionBinding?(request: Request): { memberId: string; sessionDigest: string } | null;
+  /** Revalidate the exact issuing session after expiry or revocation before each grant use. */
+  activeSessionDigest?(memberId: string, sessionDigest: string): boolean;
 }
 
 export interface MembersApiOptions {
@@ -710,6 +714,13 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
     handleToken: (request) => tokens.handle(request),
     memberForScope: (request, scope, audience) =>
       tokens.memberForScope(request, scope, audience),
+    sessionBinding: (request) => {
+      const token = sessionFromCookie(request);
+      const member = token ? options.store.memberForSession(token) : null;
+      return member && token && options.store.activeForAuth(member.id)
+        ? { memberId: member.id, sessionDigest: createHash('sha256').update(token).digest('hex') } : null;
+    },
+    activeSessionDigest: (memberId, sessionDigest) => options.store.activeSessionDigest(memberId, sessionDigest),
     async handle(request, networkKey = "unknown") {
       const url = new URL(request.url);
       const path = url.pathname;

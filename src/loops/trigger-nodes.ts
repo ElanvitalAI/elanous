@@ -1,10 +1,14 @@
+import { Database } from 'bun:sqlite';
+import { proxyLessonReport } from '../msg/op-proxy-lesson.js';
+import { defaultMsgStorePath } from '../msg/msg-store.js';
 /**
  * Command nodes for trigger-registry graphs (graphs/triggers/*.yaml). Run by the graph runner as `cmd:` recipes;
  * the run input (window · stage · attempt · vars) and the node input come from $ELANOUS_GRAPH_CONTEXT.
  *
  *   wake        — post one wake request to a seat. Stage `shadow` (or a manual run without a trigger window)
  *                 writes a shadow receipt instead and posts nothing, so shadow runs alongside the legacy path
- *                 without a duplicate effect.
+ *                 without a duplicate effect. Optional input `receipt: <jsonl path>` appends one line per window
+ *                 (`{"window": …, "posted": true|false}`) after the post (or the shadow receipt) — a ledger-line goal.
  *   retro-draft — (input `every: hour` = once per clock hour, the op-pulse node) the measured half of a seat retro, done by the graph itself (11-25 OP retro loss: three wake paths
  *                 — watchdog self-mail, CLAUDE-OP mail, this graph's old `wake` — all relied on OP choosing to write the
  *                 file, and the wake path folded or capped them away). Runs the declared measure commands, appends one
@@ -17,6 +21,11 @@
  *   watch-sweep — COND-WATCH R5 (src/commitment/condition-sweep.ts): measure every seat's armed condition once — met →
  *                 close ⊕ one wake · expired → one wake · stale (horizon 30m+ past, its watcher died) → retired silently ·
  *                 ≤ 20 wakes a tick. Stage `shadow` (or a manual run) judges only (dry-run · no write · no wake).
+ *   idle-wake   — IDLE-WITH-WORK-WAKE-ELS: re-measure the trigger's own `idle-with-open-cell` targets (node input `match`, the
+ *                 YAML anchor of the trigger predicate) and wake each idle seat with work through OP's door (opSeatWake ·
+ *                 one OP request mail naming its cells, else «eln work next») — at most one per seat per `window_min` (the
+ *                 shared wake ledger, any waker) and never a human seat (registry runtime human) or an excluded one.
+ *                 Stage shadow = would-post receipt only (no claim · no mail). Receipt line per window = the goal.
  *   idle-probe  — decide idle/busy for a seat from the newest mtime of its activity files and append one
  *                 triage ledger line for the window (the idle-triage goal predicate reads that line).
  *
@@ -66,11 +75,18 @@ export function wake(ctx: NodeContext, deps: { post?: (args: string[]) => { stat
   const window = input.window ?? 'manual';
   const why = input.reason ? ` · why: ${input.reason.slice(0, 400)}` : '';
   const body = `${str(node.body, 'body')} [graph ${ctx.graphId ?? '?'} · window ${window} · run ${ctx.runId ?? '?'}${why}]`;
+  const ledger = typeof node.receipt === 'string' && node.receipt.trim() ? expandTemplate(node.receipt.trim(), vars(input), window) : null;
+  const note = (posted: boolean) => {
+    if (!ledger) return;
+    mkdirSync(dirname(ledger), { recursive: true });
+    appendFileSync(ledger, `${JSON.stringify({ window, graphId: ctx.graphId ?? null, runId: ctx.runId ?? null, posted, to, at: new Date().toISOString() })}\n`);
+  };
   if (input.stage !== 'live') {
     const dir = input.shadowDir ?? join(vars(input).stateRoot, 'loops', 'shadow', ctx.graphId ?? 'unknown');
     mkdirSync(dir, { recursive: true });
     const receipt = join(dir, `${window.replace(/[^\w.-]/g, '_')}.json`);
     writeFileSync(receipt, `${JSON.stringify({ wouldPost: { from, to, kind, body }, runId: ctx.runId, attempt: input.attempt ?? null, at: new Date().toISOString() })}\n`);
+    note(false);
     return { outcome: 'ok', shadow: true, receipt };
   }
   const args = ['msg', 'post', '--from', from, '--to', to, '--kind', kind, '--body', body];
@@ -79,7 +95,119 @@ export function wake(ctx: NodeContext, deps: { post?: (args: string[]) => { stat
     : (() => { const r = spawnElanousSync(args, { encoding: 'utf8' });
       return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') }; })();
   if (result.status !== 0) return { outcome: 'fail', error: `msg post exit ${result.status}: ${result.stderr.trim().slice(0, 300)}` };
+  note(true);
   return { outcome: 'ok', shadow: false, posted: { from, to, kind }, stdout: result.stdout.trim().slice(0, 200) };
+}
+
+export interface IdleWakeDeps {
+  probes?: import('./trigger-conditions.js').ConditionProbes;
+  now?: () => Date;
+  /** Registry runtime of a seat (`human` = a person's pane — never woken). */
+  runtimeOf?: (seat: string) => string | undefined;
+  /** The seat's latest turn (RAIL30 ⑤ unanswered wakes) · null = none known · undefined = cannot tell. */
+  lastActivityMs?: (seat: string) => number | null | undefined;
+  door?: (seat: string, lines: readonly string[], opts: Parameters<typeof import('./op-next-action-live.js').opSeatWake>[2]) => ReturnType<typeof import('./op-next-action-live.js').opSeatWake>;
+  /** IDLE-WITH-WORK-CLAIM-FOR — the escalation reads and doors (idle-wake-escalate.ts · live by default when the node has `escalate:`). */
+  escalate?: import('./idle-wake-escalate.js').IdleEscalateDeps;
+}
+
+/** The one-line wake body: the cells it holds, else the pull hint. */
+export function idleWakeLine(t: import('./trigger-conditions.js').IdleWorkTarget): string {
+  const idle = t.idleMin === null ? 'idle' : `idle ${t.idleMin} min`;
+  return t.cells.length
+    ? `${t.seat}: ${idle} while you hold ${t.cells.join(', ')} — continue it now, or hand it back`
+    : `${t.seat}: ${idle} with READY work waiting — run \`eln work next\` and take the top item now`;
+}
+
+export async function idleWake(ctx: NodeContext, deps: IdleWakeDeps = {}): Promise<Record<string, unknown>> {
+  const input = ctx.input ?? {}; const node = ctx.nodeInput ?? {};
+  const v = vars(input);
+  const now = (deps.now ?? (() => new Date()))();
+  const window = input.window ?? 'manual';
+  const cond = await import('./trigger-conditions.js');
+  const pred = cond.parsePredicate(node.match, 'idle-wake.match');
+  if (pred.kind !== 'idle-with-open-cell') throw new Error('idle-wake.match must be an idle-with-open-cell predicate');
+  const windowMin = typeof node.window_min === 'number' && node.window_min > 0 ? node.window_min : null;
+  if (windowMin === null) throw new Error('idle-wake.window_min must be a positive number');
+  const maxWakes = typeof node.max_wakes === 'number' && node.max_wakes > 0 ? Math.floor(node.max_wakes) : null;
+  if (maxWakes === null) throw new Error('idle-wake.max_wakes must be a positive number');
+  const targets = await cond.idleWorkTargets(pred, deps.probes ?? cond.defaultConditionProbes(), now.getTime());
+  const runtimeOf = deps.runtimeOf ?? ((seat: string) => { try { return (require('./msg-wake.js') as typeof import('./msg-wake.js')).seatRouteHint(seat).runtime; } catch { return undefined; } });
+  const lastActivity = deps.lastActivityMs ?? ((seat: string) => { try { return (require('../msg/diverted-mail.js') as typeof import('../msg/diverted-mail.js')).lastTurnAt(seat); } catch { return undefined; } });
+  const live = input.stage === 'live';
+  const door = deps.door ?? (async (seat, lines, opts) => (await import('./op-next-action-live.js')).opSeatWake(seat, lines, opts));
+  const ledger = expandTemplate(typeof node.receipt === 'string' && node.receipt.trim() ? node.receipt.trim() : '{stateRoot}/loops/idle-wake.jsonl', v, window);
+  // One wake per key (seat ⊕ cells ⊕ idle episode): a key this ledger already posted is never posted again — the seat
+  // has to work (busy) and idle again (a new episode) before the next wake. The shared wake ledger adds the cross-waker window.
+  const done = new Set<string>(); const history: import('./idle-wake-escalate.js').IdleLedgerLine[] = [];
+  if (existsSync(ledger)) for (const l of readFileSync(ledger, 'utf8').split('\n')) {
+    try { const row = JSON.parse(l) as { postedKeys?: unknown } & import('./idle-wake-escalate.js').IdleLedgerLine; history.push(row);
+      for (const k of row.postedKeys as string[] ?? []) if (typeof k === 'string') done.add(k); } catch { /* a torn line is no key */ }
+  }
+  const posted: Array<{ seat: string; line: string }> = []; const skipped: Array<{ seat: string; why: string }> = []; const would: Array<{ seat: string; body: string }> = [];
+  const raise: string[] = []; const postedKeys: string[] = [];
+  // IDLE-WITH-WORK-CLAIM-FOR — repeated «no» / a wait on a missing party / a far wake / a silent steward → claim-for (YAML `escalate:`).
+  const esc = await import('./idle-wake-escalate.js');
+  const policy = esc.readIdleEscalatePolicy(node.escalate);
+  const escDeps = policy ? deps.escalate ?? esc.liveIdleEscalateDeps(v.seatState) : null;
+  const claimed: Array<{ seat: string; cell: string; cause: string; line: string }> = [];
+  const parked: Array<{ seat: string; cell: string; on: string; line: string }> = []; const returned: Array<{ seat: string; cell: string; on: string; line: string }> = [];
+  const wouldEscalate: Array<{ seat: string; cause: string; action: string; cells: string[] }> = [];
+  for (const t of targets) {
+    const key = `${t.seat}|${t.cells.join('+') || 'work-next'}|${t.sinceMs ?? '?'}`;
+    if (runtimeOf(t.seat) === 'human') { skipped.push({ seat: t.seat, why: 'human seat' }); continue; }
+    const capped = (): boolean => posted.length + would.length + claimed.length + wouldEscalate.length >= maxWakes;
+    if (policy && escDeps && !capped()) {
+      const nowMs = now.getTime();
+      const rows = escDeps.mailRows(t.seat, nowMs - Math.max(policy.askWindowMin, 4 * policy.stewardAnswerMin) * 60_000);
+      const e = esc.idleEscalation({ held: [...escDeps.heldWip(t.seat)], parked: escDeps.parkedCount(t.seat), defers: esc.seatDeferrals(history, t.seat),
+        missing: escDeps.waitingMissing(t.seat), nextWakeMs: escDeps.nextWakeMs(t.seat, nowMs),
+        stewardSilent: esc.unansweredAsk(rows, t.seat, policy.stewards, policy.stewardAnswerMin, 4 * policy.stewardAnswerMin, nowMs),
+        ask: esc.unansweredAsk(rows, t.seat, null, 0, policy.askWindowMin, nowMs), nowMs }, policy);
+      if (e && 'refused' in e) skipped.push({ seat: t.seat, why: `escalate refused — ${e.refused}` }); // the plain wake below
+      else if (e) {
+        if (!live) { wouldEscalate.push({ seat: t.seat, cause: e.cause, action: e.action, cells: [...e.cells] }); continue; }
+        let all = true;
+        for (const cell of e.cells) {
+          const why = `idle-with-work ${e.cause}: ${e.why}`.slice(0, 200);
+          const r = e.action === 'return' ? escDeps.giveBack(t.seat, cell, why) : escDeps.park(t.seat, cell, e.on, e.mailId, why, nowMs);
+          if (r.ok) (e.action === 'return' ? returned : parked).push({ seat: t.seat, cell, on: e.on, line: r.line });
+          else { all = false; skipped.push({ seat: t.seat, why: `${e.action} ${cell} refused: ${r.line}` }); }
+        }
+        if (!all) continue; // the hand still holds active WIP — the door would answer «continue»; the next window tries again
+        const c = escDeps.claimFor(t.seat, policy.claimBy, nowMs);
+        if (!c.ok) { skipped.push({ seat: t.seat, why: `claim-for ${c.reason} (${e.cause}): ${c.line}` }); continue; }
+        try {
+          const id = escDeps.postClaimed(t.seat, c.cell, `[${policy.claimBy} · 대신 잡음] ${esc.claimedLine(t.seat, c.cell, e)}`, policy.claimBy);
+          const woke = await escDeps.wakeClaimed(t.seat, id, policy.claimBy);
+          claimed.push({ seat: t.seat, cell: c.cell, cause: e.cause, line: `mail #${id} · ${woke}` });
+        } catch (error) { claimed.push({ seat: t.seat, cell: c.cell, cause: e.cause, line: `claimed · mail/wake failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}` }); }
+        continue;
+      }
+    }
+    if (done.has(key)) { skipped.push({ seat: t.seat, why: 'already woken this idle episode' }); continue; }
+    if (capped()) { skipped.push({ seat: t.seat, why: `max_wakes ${maxWakes} this window` }); continue; }
+    const line = idleWakeLine(t);
+    if (!live) { would.push({ seat: t.seat, body: `[OP · idle-with-work] ${line}` }); continue; }
+    try {
+      const r = await door(t.seat, [line], { kind: 'request', cause: `idle-work:${t.cells.join('+') || 'work-next'}`, tag: 'OP · idle-with-work', ref: 'op-idle-wake',
+        windowMs: windowMin * 60_000, lastActivityMs: lastActivity(t.seat), now: now.getTime() });
+      if (r.posted) { posted.push({ seat: t.seat, line: r.line }); postedKeys.push(key); }
+      else { skipped.push({ seat: t.seat, why: r.line }); if (r.unanswered?.raise) raise.push(r.line); }
+    } catch (error) { skipped.push({ seat: t.seat, why: `door failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 160)}` }); }
+  }
+  mkdirSync(dirname(ledger), { recursive: true });
+  appendFileSync(ledger, `${JSON.stringify({ window, graphId: ctx.graphId ?? null, runId: ctx.runId ?? null, stage: input.stage ?? 'manual',
+    targets: targets.map(t => t.seat), posted: posted.map(p => p.seat), postedKeys, would: would.map(w => w.seat), skipped, raise,
+    ...(policy ? { claimed: claimed.map(c => c.seat), claims: claimed, parked, returned, wouldEscalate } : {}), at: now.toISOString() })}\n`);
+  if (!live) {
+    const dir = input.shadowDir ?? join(v.stateRoot, 'loops', 'shadow', ctx.graphId ?? 'unknown');
+    mkdirSync(dir, { recursive: true });
+    const receipt = join(dir, `${window.replace(/[^\w.-]/g, '_')}.json`);
+    writeFileSync(receipt, `${JSON.stringify({ wouldPost: would.map(w => ({ from: 'OP', to: w.seat, kind: 'request', body: w.body })), wouldEscalate, skipped, runId: ctx.runId, at: now.toISOString() })}\n`);
+    return { outcome: 'ok', shadow: true, receipt, would: would.length, skipped: skipped.length };
+  }
+  return { outcome: 'ok', shadow: false, posted, skipped, raise, ...(policy ? { claimed, parked, returned } : {}) };
 }
 
 export interface RetroMeasure { label: string; cmd: string[] }
@@ -89,6 +217,7 @@ const RETRO_MEASURE_TIMEOUT_MS = 150_000;
 const RETRO_MEASURE_MAX_LINES = 12;
 const RETRO_HYPOTHESIS = '- 원인 가설:';
 const RETRO_KNOB = '- 다음 손잡이:';
+const RETRO_REQUIRED = ['- 저해 근거 ID:', '- 구조 가설:', '- 이번 실행 행동:', '- 이전 행동 결과:'] as const;
 
 function measures(value: unknown): RetroMeasure[] {
   if (!Array.isArray(value)) return [];
@@ -105,12 +234,44 @@ const defaultRun: RunMeasure = (cmd, timeoutMs) => {
 };
 
 /** The retro-turn prompt: two lines only, under the draft this window wrote. */
-export function retroTurnPrompt(file: string, marker: string): string {
+export function retroTurnPrompt(file: string, marker: string, unfilled: readonly string[] = []): string {
   return [
     `[retro · graph] 실측 초안을 ${file} 에 덧붙였다(${marker}).`,
-    `그 초안 맨 아래 «${RETRO_HYPOTHESIS}» 와 «${RETRO_KNOB}» 두 줄의 빈칸만 채워라(각 1줄 · 실측 숫자를 근거로).`,
-    '다른 일은 이 턴에서 하지 않는다 — 파일을 고친 뒤 원래 일로 돌아간다.',
+    `그 초안 맨 아래 «${RETRO_HYPOTHESIS}» 와 «${RETRO_KNOB}» 및 ${RETRO_REQUIRED.join(' · ')} 빈칸을 채워라. 실제 행동과 근거 ID를 적고, 행동이 없으면 미완으로 둔다.`,
+    ...(unfilled.length ? [`같은 파일의 지난 초안 ${unfilled.length}개(${unfilled.join(' · ')})도 판단 두 줄이 비어 있다 — 이 턴에 같이 채운다(그 시간의 실측을 근거로).`] : []),
+    '대행 교훈 미작성 msg마다 왜 놓쳤는지·다음 우편 신호·이번 행동을 판단하고 bun run src/msg/op-proxy-lesson.ts fill <msg-id> <왜> <신호> <행동> 으로 기록한다. 다음 회고는 이후 실제 우편에서 신호를 확인한다.',
+    '실제 행동을 수행하고 결과를 기록한다. 행동이 없으면 회고는 미완이다.',
   ].join('\n');
+}
+
+/**
+ * RETRO-JUDGMENT-CARRY (대표 11-29 05:5x «오컴의 면도날» — the one empty signal the overnight OP watch was after): the graph
+ * drafts every hour and opens one turn, but nothing looked at whether the turn wrote the two judgement lines (11-29: 3 of
+ * 6 drafts — 02:02 · 03:06 · 05:02 — still blank). The clock («HH:MM») of every earlier draft in the file whose
+ * «원인 가설» or «다음 손잡이» line is still empty — the next draft shows the count and its turn carries them.
+ */
+export function unfilledRetroSections(text: string): string[] {
+  const out: string[] = [];
+  let clock: string | null = null;
+  let section: string[] = [];
+  const close = () => {
+    if (!clock) return;
+    const required: readonly string[] = section.some(line => RETRO_REQUIRED.some(label => line.startsWith(label)))
+      ? [RETRO_HYPOTHESIS, RETRO_KNOB, ...RETRO_REQUIRED] : [RETRO_HYPOTHESIS, RETRO_KNOB];
+    const missing = required.some(label => {
+      const line = section.find(value => value.startsWith(label));
+      const value = line?.slice(label.length).trim() ?? '';
+      return !value || (label === '- 이번 실행 행동:' && /^(없음|미실행|안 함|none|no action)([. ]|$)/iu.test(value));
+    });
+    if (missing) out.push(clock);
+  };
+  for (const line of text.split('\n')) {
+    const head = /^## (\d{2}:\d{2}) 매시 회고 초안/u.exec(line);
+    if (head) { close(); clock = head[1]!; section = []; continue; }
+    if (clock) section.push(line.trim());
+  }
+  close();
+  return out;
 }
 
 /**
@@ -134,7 +295,7 @@ export function retroHourKey(now: Date, timeZone?: string): string {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}`;
 }
 
-export function retroDraft(ctx: NodeContext, deps: { run?: RunMeasure; now?: () => Date; enqueueTurn?: (entry: DivertedEntry) => void } = {}): Record<string, unknown> {
+export function retroDraft(ctx: NodeContext, deps: { run?: RunMeasure; now?: () => Date; proxyReport?: (now: Date) => string[]; enqueueTurn?: (entry: DivertedEntry) => void } = {}): Record<string, unknown> {
   const input = ctx.input ?? {};
   const node = ctx.nodeInput ?? {};
   const seat = str(node.seat, 'seat');
@@ -147,38 +308,62 @@ export function retroDraft(ctx: NodeContext, deps: { run?: RunMeasure; now?: () 
   // once per clock hour — the first pulse of the hour drafts it, later ones in that hour skip.
   const hourly = node.every === 'hour';
   const marker = hourly ? `op-retro hour=${retroHourKey(now)}` : `op-retro window=${window}`;
-  if (existsSync(file) && readFileSync(file, 'utf8').includes(`<!-- ${marker} -->`)) {
+  const before = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const queuedMarker = `<!-- retro-turn queued ${encodeURIComponent(marker)} -->`;
+  const pendingMarker = `<!-- retro-turn pending ${encodeURIComponent(marker)} -->`;
+  if (before.includes(`<!-- ${marker} -->`)) {
+    if (input.stage === 'live' && before.includes(pendingMarker) && !before.includes(queuedMarker)) {
+      const entry: DivertedEntry = { seat, from: `graph:${ctx.graphId ?? 'retro'}`, kind: 'retro', body: retroTurnPrompt(file, marker, unfilledRetroSections(before)), at: now.toISOString(), refs: [window] };
+      try {
+        (deps.enqueueTurn ?? ((e) => appendDiverted('retro-turn', e)))(entry);
+        appendFileSync(file, `\n${queuedMarker}\n`);
+      } catch (error) { return { outcome: 'fail', drafted: false, file, error: `retro-turn enqueue failed: ${error instanceof Error ? error.message : String(error)}` }; }
+      return { outcome: 'ok', drafted: false, file, turn: 'retro-turn requeued' };
+    }
     return { outcome: 'ok', drafted: false, file, why: hourly ? 'draft for this hour already in the file' : 'draft for this window already in the file' };
   }
+  const unfilled = unfilledRetroSections(before);
   const lines: string[] = [];
   for (const m of measures(node.measures)) {
     let out: ReturnType<RunMeasure>;
     try { out = run(m.cmd.map((arg) => expandTemplate(arg, v, window)), RETRO_MEASURE_TIMEOUT_MS); }
     catch (error) { out = { status: null, stdout: '', stderr: error instanceof Error ? error.message : String(error) }; }
-    const text = out.stdout.trim().split('\n').filter((l) => l.trim()).slice(0, RETRO_MEASURE_MAX_LINES);
+    // op-eval is the one-line lead to the retro, not a multi-line measurement block.
+    const text = out.stdout.trim().split('\n').filter((l) => l.trim()).slice(0, m.label === '6능력·바탕(op-eval)' ? 1 : RETRO_MEASURE_MAX_LINES);
     if (out.status === 0 && text.length) lines.push(`- ${m.label}: ${text[0]}`, ...text.slice(1).map((l) => `  ${l}`));
     else lines.push(`- ${m.label}: (측정 실패 · exit ${out.status ?? 'none'} · ${out.stderr.trim().split('\n')[0]?.slice(0, 160) ?? ''})`);
   }
+  try {
+    if (deps.proxyReport) lines.push(...deps.proxyReport(now));
+    else {
+      const dbPath = input.stage === 'live' ? defaultMsgStorePath() : join(v.stateRoot, 'msg', 'seat-msg.db');
+      if (!existsSync(dbPath)) lines.push('- 대행 KPI: 최근 1시간 0건 · 누적 0건');
+      else { const db = new Database(dbPath); try { lines.push(...proxyLessonReport(db, now)); } finally { db.close(); } }
+    }
+  } catch (error) { lines.push(`- 대행 교훈 측정 실패: ${error instanceof Error ? error.message : String(error)}`); }
   if (node.turn_outcome === true) lines.push(...retroTurnOutcome(seat, v.stateRoot, now));
+  if (unfilled.length) lines.push(`- 지난 판단 빈칸: ${unfilled.length} (${unfilled.join(' · ')}) — 이번 회고 턴이 같이 채운다`);
   const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
   const section = [
     '', `## ${clock} 매시 회고 초안 (graph ${ctx.graphId ?? '?'} · ${input.stage ?? 'manual'})`, `<!-- ${marker} -->`,
     '### 실측 (그래프가 잰 것)', ...(lines.length ? lines : ['- (측정 명령이 선언되지 않음)']),
-    '### OP 판단 (OP 가 한 줄씩)', `${RETRO_HYPOTHESIS} `, `${RETRO_KNOB} `, '',
+    '### OP 판단 (OP 가 한 줄씩)', `${RETRO_HYPOTHESIS} `, `${RETRO_KNOB} `, ...RETRO_REQUIRED.map(label => `${label} `), '',
   ].join('\n');
   mkdirSync(dirname(file), { recursive: true });
-  appendFileSync(file, section);
-  const entry: DivertedEntry = { seat, from: `graph:${ctx.graphId ?? 'retro'}`, kind: 'retro', body: retroTurnPrompt(file, marker), at: now.toISOString(), refs: [window] };
+  appendFileSync(file, input.stage === 'live' ? `${section}\n${pendingMarker}\n` : section);
+  const entry: DivertedEntry = { seat, from: `graph:${ctx.graphId ?? 'retro'}`, kind: 'retro', body: retroTurnPrompt(file, marker, unfilled), at: now.toISOString(), refs: [window] };
   if (input.stage !== 'live') {
     const dir = input.shadowDir ?? join(v.stateRoot, 'loops', 'shadow', ctx.graphId ?? 'unknown');
     mkdirSync(dir, { recursive: true });
     const receipt = join(dir, `${window.replace(/[^\w.-]/g, '_')}.json`);
     writeFileSync(receipt, `${JSON.stringify({ drafted: file, wouldOpenTurn: entry, runId: ctx.runId, attempt: input.attempt ?? null, at: now.toISOString() })}\n`);
-    return { outcome: 'ok', drafted: true, file, shadow: true, receipt };
+    return { outcome: 'ok', drafted: true, file, shadow: true, receipt, unfilled };
   }
-  try { (deps.enqueueTurn ?? ((e) => appendDiverted('retro-turn', e)))(entry); }
-  catch (error) { return { outcome: 'fail', drafted: true, file, error: `retro-turn enqueue failed: ${error instanceof Error ? error.message : String(error)}` }; }
-  return { outcome: 'ok', drafted: true, file, shadow: false, turn: 'retro-turn queued' };
+  try {
+    (deps.enqueueTurn ?? ((e) => appendDiverted('retro-turn', e)))(entry);
+    appendFileSync(file, `\n${queuedMarker}\n`);
+  } catch (error) { return { outcome: 'fail', drafted: true, file, error: `retro-turn enqueue failed: ${error instanceof Error ? error.message : String(error)}` }; }
+  return { outcome: 'ok', drafted: true, file, shadow: false, turn: 'retro-turn queued', unfilled };
 }
 
 export function idleProbe(ctx: NodeContext, now = new Date()): Record<string, unknown> {
@@ -280,6 +465,7 @@ if (import.meta.main) {
     const ctx = readContext();
     if (command === 'wake') emit(wake(ctx));
     else if (command === 'idle-probe') emit(idleProbe(ctx));
+    else if (command === 'idle-wake') emit(await idleWake(ctx));
     else if (command === 'pulse-measure') emit(await pulseMeasure(ctx));
     else if (command === 'pulse-turn') emit(await pulseTurn(ctx));
     else if (command === 'retro-draft') emit(retroDraft(ctx));

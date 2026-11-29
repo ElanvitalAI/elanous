@@ -18,25 +18,25 @@ describe('LOOP-AGENTS-AS-PLUGINS P3 — a loop agent is a plugin', () => {
   test('plugin.yaml loopAgent compiles id · name · version · description from the agent.yaml manifest', () => {
     const j = JSON.parse(compilePluginYaml(join(REPO, 'plugins', 'guardian'))) as { id: string; name: string; version: string; extensions: Record<string, { graphs: string[] }> };
     expect([j.id, j.name, j.version, j.extensions['ai.elanous']!.graphs.length]).toEqual(['guardian', 'guardian', '1.0.0', 0]);
-    expect(manifestLoopAgents(join(REPO, 'plugins', 'guardian'))).toEqual([{ id: 'guardian', agent: '../../graphs/loop-agents/guardian/agent.yaml', trigger: '../../graphs/triggers/guardian.yaml', kpis: ['unnormalized_cases', 'host_load_per_cpu', 'orphans_over_2h'] }]);
+    expect(manifestLoopAgents(join(REPO, 'plugins', 'guardian'))).toEqual([{ id: 'guardian', agent: '../../graphs/loop-agents/guardian/agent.yaml', trigger: '../../graphs/triggers/guardian.yaml', kpis: ['unnormalized_cases', 'host_load_per_cpu', 'orphans_over_2h', 'hand_utilization', 'hand_ready_per_idle', 'hand_first_turn_fail_rate'] }]);
   });
 
   test('a plugin.yaml repeating name next to loopAgent is refused', () => {
     const tree = temp();
-    for (const d of ['graphs/loop-agents/watchers-check', 'graphs/triggers', 'plugins/watchers-check']) cpSync(join(REPO, d), join(tree, d), { recursive: true });
-    const py = join(tree, 'plugins', 'watchers-check', 'plugin.yaml');
-    writeFileSync(py, `${readFileSync(py, 'utf8')}name: Watchers\n`);
-    expect(() => compilePluginYaml(join(tree, 'plugins', 'watchers-check'))).toThrow('plugin.yaml with loopAgent must not repeat name — compiled from the agent.yaml manifest');
+    for (const d of ['graphs/loop-agents/run-doctor', 'graphs/triggers', 'plugins/run-doctor']) cpSync(join(REPO, d), join(tree, d), { recursive: true });
+    const py = join(tree, 'plugins', 'run-doctor', 'plugin.yaml');
+    writeFileSync(py, `${readFileSync(py, 'utf8')}name: Doctor\n`);
+    expect(() => compilePluginYaml(join(tree, 'plugins', 'run-doctor'))).toThrow('plugin.yaml with loopAgent must not repeat name — compiled from the agent.yaml manifest');
   });
 
   test('install bundles the agent and its shim, registers the trigger live; remove retires it; re-install revives it', async () => {
     const root = temp();
-    const p = await installPlugin(join(REPO, 'plugins', 'watchers-check'), { root, yes: true, cwd: REPO });
-    expect(['graphs/loop-agents/watchers-check/agent.yaml', 'graphs/triggers/watchers-check-agent.yaml', 'graphs/triggers/recipes.yaml'].map(f => existsSync(join(p.path, f)))).toEqual([true, true, true]);
-    expect(stages(root)).toEqual(['watchers-check-agent:live']);
-    expect(removePlugin('watchers-check', root)).toBe(1);
-    expect([listInstalledPlugins(root).length, ...stages(root)]).toEqual([0, 'watchers-check-agent:retired']);
-    await installPlugin(join(REPO, 'plugins', 'watchers-check'), { root, yes: true, cwd: REPO });
-    expect(stages(root)).toEqual(['watchers-check-agent:live']);
+    const p = await installPlugin(join(REPO, 'plugins', 'run-doctor'), { root, yes: true, cwd: REPO });
+    expect(['graphs/loop-agents/run-doctor/agent.yaml', 'graphs/triggers/run-doctor-agent.yaml', 'graphs/triggers/recipes.yaml'].map(f => existsSync(join(p.path, f)))).toEqual([true, true, true]);
+    expect(stages(root)).toEqual(['run-doctor-agent:live']);
+    expect(removePlugin('run-doctor', root)).toBe(1);
+    expect([listInstalledPlugins(root).length, ...stages(root)]).toEqual([0, 'run-doctor-agent:retired']);
+    await installPlugin(join(REPO, 'plugins', 'run-doctor'), { root, yes: true, cwd: REPO });
+    expect(stages(root)).toEqual(['run-doctor-agent:live']);
   });
 });

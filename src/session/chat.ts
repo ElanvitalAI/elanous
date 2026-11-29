@@ -647,21 +647,30 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
   //   to the input cap) fired every turn on a large fixed prefix alone (audit W3). A caller with
   //   an explicit opts.maxTokens keeps its trim-only contract (no storage rewrite).
   const autoCompactCfg = opts.userConfig.chat?.autoCompact ?? CHAT_DEFAULTS.autoCompact;
-  // ★ CONTEXT-BUDGET-ROTATION(0.3.34) — 턴 경계 교대 시도(설계: 요청 조립 직전에만 발동).
-  //   이 지점은 현 턴의 provider 호출 전 경계다: 사람 행으로 열린 턴이면 attemptSessionRotation
-  //   이 'human-turn-open' 으로 자체 보류하고, 기계 발화(알림) 턴이며 no-op streak 2회
-  //   또는 턴수 상한이면 HANDOFF 문서로 새 세션을 시드한다. 현 턴은 구세션에서 마무리
-  //   (mid-turn 스왑 금지) — 한 세션은 한 번만 교대한다('already-rotated' 가드).
+  // ★ CONTEXT-BUDGET-ROTATION(0.3.34) ⊕ SESSION-ROTATE-ON-COMPACT-FAIL(CEO 11-29) — 턴 경계 교대 시도(요청 조립 직전).
+  //   사람 행으로 열린 턴이면 'human-turn-open' 으로 자체 보류한다. 기계 발화 턴이며 임계(기록 토큰 · no-op streak ·
+  //   턴수 상한 — graphs/policies/session-rotation.yaml)를 넘으면 옛 기록을 보관 세션으로 옮기고 이 세션은 인계 1행에서
+  //   다시 시작한다(같은 세션 id · 같은 모델). 요약이 시간 초과·실패해도 결정적 인계로 교대한다. 쿨다운은 세션 메타에.
   const rotation = await attemptSessionRotation({
     sessionId: opts.sessionId,
     turnInFlight: false,
     modelId: llmOpts?.model ?? provider.defaultModel,
     ...(autoCompactCfg.summarizerModel ? { summarizerModel: autoCompactCfg.summarizerModel } : {}),
+    volatileBlocks: turnVolatileBlocks,
   });
   if (rotation.rotated) {
     debug.log('session.rotation', 'turn-boundary', {
-      sessionId: opts.sessionId, to: rotation.newSessionId, handoffTokens: rotation.handoffTokens,
+      sessionId: opts.sessionId, archiveId: rotation.archiveId, mode: rotation.mode, handoffTokens: rotation.handoffTokens,
     }, { level: 'info' });
+    // The rewritten store holds this turn's user row; take it out wherever it sits — the wire adds it back once, last.
+    const stored = loadSession(opts.sessionId)?.messages ?? messages;
+    let own = -1;
+    for (let i = stored.length - 1; i >= 0 && own < 0; i--) {
+      if (stored[i]!.role === 'user' && stored[i]!.content === userMsg.content) own = i;
+    }
+    messages = own >= 0 ? [...stored.slice(0, own), ...stored.slice(own + 1)] : stored;
+    clearNoOpBackoff(opts.sessionId);
+    opts.onStatusLine?.(`↻ session rotated (${rotation.mode}) — earlier record archived as ${rotation.archiveId?.slice(0, 8)}`);
   }
   let compactedThisTurn = false;
   if (autoCompactCfg.enabled && opts.maxTokens === undefined) {
@@ -813,10 +822,26 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
               modelId: llmOpts?.model ?? provider.defaultModel,
             });
             if (!result.fired || !result.preparedMessages || !result.commit) return null;
-            // The prepared session includes this turn's user message. Re-add
-            // the canonical message and images while constructing the candidate.
-            const preparedHistory = result.preparedMessages.slice(0, -1);
-            const rebuilt = assembleTurnMessages(effectiveSystemPrompt, preparedHistory).kept;
+            // The current user row need not be last: another input may have
+            // arrived before the snapshot. Remove only this turn's exact row.
+            let currentIndex = result.preparedMessages.length - 1;
+            while (currentIndex >= 0) {
+              const row = result.preparedMessages[currentIndex]!;
+              if (row.role === userMsg.role && row.ts === userMsg.ts && row.content === userMsg.content) break;
+              currentIndex--;
+            }
+            if (currentIndex < 0) return null;
+            const preparedHistory = result.preparedMessages.filter((_, index) => index !== currentIndex);
+            // The compactor deliberately retains original human rows on disk. On the
+            // wire those already represented by the summary may otherwise make the
+            // compacted request just as large. Keep the configured tail and every
+            // row arriving after this turn; never delete the persisted originals.
+            const summaryIndex = result.preparedMessages.findIndex(row =>
+              row.role === 'system' && typeof row.content === 'string' && row.content.startsWith('<context_summary>'));
+            const protectedFrom = Math.max(summaryIndex + 1, currentIndex - opts.userConfig.chat.autoCompact.preserveLastN + 1);
+            const wireHistory = summaryIndex < 0 ? preparedHistory : result.preparedMessages.filter((row, index) =>
+              index !== currentIndex && !(index > summaryIndex && index < protectedFrom && row.role === 'user'));
+            const rebuilt = assembleTurnMessages(effectiveSystemPrompt, wireHistory).kept;
             const originalSystems = currentMessages.filter(message => message.role === 'system');
             const missingSystems = originalSystems.filter(message => !rebuilt.some(candidate => JSON.stringify(candidate) === JSON.stringify(message)));
             rebuilt.unshift(...missingSystems);

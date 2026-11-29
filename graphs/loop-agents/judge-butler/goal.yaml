@@ -18,7 +18,7 @@ done_when_per_cell:            # both, on every merged PR of the cell (green_rul
 green_rules:
   same_head:                   # which receipt counts as «same head» for the landed head
     - exact                    # receipt head == landed head
-    - patch-id                 # an older head whose PR-own delta (src/git-smart prDelta · stable patch-id · #40358) equals the landed head's
+    - patch-id                 # an older head whose PR-own delta (src/kit/smart-merge prDelta · stable patch-id · #40358) equals the landed head's
   focused_ok:                  # which focused results are «focused exit 0»
     - pass                     # focused raw pass > 0 ∧ fail = 0
     - step-exit-0              # raw swept: the receipt's own focused step exit 0

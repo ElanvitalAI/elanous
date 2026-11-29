@@ -1,5 +1,5 @@
-// CONTEXT-BUDGET-ROTATION (0.3.34) — RED 시험 ②③④.
-// ② 임계 도달(60K 초과 + no-op streak 2) → HANDOFF 자동 작성 · 새 세션 생성 · 첫 system 행 시드.
+// CONTEXT-BUDGET-ROTATION (0.3.34) ⊕ SESSION-ROTATE-ON-COMPACT-FAIL (CEO 11-29) — 시험 ②③④.
+// ② 임계 도달(no-op streak 2) → 옛 기록은 보관 세션으로 · 같은 세션 id 가 인계 1행(system)에서 다시 시작.
 // ③ 진행 턴 중(turnInFlight=true) 교대 금지 — 훅은 no-op 로 전환만 하고 세션 교체 안 함.
 // ④ #39491 마스킹 경계 회귀 — HANDOFF 입력·문서 양쪽 redactSecretText 1회, 원장 원문 무변경.
 
@@ -14,7 +14,7 @@ import * as actualUserIntent from '../user-intent/index.js';
 import { appendMessage, createSession, loadSession, onSessionCreated } from './index.js';
 import {
   attemptSessionRotation,
-  buildHandoff,
+  DEFAULT_ROTATION_POLICY,
   recordNoOpRotation,
   resetRotationStateForTest,
   type RotationSummarizeFn,
@@ -64,7 +64,7 @@ function capturingSummarizer(captured: { history?: LLMMessage[]; systemPrompt?: 
 }
 
 describe('CONTEXT-BUDGET-ROTATION ② 임계 도달 → HANDOFF 작성 · 새 세션 시드', () => {
-  test('no-op streak 2 + 60K 초과 → 새 세션 생성 · 첫 system 행 시드 · ≤2K', async () => {
+  test('no-op streak 2 → 옛 기록 보관 · 같은 id 가 인계 행에서 시작 · 쿨다운', async () => {
     const sessionId = seedBigSession();
     const before = JSON.stringify(loadSession(sessionId)!.messages);
     recordNoOpRotation(sessionId);
@@ -76,11 +76,13 @@ describe('CONTEXT-BUDGET-ROTATION ② 임계 도달 → HANDOFF 작성 · 새 �
       turnInFlight: false,
       modelId: 'rotation-test-model',
       summarizeFn: capturingSummarizer(captured),
+      bus: null,
     });
 
     expect(result.rotated).toBe(true);
-    expect(result.newSessionId).toBeDefined();
-    expect(result.newSessionId).not.toBe(sessionId);
+    expect(result.mode).toBe('summary');
+    expect(result.archiveId).toBeDefined();
+    expect(result.archiveId).not.toBe(sessionId);
 
     // COMPACT_SYSTEM_PROMPT 섹션이 요약기에 전달됐다(재사용 계약)
     expect(captured[0]!.systemPrompt).toContain('## Goal');
@@ -88,27 +90,38 @@ describe('CONTEXT-BUDGET-ROTATION ② 임계 도달 → HANDOFF 작성 · 새 �
     // «명시 > 셀프» — modelId 가 요약 모델로 전달
     expect(captured[0]!.model).toBe('rotation-test-model');
 
-    // 새 세션의 첫 행 = system 행 시드 = HANDOFF 문서
-    const seeded = loadSession(result.newSessionId!)!.messages;
-    expect(seeded.length).toBeGreaterThan(0); // 출처: #39831 — 교대 시드 system 행 존재(0이면 시드 실패)
-    expect(seeded[0]!.role).toBe('system');
-    expect(seeded[0]!.content).toBe(HANDOFF_DOC);
-    expect(estimateTokens(seeded[0]!.content)).toBeLessThanOrEqual(CONTEXT_HANDOFF_MAX_TOKENS);
+    // 같은 세션의 첫 행 = system 인계 행 · 요약이 실린다
+    const live = loadSession(sessionId)!.messages;
+    expect(live.length).toBe(1);
+    expect(live[0]!.role).toBe('system');
+    expect(live[0]!.content).toContain('<session_handoff');
+    expect(live[0]!.content).toContain('## Summary\n## Goal\n- 큐 회전');
+    expect(live[0]!.content).toContain(`archived as session ${result.archiveId}`);
 
-    // 구세션 원장은 무변경
-    expect(JSON.stringify(loadSession(sessionId)!.messages)).toBe(before);
-    // 교대 후 streak 초기화 + 한 세션은 한 번만 교대(재시도 기각)
-    const again = await attemptSessionRotation({ sessionId, turnInFlight: false, modelId: 'rotation-test-model', summarizeFn: capturingSummarizer([]) });
+    // 보관 세션 = 옛 원장 그대로
+    expect(JSON.stringify(loadSession(result.archiveId!)!.messages)).toBe(before);
+    expect(loadSession(result.archiveId!)!.meta.rotatedArchiveOf).toBe(sessionId);
+    expect(loadSession(sessionId)!.meta.rotation).toMatchObject({ archiveId: result.archiveId, mode: 'summary', count: 1 });
+    // 쿨다운 — 곧바로 다시 시도하면 기각(메타에 남아 재기동 뒤에도)
+    recordNoOpRotation(sessionId);
+    recordNoOpRotation(sessionId);
+    const again = await attemptSessionRotation({ sessionId, turnInFlight: false, modelId: 'rotation-test-model', summarizeFn: capturingSummarizer([]), bus: null });
     expect(again.rotated).toBe(false);
-    expect(again.reason).toBe('already-rotated');
+    expect(again.reason).toBe('cooldown');
   });
 
   test('HANDOFF 상한 — 요약이 2K 토큰을 넘으면 잘린다', async () => {
     const sessionId = seedBigSession();
+    recordNoOpRotation(sessionId);
+    recordNoOpRotation(sessionId);
     const oversized: RotationSummarizeFn = async () => 'X'.repeat(20_000);
-    const doc = await buildHandoff(sessionId, { modelId: 'rotation-test-model', summarizeFn: oversized });
-    expect(estimateTokens(doc)).toBeLessThanOrEqual(CONTEXT_HANDOFF_MAX_TOKENS);
-    expect(doc.length).toBeGreaterThan(0); // 출처: #39831 — 잘린 HANDOFF 도 빈 문서 아님(상한 잘림 후 잔존 단언)
+    const result = await attemptSessionRotation({ sessionId, turnInFlight: false, modelId: 'rotation-test-model', summarizeFn: oversized, bus: null });
+    expect(result.rotated).toBe(true);
+    const doc = loadSession(sessionId)!.messages[0]!.content;
+    const summary = doc.slice(doc.indexOf('## Summary\n') + '## Summary\n'.length, doc.indexOf('\n\n## Open commitments'));
+    expect(summary.startsWith('XXXX')).toBe(true); // 잘린 요약도 빈 문서 아님
+    expect(estimateTokens(summary)).toBeLessThanOrEqual(CONTEXT_HANDOFF_MAX_TOKENS);
+    expect(doc.length).toBeLessThanOrEqual(DEFAULT_ROTATION_POLICY.handoffMaxChars);
   });
 
   test('summarizerModel 오버라이드가 셀프 모델을 이긴다(명시 > 셀프)', async () => {
@@ -122,6 +135,7 @@ describe('CONTEXT-BUDGET-ROTATION ② 임계 도달 → HANDOFF 작성 · 새 �
       modelId: 'rotation-test-model',
       summarizerModel: 'summarizer-override',
       summarizeFn: (async (_history, opts) => { captured.push({ model: opts.model }); return HANDOFF_DOC; }),
+      bus: null,
     });
     expect(result.rotated).toBe(true);
     expect(captured[0]!.model).toBe('summarizer-override');
@@ -141,6 +155,7 @@ describe('CONTEXT-BUDGET-ROTATION ③ 진행 턴 중 교대 금지', () => {
       turnInFlight: true,
       modelId: 'rotation-test-model',
       summarizeFn: (async () => { summarizeCalls++; return HANDOFF_DOC; }),
+      bus: null,
     });
     off();
     expect(result.rotated).toBe(false);
@@ -169,6 +184,7 @@ describe('CONTEXT-BUDGET-ROTATION ④ #39491 마스킹 경계', () => {
         captured.push(...history);
         return '요약: 지시 원문 ' + SECRET_ROW.slice(0, 30) + ' token=ghp_abcdefghijklmnopqr12';
       }),
+      bus: null,
     });
     expect(result.rotated).toBe(true);
 
@@ -181,13 +197,15 @@ describe('CONTEXT-BUDGET-ROTATION ④ #39491 마스킹 경계', () => {
     // 문서측 1회: 출력에 실린 신선한 자격값이 마스크된다
     // 출처: redact-secret-text.test.ts:44 — `token=ghp_…` 는 규칙 사다리(github-token→generic-api-key)
     // 이중 마스크로 접두 없이 `token=***` 가 정본 계약. `ghp_***` 는 맨 토큰 노출 형태.
-    const doc = loadSession(result.newSessionId!)!.messages[0]!.content;
+    // (최근 사람 턴 원문 절도 같은 경계: 자격값만 가린다)
+    const doc = loadSession(session.id)!.messages[0]!.content;
     expect(doc).toContain('PRESERVE-ME 원문 지시');
     expect(doc).toContain('token=***');
     expect(doc).not.toContain('ghp_abcdefghijklmnopqr12');
     expect(doc).not.toContain('ghp_');
+    expect(doc).not.toContain('sk-abcdefghijklmnopqrst');
 
-    // 원장 원문 무변경
-    expect(JSON.stringify(loadSession(session.id)!.messages)).toBe(before);
+    // 원장 원문 무변경 — 보관 세션이 옛 행을 바이트 그대로 가진다
+    expect(JSON.stringify(loadSession(result.archiveId!)!.messages)).toBe(before);
   });
 });

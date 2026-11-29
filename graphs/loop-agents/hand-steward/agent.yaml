@@ -86,6 +86,13 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
     - "일감을 기다리는 손 자리"
 absorbs:   # 관계 키 absorbs — 역할 보존(FEDERATION-ORG §4 «역할 은퇴 0»)
   - { id: seat-stall-watch, kind: role, kpi: idle_hands_with_ready_cells, l0: supervisor, why: "판단 기록이 멈춘 자리 — 멈춘(노는) 손 ⊕ 주인 없는 ready 칸이면 배정(pull hint) → 60분 못 쓰면 OP 카드" }
+# supervises (KPI-OWNERS · 대표 11-29 16:2x · D18) — the 쉬는 손 detectors this supervisor owns (each names loop:hand-steward@1 back) —
+# one owner for «idle hands with ready cells» (지도 §8: 감지기 16 → 한 주인)
+supervises:
+  - { graph: board-steward, kpis: [idle_hands_with_ready_cells] }        # 보드 행정관 (steward:BOARD)
+  - { graph: space-advisor-tc, kpis: [idle_hands_with_ready_cells] }     # TC 공간 조언
+  - { graph: idle-with-work-wake, kpis: [idle_hands_with_ready_cells] }  # 일 있는 유휴 자리 깨움
+  - { graph: steward-space, file: steward/space.yaml, kpis: [idle_hands_with_ready_cells] }  # 행정관 steward:<scope> ⊕ steward:hq (R1 짝짓기 = 같은 claim-for 문)
 wake:
   registered_as: hand-steward-agent
   trigger:

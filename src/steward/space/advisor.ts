@@ -183,7 +183,7 @@ export interface AdvisorDeps extends HandLadderDeps {
   readonly eventsPath: string;
   readonly steward?: StewardResolver;
   readonly judge?: PrecedentJudge;
-  /** true = write outcomes and cards; false = shadow (decide and record «would», write nothing). */
+  /** true = write outcomes and cards; false = a non-live stage: decide only (record «would», write nothing). */
   readonly live: boolean;
 }
 

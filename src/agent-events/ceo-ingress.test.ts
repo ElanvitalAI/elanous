@@ -46,7 +46,7 @@ const setup = (clock: FakeClock) => {
   const statuses: { id: string; receipt: CeoReceipt }[] = [];
   const ingress = createCeoIngress({
     ws: 'HQ', allowedSenders: ['CEO-TG-1'],
-    sessions: (seat) => (seat === 'OP' ? op : seat === 'RES' ? res : undefined),
+    sessions: (seat) => (seat === 'OP' ? op : seat === 'CLAUDE-OP' ? res : undefined),
     clock, onStatus: (source, threadId, messageId, receipt) => statuses.push({ id: `${source}::${threadId}::${messageId}`, receipt }),
   });
   return { ingress, op, res, statuses, clock };
@@ -93,7 +93,7 @@ test('a forged sender (from=OP) is discarded — sender must be a CEO on the all
   const clock = new FakeClock();
   const { ingress, op, res } = setup(clock);
   expect(ingress.submit(ceoEnvelope({ sender: 'OP' }))).toEqual({ ok: false, reason: 'sender not in ceo allow-list' });
-  expect(ingress.submit(ceoEnvelope({ sender: 'RES' }))).toEqual({ ok: false, reason: 'sender not in ceo allow-list' });
+  expect(ingress.submit(ceoEnvelope({ sender: 'CLAUDE-OP' }))).toEqual({ ok: false, reason: 'sender not in ceo allow-list' });
   expect(op.frames.length).toBe(0);
   expect(res.frames.length).toBe(0);
   expect(ingress.status('telegram', 'tg-9', 'm-1')).toBeUndefined();                      // discarded: nothing tracked, no timers armed
@@ -128,7 +128,7 @@ test('thirty seconds without eyes turns the CEO-waiting message red (injected cl
   expect(op.frames.length).toBe(1);                                   // red is a receipt state, not a re-injection
 });
 
-// ⑹ 5분 무✅ → 같은 스레드에 «⏰ OP 무응답 5분 · RES 대신 받음» + RES 탭에 같은 이벤트 전달.
+// ⑹ 5분 무✅ → 같은 스레드에 «⏰ OP 무응답 5분 · CLAUDE-OP 대신 받음» + CLAUDE-OP 탭에 같은 이벤트 전달.
 test('five minutes without a ✅ hands the same event to RES plus the ⏰ notice in the same thread', () => {
   const clock = new FakeClock();
   const { ingress, res, statuses } = setup(clock);
@@ -138,10 +138,10 @@ test('five minutes without a ✅ hands the same event to RES plus the ⏰ notice
   expect(ingress.status('telegram', 'tg-9', 'm-1')).toBe('seen');
   clock.advance(1);                                                   // 5 min since submit, no ✅
   expect(ingress.status('telegram', 'tg-9', 'm-1')).toBe('res-took-over');
-  expect(CEO_ESCALATION_TEXT).toBe('⏰ OP 무응답 5분 · RES 대신 받음');
+  expect(CEO_ESCALATION_TEXT).toBe('⏰ OP 무응답 5분 · CLAUDE-OP 대신 받음');
   expect(res.frames.length).toBe(2);
   expect(res.frames[0].event).toEqual({ kind: 'ceo-message', source: 'telegram', sender: 'CEO-TG-1', threadId: 'tg-9', messageId: 'm-1', text: '지금 착지 몇 개?' });
-  expect(res.frames[1].event).toEqual({ kind: 'ceo-escalation', threadId: 'tg-9', messageId: 'm-1', text: '⏰ OP 무응답 5분 · RES 대신 받음' });
+  expect(res.frames[1].event).toEqual({ kind: 'ceo-escalation', threadId: 'tg-9', messageId: 'm-1', text: '⏰ OP 무응답 5분 · CLAUDE-OP 대신 받음' });
   expect(statuses.map((s) => s.receipt)).toEqual(['pending', 'seen', 'res-took-over']);
 });
 
@@ -205,7 +205,7 @@ test('host→core push works over a real socket, and the session consumer acks s
     const op = socketCeoSink({ socketPath, ws: 'HQ', pane: 'p-op', authSecret: 'tab-secret-1' });
     const res = new RecordingSink();
     holder.ingress = createCeoIngress({
-      ws: 'HQ', allowedSenders: ['CEO-TG-1'], sessions: (seat) => (seat === 'OP' ? op : seat === 'RES' ? res : undefined), clock,
+      ws: 'HQ', allowedSenders: ['CEO-TG-1'], sessions: (seat) => (seat === 'OP' ? op : seat === 'CLAUDE-OP' ? res : undefined), clock,
     });
     holder.ingress.submit(ceoEnvelope());
     const deadline = Date.now() + 5_000;

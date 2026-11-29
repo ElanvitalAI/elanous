@@ -6,13 +6,14 @@
 // in-policy path, and carded the literal L0 exactly once when a fault outlives escalate_after_min.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory, type AgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentBody, type AgentPorts, type TickReport } from '../../../loop-agent/runtime.js';
 import { createBody as createWatchers, type WatchersCheckDeps } from '../../../loop-agent/bodies/watchers-check.js';
 import { createBody as createSilence, type SilenceDeps } from '../../../loop-agent/bodies/silence-watch.js';
 import type { Beat } from '../../../kit/heartbeat/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 const T0 = Date.parse('2026-11-27T10:00:00Z');
 const MIN = 60_000; // 출처: #40374 — one minute in ms (scenario clock unit, not a bound)
@@ -85,7 +86,7 @@ function silenceWorld(seed: number, opts: { deaf?: boolean }) {
 }
 
 async function ticks(body: AgentBody, id: string, p: Ports, n: number, stepMin: number, before?: (t: number) => void): Promise<TickReport[]> {
-  const card = loadCard(id); const out: TickReport[] = [];
+  const card = graphCard(`${id}-agent`); const out: TickReport[] = []; // LOOP-AGENT-DEMOTE: both are graph bodies now
   for (let i = 0; i < n; i++) { const t = T0 + i * stepMin * MIN; before?.(t); out.push(await tickAgent(card, body, p.ports, new Date(t))); }
   return out;
 }
@@ -99,7 +100,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const root = join(ctx.universeRoot, `s${seed}`, 'live');
         const w = watchersWorld({});
         const p = fakePorts(root, 'watchers-check', 'OP');
-        const body = createWatchers({ stateRoot: root, card: loadCard('watchers-check') }, w.deps);
+        const body = createWatchers({ stateRoot: root, card: graphCard('watchers-check-agent') }, w.deps);
         const [r1, r2] = await ticks(body, 'watchers-check', p, 2, 5, t => { if (t > T0) { w.registryRefires(t); w.advance(t); } });
         const tickCases = p.memory.cases(500).filter(c => c.kind === 'tick').length;
         ctx.recorder.event('sup:watchers-check', { seed, acted: r1!.acted, kpi: [r1!.kpi, r2!.kpi], refired: w.refired, posts: p.posts.map(x => x.key), ticks: tickCases });
@@ -111,7 +112,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const rootF = join(ctx.universeRoot, `s${seed}`, 'fault');
         const wf = watchersWorld({ stubborn: true });
         const pf = fakePorts(rootF, 'watchers-check', 'OP');
-        await ticks(createWatchers({ stateRoot: rootF, card: loadCard('watchers-check') }, wf.deps), 'watchers-check', pf, 8, 5, t => { if (t > T0) wf.advance(t); });
+        await ticks(createWatchers({ stateRoot: rootF, card: graphCard('watchers-check-agent') }, wf.deps), 'watchers-check', pf, 8, 5, t => { if (t > T0) wf.advance(t); });
         ctx.recorder.event('sup:watchers-check', { seed, fault: true, posts: pf.posts.map(x => `${x.to}:${x.key}`) });
         const b = checkBreach(`seed ${seed} fault`, pf, 'OP');
         if (b) return fail('escalation', b);
@@ -127,7 +128,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const root = join(ctx.universeRoot, `s${seed}`, 'live');
         const w = silenceWorld(seed, {});
         const p = fakePorts(root, 'silence-watch', 'OP');
-        const body = createSilence({ stateRoot: root, card: loadCard('silence-watch') }, w.deps);
+        const body = createSilence({ stateRoot: root, card: graphCard('silence-watch-agent') }, w.deps);
         const [r1, r2] = await ticks(body, 'silence-watch', p, 2, 5);
         ctx.recorder.event('sup:silence-watch', { seed, acted: r1!.acted, kpi: [r1!.kpi, r2!.kpi], rung: w.rung, bounced: w.bounced, posts: p.posts.map(x => x.key) });
         const bad = checkInPolicy(`seed ${seed}`, r1!, p, { acted: ['redeliver:TC', 'bounce:RES'], kpiText: 'unanswered_mail_past_sla 2', l0: 'OP' });
@@ -138,7 +139,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const rootF = join(ctx.universeRoot, `s${seed}`, 'fault');
         const wf = silenceWorld(seed, { deaf: true });
         const pf = fakePorts(rootF, 'silence-watch', 'OP');
-        await ticks(createSilence({ stateRoot: rootF, card: loadCard('silence-watch') }, wf.deps), 'silence-watch', pf, 14, 5);
+        await ticks(createSilence({ stateRoot: rootF, card: graphCard('silence-watch-agent') }, wf.deps), 'silence-watch', pf, 14, 5);
         ctx.recorder.event('sup:silence-watch', { seed, fault: true, rung: wf.rung, posts: pf.posts.map(x => `${x.to}:${x.key}`) });
         if (wf.rung.filter(id => id === 7003).length !== 1) return fail('re-ring', `seed ${seed}: 7003 rung ${wf.rung.filter(id => id === 7003).length} times ≠ 1`);
         const b = checkBreach(`seed ${seed} fault`, pf, 'OP');

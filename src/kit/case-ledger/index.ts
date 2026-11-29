@@ -30,11 +30,17 @@ export interface CaseRow {
   readonly schema?: string; readonly ts?: string;
   readonly id: string; readonly domain: string; readonly state: CaseState; readonly at: string; readonly by: string; readonly why: string;
   readonly subject?: string; readonly owner?: string; readonly slaMin?: number; readonly refs?: readonly string[];
+  /** A `note` row records a fact on the case without moving it (kit/incident: a merged detector · a ladder step). */
+  readonly note?: true;
+  /** Caller fields, shallow-merged across the case's rows (a `detected` row starts a fresh episode). */
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
 export interface Case {
   readonly id: string; readonly domain: string; readonly subject: string; readonly owner: string; readonly slaMin: number;
   readonly state: CaseState; readonly detectedAt: string; readonly updatedAt: string;
-  readonly history: ReadonlyArray<{ state: CaseState; at: string; by: string; why: string }>;
+  readonly history: ReadonlyArray<{ state: CaseState; at: string; by: string; why: string; note?: true }>;
+  /** The caller fields in force (detected row's meta ⊕ every later row's meta, later wins). */
+  readonly meta: Readonly<Record<string, unknown>>;
 }
 
 const DOMAIN_RE = /^[a-z][a-z0-9-]{0,62}$/u;
@@ -49,11 +55,15 @@ export function foldCases(rows: readonly CaseRow[]): Case[] {
   for (const r of rows) {
     if (!r || typeof r.id !== 'string' || !r.state) continue;
     const prev = by.get(r.id);
+    if (r.note) {
+      if (prev) by.set(r.id, { ...prev, updatedAt: r.at, meta: { ...prev.meta, ...(r.meta ?? {}) }, history: [...prev.history, { state: prev.state, at: r.at, by: r.by, why: r.why, note: true }] });
+      continue;
+    }
     if (r.state === 'detected') {
       by.set(r.id, { id: r.id, domain: r.domain, subject: r.subject ?? prev?.subject ?? r.id, owner: r.owner ?? prev?.owner ?? '?', slaMin: r.slaMin ?? prev?.slaMin ?? 60,
-        state: 'detected', detectedAt: r.at, updatedAt: r.at, history: [...(prev?.history ?? []), { state: r.state, at: r.at, by: r.by, why: r.why }] });
+        state: 'detected', detectedAt: r.at, updatedAt: r.at, meta: { ...(r.meta ?? {}) }, history: [...(prev?.history ?? []), { state: r.state, at: r.at, by: r.by, why: r.why }] });
     } else if (prev) {
-      by.set(r.id, { ...prev, state: r.state, updatedAt: r.at, history: [...prev.history, { state: r.state, at: r.at, by: r.by, why: r.why }] });
+      by.set(r.id, { ...prev, state: r.state, updatedAt: r.at, meta: { ...prev.meta, ...(r.meta ?? {}) }, history: [...prev.history, { state: r.state, at: r.at, by: r.by, why: r.why }] });
     }
   }
   return [...by.values()];
@@ -69,22 +79,31 @@ function write(stateRoot: string, row: CaseRow): boolean {
 
 /** Open (or re-open) a case on detection. Idempotent: a case that is not resolved yet (detected · acting · escalated) is
  *  returned as is — nothing written; only a resolved case reopens on a new detection. */
-export function openCase(stateRoot: string, c: { domain: string; id: string; subject: string; owner: string; slaMin: number; by: string; why: string; refs?: readonly string[] }, now: Date): Case | null {
+export function openCase(stateRoot: string, c: { domain: string; id: string; subject: string; owner: string; slaMin: number; by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date): Case | null {
   const cur = readCases(stateRoot, c.domain).find(x => x.id === c.id);
   if (cur && cur.state !== 'resolved') return cur;
-  const row: CaseRow = { id: c.id, domain: c.domain, state: 'detected', at: now.toISOString(), by: c.by, why: c.why, subject: c.subject, owner: c.owner, slaMin: c.slaMin, ...(c.refs?.length ? { refs: c.refs } : {}) };
+  const row: CaseRow = { id: c.id, domain: c.domain, state: 'detected', at: now.toISOString(), by: c.by, why: c.why, subject: c.subject, owner: c.owner, slaMin: c.slaMin, ...(c.refs?.length ? { refs: c.refs } : {}), ...(c.meta ? { meta: c.meta } : {}) };
   if (!write(stateRoot, row)) return null;
   return readCases(stateRoot, c.domain).find(x => x.id === c.id) ?? null;
 }
 
 /** Move a case (only along MOVES). The same state twice writes nothing — except `acting`, which records one more normalize
  *  attempt each time. Returns the case after the move, or null (unknown · refused · write failed). */
-export function moveCase(stateRoot: string, domain: string, id: string, to: CaseState, m: { by: string; why: string; refs?: readonly string[] }, now: Date): Case | null {
+export function moveCase(stateRoot: string, domain: string, id: string, to: CaseState, m: { by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date): Case | null {
   const cur = readCases(stateRoot, domain).find(x => x.id === id);
   if (!cur) return null;
   if (cur.state === to && to !== 'acting') return cur;
   if (cur.state !== to && !MOVES[cur.state].includes(to)) return null;
-  if (!write(stateRoot, { id, domain, state: to, at: now.toISOString(), by: m.by, why: m.why, ...(m.refs?.length ? { refs: m.refs } : {}) })) return null;
+  if (!write(stateRoot, { id, domain, state: to, at: now.toISOString(), by: m.by, why: m.why, ...(m.refs?.length ? { refs: m.refs } : {}), ...(m.meta ? { meta: m.meta } : {}) })) return null;
+  return readCases(stateRoot, domain).find(x => x.id === id) ?? null;
+}
+
+/** Record a fact on a case that is not resolved (a merged detector · a ladder step) — the state does not move; `meta` is
+ *  shallow-merged into the case's fields. Returns the case after the note, or null (unknown · resolved · write failed). */
+export function noteCase(stateRoot: string, domain: string, id: string, m: { by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date): Case | null {
+  const cur = readCases(stateRoot, domain).find(x => x.id === id);
+  if (!cur || cur.state === 'resolved') return null;
+  if (!write(stateRoot, { id, domain, state: cur.state, note: true, at: now.toISOString(), by: m.by, why: m.why, ...(m.refs?.length ? { refs: m.refs } : {}), ...(m.meta ? { meta: m.meta } : {}) })) return null;
   return readCases(stateRoot, domain).find(x => x.id === id) ?? null;
 }
 
@@ -92,7 +111,7 @@ export const openCases = (cases: readonly Case[]): Case[] => cases.filter(c => i
 /** Not normal yet — open or escalated (an escalated case is the owner's now, but it is not normalized). */
 export const unresolvedCases = (cases: readonly Case[]): Case[] => cases.filter(c => c.state !== 'resolved');
 /** Normalize attempts made on the case since it was (last) detected. */
-export const attemptsOf = (c: Case): number => { let n = 0; for (const h of c.history) { if (h.state === 'detected') n = 0; else if (h.state === 'acting') n += 1; } return n; };
+export const attemptsOf = (c: Case): number => { let n = 0; for (const h of c.history) { if (h.note) continue; if (h.state === 'detected') n = 0; else if (h.state === 'acting') n += 1; } return n; };
 /** Open cases past their SLA (since detection) — the caller escalates these; none may stay «seen». */
 export const overdueCases = (cases: readonly Case[], now: Date): Case[] =>
   openCases(cases).filter(c => now.getTime() - Date.parse(c.detectedAt) > c.slaMin * 60_000);

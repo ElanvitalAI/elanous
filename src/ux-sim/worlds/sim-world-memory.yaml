@@ -1,6 +1,6 @@
 # Memory sim world pack (SIM-WORLD-MEMORY · S0) — kernel pack schema 1 (seat-state/TC/SIM-KERNEL-API.md §1).
 # The kernel owns this file's existence and `eln sim world run memory`; the rows below belong to S0.
-# Expectations live in src/ux-sim/worlds/expect/memory.json (memory/M01 … memory/M12 and memory/M25: green except M09 and M10, which are xfail; memory/KIT-KNOWHOW-*: green;
+# Expectations live in src/ux-sim/worlds/expect/memory.json (memory/M01 … memory/M12 and memory/M25: green except M09 and M10, which are xfail; memory/KIT-KNOWHOW-*: green; memory/MEM-RECALL-*: green — JEV-MEMORY-RECALL live, no shadow stage;
 # memory/MC*·ME*·MW*·MX*·LA* = MEMORY-CONTRACT acceptance scenes (내부 문서 `MEMORY-CONTRACT`) — red rows are the contract gap list, each naming its cell).
 schema: 1
 world: memory
@@ -22,6 +22,9 @@ scenarios:
   - { id: KIT-KNOWHOW-GENERATED, module: src/ux-sim/sim-world/memory/kit-knowhow.ts }
   - { id: KIT-KNOWHOW-CALLERS-AGREE, module: src/ux-sim/sim-world/memory/kit-knowhow.ts }
   - { id: KIT-KNOWHOW-DETERMINISM, module: src/ux-sim/sim-world/memory/kit-knowhow.ts }
+  - { id: MEM-RECALL-JEV-LIVE, module: src/ux-sim/sim-world/memory/recall-jev-live.ts }
+  - { id: MEM-RECALL-JEV-DOWN, module: src/ux-sim/sim-world/memory/recall-jev-live.ts }
+  - { id: MEM-RECALL-LEGACY-SHADOW, module: src/ux-sim/sim-world/memory/recall-jev-live.ts }
   - { id: MC1-SAVE-RECALL, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC1-SAME-NAME-TWO-SCOPES, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC1-SECRET-REFUSED, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
@@ -80,6 +83,7 @@ scenarios:
   - { id: MH1-INDEX-OVERFLOW-KEEPS-NEW-CROWN, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MH2-NEW-CARD-NOT-UNDER-INVALID, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MH3-HOME-ISOLATED-RECALL, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
+  - { id: MH4-INDEX-CHARTER-BUNDLE-FIRST, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MX2-SOURCELESS-NOOP, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MX2-WITH-SOURCE-ADD, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MX3-CORE-BLOCK-CAP, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
@@ -89,3 +93,5 @@ scenarios:
   - { id: LA1-INEFFECTIVE-SKIP, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: LA1-FAILURE-PARKS, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: LA2-ROLE-DIRECTIVE-REFUSE, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
+  - { id: SEAT-RETRO-LIVE-DEFAULT, module: src/ux-sim/sim-world/memory/seat-retro-live.ts }
+  - { id: SEAT-RETRO-LOCK-OR-EMPTY, module: src/ux-sim/sim-world/memory/seat-retro-live.ts }

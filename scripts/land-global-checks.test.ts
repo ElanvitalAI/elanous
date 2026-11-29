@@ -44,8 +44,15 @@ test('src/cli 밖의 *-cli.ts · *-cli-command.ts 도 src/index.test.ts 를 끌�
   expect(landGlobalChecks(['src/harness/harness-stop.ts'])).toEqual([]);
 });
 
+test('그래프·플러그인·키트 YAML 은 내장 그림자 단계 래칫을 끌어오고 docs YAML 은 안 끌어온다', () => {
+  expect(landGlobalChecks(['graphs/triggers/new.yaml'])).toEqual(['scripts/ratchets/no-shadow-stage.test.ts']);
+  expect(landGlobalChecks(['plugins/absorb/graph/absorb-brief.yaml'])).toEqual(['scripts/ratchets/no-shadow-stage.test.ts']);
+  expect(landGlobalChecks(['src/kit/mail-route/steward-mail.yml'])).toEqual(['scripts/ratchets/no-shadow-stage.test.ts']);
+  expect(landGlobalChecks(['docs/ops/other.yaml', 'src/kit/mail-route/index.ts'])).toEqual([]);
+});
+
 test('여러 꼴이 겹치면 표 순서로 한 번씩만 끌어온다', () => {
-  expect(landGlobalChecks(['src/cli/a-cli.ts', 'apps/pwa/a.tsx', 'apps/pwa/b.tsx', 'release/next.md', 'docs/ops/machines.yaml']))
+  expect(landGlobalChecks(['src/cli/a-cli.ts', 'apps/pwa/a.tsx', 'apps/pwa/b.tsx', 'release/next.md', 'docs/ops/machines.yaml', 'graphs/triggers/a.yaml']))
     .toEqual([...new Set(LAND_GLOBAL_CHECKS.map(({ test: file }) => file))]);
 });
 

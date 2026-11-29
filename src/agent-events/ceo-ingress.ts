@@ -6,7 +6,7 @@
 //    the session's turn-input door), not as shell typing.
 // ③ Receipts are honest only: 👀 when the session actually consumes the frame (ackSeen — never at delivery/queue time),
 //    ⚙️ while OP writes the answer, ✅ when the answer is sent. 30 s without 👀 → 'pending-red' (대표 대기 글 빨강);
-//    5 min without ✅ → the SAME event is handed to the RES session plus a «⏰ OP 무응답 5분 · RES 대신 받음» notice in
+//    5 min without ✅ → the SAME event is handed to the CLAUDE-OP session (KPI-OWNERS 11-29 · was RES) plus a «⏰ OP 무응답 5분 · CLAUDE-OP 대신 받음» notice in
 //    the same thread; a late ✅ cancels the RES takeover and clears every timer.
 //
 // Why a new socket instead of the existing ELANOUS_EVENT_SOCKET: that wire is one-way (the eln core is the CLIENT — it
@@ -24,7 +24,7 @@ export const ENV_CEO_INGRESS_SOCKET = 'ELANOUS_CEO_INGRESS_SOCKET';
 /** ① JUD hold(15:58) #39407 mustFix ① — els 가 이 세션 탭 env 에 내려주는 생산자 인증 비밀( ceo 소켓을 만든
  *  같은 설치 문맥 소유). 리스너는 이 비밀로 프레임 서명을 검증한다: 비밀 부재 → 모든 프레임 거부(fail-closed). */
 export const ENV_CEO_INGRESS_AUTH = 'ELANOUS_CEO_INGRESS_AUTH';
-export const CEO_ESCALATION_TEXT = '⏰ OP 무응답 5분 · RES 대신 받음';
+export const CEO_ESCALATION_TEXT = '⏰ OP 무응답 5분 · CLAUDE-OP 대신 받음';
 export const CEO_RED_AFTER_MS = 30_000;      // ③ 30초 안 👀 없음 → 빨강
 export const CEO_ESCALATE_AFTER_MS = 300_000; // ③ 5분 안 ✅ 없음 → RES 대행
 /**
@@ -37,7 +37,8 @@ export const CEO_ESCALATE_AFTER_MS = 300_000; // ③ 5분 안 ✅ 없음 → RES
  */
 export const CEO_ANSWER_TIMEOUT_MS = 900_000;
 export const OP_SEAT = 'OP';
-export const RES_SEAT = 'RES';
+// KPI-OWNERS (OP 11-29): the 5-min takeover seat is CLAUDE-OP (그림자 선생님 — answers even when the OP tab is dead) · RES has no reader
+export const RES_SEAT = 'CLAUDE-OP';
 
 export type CeoSource = 'telegram' | 'discord';
 export const CEO_SOURCES: readonly CeoSource[] = ['telegram', 'discord'];

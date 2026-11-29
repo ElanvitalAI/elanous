@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createGraphTriggerHookDevice, createGraphTriggerRegistryWorld, graphTriggerRegistryScript } from './graph-trigger-hook-device.js';
 
 const graph = [
@@ -67,6 +69,7 @@ test('schedule, webhook, API and event retries share the durable dispatch entry 
     expect(device.events.filter(({ type }) => type === 'node-start')).toHaveLength(10);
     for (const [index, firstIndex] of [[1, 0], [3, 2], [5, 4], [8, 6]] as const) {
       expect(results[index]?.registration.runId).toBe(results[firstIndex]?.registration.runId);
+      console.info(`intake-evidence ${graphTriggerRegistryScript[index]?.ingress} first=${results[firstIndex]?.registration.runId} retry=${results[index]?.registration.runId}`);
       expect(results[index]?.mode).toBeUndefined();
     }
     for (const result of results.filter(result => result.registration.created)) {
@@ -76,6 +79,36 @@ test('schedule, webhook, API and event retries share the durable dispatch entry 
       const runEvents = device.events.filter(event => event.runId === runId);
       expect(runEvents).toHaveLength(9);
       expect(new Set(runEvents.map(event => event.eventId)).size).toBe(runEvents.length);
+    }
+  } finally { device.close(); }
+});
+
+test('concurrent webhook deliveries deduplicate per trigger and key without mixing routes', async () => {
+  const device = createGraphTriggerHookDevice(graph);
+  const deliveries = [
+    { triggerId: 'hook-a', dedupeKey: 'delivery-1' },
+    { triggerId: 'hook-a', dedupeKey: 'delivery-1' },
+    { triggerId: 'hook-a', dedupeKey: 'delivery-2' },
+    { triggerId: 'hook-b', dedupeKey: 'delivery-1' },
+  ];
+  try {
+    const results = await Promise.all(deliveries.map(identity => device.deliver('webhook', {
+      ...identity, graphId: 'trigger-registry-world',
+    }, identity)));
+    expect(results).toHaveLength(deliveries.length);
+    expect(results.filter(result => result.registration.created)).toHaveLength(3);
+    expect(results[0]!.registration.runId).toBe(results[1]!.registration.runId);
+    expect(new Set([results[0]!.registration.runId, results[2]!.registration.runId,
+      results[3]!.registration.runId]).size).toBe(3);
+    expect(device.calls).toHaveLength(deliveries.length);
+    expect(device.calls.every(call => call.ingress === 'webhook')).toBe(true);
+    // This fixture has one graphPath: assert delivery to that graph and persisted
+    // payload isolation per trigger/key, not selection between different graphs.
+    for (const index of [0, 2, 3]) {
+      const result = results[index]!;
+      const state = JSON.parse(readFileSync(join(device.stateRoot, 'graph-runs',
+        'trigger-registry-world', `${result.registration.runId}.json`), 'utf8'));
+      expect(state).toMatchObject({ graphId: 'trigger-registry-world', status: 'done', input: deliveries[index] });
     }
   } finally { device.close(); }
 });

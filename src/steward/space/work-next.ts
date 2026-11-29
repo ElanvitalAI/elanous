@@ -31,6 +31,13 @@
 //     claimable again, once (the next writer swap names the expired writer it replaces).
 //   · order = roster rank (`eln work roster`) → priority (`order.priorities`) → the pool tiers below · reserve cells only
 //     when no roster cell is claimable · «[WIP 잔류 …]» cells never.
+// WORK-NEXT-CURRENT-BOARD-FIRST (0.3.40 · 대표 11-29 «완결률 우선: 현재 판 먼저, 현재 판이 비었거나 막혔을 때만 다음 판»):
+//   11-29 09:4x the 0.3.40 board had claimable 0 while 0.4.1~0.4.11 held hundreds of roster cells → 19 idle hands read
+//   «일감 0». kit/work-pull/board-walk.ts workNextAcrossBoards walks the working board, then the next scheduled boards (kit/work-pull
+//   pullBoards · policy `fallthrough.next_boards`) — a later board only when every earlier one has 0 claimable · WIP 1
+//   holds across the walk (an active own cell on any walked board is continued first) · the result names its board and
+//   why («fallthrough: 0.3.40 claimable 0»). `peek` = the same walk with every write stubbed — the federation KPI's
+//   idle-with-work asks it (src/fed-state/kpi.ts), so «idle with work» and «일감 0» are one judgment.
 // 세 얼굴: 관측 = work-next.jsonl ⊕ checklist history (claim rows, actor = the seat, reason «work next») ·
 //          판단 근거 = rank ⊕ lease (rules, no LLM) · 수복과 인계 = a lost race retries the next cell; exit 3 tells the
 //          seat «일감 0» so it stops instead of asking.
@@ -65,9 +72,16 @@ export interface BoardCell {
 export interface WorkNextDeps {
   readonly now: () => number;
   readonly version: string;
+  /** WORK-NEXT-AFTER-CUT — why `version` (release-loop/working-version.ts reason · `explicit` for a --version). Absent = not recorded. */
+  readonly versionReason?: string;
+  /** WORK-NEXT-AFTER-CUT — the resolver's one line when it moved past the current board (printed by `eln work next`). */
+  readonly versionLine?: string;
   readonly cells: () => readonly BoardCell[];
   /** seat → its coordinator scope (federation ladder). */
   readonly scopeOf: (seat: string) => string;
+  /** HAND-TAB-ONE-CONTRACT — the CALLER's home scope from its seat contract (kit/seat-area/contract.ts workScopeOf: declared
+   *  scope · a coordinator = its own board). Absent = scopeOf(seat). Other seats' scopes (cell owners) stay on scopeOf. */
+  readonly homeScope?: string;
   /** The seat's last real activity (activity.ts clock); undefined = unknown. */
   readonly lastActiveMs: (seat: string) => number | undefined;
   /** Why a cell waits on someone else (cell-wait.ts) — absent/undefined = active. */
@@ -86,6 +100,8 @@ export interface WorkNextDeps {
   readonly lend?: (row: { from: string; to: string; seat: string; cell: string; via: 'work-next' }) => void;
   /** HAND-PULL-ON-BLOCK (cell-block.ts) — a board cell parked as blocked-on:<seat>, as seen by the caller; undefined = no block. */
   readonly blockOf?: (cell: BoardCell) => 'blocked' | 'reoffer' | 'reserved' | 'ready' | undefined;
+  /** WORK-BLOCK-CLOCK ③ — the open block row of a cell (awaited seat · the hand that parked it · since); undefined = none. */
+  readonly blockInfo?: (cell: BoardCell) => { readonly on: string; readonly by: string; readonly at: string } | undefined;
   /** A claimed cell that was parked by `eln work block` — close its block row (resume). */
   readonly resume?: (cell: BoardCell, seat: string) => void;
   /** PR-DONE: the owner's closing move on its own (waiting) cell — worktree dirty or commits unpushed. null = handed off. */
@@ -109,6 +125,9 @@ export interface WorkNextDeps {
   /** SEAT-AREA-GUARD (graphs/policies/seat-roles.yaml · kit/seat-area seatTakesCell): may this seat take this cell? A cell
    *  outside the caller's areas (MK · UX) — or any cell for a non-pool seat — is not offered. Absent/throws = every cell fits. */
   readonly seatFit?: (seat: string, cell: BoardCell) => { readonly ok: boolean };
+  /** BLOCK-CHURN-AT-DOOR ① — the board cells the CALLER's own open PRs name (kit/work-pull/seat-wip ownPrCells · the PR
+   *  writer by the #40846 land-refusal rule). An active one is its WIP: no new cell. Absent/throws = none. */
+  readonly ownPrCells?: () => readonly { readonly pr: number; readonly cell: string }[];
 }
 
 export type WorkNextResult =
@@ -117,7 +136,13 @@ export type WorkNextResult =
   | { readonly code: 4; readonly cell: BoardCell; readonly line: string };
 
 const MIN = 60_000;
-const ownerSeat = (owner: string | undefined): string => (owner ?? '').split('/')[0]!.trim().toUpperCase();
+// HAND-NAME-GENERAL — a cell held under a seat's old name is that seat's (registry aliases via canonicalSeatId · lazy: msg-store
+// loads after this module). An unparsable owner stays as written.
+const ownerSeat = (owner: string | undefined): string => {
+  const raw = (owner ?? '').split('/')[0]!.trim().toUpperCase();
+  if (!raw) return raw;
+  try { return (require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js')).canonicalSeatId(raw); } catch { return raw; }
+};
 const unowned = (owner: string | undefined): boolean => !owner || owner === '-' || owner.toLowerCase() === 'none';
 
 /** Owner lease end: max(cell's last change, owner's last activity) + the lease (policy `writer.lease_min` · default
@@ -149,7 +174,7 @@ export function readyCells(cells: readonly BoardCell[], input: { seat: string; s
   const status = new Map(cells.map((c) => [c.id, c.status]));
   return cells
     .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella')
-    .filter((c) => (c.predecessors ?? []).every((p) => { const s = status.get(p); return s === undefined || s === 'green' || s === 'done'; }))
+    .filter((c) => (c.predecessors ?? []).every((p) => { const s = status.get(p); return s === 'green' || s === 'done'; }))
     .filter((c) => !input.waitOf?.(c))
     .filter((c) => {
       if (unowned(c.owner)) return true;
@@ -173,11 +198,12 @@ export const needsSpec = (c: Pick<BoardCell, 'owner' | 'doneCriterion'>): boolea
 export const cellLine = (c: BoardCell): string => `${c.id} · ${c.title.replace(/\s+/g, ' ').slice(0, 160)} · done-when: ${(c.doneCriterion?.trim() || c.title).replace(/\s+/g, ' ').slice(0, 240)}`;
 
 export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: string } = {}): WorkNextResult {
-  const seat = seatRaw.trim().toUpperCase();
-  const scope = (opts.scope ?? deps.scopeOf(seat)).trim().toUpperCase();
+  // A tab still running under an old name pulls as its renamed seat (HAND-NAME-GENERAL · the same rule as cell owners).
+  const seat = ownerSeat(seatRaw) || seatRaw.trim().toUpperCase();
+  const scope = (opts.scope ?? deps.homeScope ?? deps.scopeOf(seat)).trim().toUpperCase();
   const nowMs = deps.now();
   const at = new Date(nowMs).toISOString();
-  const record = (row: Record<string, unknown>): void => { try { deps.record?.({ at, seat, scope, version: deps.version, ...row }); } catch { /* the ledger never blocks a claim */ } };
+  const record = (row: Record<string, unknown>): void => { try { deps.record?.({ at, seat, scope, version: deps.version, ...(deps.versionReason ? { versionReason: deps.versionReason } : {}), ...row }); } catch { /* the ledger never blocks a claim */ } };
   const cells = deps.cells();
   let policy: PullPolicy;
   try { policy = deps.policy?.() ?? legacy(); } catch { policy = legacy(); }
@@ -188,7 +214,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
   // WIP 1 counts ACTIVE work: the caller's own yellow cells that wait on someone else do not block a claim.
   const mine = cells.filter((c) => c.status === 'yellow' && (!unowned(c.owner) || c.writer) && holderOf(c) === seat)
     .sort((a, b) => priorityRankOf(a.priority, policy) - priorityRankOf(b.priority, policy) || Date.parse(a.updatedAt) - Date.parse(b.updatedAt) || a.id.localeCompare(b.id));
-  const waits = new Map(mine.map((c) => [c.id, deps.waitOf?.(c) ?? null]));
+  // IDLE-WITH-WORK-CLAIM-FOR — a WAIT PARK (cell-blocks.jsonl park row · the hand keeps the cell) is a wait until its party answers.
+  const parkedOf = (c: BoardCell): 'parked' | null => { try { return deps.blockOf?.(c) === 'blocked' ? 'parked' : null; } catch { return null; } };
+  const waits = new Map(mine.map((c) => [c.id, deps.waitOf?.(c) ?? parkedOf(c)]));
   const held = mine.find((c) => !waits.get(c.id));
   if (held) {
     record({ outcome: 'wip', cell: held.id, ...(mine.length > 1 ? { waiting: mine.filter((c) => waits.get(c.id)).map((c) => `${c.id}:${waits.get(c.id)}`) } : {}) });
@@ -205,6 +233,24 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
   }
   const waiting = mine.map((c) => `${c.id}:${waits.get(c.id)}`);
   const isCoordinator = deps.isCoordinator ?? ((s: string) => s === scope);
+  // BLOCK-CHURN-AT-DOOR ① — the caller's own open PR is its WIP even with no cell held (11-29: the door handed PR authors new
+  // cells and they blocked them at once). Active = yellow · not waiting on someone else (verdict · receipt · land · HOLD) ·
+  // not parked on another seat's answer · not another hand's (live writer / hand owner).
+  let ownPrs: readonly { readonly pr: number; readonly cell: string }[] = [];
+  try { ownPrs = deps.ownPrCells?.() ?? []; } catch { ownPrs = []; }
+  const byId = new Map(cells.map((c) => [c.id, c]));
+  const prWip = ownPrs.map((o) => ({ o, c: byId.get(o.cell) })).find(({ c }) => {
+    if (!c || c.status !== 'yellow' || deps.waitOf?.(c)) return false;
+    let b: ReturnType<NonNullable<WorkNextDeps['blockOf']>>;
+    try { b = deps.blockOf?.(c); } catch { b = undefined; }
+    if (b === 'blocked') return false;
+    const h = writerOf(c) ?? (unowned(c.owner) ? undefined : ownerSeat(c.owner));
+    return !h || h === seat || isCoordinator(h);
+  });
+  if (prWip?.c) {
+    record({ outcome: 'wip-pr', cell: prWip.c.id, pr: prWip.o.pr });
+    return { code: 4, cell: prWip.c, line: `WIP 1 — your open PR #${prWip.o.pr} is your work: continue ${cellLine(prWip.c)} (push · pregate --light · gh pr ready) — no new cell while it is open` };
+  }
   let rank: ReadonlyMap<string, number> | undefined;
   try { rank = deps.rosterRank?.(); } catch { rank = undefined; }
   // HAND-PULL-ON-BLOCK — a cell blocked on a seat that has not answered is never READY; once it answers, its last holder
@@ -215,14 +261,26 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
   try { requireDoneWhen = deps.requireDoneWhen?.() === true; } catch { requireDoneWhen = true; }
   const skippedSpec: string[] = [];
   const skippedArea: string[] = [];
+  // WORK-BLOCK-CLOCK ③ — a cell an open block keeps off the pool is named on the row too («blocked-on <X> since <at>»):
+  // 11-29 ~240 blocked cells never showed in work-next.jsonl, so «일감 0» read as needs-spec only.
+  const skippedBlocked: string[] = [];
+  const blockedLine = (cell: BoardCell, b: 'blocked' | 'reserved'): string => {
+    let info: { on: string; by: string; at: string } | undefined;
+    try { info = deps.blockInfo?.(cell); } catch { info = undefined; }
+    if (!info) return `${cell.id} ${b}`;
+    return b === 'blocked' ? `${cell.id} blocked-on ${info.on} since ${info.at}` : `${cell.id} reoffer-grace ${info.by} (answered by ${info.on})`;
+  };
+  // ASSIGN-SINGLE-WRITER-AT-DOOR — cells another seat writes (live writer · open PR from another seat), recorded on the row.
+  const skippedWriter: string[] = [];
   let lanes: CellLanes | undefined;
   try { lanes = deps.lanes?.(); } catch { lanes = undefined; }
-  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), policy, ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, hintedToMe: (cell) => hintOf(cell) === seat, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
+  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), policy, ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, hintedToMe: (cell) => hintOf(cell) === seat, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
     isJudge: deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })), priorityOrder: safeOrder(deps), skills: deps.skillsOf?.(seat) ?? [], ...(deps.waitOf ? { waitOf: deps.waitOf } : {}) })
-    .filter(({ cell }) => { const b = blockOf(cell); return b !== 'blocked' && b !== 'reserved'; })
+    .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push(blockedLine(cell, b)); return false; })
     .filter(({ cell }) => { if (!requireDoneWhen || !needsSpec(cell)) return true; skippedSpec.push(cell.id); return false; })
     .filter(({ cell }) => { let ok = true; try { ok = deps.seatFit?.(seat, cell).ok !== false; } catch { ok = true; } if (!ok) skippedArea.push(cell.id); return ok; });
-  const skipped = skippedSpec.length || skippedArea.length ? { skipped: { ...(skippedSpec.length ? { 'needs-spec': skippedSpec.slice(0, 20) } : {}), ...(skippedArea.length ? { 'off-area': skippedArea.slice(0, 20) } : {}) } } : {};
+  const skipped = skippedSpec.length || skippedArea.length || skippedWriter.length || skippedBlocked.length ? { skipped: { ...(skippedSpec.length ? { 'needs-spec': skippedSpec.slice(0, 20) } : {}), ...(skippedArea.length ? { 'off-area': skippedArea.slice(0, 20) } : {}),
+    ...(skippedWriter.length ? { 'single-writer': skippedWriter.slice(0, 20) } : {}), ...(skippedBlocked.length ? { blocked: skippedBlocked.slice(0, 20), blockedCount: skippedBlocked.length } : {}) } } : {};
   const hintRank = (cell: BoardCell) => { const h = hintOf(cell); return h === seat ? 0 : h ? 2 : 1; };
   const reoffered = candidates.filter(({ cell }) => blockOf(cell) === 'reoffer');
   // Reserve («[예비 …]») only when no roster cell is claimable (the caller's own re-offered cell comes back whatever it is).
@@ -247,6 +305,16 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
       ? deps.setWriter!(cell.id, { expectedOwner: cell.owner ?? null, expectedWriter: cell.writer?.seat ?? null, to: seat, actor: seat, reason })
       : deps.swap(cell.id, { expectedOwner: cell.owner ?? null, to: seat, actor: seat, reason });
     if (result.outcome !== 'swapped') { record({ outcome: 'lost', cell: cell.id }); continue; }
+    // HAND-TAB-ONE-CONTRACT ⓐ — a coordinator that takes a cell itself also writes it: a coordinator-owned cell with no live
+    // writer is «the board», so without this its own claim would be the next hand's board cell at once (MK · UX became
+    // coordinators with the one definition). Best effort — a refused writer row leaves the plain owner claim.
+    // A lost writer race (a hand took it as the board's cell between the two writes) is a lost claim: the coordinator stays
+    // owner, the hand writes it, and the coordinator moves on — never two seats told «yours» (Terra r1 #40809).
+    if (!asWriter && deps.setWriter && isCoordinator(seat)) {
+      let selfWriter: { outcome: string } | null = null;
+      try { selfWriter = deps.setWriter(cell.id, { expectedOwner: seat, expectedWriter: null, to: seat, actor: seat, reason: 'work next · coordinator claim (writer = self)' }); } catch { selfWriter = null; }
+      if (selfWriter && selfWriter.outcome !== 'swapped') { record({ outcome: 'lost', cell: cell.id, why: 'writer-raced' }); continue; }
+    }
     if (block) { try { deps.resume?.(cell, seat); } catch { /* the block row only stays open */ } }
     const lend = lent ? { from: scope, to: space!, seat, cell: cell.id, via: 'work-next' as const } : null;
     if (lend) { try { deps.lend?.(lend); } catch { /* observation never blocks a claim */ } }
@@ -297,7 +365,9 @@ export interface PoolCandidate { readonly cell: BoardCell; readonly space: strin
 export function poolCandidates(cells: readonly BoardCell[], input: { seat: string; scope: string; nowMs: number; scopeOf: (seat: string) => string;
   isCoordinator: (seat: string) => boolean; isJudge: (seat: string) => boolean; lastActiveMs: (seat: string) => number | undefined; waitOf?: (cell: BoardCell) => CellWait | null | undefined;
   priorityOrder: readonly string[]; skills: readonly string[]; hintedToMe?: (cell: BoardCell) => boolean; lanes?: CellLanes;
-  policy?: PullPolicy; rosterRank?: ReadonlyMap<string, number>; liveWriter?: (cell: BoardCell) => string | undefined; prProtected?: (cell: BoardCell) => boolean }): PoolCandidate[] {
+  policy?: PullPolicy; rosterRank?: ReadonlyMap<string, number>; liveWriter?: (cell: BoardCell) => string | undefined; prProtected?: (cell: BoardCell) => boolean;
+  /** ASSIGN-SINGLE-WRITER-AT-DOOR — told of each cell left out because another seat writes it (the caller records it). */
+  onHeld?: (cell: BoardCell) => void }): PoolCandidate[] {
   const policy = input.policy ?? legacy();
   const liveWriter = (c: BoardCell): string | undefined => { try { return input.liveWriter?.(c); } catch { return undefined; } };
   const judgeHand = input.isJudge(input.seat);
@@ -307,13 +377,17 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
   const space = (c: BoardCell): string | null => cellSpace(c, input.scopeOf, input.isCoordinator);
   const eligible = cells
     .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella')
-    .filter((c) => (c.predecessors ?? []).every((p) => { const s = status.get(p); return s === undefined || s === 'green' || s === 'done'; }))
+    .filter((c) => (c.predecessors ?? []).every((p) => { const s = status.get(p); return s === 'green' || s === 'done'; }))
     .filter((c) => !input.waitOf?.(c))
     .filter((c) => (c.skills ?? []).every((t) => have.has(t.trim().toLowerCase())))
     // WORK-PULL-REACHES-ROSTER — «[WIP 잔류 …]» never · a cell with a live writer is that writer's (the caller's own one
     // is its WIP / waiting cell, never claimed twice).
     .filter((c) => pullClass(c.evidence, policy) !== 'never')
-    .filter((c) => liveWriter(c) === undefined && !input.prProtected?.(c))
+    .filter((c) => {
+      const held = liveWriter(c) !== undefined || (() => { try { return input.prProtected?.(c) === true; } catch { return false; } })();
+      if (held) { try { input.onHeld?.(c); } catch { /* observation never blocks a claim */ } }
+      return !held;
+    })
     // OP-PULL-HINT: a cell the OP planner hinted to this hand is claimable by it whoever holds it (the planner picked it as
     // «nobody on it» — unowned, a coordinator's, or a gone hand's), the way the old direct assign was.
     .filter((c) => hinted(c) || judgeHand === (!unowned(c.owner) && input.isJudge(ownerSeat(c.owner))))

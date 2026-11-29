@@ -6,13 +6,13 @@
 //    HEAD` in the installed tree, which has no .git, and a squash landing never makes the PR head an ancestor anyway.
 //    Two named scenes of one seed also shared one run id («<pr>-<head12>-s<seed>») — the second run was «already exists».
 // C: the build commit is known (git HEAD, else versions/<dir>/install.json commit · fed-observe installedBuildSha) and the
-//    HQ repo holds both the PR head and main; «the build carries the PR» is the carry rule's question (src/git-smart/delta.ts
+//    HQ repo holds both the PR head and main; «the build carries the PR» is the carry rule's question (src/kit/smart-merge/delta.ts
 //    landedIn: ancestor, or the «(#pr)» squash whose own lines equal the PR-own change).
 // A: runNamedScene asks landedIn on the HQ repo for the build commit, then runs judging.yaml sim_evidence.request.scene for
 //    every seed (run ids <pr>-<head12>-s<seed>-<scene>) — a seed whose summary is already there is kept, not re-run.
 import { join } from 'node:path';
 import type { GitRun } from '../../git-fs/smart-run.js';
-import { landedIn } from '../../git-smart/delta.js';
+import { landedIn } from '../smart-merge/delta.js';
 import type { SimEvidencePolicy } from './sim-evidence.js';
 
 export interface SimSceneRunDeps {
@@ -28,6 +28,23 @@ export interface SimSceneRunDeps {
   readonly run: (argv: readonly string[]) => { rc: number; out: string };
   /** Fetch the PR head when the repo lacks it (`git fetch origin pull/<pr>/head`). */
   readonly fetchHead?: (pr: number) => void;
+  /** JUDGE-SCENE-RERUN-ON-BUILD: a file's text (null = unreadable) · move a run dir aside · write a file. All three present →
+   *  a kept seed must have passed, or have been run on this very build; absent → every existing seed is kept (as before). */
+  readonly read?: (path: string) => string | null;
+  readonly moveAside?: (from: string, to: string) => void;
+  readonly write?: (path: string, text: string) => void;
+}
+
+/** The build a butler run was made on — a sidecar next to summary.json (the installed tree has no git: summary.mainSha is null). */
+export const RUN_BUILD_FILE = 'butler-build';
+
+/** Did this run's summary pass `scene` (≥ 1 record · every record a pass verdict)? */
+export function summaryPassed(text: string | null, scene: string, passVerdicts: readonly string[]): boolean {
+  if (!text) return false;
+  try {
+    const recs = ((JSON.parse(text) as { scenarios?: Array<{ scenario?: string; verdict?: string }> }).scenarios ?? []).filter(r => r.scenario === scene);
+    return recs.length > 0 && recs.every(r => passVerdicts.includes(String(r.verdict)));
+  } catch { return false; }
 }
 
 /** The argv of every seed's run (policy.request.scene filled) — the run id is the value after `--run-id`. */
@@ -51,10 +68,22 @@ export function runNamedScene(deps: SimSceneRunDeps, world: string, scene: strin
   if (!carried.ok) return { rc: -1, out: `build ${deps.buildSha.slice(0, 12)} does not carry #${pr}@${head.slice(0, 12)} (${carried.reason}) — the scene run waits for a build that does (rail)` };
   if (!/(^|\/)\.elanous-test$/u.test(deps.runRoot)) return { rc: -1, out: `sim_evidence.roots[0] ${deps.runRoot} is not a --test universe root (…/.elanous-test)` };
   const outs: string[] = [];
+  const build12 = deps.buildSha.slice(0, 12);
   for (const [n, argv] of runs.entries()) {
-    const runId = argv[argv.indexOf('--run-id') + 1];
-    if (argv.includes('--run-id') && runId && deps.exists(join(deps.runRoot, 'sim-world', runId, 'summary.json'))) { outs.push(`s${n + 1} kept`); continue; }
+    const runId = argv.includes('--run-id') ? argv[argv.indexOf('--run-id') + 1] : undefined;
+    const runDir = runId ? join(deps.runRoot, 'sim-world', runId) : null;
+    if (runDir && deps.exists(join(runDir, 'summary.json'))) {
+      // JUDGE-SCENE-RERUN-ON-BUILD (11-30 · STAGE-SLOTS · C5 · KIT-KNOWHOW «s1..s5 kept» on the build that carries the fix #40891):
+      // a failed seed from an older build is no verdict on this one — set it aside (sim-world-superseded/, out of every reader's
+      // sight) and run it again; a passed seed, or one already run on this build, is kept.
+      const rerun = deps.read && deps.moveAside && deps.write &&
+        !summaryPassed(deps.read(join(runDir, 'summary.json')), scene, deps.policy.passVerdicts) && deps.read(join(runDir, RUN_BUILD_FILE))?.trim() !== build12;
+      if (!rerun) { outs.push(`s${n + 1} kept`); continue; }
+      deps.moveAside!(runDir, join(deps.runRoot, 'sim-world-superseded', `${runId}@${(deps.read!(join(runDir, RUN_BUILD_FILE)) ?? '').trim() || 'unknown'}`));
+      outs.push(`s${n + 1} stale→`);
+    }
     const r = deps.run(explicitTestRootArgv(argv, deps.runRoot).slice(1));
+    if (runDir && deps.write && deps.exists(join(runDir, 'summary.json'))) { try { deps.write(join(runDir, RUN_BUILD_FILE), build12); } catch { /* sidecar only */ } }
     outs.push(`s${n + 1} rc ${r.rc}`);
     if (r.rc !== 0) return { rc: r.rc, out: `${outs.join(' · ')} — ${r.out.trim().slice(-200)}` };
   }

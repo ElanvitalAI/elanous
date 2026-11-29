@@ -37,7 +37,7 @@ cell_review:
 # FU id («<cell>-FU-<sha8 of the edge text>» · sign-decision edgeFus) so the later sign finds it and adds nothing.
 pre_impl:
   edge_fu: open-now
-  max_fu_per_cell: 3
+  max_fu_per_cell: 1
   fu_priority: P2
 
 # post-impl@1 — the first pregate receipt of a PR (PREGATE-GREEN ⊕ PREGATE-RED lane «<pr>-<head12>-<host>»). The criterion is
@@ -46,9 +46,16 @@ pre_impl:
 post_impl:
   trigger: first-pregate
   max_prs_per_tick: 3
-  max_fu_per_pr: 3
+  max_fu_per_pr: 1
   # a lane older than the first scan is history, not a «first pregate» (the first tick sets the watermark, reviews nothing)
   watermark: first-scan
+
+# CELL-REVIEW-FU-ONE-PER-PARENT ⊕ SUPPLY-UNBLOCK (11-29 16:5x: the review opened an FU per «edge / failure path» clause and
+# FUs of FUs — 16:52 three cells · 16:55 three more; parent-unfinished FUs reached the pool and looped claim → block).
+# One FU cell per parent across pre-impl and post-impl (FU cells already on the board count) · an FU cell (id «<parent>-FU-<sha8>»
+# or «<parent>-FU») never opens an FU of its own · every FU gets its parent as predecessor (not offered before the parent is done).
+follow_up:
+  max_per_parent: 1
 
 ledger:
   file: dev-review/ledger.jsonl   # under the instance state root

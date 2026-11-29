@@ -15,6 +15,10 @@
 // 세 얼굴: 관측 = the snapshot itself (+ `unmeasured` names every source that could not be read) · 판단 근거 = each anomaly
 // carries its rule id and the facts behind it · 수복과 인계 = the anomaly block rides OP's pulse digest (≤1.5k chars).
 
+import { detectWaitingOnMissing, WAITING_MISSING_RULE, type WaitIn, type WaitingFinding } from '../fed-state/waiting-missing.js';
+import type { MailAddressBook } from '../kit/mail-door/addresses.js';
+import { openBlocksLine, type OpenBlockCounts } from '../fed-state/block-clock.js';
+
 export type SeatRole = 'coordinator' | 'hand' | 'loop' | 'other';
 export type TurnOutcome = 'did' | 'reply' | 'no-op' | 'failed' | 'running' | 'unknown';
 
@@ -70,8 +74,17 @@ export interface FedSources {
   readonly kpi: { readonly landedPerHour: number; readonly opInboundPerHour: number; readonly idleWithWork: readonly string[] } | null;
   /** WORLD-REGISTRY one-liner from the lease ledger (absent/null = unread). */
   readonly world?: FedWorld | null;
+  /** FEATURE-OVERLAP-MAP: open cases of the feature-overlap ledger — strong pairs being serialized · features handed off as
+   *  abandoned (absent = not read · null = unreadable). */
+  readonly overlap?: { readonly strong: number; readonly abandon: number } | null;
   /** ALLOCATION-BUDGET one line («예산: codex 68% · openrouter $893 (오늘 $12/$50) · 상위 소비 …») — absent/null = unmeasured. */
   readonly budget?: string | null;
+  /** MAIL-DEAD-ADDRESS-GUARD ② — unanswered requests to addresses nobody answers (waiter → party) · absent/null = unread. */
+  readonly waits?: readonly WaitIn[] | null;
+  /** The address book (kit/mail-door) the waiting rule reads · absent/null = seat states only. */
+  readonly addressBook?: MailAddressBook | null;
+  /** WORK-BLOCK-CLOCK ③ — open `work block` rows on every board by awaited seat · absent/null = unread. */
+  readonly openBlocks?: OpenBlockCounts | null;
   readonly unmeasured: readonly string[];
 }
 
@@ -110,9 +123,17 @@ export interface FedSnapshot {
   readonly release: FedSources['release'];
   readonly kpi: FedSources['kpi'];
   readonly world?: FedWorld | null;
+  readonly overlap?: FedSources['overlap'];
   readonly budget?: string | null;
+  /** MAIL-DEAD-ADDRESS-GUARD ② — a seat waits on a party that cannot answer (✋ · block · request). */
+  readonly waitingMissing?: readonly WaitingFinding[];
+  /** WORK-BLOCK-CLOCK ③ — cells an open block keeps off the pool, by awaited seat (every board). */
+  readonly openBlocks?: OpenBlockCounts | null;
   readonly anomalies: readonly Anomaly[];
   readonly unmeasured: readonly string[];
+  /** OP-TURN-STATE-FIRST — the one ranked blocker of this run (kit/top-blocker) · absent = not ranked (unsaved run · test). */
+  readonly top?: import('../kit/top-blocker/index.js').TopBlocker | null;
+  readonly topKpi?: import('../kit/top-blocker/index.js').TopBlockerKpi | null;
 }
 
 // ── thresholds (each one named; a rule that fires names its threshold in the why) ───────────────────────────────────
@@ -258,15 +279,32 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
     holds: { landingFreeze: src.landingFreeze, landHolds: src.landHolds, blockedOn: groups, ledger: activeHolds ? { active: activeHolds.length, ids: activeHolds.map(h => h.id) } : null },
     commitments: src.commitments, land: src.land, judge: src.judge, loops: src.loops, release: src.release, kpi: src.kpi,
     ...(src.world !== undefined ? { world: src.world } : {}),
+    ...(src.overlap !== undefined ? { overlap: src.overlap } : {}),
     ...(src.budget !== undefined ? { budget: src.budget } : {}),
+    ...((w) => (w.length ? { waitingMissing: w } : {}))(waitingOnMissing(src, rows, now)),
+    ...(src.openBlocks !== undefined ? { openBlocks: src.openBlocks } : {}),
     unmeasured: src.unmeasured,
   };
   return { ...base, anomalies: detectAnomalies(base, now) };
 }
 
+/** MAIL-DEAD-ADDRESS-GUARD ② — every open wait (✋ receiver · recent block `on` · unanswered request) against who can answer. */
+function waitingOnMissing(src: FedSources, rows: readonly SeatRow[], now: Date): WaitingFinding[] {
+  const waits: WaitIn[] = [];
+  for (const h of src.hands ?? []) waits.push({ waiter: h.blockedSeat || h.from, party: h.to, via: `✋ #${h.id}` });
+  for (const b of src.blocks ?? []) {
+    const a = ageMin(b.at, now);
+    if (b.on && a !== null && a <= RECENT_WINDOW_MIN) waits.push({ waiter: b.by, party: b.on, via: `block ${b.cell}` });
+  }
+  waits.push(...(src.waits ?? []));
+  const seats = new Map(rows.map(r => [r.seat, { seat: r.seat, role: r.role, pane: r.pane, since: r.since }] as const));
+  return detectWaitingOnMissing(waits, src.addressBook ?? null, seats, now);
+}
+
 /** Pure: the named anomaly rules over a snapshot (red first). */
 export function detectAnomalies(s: Omit<FedSnapshot, 'anomalies'>, now: Date): Anomaly[] {
   const out: Anomaly[] = [];
+  for (const w of s.waitingMissing ?? []) out.push({ rule: WAITING_MISSING_RULE, seat: w.waiter, severity: 'red', why: `${w.waiter} waits on ${w.party} (${w.via.slice(0, 3).join(' · ')}) — ${one(w.why, 160)}` });
   for (const h of s.handsRaised ?? []) {
     const min = Math.round(h.waitedMs / 60_000);
     if (min >= HAND_UNANSWERED_MIN) out.push({ rule: 'hand-unanswered', seat: up(h.to), severity: 'red',
@@ -360,6 +398,7 @@ export function formatSnapshot(s: FedSnapshot, opts: { all?: boolean } = {}): st
   out.push(`✋ open ${s.handsRaised ? s.handsRaised.length : '?'}${s.handsRaised?.length ? ` (oldest ${humanAge(Math.round(s.handsRaised[0]!.waitedMs / 60_000))} #${s.handsRaised[0]!.id})` : ''}` +
     ` · holds: freeze ${s.holds.landingFreeze ? 'ON' : 'off'} · land holds ${s.holds.landHolds ? s.holds.landHolds.length : '?'}` +
     ` · blocked on ${s.holds.blockedOn ? s.holds.blockedOn.filter(g => g.hands.length).map(g => `${g.on}×${g.hands.length}${g.hold ? '(HOLD)' : ''}`).slice(0, 5).join(' ') || 'none' : '?'}`);
+  if (s.openBlocks !== undefined) out.push(s.openBlocks ? openBlocksLine(s.openBlocks) : 'open blocks ?');
   out.push(`commitments ${s.commitments ? `${s.commitments.seat} open ${s.commitments.open} · overdue ${s.commitments.overdue} · action ${s.commitments.action}` : '?'}` +
     ` · land ${s.land ? `${s.land.mode} last ${s.land.lastAt ? clockOf(s.land.lastAt) : 'never'} · today ${s.land.landedToday} · pending ${s.land.pending}` : '?'}` +
     ` · judge ${s.judge ? `${s.judge.queue} (median ${s.judge.medianWaitMin === null ? '?' : `${Math.round(s.judge.medianWaitMin)}m`})` : '?'}`);
@@ -367,6 +406,7 @@ export function formatSnapshot(s: FedSnapshot, opts: { all?: boolean } = {}): st
     ` · release ${s.release ? `${s.release.version} green ${s.release.green} · yellow ${s.release.yellow} / ${s.release.total}` : '?'}` +
     ` · landed/h ${u(s.kpi?.landedPerHour)} · OP inbound/h ${u(s.kpi?.opInboundPerHour)}`);
   if (s.world !== undefined) out.push(s.world ? s.world.line : '세계: ? (lease ledger unread)');
+  if (s.overlap !== undefined) out.push(s.overlap ? `기능 겹침: 강한 겹침 ${s.overlap.strong} 쌍 · 이탈 처리 ${s.overlap.abandon} (eln land overlap)` : '기능 겹침: ? (feature-overlap ledger unread)');
   if (s.budget) out.push(s.budget);
   if (s.unmeasured.length) out.push(`unmeasured: ${s.unmeasured.join(' · ')}`);
   const block = formatAnomalies(s, 4_000);

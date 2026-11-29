@@ -94,6 +94,29 @@ describe('createReplWakeupTool — the child side', () => {
     expect(result).toEqual({ error: "ScheduleWakeup: next TUI did not answer within 20ms — it may still schedule this; run action:'list' before retrying" });
   });
 
+  test('C5: parent receives call while its TUI handler hangs and returns its timeout to the child', async () => {
+    const listeners = new Set<(message: unknown) => void>();
+    const life: Array<[string, Record<string, unknown>]> = [];
+    const proc = {
+      send: (message: unknown) => {
+        void replyToWakeupCall(tool(() => new Promise(() => {})), message as WakeupCallMessage,
+          (reply) => { for (const listener of listeners) listener(reply); },
+          // 출처: #38599 — short fixture cap represents the parent timeout in C5.
+          { capMs: 30, turnLifeLog: (event, data) => life.push([event, data]) });
+        return true;
+      },
+      on: (_event: 'message', listener: (m: unknown) => void) => { listeners.add(listener); },
+      off: (_event: 'message', listener: (m: unknown) => void) => { listeners.delete(listener); },
+    };
+    // 출처: #38599 — the child fixture waits longer than the parent cap so its reply wins.
+    const wake = createReplWakeupTool(proc, { ELANOUS_NEXT_TUI_WAKEUP_IPC: '1' }, { timeoutMs: 500 })!;
+    const result = await wake.dispatch({ action: 'list' }) as { error: string };
+    expect(result.error).toContain('TUI did not finish within 30ms');
+    expect(life.map(([event, data]) => [event, data.callId])).toEqual([
+      ['turn-life:wakeup-call-received', 'c1'], ['turn-life:wakeup-call-answered', 'c1'],
+    ]);
+  });
+
   test('an answer in time resolves with the parent\'s result', async () => {
     const f = fakeProc();
     // 출처: #38599 — a wait long enough that the in-time answer always wins

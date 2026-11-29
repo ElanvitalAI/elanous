@@ -23,7 +23,6 @@ const PACKAGE_ALLOW: Record<string, number> = {
 };
 const GRAPH_ALLOW: Record<string, number> = {
   'src/judge-butler/live.ts': 1, // the readRaw test seam, behind resolveCurrentVersion (board first)
-  'src/loop-agent/bodies/hand-steward.ts': 1, // behind resolveCurrentVersion (board first) — #40624 owns the file
   'src/loop-agent/bodies/release-rocket.ts': 1, // graph-run reader (boardVersion: null) — follows the run being launched
   'src/loops/trigger-facts.ts': 1, // graph-run reader — which release-graph run is active
   'src/ops-dashboard/current-version.ts': 1, // resolveCurrentVersion's legacy graph source (readBoardPointer takes it as a default reader)

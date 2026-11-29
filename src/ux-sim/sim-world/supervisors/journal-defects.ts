@@ -20,6 +20,8 @@ import { createBody as createRunSupervisor, type PregateJob, type RunSupervisorD
 import { createBody as createAutopsy, type AutopsyDeps, type AutopsyRow, type CellRow, type Death } from '../../../loop-agent/bodies/autopsy.js';
 import { createBody as createSilence, type SilenceDeps } from '../../../loop-agent/bodies/silence-watch.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 const T0 = Date.parse('2026-11-27T06:00:00Z');
 const MIN = 60_000;
@@ -46,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'one action failing on one target 3× in a row is parked (no retry · one L0 card) · another target keeps acting · one retry after 24 h re-parks without a new card',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
-        const card = loadCard('run-supervisor');
+        const card = graphCard('run-supervisor-agent');
         const r = rig(join(ctx.universeRoot, `park-s${seed}`), 'run-supervisor', 'TC');
         const tries: string[] = [];
         const body: AgentBody = {
@@ -77,7 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'run-supervisor: inflight records whose pid is <defunct> are dead records (not zombie runs · closed without a kill) · a real 95-min launcher beside them is still ended',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
-        const card = loadCard('run-supervisor');
+        const card = graphCard('run-supervisor-agent');
         const root = join(ctx.universeRoot, `defunct-s${seed}`);
         const r = rig(root, 'run-supervisor', 'TC');
         const jobs: PregateJob[] = [
@@ -116,7 +118,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'autopsy: 2 cells opened in the last 24 h → no open-cell planned, 0 failed rows · 25 h later the repeated class opens its one cell',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
-        const card = loadCard('autopsy');
+        const card = graphCard('autopsy-agent');
         const root = join(ctx.universeRoot, `cap-s${seed}`);
         const r = rig(root, 'autopsy', 'OP');
         const deaths: Death[] = [];
@@ -151,7 +153,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'silence-watch: 18 re-asks to a reader-less ORCHESTRATOR → no bell · one notice to OP a day · RES mail → GUARDIAN by the dormant reroute · a live TC with 5 requests → one bell',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
-        const card = loadCard('silence-watch');
+        const card = graphCard('silence-watch-agent');
         const root = join(ctx.universeRoot, `silence-s${seed}`);
         const r = rig(root, 'silence-watch', 'OP');
         const pending = new Map<number, { id: number; from: string; to: string; at: number }>();
@@ -186,7 +188,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'silence-watch: an OP request 15–29 min old is overdue (sla_min_op 15 · the retired op-overdue-doorbell.py) · the same age from another sender is not (sla_min 30) · one bell per seat',
     async run(ctx) {
       for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
-        const card = loadCard('silence-watch');
+        const card = graphCard('silence-watch-agent');
         const root = join(ctx.universeRoot, `sla-op-s${seed}`);
         const r = rig(root, 'silence-watch', 'OP');
         const age = 16 + (seed % 10); // 16..25 min — past 15, inside 30

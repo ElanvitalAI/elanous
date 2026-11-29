@@ -8,7 +8,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  activeCooldown, ghGovernorPolicyPath, governGhRun, ledgerPath, parseGhGovernorPolicy, type GhGovernorPolicy, type RawGhRun,
+  activeCooldown, ghGovernorPolicyPath, governGhRun, governorActor, governorSeat, graphRunActor, ledgerPath, parseGhGovernorPolicy,
+  type GhGovernorPolicy, type RawGhRun,
 } from '../../../kit/gh-governor/index.js';
 import { invalidateOpenPrSnapshot, readOpenPrSnapshot, type SnapshotRun } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { tickLand, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
@@ -212,6 +213,50 @@ export const ghGovernorScenarios: readonly SimWorldScenario[] = [
       if (write.status !== 0 || other.status !== 0) return fail('write-or-other', JSON.stringify([write.status, other.status]));
       const refusals = ledger.filter(r => r.o === 'budget');
       return refusals.length === 1 && refusals[0]!.s === 'HAND-A' && spawned === cap + 2 ? { ok: true } : fail('ledger', JSON.stringify({ refusals, spawned }));
+    }),
+  },
+  {
+    // GH-BUDGET-PER-ACTOR (0.3.40 P1 · 11-28 night): a pregate pump from seats/OP spent OP's whole hour; the land graph and eln OP
+    // (same seat by cwd) were refused. Actors come from each process's own env ⊕ cwd through the real governorActor/governorSeat.
+    id: 'SM-GH-BUDGET-ACTOR-ISOLATION',
+    title: 'one actor of seat OP exhausts its GraphQL cap → only it is refused · eln OP (own pane) and the land graph (reserved lane) still read',
+    devices: [GH_GOV_DEVICE],
+    run: (ctx) => withGov(ctx, async (d) => {
+      const root = d.tmp();
+      const actorCap = 3 + (ctx.seed % 4);
+      const seatCap = actorCap * 2 + 1;
+      const laneCap = actorCap + 2;
+      const policy = parseGhGovernorPolicy(policyText()
+        .replace(/graphql_per_seat_per_hour: \d+/, `graphql_per_seat_per_hour: ${seatCap}`)
+        .replace(/graphql_per_actor_per_hour: \d+/, `graphql_per_actor_per_hour: ${actorCap}`)
+        .replace(/(land-graph:[^\n]*\n[^\n]*\n\s*graphql_per_hour:) \d+/, `$1 ${laneCap}`));
+      let spawned = 0;
+      const ok = () => { spawned++; return { status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }; };
+      const opDir = join(root, 'seats', 'OP');                                           // a seat folder inside the scene's temp root
+      const proc = (env: Readonly<Record<string, string | undefined>>, cwd: string) => ({ stateRoot: root, now: () => T0 + spawned * 1000, seat: governorSeat(env, cwd), actor: governorActor(env, cwd), policy });
+      const pump = proc({}, join(opDir, '.claude', 'wt', 'pump'));                                  // a background shell loop: only its cwd says who
+      const elnOp = proc({ ELANOUS_ELS_PANE: `wK:p${ctx.seed}` }, opDir);                 // the eln OP tab (els pane)
+      const land = proc({ ELANOUS_ACTOR: graphRunActor('land-graph', `run-${ctx.seed}`) }, opDir); // the land-graph trigger's cmd child
+      if ([pump.seat, elnOp.seat, land.seat].join() !== 'OP,OP,OP') return fail('seats', JSON.stringify([pump.seat, elnOp.seat, land.seat]));
+      if ([pump.actor, elnOp.actor, land.actor].join() !== `seat:OP,pane:wK:p${ctx.seed},graph:land-graph/run-${ctx.seed}`) return fail('actors', JSON.stringify([pump.actor, elnOp.actor, land.actor]));
+      // the pump knocks 3× its cap: cap calls reach GitHub, the rest are refused without a call
+      const pumpRuns = Array.from({ length: actorCap * 3 }, (_, i) => governGhRun(pump, ['pr', 'view', String(40000 + i)], ok));
+      const pumpOk = pumpRuns.filter(r => r.status === 0).length;
+      const pumpRefused = pumpRuns.filter(r => r.refused === 'budget');
+      const pumpWrite = governGhRun(pump, ['pr', 'ready', '40001'], ok);
+      const opRuns = Array.from({ length: actorCap }, (_, i) => governGhRun(elnOp, ['pr', 'view', String(41000 + i)], ok).status);
+      const landRuns = Array.from({ length: laneCap }, () => governGhRun(land, ['pr', 'list', '--json', 'number'], ok).status);
+      const ledger = readFileSync(ledgerPath(root, T0), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { s: string; a?: string; ln?: string; o: string });
+      ctx.recorder.event('smart-merge:gh-actor-budget', { actorCap, seatCap, laneCap, pumpOk, pumpRefused: pumpRefused.length, spawned });
+      if (pumpOk !== actorCap || pumpRefused.length !== actorCap * 2) return fail('pump', JSON.stringify({ pumpOk, refused: pumpRefused.length }));
+      if (!pumpRefused[0]!.stderr.toString().includes(`actor seat:OP GraphQL budget ${actorCap}/${actorCap}`)) return fail('pump-refusal-text', pumpRefused[0]!.stderr.toString());
+      if (pumpWrite.status !== 0) return fail('pump-write', String(pumpWrite.status));
+      if (opRuns.some(x => x !== 0)) return fail('eln-op-starved', JSON.stringify(opRuns));
+      if (landRuns.some(x => x !== 0)) return fail('land-graph-starved', JSON.stringify(landRuns));
+      const refusals = ledger.filter(r => r.o === 'budget');
+      if (refusals.length !== actorCap * 2 || refusals.some(r => r.s !== 'OP' || r.a !== 'seat:OP' || r.ln)) return fail('ledger-refusals', JSON.stringify(refusals.slice(0, 3)));
+      if (ledger.filter(r => r.ln === 'land-graph' && r.o === 'ok').length !== laneCap) return fail('ledger-lane', JSON.stringify(ledger.filter(r => r.ln)));
+      return spawned === actorCap + 1 + actorCap + laneCap ? { ok: true } : fail('spawned', String(spawned));
     }),
   },
 ];

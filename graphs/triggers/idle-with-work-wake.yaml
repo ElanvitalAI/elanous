@@ -1,0 +1,76 @@
+# IDLE-WITH-WORK-WAKE-ELS (0.3.40 P0 · 11-29 07:3x) — the fed snapshot showed «idle-with-work» 10–15 seats for hours while the
+# judge queue median was 25 h; four `kind=request` mails woke all four JUD seats inside 3 minutes. Waking works — nothing
+# turned «idle with work» into a request-kind wake since herdr idle-nudge.sh retired (11-12) with no els replacement.
+# One declaration instead of a new loop or script: the existing `idle-with-open-cell` predicate (els panes idle ≥ idle_min ⊕
+# an owned open cell, or READY work by the fed KPI's own idle-with-work definition) → the idle-wake node wakes each seat
+# through OP's door (opSeatWake: shared wake ledger → one OP request mail → els input / eln mail queue).
+graph_id: idle-with-work-wake
+version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 일 있는 유휴 자리 깨움 (idle_hands_with_ready_cells).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:hand-steward@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: idle with work — an idle seat holding an open cell or with READY work gets one OP request wake per idle episode
+  root: 조율자
+  managed_by: trigger-registry
+  description: >-
+    Condition `idle-with-open-cell` (status yellow · ready_from fed-kpi · idle ≥ 15 min · OP's main tab and people
+    excluded): key = every target's seat ⊕ idle-since ⊕ cells, so a new idle episode or a new seat is a new edge. The
+    node re-measures and wakes each seat once per 30 min (shared wake ledger · any waker counts · two unanswered wakes
+    for the same cause stop it) with one line naming its cells or «eln work next». Human seats (registry runtime human)
+    are never woken. Live from the first tick (the cutover marker is written before it; no shadow stage · CEO 11-29).
+    Done-when = the idle-wake receipt ledger has this window's line.
+  owner: OP
+  trigger:
+    condition:
+      predicate: &idle-work
+        kind: idle-with-open-cell
+        status: yellow
+        idle_min: 15
+        ready_from: fed-kpi
+        exclude: [OP, CEO, CLAUDE-OP]
+      cooldown_min: 10
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/idle-wake.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/idle-with-work-wake'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-idle-wake'
+    max_visits: 1
+    input:
+      match: *idle-work
+      window_min: 30
+      max_wakes: 12
+      receipt: '{stateRoot}/loops/idle-wake.jsonl'
+      # IDLE-WITH-WORK-CLAIM-FOR (Claude OP 11-30 03:4x · ready 16 · 8 hands woken and deferring for hours · OP 04:0x «one
+      # waiting WIP ties the whole hand»): instead of another wake — no WIP and woken claim_after_defers times in a row → the
+      # steward's claim-for door gives it the next READY cell · WIP waiting on a missing party → that cell alone back to the
+      # pool (no ritual), then claim-for · WIP with a next wake ≥ far_wake_min away or an ask to a steward unanswered
+      # ≥ steward_answer_min → WAIT PARK (the cell stays the hand's, waiting-on:<party> · evidence = its ask mail · out of
+      # the WIP-1 count · ≤ max_parked per hand), then claim-for; the party's answer makes it active again. The hand's
+      # worktrees and session are never touched. Remove this block = the plain wake only (src/loops/idle-wake-escalate.ts).
+      escalate:
+        claim_after_defers: 2
+        far_wake_min: 120
+        steward_answer_min: 15
+        stewards: [HAND-STEWARD, STEWARD-MAIL]
+        claim_by: HAND-STEWARD
+        park_on: OP
+        max_parked: 2
+        ask_window_min: 240
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

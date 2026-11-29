@@ -16,7 +16,7 @@
 //   control   the pre-policy board (legacySeatRoles) hands the top infra P0 to MK — the defect this guard removes.
 // Expected seats come from how the world was built (rule 11: independent literals), never from product code.
 import { join } from 'node:path';
-import { legacySeatRoles, loadSeatRoles, seatRolesPath, seatTakesCell, type SeatRolesPolicy } from '../../../kit/seat-area/index.js';
+import { areaCellOf, cellAreaPaths, globMatch, legacySeatRoles, loadSeatRoles, seatRolesPath, seatTakesCell, type SeatRolesPolicy } from '../../../kit/seat-area/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentBody, type AgentPorts, type TickReport } from '../../../loop-agent/runtime.js';
@@ -195,8 +195,115 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   return { ok: true };
 }
 
+// ── SUP-SEAT-AREA-ALL-PATHS (SEAT-AREA-GUARD-ALL-PATHS · 11-29) ──────────────────────────────────────────────────────────
+// 11-29 03:49 KST measured: `[tui] resource steward-assigned {"seat":"MK","cell":"RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337"}` — the
+// second time that night (16:24Z · 18:49Z), the mail saying «area match: path release/public/내부 문서 `0.3.37` ~
+// release/public/**»: ONE docs path in a release-graph code cell's body was enough. Per seed: MK longest idle · UX ⊕ TC hands
+// in a seeded order · the board holds the incident cell (its real title/body/done-when · a seeded suffix) ⊕ a mixed MK cell
+// (labelled release/next.md ⊕ a seeded src/release-loop/ code path) ⊕ a mixed UX cell (src/els/ ⊕ src/land-graph/) ⊕ an
+// all-docs MK cell (website/ ⊕ release/next.md · no MK id namespace) — the one MK may take. Same REAL consumers as above.
+// Control: the incident cell names at least one path inside MK's areas (what the any-path rule passed).
+const INCIDENT_TITLE = 'release graph post-publish soft fails: docs HEAD-not-on-main · traffic-knob restore not allowlisted · dev-bump scope-revert-guard · update-all operator-seat-required';
+const INCIDENT_BODY = '0.3.37 run: docs step refuses because cut head 3fe9928 is not on origin/main (deploy from main or allow release head); traffic-restore calls traffic-knob.sh restore which is not in the allow list; dev-bump 0.3.38-dev.0 pr land --hold refused by scope-revert-guard (integrations/acp-registry/elanous/agent.json) so main stays 0.3.37-dev.0; els update-all refuses outside the operator seat; verify fails only on missing release/public/docs/releases/0.3.37.md.';
+type WantAll = 'MK' | 'not-MK' | 'not-UX';
+interface AllCell { readonly id: string; readonly title: string; readonly body: string; readonly priority: 'P0' | 'P1'; readonly done: string; readonly want: WantAll; readonly ageMin: number }
+
+function allWorld(seed: number): { seats: Array<{ seat: string; idleMin: number }>; cells: AllCell[]; tc: string[] } {
+  const r = rng(seed ^ 0x5eed);
+  const tc = Array.from({ length: 2 + Math.floor(r() * 2) }, (_, i) => `TC-H-POOL-${i + 1}`);
+  const seats = [{ seat: 'MK', idleMin: 60 }, ...['UX', ...tc].map((seat) => ({ seat, idleMin: 5 + Math.floor(r() * 30) }))];
+  const code = ['src/release-loop/docs-node.ts', 'scripts/release-loop/version-node.ts', 'src/els/update-all.ts'][Math.floor(r() * 3)]!;
+  const cells: AllCell[] = [
+    { id: `RELEASE-GRAPH-POSTPUB-SOFTFAILS-S${seed}`, title: INCIDENT_TITLE, body: INCIDENT_BODY, priority: 'P1', done: 'next release run has docs, traffic-restore, dev-bump, update-all, verify rc=0', want: 'not-MK', ageMin: 500 },
+    { id: `POSTPUB-NOTES-FIX-S${seed}`, title: 'post-publish notes step', body: `대상 경로: release/next.md\nthe writer lives in ${code}`, priority: 'P1', done: 'notes step rc=0', want: 'not-MK', ageMin: 400 },
+    { id: `TAB-LAND-HOOK-S${seed}`, title: '대상 경로: src/els/side-tab.ts', body: 'the tab calls src/land-graph/land-graph.ts on close', priority: 'P1', done: 'close 3/3', want: 'not-UX', ageMin: 300 },
+    { id: `PUBLIC-START-PAGE-S${seed}`, title: 'start page for new members', body: 'edit website/docs/start.md and release/next.md', priority: 'P1', done: 'page live', want: 'MK', ageMin: 100 },
+  ];
+  return { seats, cells, tc };
+}
+
+async function runAllPaths(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const policy = loadSeatRoles(seatRolesPath());
+  const mkPaths = policy.seats.find((x) => x.key === 'MK')?.rule.areas?.paths ?? [];
+  const rows: Array<Record<string, unknown>> = [];
+  for (let k = 0; k < 5; k++) {
+    const seed = (ctx.seed + k) >>> 0;
+    const w = allWorld(seed);
+    const fitsAll = (c: AllCell, seat: string): boolean => c.want === 'MK' ? seat === 'MK' : c.want === 'not-MK' ? seat !== 'MK' : seat !== 'UX';
+    const it = (c: AllCell): ChecklistItem => ({ id: c.id, title: c.title, body: c.body, status: 'yellow', priority: c.priority, doneCriterion: c.done, updatedAt: iso(T0 - c.ageMin * 60_000), updatedBy: 'OP' } as ChecklistItem);
+    const incident = w.cells[0]!;
+    const allDocs = w.cells.find((c) => c.want === 'MK')!;
+    // control: the any-path rule had a docs path to match
+    if (!cellAreaPaths(it(incident)).some((p) => mkPaths.some((g) => globMatch(g, p)))) return fail('control-no-docs-path', `seed ${seed}: ${cellAreaPaths(it(incident)).join(' · ')}`);
+    // the door: incident → MK refused off-area, the reason names a path outside, nothing written
+    const board = new Map(w.cells.map((c) => [c.id, it(c)] as const));
+    const mails: Array<{ to: string; body: string }> = [];
+    const owners: string[] = [];
+    const deps: SeatAssignDeps = {
+      now: () => new Date(T0), coordinators: () => ({ hq: 'OP', spaces: [] }), federationSeats: () => new Set(['OP', ...w.seats.map((x) => x.seat)]),
+      findCell: (id) => { const i = board.get(id); return i ? { version: '0.3.39', item: i } : undefined; },
+      writers: () => [], assign: (_v, id, seat) => { owners.push(`${id}@${seat}`); board.set(id, { ...board.get(id)!, owner: seat }); return { from: null, outcome: 'assigned' }; },
+      post: (m) => { mails.push({ to: m.to, body: m.body }); return { id: 800 + mails.length }; }, wake: async () => ({ result: 'injected' }),
+      pool: () => ({ hosts: ['sim-host'], scope: 'sim', source: 'code-default' }), targetVersion: () => '0.3.39',
+      handPool: () => w.seats.map((x) => ({ seat: x.seat, home: 'OP', state: 'idle', lent: false, closeCandidate: false, since: T0 - x.idleMin * 60_000 })),
+      seatFit: (seat, i) => seatTakesCell(seat, i, policy),
+    };
+    for (const c of w.cells.filter((x) => x.want === 'not-MK')) {
+      const res = await seatAssign({ seat: 'MK', cellId: c.id, actor: 'OP', caller: 'resource-steward' }, deps);
+      if (res.ok || res.code !== 'off-area' || !res.reason.includes('every path must fit')) return fail('door-mixed-to-mk', `seed ${seed}: ${c.id} ${JSON.stringify(res).slice(0, 240)}`);
+    }
+    const uxRes = await seatAssign({ seat: 'UX', cellId: w.cells[2]!.id, actor: 'OP', caller: 'resource-steward' }, deps);
+    if (uxRes.ok || uxRes.code !== 'off-area') return fail('door-mixed-to-ux', `seed ${seed}: ${JSON.stringify(uxRes).slice(0, 200)}`);
+    if (owners.length || mails.length) return fail('door-refusal-wrote', `seed ${seed}: owners ${owners.join(',')} · mails ${mails.length}`);
+    const ok = await seatAssign({ seat: 'MK', cellId: allDocs.id, actor: 'OP', caller: 'resource-steward' }, deps);
+    if (!ok.ok || !mails[0]?.body.includes('area match: all 2 paths website/docs/start.md ~ website/** · release/next.md ~ release/next.md')) return fail('door-all-docs', `seed ${seed}: ${ok.ok ? mails[0]?.body.split('\n').slice(0, 6).join(' | ') : ok.reason}`);
+    // planner (rule b)
+    const hands: NaHand[] = w.seats.map((x) => ({ seat: x.seat, home: 'OP', state: 'idle', since: T0 - x.idleMin * 60_000 }));
+    const naCells: NaCell[] = w.cells.map((c) => ({ id: c.id, title: c.title, body: c.body, status: 'yellow', priority: c.priority, doneCriterion: c.done, updatedAt: iso(T0 - c.ageMin * 60_000) }));
+    const plan = planNextActions({ now: iso(T0), version: '0.3.39', released: '0.3.38', cells: naCells, hands, directives: [], handRaises: [],
+      land: { readyToLand: 0, landedLastHour: 3, mode: 'live' }, releases: [], bulletin: { ageMin: 5 },
+      seatFit: (seat, cell) => { const f = seatTakesCell(seat, cell, policy); return f.ok ? f : { ok: false, reason: f.reason }; } });
+    const pulls = plan.actions.filter((a) => a.do === 'pull' && a.target?.cell && a.target.seat);
+    for (const a of pulls) { const c = w.cells.find((x) => x.id === a.target!.cell)!; if (!fitsAll(c, a.target!.seat!)) return fail('planner-off-area', `seed ${seed}: ${c.id} → ${a.target!.seat}`); }
+    if (pulls.find((a) => a.target!.cell === allDocs.id)?.target?.seat !== 'MK') return fail('planner-docs-not-mk', `seed ${seed}: ${JSON.stringify(pulls.map((a) => a.target))}`);
+    // matching table (the resource steward's RO rows)
+    const table = buildMatchingTable({ now: T0, version: '0.3.39', hqSeat: 'OP', panes: w.seats.map((x) => ({ seat: x.seat, state: 'IDLE', since: T0 - x.idleMin * 60_000 })),
+      cells: w.cells.map((c) => ({ id: c.id, title: c.title, status: 'yellow', priority: c.priority, updatedAt: iso(T0 - c.ageMin * 60_000) })), prs: [], greenLanes: [], judgeQueue: [],
+      seatFit: (seat, id) => { const c = w.cells.find((x) => x.id === id); return c ? seatTakesCell(seat, it(c), policy) : { ok: true }; } });
+    for (const row of table.rows) if (row.kind === 'assign' && !fitsAll(w.cells.find((x) => x.id === row.cell)!, row.seat)) return fail('table-off-area', `seed ${seed}: ${row.id} ${row.cell} → ${row.seat}`);
+    const mkRow = table.rows.find((x) => x.kind === 'assign' && x.seat === 'MK');
+    if (!mkRow || mkRow.kind !== 'assign' || mkRow.cell !== allDocs.id) return fail('table-mk-not-docs', `seed ${seed}: ${JSON.stringify(mkRow ?? null)}`);
+    // work next as MK: the all-docs cell, never a mixed one
+    const bcells = new Map(w.cells.map((c) => [c.id, { ...it(c) } as unknown as BoardCell & { owner?: string }]));
+    const wn = workNext('MK', { now: () => T0, version: '0.3.39', cells: () => [...bcells.values()], scopeOf: () => 'OP', lastActiveMs: () => undefined,
+      isCoordinator: (x) => x === 'OP', isJudge: () => false, seatFit: (x, c) => seatTakesCell(x, c, policy),
+      swap: (id, input) => { const c = bcells.get(id); if (!c) return { outcome: 'missing' }; if ((c.owner ?? null) !== input.expectedOwner) return { outcome: 'lost' }; bcells.set(id, { ...c, owner: input.to } as BoardCell & { owner?: string }); return { outcome: 'swapped' }; } });
+    if (wn.code !== 0 || wn.cell.id !== allDocs.id) return fail('pull-mk', `seed ${seed}: MK work next → ${wn.code === 0 ? wn.cell.id : `rc ${wn.code} ${wn.line.slice(0, 80)}`}`);
+    // hand steward under the engine — cells carry areaPaths the way readCells builds them; seatFit through areaCellOf (the live wrapper)
+    const shCells: Cell[] = w.cells.map((c) => ({ id: c.id, title: c.title, status: 'yellow', priority: c.priority, paths: [], areaPaths: cellAreaPaths(it(c)) }));
+    const hints: Record<string, Hint> = {};
+    const shDeps: HandStewardDeps = {
+      readHands: () => w.seats.map((x) => ({ seat: x.seat, state: 'idle', since: T0 - x.idleMin * 60_000 })), readCells: () => ({ version: '0.3.39', cells: shCells }),
+      readHints: () => ({ ...hints }), hint: (cell, seat) => { hints[cell] = { seat, until: iso(T0 + 45 * 60_000) }; }, unhint: (cell) => { if (!hints[cell]) return false; delete hints[cell]; return true; },
+      modelFor: () => ({ line: 'model: easy', tier: 'easy' }), post: () => 900, wake: () => 'wake typed',
+      seatFit: (seat, cell) => { const f = seatTakesCell(seat, areaCellOf(cell), policy); return f.ok ? f : { ok: false, reason: f.reason }; },
+    };
+    const p: AgentPorts = { memory: fileAgentMemory(join(ctx.universeRoot, `all-s${seed}-${ctx.engine}`), 'hand-steward', 'sim'), post: () => 901, beat: () => undefined, llm: null };
+    await tick(ctx.engine, handBody({ stateRoot: join(ctx.universeRoot, `all-s${seed}-${ctx.engine}`) } as Parameters<typeof handBody>[0], shDeps), p, new Date(T0));
+    for (const [cell, h] of Object.entries(hints)) { const c = w.cells.find((x) => x.id === cell)!; if (!fitsAll(c, h.seat)) return fail('steward-off-area', `seed ${seed} ${ctx.engine}: ${cell} hinted to ${h.seat}`); }
+    if (Object.values(hints).filter((h) => h.seat === 'MK').length > 1) return fail('steward-mk-twice', `seed ${seed}: ${JSON.stringify(hints)}`);
+    rows.push({ seed, engine: ctx.engine, tc: w.tc.length, hinted: Object.keys(hints).length, mkHint: Object.entries(hints).find(([, h]) => h.seat === 'MK')?.[0] ?? null, tableAssign: table.rows.filter((x) => x.kind === 'assign').length });
+  }
+  ctx.recorder.event('seat-area-all-paths', { rows });
+  return { ok: true };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SUP-SEAT-AREA-GUARD',
   title: 'idle MK + infra P0 → a TC hand, never MK · docs P0 → MK · surface cell → UX — planner · matching table · seat assign door · work next · hand steward (seat-roles.yaml)',
   run,
+}, {
+  id: 'SUP-SEAT-AREA-ALL-PATHS',
+  title: 'one docs path beside code paths is not MK\'s cell (RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337 shape) · an all-docs cell is — seat assign door · planner · matching table · work next · hand steward',
+  run: runAllPaths,
 }];

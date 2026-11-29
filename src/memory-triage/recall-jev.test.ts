@@ -1,5 +1,5 @@
-// JEV-MEMORY-RECALL — Jev recall judge, shadow ledger, and the three modes through the real buildMemoryInjectionLLM.
-// Fake transports only (no real HTTP · no key file · temp memory root · temp ledger).
+// JEV-MEMORY-RECALL — Jev recall judge and the two modes (luna · jev) through the real buildMemoryInjectionLLM.
+// Fake transports only (no real HTTP · no key file · temp memory root).
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,10 +7,7 @@ import { join } from 'node:path';
 import type { JevRequest, JevResponse } from '../decide/jev.js';
 import { BUILTIN_JEV_SITES_FILE, jevSite, readJevSites, type JevDecideDeps } from '../kit/jev-decide/index.js';
 import { buildMemoryInjectionLLM, saveMemory } from '../memory.js';
-import {
-  appendRecallShadow, judgeRecallWithJev, memoryRecallAudience, memoryRecallMode, readRecallShadow, recallShadowRow, summarizeRecallShadow,
-  type RecallCandidate, type RecallShadowRow,
-} from './recall-jev.js';
+import { judgeRecallWithJev, memoryRecallAudience, memoryRecallMode, type RecallCandidate } from './recall-jev.js';
 
 const table = readJevSites([BUILTIN_JEV_SITES_FILE]);
 const site = jevSite('memory-recall', table);
@@ -61,42 +58,17 @@ describe('judgeRecallWithJev', () => {
     expect(memoryRecallAudience({}, '/Users/x/projects/app')).toBe('member');
   });
 
-  test('the switch is the YAML flag (built-in = shadow)', () => {
-    expect(memoryRecallMode(site)).toBe('shadow');
+  test('the switch is the YAML flag (built-in = jev) · luna → luna · anything else → jev', () => {
+    expect(memoryRecallMode(site)).toBe('jev');
+    expect(memoryRecallMode({ ...site, params: { mode: 'luna' } })).toBe('luna');
     expect(memoryRecallMode({ ...site, params: { mode: 'jev' } })).toBe('jev');
-    expect(memoryRecallMode({ ...site, params: { mode: 'garbage' } })).toBe('shadow');
-  });
-});
-
-describe('shadow ledger + agreement', () => {
-  const jevOk = (ids: string[]) => ({ ok: true as const, ids, top: ids[0]?.slice(0, 8) ?? 'none', topP: 0.9, noneP: ids.length ? 0.1 : 0.9, probs: {}, ms: 300, model: 'jev' });
-  test('row: same set (both none included) agrees · ids only, no text', () => {
-    const at = new Date('2026-11-28T00:00:00Z');
-    const same = recallShadowRow({ at, audience: 'hq-seat', candidates: 3, luna: ['aaaaaaaa-1111'], lunaMs: 1500, jev: jevOk(['aaaaaaaa-1111']) });
-    expect(same).toMatchObject({ agree: true, bothNone: false, luna: ['aaaaaaaa'], jev: ['aaaaaaaa'] });
-    expect(recallShadowRow({ at, audience: 'hq-seat', candidates: 3, luna: [], lunaMs: 1, jev: jevOk([]) })).toMatchObject({ agree: true, bothNone: true });
-    expect(recallShadowRow({ at, audience: 'hq-seat', candidates: 3, luna: [], lunaMs: 1, jev: jevOk(['bbbbbbbb-2222']) })).toMatchObject({ agree: false });
-    expect(recallShadowRow({ at, audience: 'hq-seat', candidates: 3, luna: null, lunaMs: 1, jev: jevOk([]) })).toMatchObject({ agree: null });
-    expect(recallShadowRow({ at, audience: 'hq-seat', candidates: 3, luna: [], lunaMs: 1, jev: { ok: false, reason: 'timeout', ms: 3000 } })).toMatchObject({ jev: null, jevReason: 'timeout', agree: null });
+    expect(memoryRecallMode({ ...site, params: { mode: 'shadow' } })).toBe('jev');
+    expect(memoryRecallMode({ ...site, params: {} })).toBe('jev');
+    expect(memoryRecallMode({ ...site, params: { mode: 'garbage' } })).toBe('jev');
   });
 
-  test('summary: agreement over compared turns · ready only at ≥ flipAgreement over ≥ flipMinTurns', () => {
-    const file = join(mkdtempSync(join(tmpdir(), 'recall-shadow-')), 'memory-recall-shadow.jsonl');
-    const base = Date.parse('2026-11-28T00:00:00Z');
-    for (let i = 0; i < 600; i++) {
-      const lunaIds = i % 10 === 0 ? ['aaaaaaaa-1111'] : [];
-      const jevIds = i < 20 ? ['bbbbbbbb-2222'] : lunaIds;
-      appendRecallShadow(recallShadowRow({ at: new Date(base + i * 1000), audience: 'hq-seat', candidates: 3, luna: lunaIds, lunaMs: 1500, jev: jevOk(jevIds) }), file);
-    }
-    appendRecallShadow(recallShadowRow({ at: new Date(base + 700_000), audience: 'hq-seat', candidates: 3, luna: [], lunaMs: 1500, jev: { ok: false, reason: 'breaker-open', ms: 0 } }), file);
-    const rows = readRecallShadow(file);
-    expect(rows).toHaveLength(601);
-    const s = summarizeRecallShadow(rows, base, site);
-    expect(s).toMatchObject({ turns: 601, compared: 600, agree: 580, jevFailed: { 'breaker-open': 1 }, lunaMsP50: 1500, jevMsP50: 300, mode: 'shadow' });
-    expect(s.agreeRate).toBeCloseTo(580 / 600, 5);
-    expect(s.ready).toBe(true);
-    expect(summarizeRecallShadow(rows.slice(0, 100), base, site).ready).toBe(false); // < flipMinTurns
-    expect(summarizeRecallShadow(rows.slice(0, 20), base, site).agreeRate).toBe(0);
+  test('the shipped site carries no shadow promotion gate', () => {
+    expect(site.params).toEqual({ mode: 'jev', maxSelect: 5 }); // 출처: 내부 문서 `LOOP-GRAPH-CORE` D30 — the shipped jev-sites.yaml memory-recall.params
   });
 });
 
@@ -109,36 +81,14 @@ describe('buildMemoryInjectionLLM × mode (real memory root)', () => {
   }
   const q = 'how should the landing of this pull request go';
 
-  test('shadow: the turn uses luna and does NOT wait for Jev · the row lands after Jev answers', async () => {
-    const { root, a } = world();
-    let release!: (r: JevResponse) => void;
-    const jevAnswer = new Promise<JevResponse>((r) => { release = r; });
-    const rows: RecallShadowRow[] = [];
-    const ledger = join(root, 'shadow.jsonl');
-    let lunaCalls = 0;
-    const inj = await buildMemoryInjectionLLM(q, {
-      judge: async () => { lunaCalls += 1; return `["${a.id.slice(0, 8)}"]`; },
-      recallJev: { mode: 'shadow', audience: 'hq-seat', ledgerFile: ledger, onShadow: (r) => rows.push(r), deps: { table, transport: () => jevAnswer } },
-    }, root);
-    expect(lunaCalls).toBe(1);
-    expect(inj.injectedIds).toContain(a.id);
-    expect(rows).toHaveLength(0); // Jev still pending — the turn did not wait
-    release({ model: 'jev-fake', answers: { useful: { type: 'choice', probabilities: { m1: 0.1, m2: 0.1, none: 0.8 } } } });
-    for (let i = 0; i < 20 && rows.length === 0; i++) await Promise.resolve();
-    await new Promise((r) => setImmediate(r));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ luna: [a.id.slice(0, 8)], jev: [], agree: false, audience: 'hq-seat' });
-    expect(readRecallShadow(ledger)).toHaveLength(1);
-  });
-
-  test('jev: luna is not called · Jev picks are injected · Jev failure → keyword fallback', async () => {
+  test('jev: luna is not called · Jev picks are injected', async () => {
     const { root, a } = world();
     let lunaCalls = 0;
     const judge = async () => { lunaCalls += 1; return '[]'; };
     const seen: JevRequest[] = [];
     const inj = await buildMemoryInjectionLLM(q, {
       judge,
-      recallJev: { mode: 'jev', audience: 'hq-seat', deps: { table, transport: async (req) => {
+      recallJev: { mode: 'jev', audience: 'hq-seat', deps: { table, logUsage: () => {}, log: () => {}, transport: async (req) => {
         seen.push(req);
         const rowsSent = (req.state as { candidates: Array<{ key: string; name: string }> }).candidates;
         const key = rowsSent.find((r) => r.name === 'Landing rule')!.key;
@@ -148,11 +98,25 @@ describe('buildMemoryInjectionLLM × mode (real memory root)', () => {
     expect(lunaCalls).toBe(0);
     expect(seen).toHaveLength(1);
     expect(inj.injectedIds).toContain(a.id);
-    const down = await buildMemoryInjectionLLM(q, {
-      judge, recallJev: { mode: 'jev', audience: 'hq-seat', deps: { table, transport: async () => { throw new Error('Jev HTTP 503'); } } },
+  });
+
+  test('jev: Jev failure → luna decides · luna failure too → keyword fallback', async () => {
+    const { root, a, b } = world();
+    let lunaCalls = 0;
+    const down = { table, logUsage: () => {}, log: () => {}, transport: async (): Promise<JevResponse> => { throw new Error('Jev HTTP 503'); } };
+    const viaLuna = await buildMemoryInjectionLLM(q, {
+      judge: async () => { lunaCalls += 1; return `["${b.id.slice(0, 8)}"]`; },
+      recallJev: { mode: 'jev', audience: 'hq-seat', deps: down },
     }, root);
-    expect(lunaCalls).toBe(0);
-    expect(down.injectedIds).toContain(a.id); // keyword fallback still finds the landing memory
+    expect(lunaCalls).toBe(1);
+    expect(viaLuna.injectedIds).toContain(b.id);
+    expect(viaLuna.injectedIds).not.toContain(a.id);
+    const viaKeyword = await buildMemoryInjectionLLM(q, {
+      judge: async () => { lunaCalls += 1; throw new Error('luna down'); },
+      recallJev: { mode: 'jev', audience: 'hq-seat', deps: down },
+    }, root);
+    expect(lunaCalls).toBe(2);
+    expect(viaKeyword.injectedIds).toContain(a.id); // keyword fallback still finds the landing memory
   });
 
   test('luna: Jev is not asked', async () => {

@@ -1,4 +1,4 @@
-// KIT mail-route · 우정 행정관 steward:mail — SHADOW (STEWARD-MAIL · FEDERATION-STEWARDS §5b · 0.3.39 P0)
+// KIT mail-route · 우정 행정관 steward:mail — LIVE (STEWARD-MAIL · FEDERATION-STEWARDS §5b · 0.3.39 P0 · BLOCK-AUTO-ANSWER 11-29)
 //
 // S 11-27 eln OP: 52–127 mails/h (24h 1,982 rows). The TUI router (seat-mail-turn-policy.ts) opened a turn for 1,192 of
 //   1,808 triaged OP mails; 793 of those were «delegated-result» — a status/report reply to OP's own mail.
@@ -7,14 +7,15 @@
 // Q Which mail must open a turn now, which can ride a 10-min digest, and which is only a record — without regex?
 // A One verdict per mail from steward-mail.yaml: wake-now (✋ · 대표 · P0 · decision) · digest · record-only. Structured
 //   fields first; Jev (Typesafe System One) only for mail whose fields cannot say «act now», and Jev only promotes.
-//   SHADOW: nothing is routed by this module. It records «would have woken / would not» next to what the router did and
-//   what OP did (answered within 30 min), and reports shadow agreement % and would-be OP wakes/h.
+//   LIVE (대표 11-29 21:5x «그림자는 만들지 마세요»): the recipients' TUI router takes this verdict at arrival ({@link liveStewardRoute});
+//   the tick also records each verdict next to the old router's route and OP's reply (observation rows · OP wakes/h).
 //
 // 세 얼굴:
 //   관측 = <state>/steward/mail-shadow.jsonl (one row per mail) ⊕ mail-shadow.json (last report) ⊕ `steward.mail.shadow`
 //          log line per tick ⊕ `eln msg steward-shadow` (replay any window)
 //   판단 근거 = steward-mail.yaml (verdict · reason · signal structured|jev) ⊕ the router's route ⊕ OP's reply
-//   수복과 인계 = shadow only — a broken policy file is the built-in one; a Jev failure keeps the structured verdict.
+//   수복과 인계 = a broken policy file is the built-in one; a Jev failure keeps the structured verdict; any read failure at
+//          arrival → the old router decides that mail.
 
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -24,6 +25,7 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import type { JevAnswer, JevQuestion, JevRequest, JevResponse } from '../../decide/jev.js';
 import { seatMailRoute, type SeatMailRoute, type SeatMailRouteReason } from '../../tui/seat-mail-turn-policy.js';
 import { isProxyLaneMail } from '../../msg/proxy-lane.js';
+import { parseBlockAnswerPolicy, type BlockAnswerPolicy } from './block-answer.js';
 
 // ── policy ─────────────────────────────────────────────────────────────────────────────
 
@@ -32,11 +34,17 @@ export type StewardReason =
   | 'crown' | 'hand' | 'p0' | 'decision' | 'hq-reason'
   | 'self' | 'duplicate' | 'ack' | 'ledger-fact'
   | 'status-reply' | 'routine-request' | 'info' | 'no-kind'
-  | 'jev-wake';
+  | 'jev-wake' | 'case-notice' | 'auto-answered';
 export type StewardSignal = 'structured' | 'jev';
 
 export interface StewardMailPolicy {
   readonly recipients: ReadonlySet<string>;
+  /** Dirs the system sender set is derived from (system-senders.ts · relative to the package root). */
+  readonly systemSenders: { readonly cards: readonly string[]; readonly doors: readonly string[]; readonly cacheMs: number };
+  /** `case:<domain>` notices that ride the digest even as alerts · the block clock's source batch (minutes). */
+  readonly caseDigest: { readonly domains: ReadonlySet<string>; readonly noticeBatchMs: number };
+  readonly kpi: { readonly wakesPerHourMax: number };
+  readonly blockAnswer: BlockAnswerPolicy;
   readonly digestMs: number;
   readonly duplicateWindowMs: number;
   readonly answeredWithinMs: number;
@@ -45,7 +53,7 @@ export interface StewardMailPolicy {
     readonly p0Kinds: ReadonlySet<string>; readonly decisionKinds: ReadonlySet<string>; readonly decisionIntents: ReadonlySet<string>;
     readonly hqReasons: ReadonlySet<string>;
   };
-  readonly record: { readonly selfMail: boolean; readonly kinds: ReadonlySet<string>; readonly ledgerSenders: ReadonlySet<string>; readonly duplicates: boolean };
+  readonly record: { readonly selfMail: boolean; readonly kinds: ReadonlySet<string>; readonly ledgerSenders: ReadonlySet<string>; readonly duplicates: boolean; readonly autoAnswered: boolean };
   readonly jev: { readonly askKinds: ReadonlySet<string>; readonly minProbability: number; readonly timeoutMs: number; readonly maxCallsPerTick: number; readonly choices: Readonly<Record<'wake' | 'digest' | 'record', string>> };
   readonly source: readonly string[];
   readonly problems: readonly string[];
@@ -80,7 +88,16 @@ export function stewardMailPolicyFrom(doc: Record<string, unknown>, source: read
     return k;
   };
   const p = typeof jev.minProbability === 'number' && jev.minProbability > 0 && jev.minProbability <= 1 ? jev.minProbability : 0.7;
+  const sys = (doc.systemSenders ?? {}) as Record<string, unknown>;
+  const dirs = (raw: unknown, where: string): string[] => [...list(raw, (x) => x.trim(), where, problems)].filter(Boolean);
+  const cd = (doc.caseDigest ?? {}) as Record<string, unknown>;
+  const kpi = (doc.kpi ?? {}) as Record<string, unknown>;
   return {
+    systemSenders: { cards: dirs(sys.cards, 'systemSenders.cards'), doors: dirs(sys.doors, 'systemSenders.doors'),
+      cacheMs: typeof sys.cacheSeconds === 'number' && sys.cacheSeconds >= 0 ? sys.cacheSeconds * 1000 : 0 },
+    caseDigest: { domains: list(cd.domains, lower, 'caseDigest.domains', problems), noticeBatchMs: minutes(cd.noticeBatchMinutes, 15, 'caseDigest.noticeBatchMinutes', problems) },
+    kpi: { wakesPerHourMax: typeof kpi.wakesPerHourMax === 'number' && kpi.wakesPerHourMax > 0 ? kpi.wakesPerHourMax : 20 },
+    blockAnswer: parseBlockAnswerPolicy(doc.blockAnswer, problems),
     recipients: list(doc.recipients ?? ['OP'], upper, 'recipients', problems),
     digestMs: minutes(doc.digestMinutes, 10, 'digestMinutes', problems),
     duplicateWindowMs: minutes(doc.duplicateWindowMinutes, 30, 'duplicateWindowMinutes', problems),
@@ -98,6 +115,7 @@ export function stewardMailPolicyFrom(doc: Record<string, unknown>, source: read
       kinds: list(rec.kinds, lower, 'recordOnly.kinds', problems),
       ledgerSenders: list(rec.ledgerSenders, upper, 'recordOnly.ledgerSenders', problems),
       duplicates: rec.duplicates === true,
+      autoAnswered: rec.autoAnswered === true,
     },
     jev: {
       askKinds: list(jev.askKinds, lower, 'jev.askKinds', problems),
@@ -161,6 +179,8 @@ export interface StewardMail {
 export interface StewardContext {
   /** The earlier mail this one repeats (same sender · kind · subject, or same body, inside the window). */
   readonly duplicateOf?: number | null;
+  /** BLOCK-AUTO-ANSWER — the mail's `cell:` block is already answered by the blockAnswer table (or closed). */
+  readonly blockAnswered?: boolean;
 }
 
 export interface StewardDecision {
@@ -176,7 +196,8 @@ const refValues = (refs: readonly string[] | null | undefined, prefix: string): 
   (refs ?? []).filter(r => r.startsWith(prefix)).map(r => r.slice(prefix.length).trim().toUpperCase());
 
 /**
- * The structured verdict. Pure. Order: crown · ✋ · self · P0 · decision · HQ reason · repeat · receipts · ledger echo · digest.
+ * The structured verdict. Pure. Order: crown · ✋ · self · P0 · decision · HQ reason · answered block · case notice · repeat ·
+ * receipts · ledger echo · digest.
  * A repeat folds only news (digest/record), never a wake: a re-asked decision or P0 still wakes (11-28 replay: OP answered
  * the GUARDIAN re-asks, not the first ask).
  */
@@ -192,6 +213,11 @@ export function classifyStewardMail(mail: StewardMail, ctx: StewardContext, poli
   if ((typeof mail.priority === 'number' && mail.priority >= policy.wake.priorityAtLeast) || policy.wake.p0Kinds.has(kind)) return d('wake-now', 'p0');
   if (policy.wake.decisionIntents.has(intent) || policy.wake.decisionKinds.has(kind)) return d('wake-now', 'decision');
   if (refValues(mail.refs, 'reason:').some(r => policy.wake.hqReasons.has(r))) return d('wake-now', 'hq-reason');
+  // BLOCK-AUTO-ANSWER — only AFTER every urgent verdict (crown · ✋ · P0 · decision · HQ reason): a notice about a block the
+  // steward's table already answered is a record (the answer row is the fact) · a case notice (`case:<domain>` · the block
+  // clock's batch) is news for the digest. An urgent mail about the same cell or case still wakes (Terra #40879 ④⑤).
+  if (policy.record.autoAnswered && ctx.blockAnswered === true && hasRef(mail.refs, 'cell:')) return d('record-only', 'auto-answered');
+  if (refValues(mail.refs, 'case:').some((v) => policy.caseDigest.domains.has(v.toLowerCase()))) return d('digest', 'case-notice');
   if (policy.record.duplicates && typeof ctx.duplicateOf === 'number') return d('record-only', 'duplicate');
   if (policy.record.kinds.has(kind)) return d('record-only', 'ack');
   if (policy.record.ledgerSenders.has(from)) return d('record-only', 'ledger-fact');
@@ -378,4 +404,48 @@ export function shadowLine(r: Omit<ShadowReport, 'line' | 'byReason'>): string {
   return `📮 steward:mail shadow · ${r.hours}h · mails ${r.mails} · would wake ${r.wouldWakesPerHour}/h (now ${r.wakeNow} ⊕ digest turns ${r.digestBatches})`
     + ` vs router ${r.actualTurnsPerHour}/h · record-only ${r.recordOnly} · digest ${r.digest} · agreement ${r.shadowAgreement}% (router ${r.routerAgreement}%)`
     + ` · silenced-but-answered ${r.silencedAnswered}/${r.answered}`;
+}
+
+// ── live routing (BLOCK-AUTO-ANSWER) ──────────────────────────────────────
+
+export interface StewardLiveInput {
+  readonly id: number; readonly from: string; readonly to?: string | null; readonly createdAt?: string;
+  readonly kind?: string | null; readonly intent?: string | null; readonly needsAck?: boolean | null; readonly priority?: number | null;
+  readonly crownDirective?: string | null; readonly originDelegated?: boolean | null; readonly fromKind?: string | null;
+  readonly refs?: readonly string[] | null; readonly replyTo?: number | null; readonly doneWhen?: string | null; readonly deadlineAt?: string | null;
+  readonly resultState?: 'done' | 'failed' | null; readonly body: string; readonly replyToOwn?: boolean | null;
+}
+
+/**
+ * The steward's route for one arriving mail, or null when the steward does not serve the recipient:
+ * wake-now → 'turn' · digest / record-only → 'passive'. `blockAnswered` = is the mail's `cell:` block already answered
+ * (caller reads the answer ledger). Pure.
+ */
+export function stewardRoute(input: StewardLiveInput, policy: StewardMailPolicy, blockAnswered = false): { route: 'turn' | 'passive'; verdict: StewardVerdict; reason: StewardReason } | null {
+  const to = upper(input.to);
+  if (!to || !policy.recipients.has(to)) return null;
+  const mail: StewardMail = {
+    id: input.id, from: input.from, to, createdAt: input.createdAt ?? new Date(0).toISOString(), body: input.body,
+    kind: input.kind ?? null, intent: input.intent ?? null, needsAck: input.needsAck ?? null, priority: input.priority ?? null,
+    crownDirective: input.crownDirective ?? null, originDelegated: input.originDelegated ?? null, fromKind: input.fromKind ?? null,
+    refs: input.refs ?? [], replyTo: input.replyTo ?? null, doneWhen: input.doneWhen ?? null, deadlineAt: input.deadlineAt ?? null,
+    resultState: input.resultState ?? null, replyToSender: input.replyToOwn ? to : null,
+  };
+  const d = classifyStewardMail(mail, { blockAnswered }, policy);
+  return { route: d.verdict === 'wake-now' ? 'turn' : 'passive', verdict: d.verdict, reason: d.reason };
+}
+
+/** The live route at arrival (TUI notice producer): the shipped policy ⊕ the answer ledger. Never throws (null = router). */
+export function liveStewardRoute(input: StewardLiveInput): ReturnType<typeof stewardRoute> {
+  try {
+    const policy = readStewardMailPolicy();
+    if (!policy.recipients.has(upper(input.to))) return null;
+    const cell = (input.refs ?? []).find((r) => r.startsWith('cell:'))?.slice(5).trim();
+    let answered = false;
+    if (cell && policy.record.autoAnswered) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      try { answered = (require('./block-answer-live.js') as typeof import('./block-answer-live.js')).liveCellBlockAnswered(cell); } catch { answered = false; }
+    }
+    return stewardRoute(input, policy, answered);
+  } catch { return null; }
 }

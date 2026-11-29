@@ -1,16 +1,53 @@
-# Tick shim for the loop agent run-supervisor (YAML-SUPERVISORS-RUNTIME). The trigger — wake (cron | condition) · failure · owner (L0
-# by duty) · goal — is defined ONLY in graphs/loop-agents/run-supervisor/agent.yaml `wake:`; the trigger registry builds it from there
-# (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one tick. Do not add loop.trigger here.
+# 런 슈퍼바이저 (run-supervisor) — 강등된 루프 그래프 (LOOP-AGENT-DEMOTE · 대표 11-29 10:5x «책임지는 사람이 아무도 없다는 건 많다는 것»).
+# 정체성 없음(D18 — 정체성은 남는 감독의 agent.yaml 한 곳): 영혼·목소리·기억 훅·수준 사다리 0 · 주인 = loop:run-doctor (supervises: run-supervisor-agent).
+# 주인 근거: 같은 run-health 템플릿 · 정체→닫기는 run-doctor 의 재실행 사다리 아래 한 단.
+# 남은 것 = 결정적 몸(run-supervisor.observe · src/loop-agent/bodies/run-supervisor.ts) ⊕ 그 숫자(body:) — 공용 문 `eln loop body run-supervisor-agent tick` (src/loop-agent/v3/graph-body.ts).
+# graph_id 는 옛 등록 행·목표 파일·주인 kpi_rollup 과 이어지도록 그대로 둔다(옛 shim 과 같은 id).
 graph_id: run-supervisor-agent
 version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  from_agent: run-supervisor
+  title: "런 슈퍼바이저 (run-supervisor) — 강등 그래프 · 주인 run-doctor"
+  managed_by: trigger-registry
+  description: "좀비 런 0 — 종결 줄 없이 멈춘 런과 끝나지 않는 pregate 를 닫거나 끝내고 다시 띄운다"
+  owner: TC   # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{seatState}/RES/inflight"},{"file":"{stateRoot}/run-ledger"}]},"cooldown_min":2,"max_wait_min":10,"on_max_wait":"fire"}}
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/run-supervisor/last-tick.json' }
+  failure: {"goal_deadline_min":30,"max_attempts":2,"backoff_sec":[60]}
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: run-supervisor   # state home <stateRoot>/loop-agents/run-supervisor/ (kept: goal file · cases · the owner's kpi_rollup)
+  kind: run-supervisor.observe
+  address: RUN-SUPERVISOR   # mail «from» of the body's posts (seats.ts)
+  subject: "TA 스프린트·하니스·그래프 런(run-ledger) · 착지 줄 pregate 잡(RES inflight 잠금)"
+  goal: "좀비 런 0 — 종결 줄 없이 멈춘 런과 끝나지 않는 pregate 를 닫거나 끝내고 다시 띄운다"
+  kpi: {"name":"zombie_runs","at_most":0,"unit":"런"}   # kept by loop:run-doctor (its agent.yaml supervises:)
+  done_when: ["zombie_runs == 0 이 연속 3틱","내가 끝낸 pregate 는 모두 1회 재발사됐거나 다른 손이 다시 돌린다"]
+  rights:
+    actions: ["close-zombie-run","end-zombie-pregate","relaunch-pregate","close-stale-record"]
+    never_auto: ["pkill·killall·패턴 kill","pregate --worker(원격 절반) 종료","명령줄 재확인 없는 kill","같은 head 두 번째 재발사","원장 줄 삭제·수정"]
+    max_per_tick: 3
+    cooldown_min: 20
+  heartbeat_every_min: 10
+  escalate_after_min: 60
+  policies:
+    zombie_runs_max: 0
+    max_per_tick: 3
+    cooldown_min: 20
+    escalate_after_min: 60
+    heartbeat_every_min: 10
+    subject_lost_ticks: 3
+    pregate_zombie_min: 90
+    stale_record_min: 90
+    run_stall_min: 30
+    run_zombie_min: 120
+    run_window_h: 48
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:
   - node_id: tick
     kind: agent
-    recipe: 'cmd:run-supervisor-agent-tick'
+    recipe: 'cmd:run-supervisor-graph-tick'
     max_visits: 1
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }

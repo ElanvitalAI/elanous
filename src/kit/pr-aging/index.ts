@@ -153,21 +153,21 @@ export interface AgingVerdict {
   readonly basis: HeadAtSource; readonly conflict: string | null; readonly author: string; readonly why: string;
 }
 
-/** One verdict per aged PR (the later stage wins), oldest head first. A PR of unknown age is never aged. */
+/** One verdict per aged PR, oldest head first. Draft first; propose closing on a later tick. Unknown age is never aged. */
 export function judgePrAging(prs: readonly AgingInput[], policy: PrAgingPolicy, nowMs: number): AgingVerdict[] {
   const out: AgingVerdict[] = [];
   for (const p of prs) {
     const age = headAgeDays(p.headAt, nowMs);
     if (age === null || p.headAt === null) continue;
     const base = { pr: p.pr, head: p.head, ageDays: age, basis: p.headAt.source, conflict: p.conflict, author: p.author };
-    const c = policy.closeProposal;
-    if (age >= c.headAgeDays && (p.conflict || !c.requireConflict)) {
-      out.push({ ...base, stage: 'close-proposal', why: `head unchanged ${age}d ≥ ${c.headAgeDays}d${p.conflict ? ` · ${p.conflict}` : ''}` });
-      continue;
-    }
     const t = policy.toDraft;
     if (!p.draft && age >= t.headAgeDays && (p.conflict || !t.requireConflict)) {
       out.push({ ...base, stage: 'to-draft', why: `head unchanged ${age}d ≥ ${t.headAgeDays}d${p.conflict ? ` · ${p.conflict}` : ''}` });
+      continue;
+    }
+    const c = policy.closeProposal;
+    if (age >= c.headAgeDays && (p.conflict || !c.requireConflict)) {
+      out.push({ ...base, stage: 'close-proposal', why: `head unchanged ${age}d ≥ ${c.headAgeDays}d${p.conflict ? ` · ${p.conflict}` : ''}` });
     }
   }
   return out.sort((a, b) => b.ageDays - a.ageDays || a.pr - b.pr);
@@ -193,4 +193,222 @@ export function splitSupply(prs: readonly SupplyPr[], commitTimes: ReadonlyMap<s
     else stale.push(p.pr);
   }
   return { heads, stale: stale.sort((a, b) => a - b) };
+}
+
+// ── PR triage ───────────────────────────────────────────────────────────────────────────────────────────────────────
+// PR-TRIAGE (대표 11-29 21:4x · merges the retired graphs/drafts/draft-cleanup.yaml into this kit's policy): S: 225 of 267 open
+// PRs were drafts; 68 of those carried a same-head pregate GREEN receipt and still sat in draft — the land line starved. C: the
+// land graph skips drafts, the draft sweep only proposed (shadow by default · never installed), and nobody readied or closed.
+// Q: one owner and one classification for every open PR? A: graphs/triggers/pr-triage.yaml (owner loop:train-manager) — a count
+// node measures the three KPIs and fires the run node on a breach; the run node classifies each open PR into exactly ONE class
+// (triageRows) and acts on it (applyTriage). Numbers = graphs/policies/pr-aging.yaml `triage:`; this file holds none.
+//
+// 세 얼굴: 관측 = <stateRoot>/land-graph/pr-triage.json (kpi · rows · acted · jobs) ⊕ pr-triage.jsonl (one line per action) /
+// 판단 근거 = the YAML ⊕ same-head receipts (GREEN SUMMARY status · RED steps) ⊕ land ledger classes ⊕ the PR's cell status on the
+// current board (no text heuristics) / 수복과 인계 = ready and close are reversible (`gh pr ready --undo` · reopen) · conflicts open
+// one case to the writer seat (kit/incident · domain pr-triage · its clock and ladder) · an unreadable board never closes.
+
+export interface PrTriagePolicy {
+  readonly greenStatuses: readonly string[]; readonly readyBase: string;
+  readonly pregateFreshHours: number; readonly inactiveDays: number; readonly candidateIdleHours: number;
+  readonly closeCellStatuses: readonly string[]; readonly keepLabels: readonly string[];
+  readonly incidentSignals: { readonly pregateRedStages: readonly string[]; readonly landRefusals: readonly string[] };
+  readonly perRun: { readonly ready: number; readonly close: number; readonly pregate: number };
+  readonly pregateJobMaxMin: number;
+  readonly kpi: { readonly greenDraftPrsMax: number; readonly inactivePrsMax: number; readonly openPrsMax: number };
+}
+
+/** Parse the `triage:` section of graphs/policies/pr-aging.yaml. A missing / invalid value throws (never defaulted). */
+export function parsePrTriagePolicy(text: string): PrTriagePolicy {
+  const t = (parse(text) as Record<string, unknown> | null)?.triage as Record<string, unknown> | undefined;
+  const sec = (k: string): Record<string, unknown> => {
+    const v = k ? t?.[k] : t;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`pr-triage policy: invalid triage${k ? `.${k}` : ''}`);
+    return v as Record<string, unknown>;
+  };
+  const num = (o: Record<string, unknown>, at: string, key: string, min = 0): number => {
+    const n = o[key];
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < min) throw new Error(`pr-triage policy: invalid ${at}${key}`);
+    return n;
+  };
+  const names = (o: Record<string, unknown>, at: string, key: string): string[] => {
+    const a = o[key];
+    if (!Array.isArray(a) || !a.length || !a.every(x => typeof x === 'string' && x.length > 0)) throw new Error(`pr-triage policy: invalid ${at}${key}`);
+    return a as string[];
+  };
+  const s = sec(''); const sig = sec('incident_signals'); const per = sec('per_run'); const kpi = sec('kpi');
+  if (typeof s.ready_base !== 'string' || !s.ready_base) throw new Error('pr-triage policy: invalid triage.ready_base');
+  return {
+    greenStatuses: names(s, 'triage.', 'green_statuses'), readyBase: s.ready_base,
+    pregateFreshHours: num(s, 'triage.', 'pregate_fresh_hours', 1), inactiveDays: num(s, 'triage.', 'inactive_days', 1),
+    candidateIdleHours: num(s, 'triage.', 'candidate_idle_hours', 1),
+    closeCellStatuses: names(s, 'triage.', 'close_cell_statuses'), keepLabels: names(s, 'triage.', 'keep_labels'),
+    incidentSignals: { pregateRedStages: names(sig, 'triage.incident_signals.', 'pregate_red_stages'), landRefusals: names(sig, 'triage.incident_signals.', 'land_refusals') },
+    perRun: { ready: num(per, 'triage.per_run.', 'ready'), close: num(per, 'triage.per_run.', 'close'), pregate: num(per, 'triage.per_run.', 'pregate') },
+    pregateJobMaxMin: num(s, 'triage.', 'pregate_job_max_min', 1),
+    kpi: { greenDraftPrsMax: num(kpi, 'triage.kpi.', 'green_draft_prs_max'), inactivePrsMax: num(kpi, 'triage.kpi.', 'inactive_prs_max'), openPrsMax: num(kpi, 'triage.kpi.', 'open_prs_max') },
+  };
+}
+
+/** The live triage policy (re-read every call — a run is minutes apart) · null = unreadable / invalid. */
+export function livePrTriagePolicy(path = prAgingPolicyPath()): PrTriagePolicy | null {
+  try { return parsePrTriagePolicy(readFileSync(path, 'utf8')); } catch { return null; }
+}
+
+/** One open PR as the triage reads it — every field from a structured source (snapshot · receipts · ledger · board). */
+export interface TriagePr {
+  readonly pr: number; readonly head: string; readonly base: string; readonly draft: boolean; readonly title: string;
+  readonly labels: readonly string[]; readonly headAt: HeadAt | null;
+  /** a land hold on file (eln land hold) */
+  readonly held: boolean;
+  /** SUMMARY.json status of a same-head PREGATE-GREEN receipt · null = none */
+  readonly green: string | null;
+  /** a pregate receipt (GREEN) exists for an OLDER head of this PR */
+  readonly olderReceipt: boolean;
+  /** failed step names of same-head PREGATE-RED receipts */
+  readonly redSteps: readonly string[];
+  /** refusal classes of same-head land ledger rows */
+  readonly landRefusals: readonly string[];
+  /** the PR's cell on the current board · null = no cell · undefined = the board is unreadable */
+  readonly cell: { readonly id: string; readonly status: string } | null | undefined;
+}
+
+/** The case ledger domain of triage incidents (kit/incident · the same ladder and clock as land-refusal, its own cases). */
+export const TRIAGE_DOMAIN = 'pr-triage';
+
+export type TriageClass = 'keep' | 'close' | 'land' | 'incident' | 'ready' | 'pregate' | 'candidate' | 'wait';
+export interface TriageRow {
+  readonly pr: number; readonly head: string; readonly cls: TriageClass; readonly why: string;
+  /** incident: the refusal class the case carries (merge-conflict · stale-base-revert · stale-head · base-not-main …) */
+  readonly incident?: string;
+}
+
+const HOUR_MS = 3_600_000;
+const ageHours = (p: TriagePr, nowMs: number): number | null => (p.headAt === null ? null : Math.max(0, (nowMs - p.headAt.at) / HOUR_MS));
+const greenOf = (p: TriagePr, pol: PrTriagePolicy): boolean => p.green !== null && pol.greenStatuses.includes(p.green);
+
+/** The incident class a head's conflict signal maps to · null = none. */
+function triageSignal(p: Pick<TriagePr, 'redSteps' | 'landRefusals'>, pol: PrTriagePolicy): string | null {
+  if (p.redSteps.some(s => pol.incidentSignals.pregateRedStages.includes(s))) return 'merge-conflict';
+  return p.landRefusals.find(c => pol.incidentSignals.landRefusals.includes(c)) ?? null;
+}
+
+/** Exactly one row per open PR (numbers ascending · a PR listed twice is classified once). Order of the classes: policy header. */
+export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number): TriageRow[] {
+  const byHead = new Map<string, number>();
+  for (const p of prs) byHead.set(p.head, (byHead.get(p.head) ?? 0) + 1);
+  const seen = new Set<number>();
+  const out: TriageRow[] = [];
+  for (const p of [...prs].sort((a, b) => a.pr - b.pr)) {
+    if (seen.has(p.pr)) continue;
+    seen.add(p.pr);
+    const row = (cls: TriageClass, why: string, incident?: string) => out.push({ pr: p.pr, head: p.head, cls, why, ...(incident ? { incident } : {}) });
+    const age = ageHours(p, nowMs);
+    const green = greenOf(p, pol);
+    const keepLabel = p.labels.find(l => pol.keepLabels.includes(l));
+    if (keepLabel || p.held) { row('keep', keepLabel ? `label ${keepLabel}` : 'land hold'); continue; }
+    if (age !== null && age >= pol.inactiveDays * 24 && !green) {
+      const days = Math.floor(age / 24);
+      if (p.cell === undefined) { row('keep', `head ${days}d unchanged · board unreadable — cell status unknown, not closed`); continue; }
+      if (p.cell && !pol.closeCellStatuses.includes(p.cell.status)) { row('keep', `head ${days}d unchanged · cell ${p.cell.id} ${p.cell.status} (in progress) — not closed`); continue; }
+      row('close', `head ${days}d unchanged ≥ ${pol.inactiveDays}d · ${p.cell ? `cell ${p.cell.id} ${p.cell.status}` : 'no cell'} · no same-head GREEN`);
+      continue;
+    }
+    if (!p.draft) { row('land', 'not draft — the land graph decides it'); continue; }
+    const sig = triageSignal(p, pol);
+    if (sig) { row('incident', `draft · ${sig} on this head`, sig); continue; }
+    if (green && p.base !== pol.readyBase) { row('incident', `GREEN ${p.green} but base ${p.base} ≠ ${pol.readyBase}`, 'base-not-main'); continue; }
+    if (green) { row('ready', `same-head GREEN ${p.green}`); continue; }
+    const fresh = age === null || age <= pol.pregateFreshHours;
+    if (fresh && !p.redSteps.length) { row('pregate', `no same-head receipt · head ${age === null ? 'age unknown' : `${Math.floor(age)}h`} ≤ ${pol.pregateFreshHours}h`); continue; }
+    if (!fresh && p.olderReceipt && !p.redSteps.length) { row('incident', `receipt only for an older head · head ${Math.floor(age!)}h unchanged > ${pol.pregateFreshHours}h`, 'stale-head'); continue; }
+    if (p.cell === null && ((byHead.get(p.head) ?? 0) > 1 || (age !== null && age >= pol.candidateIdleHours))) {
+      row('candidate', (byHead.get(p.head) ?? 0) > 1 ? 'no cell · same head as another open PR' : `no cell · head ${Math.floor(age!)}h unchanged ≥ ${pol.candidateIdleHours}h`);
+      continue;
+    }
+    row('wait', p.redSteps.length ? `pregate RED on this head (${p.redSteps.join(', ')}) — the author's` : 'nothing to do this run');
+  }
+  return out;
+}
+
+export interface TriageKpi {
+  readonly green_draft_prs: number; readonly inactive_prs: number; readonly open_prs: number;
+  /** KPI names whose value is above the policy maximum */
+  readonly breaches: readonly string[];
+}
+/** The three KPIs over the open set: drafts (not kept) with a same-head GREEN on the ready base and no conflict · heads unchanged ≥
+ *  inactive_days · open PRs. `minus` = PR numbers the run just readied / closed (counted as gone). */
+export function triageKpi(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number, minus: { readied?: readonly number[]; closed?: readonly number[] } = {}): TriageKpi {
+  const closed = new Set(minus.closed ?? []); const readied = new Set(minus.readied ?? []);
+  const open = [...new Map(prs.map(p => [p.pr, p] as const)).values()].filter(p => !closed.has(p.pr));
+  const kept = (p: TriagePr) => p.held || p.labels.some(l => pol.keepLabels.includes(l)); // a kept PR is never acted on — not counted as waiting
+  const greenDrafts = open.filter(p => p.draft && !kept(p) && !readied.has(p.pr) && greenOf(p, pol) && p.base === pol.readyBase && !triageSignal(p, pol)).length;
+  const inactive = open.filter(p => { const a = ageHours(p, nowMs); return a !== null && a >= pol.inactiveDays * 24; }).length;
+  const k = { green_draft_prs: greenDrafts, inactive_prs: inactive, open_prs: open.length };
+  const breaches = [
+    ...(k.green_draft_prs > pol.kpi.greenDraftPrsMax ? ['green_draft_prs'] : []),
+    ...(k.inactive_prs > pol.kpi.inactivePrsMax ? ['inactive_prs'] : []),
+    ...(k.open_prs > pol.kpi.openPrsMax ? ['open_prs'] : []),
+  ];
+  return { ...k, breaches };
+}
+
+/** The close comment (the PR's author reads it on GitHub). */
+function triageCloseComment(r: TriageRow): string {
+  return `[train-manager · PR triage] closed — ${r.why}. Reopen to keep it: merge origin/main → push → pregate --light → gh pr ready ${r.pr}.`;
+}
+
+export interface TriageJob { readonly pr: number; readonly head: string; readonly at: string; readonly pid?: number; readonly log?: string }
+export interface TriageEffects {
+  ready(pr: number): { ok: boolean; why?: string };
+  close(pr: number, comment: string): { ok: boolean; why?: string };
+  launchPregate(pr: number): { ok: boolean; pid?: number; log?: string; why?: string };
+  alive(pid: number): boolean;
+  /** Open / keep / resolve the cases of this run's incident rows (kit/incident · domain pr-triage) · null = no incident policy. */
+  incidents(rows: readonly TriageRow[]): { opened: readonly string[]; open: number } | null;
+}
+export type TriageActState = 'readied' | 'closed' | 'launched' | 'running' | 'launched-before' | 'case' | 'deferred' | 'failed';
+export interface TriageAct { readonly pr: number; readonly head: string; readonly cls: TriageClass; readonly state: TriageActState; readonly why: string }
+
+/**
+ * Act on the rows: ready / close / pregate (capped per run by per_run) · incident rows go to the case ledger in one batch.
+ * One action per PR (the rows are one per PR). A pregate is launched once per head (jobs = the previous runs' book · returned
+ * pruned to the open heads). An effect that throws counts as failed and is retried by the next run.
+ */
+export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx: TriageEffects, jobs: Readonly<Record<string, TriageJob>>, now: Date): { acts: TriageAct[]; jobs: Record<string, TriageJob>; incidents: { opened: readonly string[]; open: number } | null } {
+  const acts: TriageAct[] = [];
+  const key = (pr: number, head: string) => `${pr}@${head}`;
+  const book: Record<string, TriageJob> = {};
+  const openHeads = new Set(rows.map(r => key(r.pr, r.head)));
+  for (const [k, j] of Object.entries(jobs)) if (openHeads.has(k)) book[k] = j;
+  const tryFx = <T extends { ok: boolean; why?: string }>(f: () => T): T | { ok: false; why: string } => { try { return f(); } catch (e) { return { ok: false, why: String(e).slice(0, 160) }; } };
+  const done = { ready: 0, close: 0, pregate: 0 };
+  const running = () => Object.values(book).filter(j => j.pid !== undefined && fx.alive(j.pid) && now.getTime() - Date.parse(j.at) < pol.pregateJobMaxMin * 60_000).length;
+  for (const r of rows) {
+    const act = (state: TriageActState, why: string) => acts.push({ pr: r.pr, head: r.head, cls: r.cls, state, why });
+    if (r.cls === 'ready' || r.cls === 'close') {
+      if (done[r.cls] >= pol.perRun[r.cls]) { act('deferred', `${r.why} · per-run cap ${pol.perRun[r.cls]}`); continue; }
+      const res = r.cls === 'ready' ? tryFx(() => fx.ready(r.pr)) : tryFx(() => fx.close(r.pr, triageCloseComment(r)));
+      if (!res.ok) { act('failed', `${r.why} · ${res.why ?? 'gh failed'}`); continue; }
+      done[r.cls] += 1;
+      act(r.cls === 'ready' ? 'readied' : 'closed', r.why);
+      continue;
+    }
+    if (r.cls === 'pregate') {
+      const prev = book[key(r.pr, r.head)];
+      if (prev) { act(prev.pid !== undefined && fx.alive(prev.pid) ? 'running' : 'launched-before', `pregate launched ${prev.at}${prev.log ? ` · ${prev.log}` : ''}`); continue; }
+      if (done.pregate >= pol.perRun.pregate || running() >= pol.perRun.pregate) { act('deferred', `${r.why} · pregate cap ${pol.perRun.pregate}`); continue; }
+      const res = tryFx(() => fx.launchPregate(r.pr));
+      if (!res.ok) { act('failed', `${r.why} · ${res.why ?? 'launch failed'}`); continue; }
+      const l = res as { pid?: number; log?: string };
+      book[key(r.pr, r.head)] = { pr: r.pr, head: r.head, at: now.toISOString(), ...(l.pid !== undefined ? { pid: l.pid } : {}), ...(l.log ? { log: l.log } : {}) };
+      done.pregate += 1;
+      act('launched', r.why);
+    }
+  }
+  const inc = rows.filter(r => r.cls === 'incident');
+  let incidents: { opened: readonly string[]; open: number } | null = null;
+  try { incidents = fx.incidents(inc); } catch (e) { for (const r of inc) acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: 'failed', why: `${r.why} · case ledger: ${String(e).slice(0, 120)}` }); return { acts, jobs: book, incidents: null }; }
+  for (const r of inc) acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: incidents ? 'case' : 'failed', why: incidents ? `${r.why} · case pr-${r.pr}-${r.incident}` : `${r.why} · no incident policy` });
+  return { acts, jobs: book, incidents };
 }

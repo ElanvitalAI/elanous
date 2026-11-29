@@ -10,7 +10,8 @@ import { createLineDecoder } from './wire.js';
 // 출처: #40244 ELS-ELN-LAYERS §2-4 — a dropped stream (server restart) is re-opened after this pause, never busy-looped.
 const RECONNECT_MS = 2_000;
 
-export function watchOverlays(socketPath: string, onStack: (stack: OverlayStack) => void): { readonly close: () => void } {
+/** Optional viewer identity is stable across reconnects; older servers ignore the extra field. */
+export function watchOverlays(socketPath: string, onStack: (stack: OverlayStack) => void, viewerId?: string): { readonly close: () => void } {
   let closed = false;
   let socket: ReturnType<typeof createConnection> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -21,7 +22,7 @@ export function watchOverlays(socketPath: string, onStack: (stack: OverlayStack)
     socket = conn;
     const token = process.env[AUTH_PANE_TOKEN_ENV] ?? process.env[AUTH_OWNER_TOKEN_ENV];
     if (token) conn.write(`${JSON.stringify({ op: 'auth', token, pid: process.pid })}\n`);
-    conn.write(`${JSON.stringify({ op: 'overlay-watch' })}\n`);
+    conn.write(`${JSON.stringify({ op: 'overlay-watch', ...(viewerId ? { viewerId } : {}) })}\n`);
     const lines = createLineDecoder((line) => {
       let value: { type?: string; stack?: unknown; message?: string };
       try { value = JSON.parse(line) as typeof value; } catch { return; }

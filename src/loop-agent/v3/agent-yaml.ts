@@ -135,7 +135,12 @@ export interface CompiledAgent {
   readonly bus?: { readonly notices: readonly string[] } | null;
   /** SUPERVISORS-EXECUTE-NOT-PROPOSE `authority:` — the bounded, reversible acts this agent runs itself · null = none declared. */
   readonly authority?: AgentAuthority | null;
+  /** LOOP-AGENT-DEMOTE (D18): the graphs this supervisor owns and the KPI it keeps for each — each graph's `supervisors:` names
+   *  `loop:<id>@<major>` back (lint checks the pair). Empty = it supervises no declared graph. */
+  readonly supervises?: readonly AgentSupervises[];
 }
+/** One `supervises:` row: the graph id (graphs/triggers/<graph>.yaml unless `file:` names another graphs/ path) ⊕ the KPIs kept. */
+export interface AgentSupervises { readonly graph: string; readonly file: string | null; readonly kpis: readonly string[] }
 /** SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x «자동으로 돌아가게 = 루프 에이전트들이 본인 임무를 문제없이 해내는 것»):
  *  `executes` = declared actions the agent runs itself (no proposal waiting on a coordinator) · `undo` = each one's reverse
  *  action · `limits` = the policies that bound it (caps · TTL · grace) · `respectHold` = an active HOLD over the target stops it. */
@@ -562,12 +567,39 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   const all: Array<{ at: string; s: string }> = []; walkStrings(j, '', all);
   for (const { at, s } of all) { const why = nonPortable(s); if (why) errors.push(`${at}: «${s.slice(0, 60)}» is not portable (${why}) — use an org duty / fact / {stateRoot}-style template`); }
 
+  // ── supervises (LOOP-AGENT-DEMOTE · D18): the graphs this supervisor owns — the graph points back with supervisors: ──
+  const supervises: AgentSupervises[] = [];
+  if (j.supervises !== undefined) {
+    if (!Array.isArray(j.supervises)) errors.push('supervises: must be a list of { graph, kpis?, file? }');
+    else for (const [i, raw] of j.supervises.entries()) {
+      const r = isObj(raw) ? raw : {};
+      const graph = str(r.graph); const file = str(r.file) || null; const ks = strs(r.kpis);
+      if (!ID_RE.test(graph)) { errors.push(`supervises[${i}].graph must be a graph id`); continue; }
+      if (file && (isAbsolute(file) || normalize(file).startsWith('..'))) { errors.push(`supervises[${i}].file must be relative to graphs/`); continue; }
+      // kpis may be empty: a detector graph whose outcome is this supervisor's own KPI (KPI-OWNERS · the graph is owned, not measured)
+      if (supervises.some(s => s.graph === graph)) errors.push(`supervises: ${graph} twice`);
+      supervises.push({ graph, file, kpis: ks });
+      if (env.triggersDir) {
+        const gf = file ? join(env.triggersDir, '..', file) : join(env.triggersDir, `${graph}.yaml`);
+        if (!existsSync(gf)) { warnings.push(`supervises ${graph}: no ${file ?? `triggers/${graph}.yaml`} on this install`); continue; }
+        try {
+          const g = parse(readFileSync(gf, 'utf8')) as { graph_id?: unknown; supervisors?: unknown } | null;
+          const major = Number((version.split('.')[0] ?? '0')) || 1;
+          const want = `loop:${id}@${major}`;
+          const refs = Array.isArray(g?.supervisors) ? g!.supervisors.filter(isObj) : [];
+          if (g?.graph_id !== graph) errors.push(`supervises ${graph}: that file's graph_id is ${String(g?.graph_id)}`);
+          else if (!refs.some(x => x.ref === want)) errors.push(`supervises ${graph}: its supervisors: does not name ${want} (D18 — the graph points at its supervisor)`);
+        } catch (e) { errors.push(`supervises ${graph}: graph unreadable — ${e instanceof Error ? e.message : String(e)}`); }
+      }
+    }
+  }
+
   const ok = errors.length === 0;
   const compiled: CompiledAgent | null = ok && wake ? {
     id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), supervisor, goal: str(j.goal),
     policies, kpis, doneWhen: strs(j.done_when), neverAuto: strs(j.never_auto), wake,
     body: { entry, terminal, nodes, edges }, voice, subs, budget: { llmTurnsPerHour: typeof bud.llm_turns_per_hour === 'number' ? bud.llm_turns_per_hour : 0 },
-    levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority,
+    levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority, supervises,
   } : null;
   return { ok: ok && !!compiled, id: id || null, errors, warnings, compiled };
 }

@@ -81,7 +81,7 @@ export const TSC_LAND_RETRIES = 2;
 
 export interface NextAction { owner: string; action: string }
 /** Who acts next on a non-land decision. `finisher` = the graph does it itself this / next tick. */
-export function nextAction(cls: RefusalClass | undefined, pr: Pick<PrInfo, 'author'>, o: { finisher?: string | null; landingOwner: string; fixTo?: 'author' | 'JUD' | 'RES' | 'OP' }): NextAction | null {
+export function nextAction(cls: RefusalClass | undefined, pr: Pick<PrInfo, 'author'>, o: { finisher?: string | null; landingOwner: string; fixTo?: 'author' | 'JUD' | 'GUARDIAN' | 'OP' }): NextAction | null {
   if (!cls) return null;
   if (o.finisher) return { owner: 'land-graph', action: `finisher ${o.finisher}` };
   switch (cls) {

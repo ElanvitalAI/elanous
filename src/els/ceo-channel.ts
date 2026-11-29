@@ -9,7 +9,7 @@
 //      landing wires in without touching this module) into the OP session's turn.
 //   ③ receipt — 👀 is the moment the OP session takes the message as its own turn input (markSeen), not the
 //      filing. 30 s without 👀 → red (onStale). 5 min without an answer → the same thread gets
-//      «⏰ OP 무응답 5분 · RES 대신 받음» and RES gets the same event (failover).
+//      «⏰ OP 무응답 5분 · CLAUDE-OP 대신 받음» and CLAUDE-OP gets the same event (failover).
 //   ④ reply — the OP answer goes back through sendReply into the SAME chat, threaded on the CEO message; a
 //      failed send stays in the outbox and is retried (batched on the next success).
 //
@@ -27,7 +27,7 @@ export const CEO_SEEN_SLA_MS = 30_000;
 /** Row ③ — answer SLA: no real answer within this long and RES takes the message. */
 export const CEO_ANSWER_SLA_MS = 5 * 60_000;
 /** Row ③ — the same-thread alert the failover sends. */
-export const CEO_FAILover_TEXT = '⏰ OP 무응답 5분 · RES 대신 받음';
+export const CEO_FAILover_TEXT = '⏰ OP 무응답 5분 · CLAUDE-OP 대신 받음';
 /** The OP crown tag — assembled from code points: the literal in source is a public-export leak (ceo-mark), cf. src/loops/consensus.ts. */
 const TG_OP_CROWN = String.fromCodePoint(0x1F451);
 
@@ -239,7 +239,8 @@ export function createCeoChannel(opts: CeoChannelOpts): CeoChannel {
       audit('failover-res', { ...keyOf(inbound), chatId: inbound.chatId });
       // Row ③ — the same thread gets the alert, RES gets the same event; both best-effort.
       void sendReply(inbound, CEO_FAILover_TEXT).catch(() => false);
-      try { post(ceoEnvelope(inbound, 'RES', 'alert', `${CEO_FAILover_TEXT}\n[TG-OP ${TG_OP_CROWN}] ${inbound.text.slice(0, TEXT_BOUND)}`)); }
+      try { post(ceoEnvelope(inbound, 'CLAUDE-OP', 'alert',   // KPI-OWNERS (OP 11-29): failover = CLAUDE-OP (RES has no reader)
+         `${CEO_FAILover_TEXT}\n[TG-OP ${TG_OP_CROWN}] ${inbound.text.slice(0, TEXT_BOUND)}`)); }
       catch (error) { log('failover-post-threw', { ...keyOf(inbound), error: error instanceof Error ? error.message : String(error) }); }
     }));
   };

@@ -6,6 +6,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { verifyLoopPackage } from './package/verify.js';
 import { loopActivity } from './activity.js';
 import { registerTriggerCommands } from './trigger-cli.js';
+import { enterMailDoor } from '../kit/mail-door/index.js';
 
 async function output(value: unknown, json: boolean): Promise<void> {
   if (json) await writeStdoutJson(JSON.stringify(value) + '\n');
@@ -97,6 +98,7 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
     .requiredOption('--graph <file>', 'Graph YAML path relative to the project root')
     .requiredOption('--state-root <dir>', 'Instance state root that owns loop-logs')
     .action((id: string, opts: { graph: string; stateRoot: string }) => handle(async () => {
+      enterMailDoor(`loop-cron:${id}`); // OP-SILENCE-TURN-MAIL — a cron loop posts as an automatic door, never a turn.
       const status = runLoopCron(id, opts.graph, opts.stateRoot);
       if (status !== 0) process.exitCode = status;
     }));
@@ -121,6 +123,7 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
     }));
   registerTriggerCommands(loop);
   (require('../kit/supervisor-index/cli.js') as typeof import('../kit/supervisor-index/cli.js')).registerIndexCommand(loop);
+  (require('../kit/supervisor-index/cli.js') as typeof import('../kit/supervisor-index/cli.js')).registerOwnersCommand(loop);
   // 판정 집사 (JUD-BUTLER · 0.3.38) — first loop agent v2.
   (require('../judge-butler/butler-cli.js') as typeof import('../judge-butler/butler-cli.js')).registerButlerCommands(loop);
   // 수호자 (guardian · 0.3.38) — second loop agent v2.

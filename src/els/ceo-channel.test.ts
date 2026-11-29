@@ -3,7 +3,7 @@
 //   ① ingress: from=CEO allowlist validation · SQLite disk queue · source+chat+messageId dedupe (중복 0 —
 //      telegram ids are per-chat: two chats may share one id) · restart redelivery.
 //   ③ receipt: 👀 = session pickup (not filing) · 30s without 👀 → red · 5min without an answer → same-thread
-//      «⏰ OP 무응답 5분 · RES 대신 받음» + the same event to RES.
+//      «⏰ OP 무응답 5분 · CLAUDE-OP 대신 받음» + the same event to CLAUDE-OP.
 //   ④ reply: the OP answer goes back into the SAME thread; a failed send is batched and retried.
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
@@ -155,7 +155,7 @@ describe('CEO receipt ③ — 👀 at pickup, 30s red, 5min RES failover', () =>
       expect(s.replies.length).toBe(1);
       expect(s.replies[0].text).toBe(CEO_FAILover_TEXT);
       expect(s.replies[0].inbound.messageId).toBe('m1'); // same thread
-      const res = s.posts.filter((p) => p.to === 'RES');
+      const res = s.posts.filter((p) => p.to === 'CLAUDE-OP');   // KPI-OWNERS 11-29: failover = CLAUDE-OP
       expect(res.length).toBe(1);
       expect(res[0].body).toContain('살아 있나요');
     } finally { s.cleanup(); }

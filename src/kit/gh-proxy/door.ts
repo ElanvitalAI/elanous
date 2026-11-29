@@ -1,6 +1,7 @@
 // Kit gh-proxy · the transparent gh door (GH-PROXY-LAYER ① · 0.3.40 P0). The PATH shim (bin/gh-shim/gh) runs
 // `eln gh <argv>` with ELN_GH_SHIM_ACTIVE=1 → this door: same argv, same exit code, same stdout bytes as the real gh, but
-//   · the governor first (kit/gh-governor: global secondary-limit cooldown · per-seat GraphQL budget) — a refused call
+//   · the governor first (kit/gh-governor: global secondary-limit cooldown · per-actor GraphQL budget under a seat ceiling ·
+//     reserved lanes for the land / release graphs) — a refused call
 //     never reaches GitHub (exit 75 · one clean stderr line naming the git alternative);
 //   · an identical read (same argv · repository / branch scope · GH_HOST) inside read_cache_sec is answered from one shared
 //     cache file (one refresher per key, others wait for its answer) — 100 hand-shell `gh pr view N` per minute → ≤ 60 /
@@ -21,7 +22,7 @@ import {
 import { constants as osConstants } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import {
-  appendLedger, classifyGhCall, GH_DOOR_ENV, GOVERNOR_EXIT, liveGhGovernorDeps, observeGhCall, preflightGhCall,
+  appendLedger, classifyGhCall, GH_DOOR_ENV, GOVERNOR_EXIT, ledgerWho, liveGhGovernorDeps, observeGhCall, preflightGhCall,
   type GhCallClass, type GovernorDeps,
 } from '../gh-governor/index.js';
 import { liveGhProxyPolicy, type GhProxyPolicy } from './policy.js';
@@ -236,7 +237,7 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
       const serve = (e: CacheEntry): number => {
         io.out(Buffer.from(e.out, 'base64'));
         if (e.err) io.err(Buffer.from(e.err, 'base64'));
-        safe(() => appendLedger(gov, { s: gov.seat, k: c.kind, w: 0, l: c.label, o: 'cache' }));
+        safe(() => appendLedger(gov, { ...ledgerWho(gov), k: c.kind, w: 0, l: c.label, o: 'cache' }));
         return 0;
       };
       const fresh = (): CacheEntry | null => { const e = readEntry(file); return e && now() - e.t < ttlMs ? e : null; };

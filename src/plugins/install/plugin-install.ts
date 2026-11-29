@@ -168,6 +168,46 @@ export interface InstalledPlugin {
   installBundleId?: string;
 }
 
+export interface GraphProviderInstallReceipt {
+  readonly ok: boolean;
+  readonly reason: 'bound' | 'not-installed' | 'version-mismatch' | 'path-mismatch';
+  readonly plugin: string;
+  readonly version: string;
+  readonly installedVersions: readonly string[];
+}
+
+export class GraphProviderInstallError extends Error {
+  constructor(public readonly receipt: GraphProviderInstallReceipt) {
+    super(`graph.provider-install-denied: ${receipt.reason} ${receipt.plugin}@${receipt.version}`);
+    this.name = 'GraphProviderInstallError';
+  }
+}
+
+/** Bind a manifest factory only to the exact installed package that owns the graph file. */
+export function assertInstalledGraphProvider(graphFile: string, pluginRoot: string, root = elanousStateRoot()): GraphProviderInstallReceipt {
+  const manifest = loadPluginManifestFromDir(pluginRoot, {}).manifest;
+  let ledger: Array<{ name?: unknown; version?: unknown; market?: unknown }> = [];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(root, 'plugins', 'installed.json'), 'utf8'));
+    if (Array.isArray(parsed)) ledger = parsed;
+  } catch { /* No committed install receipt. */ }
+  const recorded = ledger.filter(item => item && item.name === manifest.id && typeof item.version === 'string' && typeof item.market === 'string');
+  const installedVersions = [...new Set(recorded.map(item => item.version as string))].sort();
+  const receipt = (reason: GraphProviderInstallReceipt['reason']): GraphProviderInstallReceipt => ({
+    ok: reason === 'bound', reason, plugin: manifest.id, version: manifest.version, installedVersions,
+  });
+  if (!recorded.length) throw new GraphProviderInstallError(receipt('not-installed'));
+  if (!recorded.some(item => item.version === manifest.version)) throw new GraphProviderInstallError(receipt('version-mismatch'));
+  const sameVersion = listInstalledPlugins(root).filter(item => item.name === manifest.id && item.version === manifest.version &&
+    recorded.some(entry => entry.version === item.version && entry.market === item.market));
+  const canonicalGraph = realpathSync(graphFile);
+  const canonicalRoot = realpathSync(pluginRoot);
+  if (!sameVersion.some(item => realpathSync(item.path) === canonicalRoot &&
+    canonicalGraph.startsWith(`${canonicalRoot}${sep}`)))
+    throw new GraphProviderInstallError(receipt('path-mismatch'));
+  return receipt('bound');
+}
+
 export interface InstallOptions {
   root?: string;
   /** Stage bundled packages during first run; runtime requirements remain declared for use. */

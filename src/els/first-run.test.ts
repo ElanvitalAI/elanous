@@ -55,6 +55,22 @@ const prodPaneCount = (): number => {
   try { return (JSON.parse(readFileSync(prodJournal, 'utf8')) as { panes: unknown[] }).panes.length; } catch { return 0; }
 };
 
+test('first run at 80x24 shows the literal quit and help hints on screen', async () => {
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-hint80-'));
+  try {
+    const run = await mockSeatPtySequence({
+      executable: process.execPath,
+      args: [BIN, '--test-state-dir', '{root}', 'side'],
+      root, rows: 24, cols: 80,
+      env: { SHELL: '/bin/sh', NODE_ENV: 'development' },
+      ready: { label: 'shell-attached', timeoutMs: READY_TIMEOUT_MS, until: (screen) => screen.split('\n').some((line) => line.includes('│') && line.includes('$')) },
+      steps: [{ label: 'full-hint', text: '', until: (screen) => (screen.split('\n').at(-1) ?? '').includes('q quit · ? help'), timeoutMs: HINT_TIMEOUT_MS }],
+      quitKeys: '\u0002q',
+    });
+    expect(run.exitCode).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, TEST_TIMEOUT_MS);
+
 test('first run: bare els on an empty state dir opens exactly one shell pane, attaches to it, and the English hint line is the last line', async () => {
   const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-first-'));
   const folder = basename(root);

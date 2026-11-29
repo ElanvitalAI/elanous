@@ -332,6 +332,8 @@ export interface AuthorizeInput extends VerifyInput {
   readonly target?: string;
   /** Post the one-line notice to OP (default: the msg ledger · fail-open). */
   readonly notify?: (line: string) => void;
+  /** Explicit evidence supplied by the caller; omission means unknown, never inferred. */
+  readonly lesson?: { why: string; signal: string; action: string; previousAction?: string; previousResult?: string; evidence?: string };
   readonly log?: (event: string, data: Record<string, unknown>) => void;
 }
 
@@ -354,7 +356,11 @@ export function proxyAuthority(input: AuthorizeInput): ProxyAuthority {
   if (!(PROXY_ALLOWED_OPS as readonly string[]).includes(input.op)) return refuse(`proxy: ${input.op} is not on the proxy allow-list (${PROXY_ALLOWED_OPS.join(' · ')})`, 'not-allowed', true);
   const v = verifyProxyCaller(input);
   if (!v.ok) return refuse(v.line, v.reason);
-  const notice = `[Claude OP 대행] ${input.op}${input.target ? ` ${input.target}` : ''}`;
+  const safeField = (value: string | undefined) => value?.replace(/[\r\n]+/g, ' ').trim();
+  const lesson = input.lesson;
+  const fields = lesson ? ([['근거', lesson.evidence], ['원인', lesson.why], ['다음 감지 신호', lesson.signal], ['행동', lesson.action], ['이전 행동', lesson.previousAction], ['이전 결과', lesson.previousResult]] as const)
+    .flatMap(([name, value]) => safeField(value) ? [`${name}: ${safeField(value)}`] : []) : [];
+  const notice = `[Claude OP 대행] ${input.op}${input.target ? ` ${input.target}` : ''}${fields.length ? `\n${fields.join('\n')}` : ''}`;
   appendProxyAudit(input.stateRoot, { at, event: 'action', principal, op: input.op, ...(input.target ? { target: input.target } : {}), result: 'allowed', pid, grantId: v.grant.grantId });
   log('proxy.action', { op: input.op, result: 'allowed', hops: v.hops });
   try { (input.notify ?? defaultNotify)(notice); } catch { /* the audit row is the record; the notice is a courtesy */ }
@@ -381,12 +387,12 @@ export function proxyStateRoot(): string {
  * For a seat-resolving CLI: when `claimed` names the proxy (or nothing names a seat), and the caller verifies, act as OP
  * for `op` (audited · noticed). A claimed proxy that does not verify is refused — never silently another identity.
  */
-export function resolveProxyActor(input: { readonly claimed: string | null | undefined; readonly op: ProxyOp; readonly target?: string; readonly stateRoot?: string; readonly lookup?: ProcLookup; readonly notify?: (line: string) => void; readonly now?: number }):
+export function resolveProxyActor(input: { readonly claimed: string | null | undefined; readonly op: ProxyOp; readonly target?: string; readonly stateRoot?: string; readonly lookup?: ProcLookup; readonly notify?: (line: string) => void; readonly now?: number; readonly lesson?: AuthorizeInput['lesson'] }):
   { readonly kind: 'not-proxy' } | { readonly kind: 'proxy'; readonly actor: 'OP'; readonly notice: string } | { readonly kind: 'refused'; readonly line: string } {
   const claimed = (input.claimed ?? '').trim().toUpperCase();
   if (claimed !== PROXY_PRINCIPAL) return { kind: 'not-proxy' };
   const auth = proxyAuthority({ stateRoot: input.stateRoot ?? proxyStateRoot(), op: input.op, ...(input.target ? { target: input.target } : {}),
-    ...(input.lookup ? { lookup: input.lookup } : {}), ...(input.notify ? { notify: input.notify } : {}), ...(input.now !== undefined ? { now: input.now } : {}) });
+    ...(input.lookup ? { lookup: input.lookup } : {}), ...(input.notify ? { notify: input.notify } : {}), ...(input.now !== undefined ? { now: input.now } : {}), ...(input.lesson ? { lesson: input.lesson } : {}) });
   return auth.ok ? { kind: 'proxy', actor: 'OP', notice: auth.notice } : { kind: 'refused', line: auth.line };
 }
 

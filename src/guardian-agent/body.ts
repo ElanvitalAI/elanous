@@ -17,7 +17,9 @@ import type { ButlerLevel, ButlerMemory, Case } from '../judge-butler/memory.js'
 
 export const GUARDIAN_ID = 'guardian';
 export const GUARDIAN_SEAT = 'GUARDIAN';
-export const GUARDIAN_SUPERVISOR = 'RES';
+// KPI-OWNERS (OP 11-29 16:5x · D12): the guardian's coordinator is eln OP — the RES seat has no reader since 11-25 (ABSORBED_SEATS ·
+// org map resource-supervision → OP); scale-up/down proposals and the digest go to OP. RES stays a demoter (its old authority).
+export const GUARDIAN_SUPERVISOR = 'OP';
 export const GUARDIAN_DEMOTERS = new Set(['RES', 'OP', 'CLAUDE-OP', 'CEO']);
 // GUARDIAN-V3-SMART: every number below is an agent.yaml policy (graphs/loop-agents/guardian · def.ts gp()) — scale_ratio ·
 // scale_headroom · idle_hand_scale_down_h · proposal_every_min · digest_every_min · host_load_per_cpu_max. No copy here.

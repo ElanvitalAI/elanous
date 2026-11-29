@@ -1,5 +1,9 @@
 graph_id: gh-mirror
 version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — GitHub 예산 · 미러 — 수호자 연료(fuel) (subs_kpi_breached).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: GitHub 앞 공용 층 · git fetch 미러 (GH-PROXY-LAYER ②) — only the mirror fetches GitHub, consumers fetch the mirror
   root: 수호자

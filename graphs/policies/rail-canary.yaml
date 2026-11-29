@@ -20,10 +20,10 @@ probes:
     read: { cmd: ['{eln}', side, ls, --json], timeout_sec: 20, json: { path: panes, count_present: seat } }
     fail_if: { drop_pct_over: 50 }
     error_is_fail: true            # els ls itself failing after a swap is the build's own surface
-  # ② GH mirror insteadOf: `git remote get-url origin` became a local path → claim / land slug refused
+  # ② GH mirror insteadOf rewrites get-url; inspect the configured origin rather than the rewritten transport URL.
   - id: origin-slug
     what: "the HQ clone's origin still reads as a GitHub slug (the land graph and claim read it)"
-    read: { cmd: [git, -C, '{hqRepo}', remote, get-url, origin], timeout_sec: 10 }
+    read: { cmd: [git, -C, '{hqRepo}', config, --get, remote.origin.url], timeout_sec: 10 }
     fail_if: { not_match: 'github\.com[:/][^/\s]+/[^/\s]+' }
     error_is_fail: true
   # ③ the land graph stopped ticking (wake max_wait 10 min ⊕ one slow tick)

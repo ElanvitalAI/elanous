@@ -38,7 +38,7 @@ async function boot() {
   return { clock, pty, list };
 }
 
-test('a working pane with no output for the stall window is stalled in the list, `els ls`, the sidetab and the space list', async () => {
+test('a working pane stalls in the list, `els ls` and sidetab while the space line keeps its coordinator mark', async () => {
   const { clock, pty, list } = await boot();
   const fresh = await list();
   expect((JSON.parse(fresh) as { panes: { badge: string; stalled: boolean }[] }).panes.map((row) => [row.badge, row.stalled])).toEqual([['working', false]]);
@@ -51,8 +51,10 @@ test('a working pane with no output for the stall window is stalled in the list,
   expect(paneListLines(quiet, clock.at)[0]).toContain('[⏸ stalled]');
   // The tree (workspace → tab → pane) carries the stalled state on the pane and on both headers above it.
   expect(elsRowsFromList(quiet, 'node-c').map((row) => [row.badge, row.agentState])).toEqual([['busy', 'stalled'], ['busy', 'stalled'], ['busy', 'stalled']]);
-  // The selected space line is drawn in reverse video; the mark is what is asserted.
-  expect(buildSpaceList(withCommands(parsePaneRows(quiet), quiet), undefined, 40, 4)[1]).toContain(' ⏸ OP');
+  // OP #134199/#134203: the space line has no pane-state mark; the coordinator star remains.
+  const spaceLine = buildSpaceList(withCommands(parsePaneRows(quiet), quiet), undefined, 40, 4)[1]!;
+  expect(spaceLine).toContain(' ⭐ OP');
+  expect(spaceLine).not.toContain('⏸');
 
   // Output is an event: the pane is working again, the window restarts from the output.
   pty.lastOutput = clock.at;

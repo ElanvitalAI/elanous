@@ -84,7 +84,8 @@ describe('train-manager card', () => {
   test('card loads · address = id upper · knowhow parses', () => {
     const c = loadCard('train-manager');
     expect(c).toMatchObject({ id: 'train-manager', address: 'TRAIN-MANAGER', supervisor: 'TC', name: '기차 매니저', kpi: { name: 'hot_file_churn_refusals', dir: 'at_most', target: 0 } });
-    expect(c.rights.actions).toEqual(['apply-pin', 'release-pin', 'propose-pin']);
+    // FEATURE-OVERLAP-MAP: the overlap map's actions are card rights too (kit/feature-overlap act.ts)
+    expect(c.rights.actions).toEqual(['apply-pin', 'release-pin', 'propose-pin', 'serialize-pair', 'clash-card', 'abandon-feature', 'overlap-settle']);
     const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/train-manager/knowhow.md'), 'utf8');
     expect(parseKnowhowItems(kh, 'TRAIN-MANAGER').length).toBeGreaterThanOrEqual(3);
   });

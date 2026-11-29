@@ -15,15 +15,21 @@
  *   5. shadow → live: in `shadow` the graph writes only a shadow receipt (no side effect) while the legacy path
  *      keeps running; after N goal-verified shadow windows the legacy entry is disabled (schedule CRUD or a
  *      cutover marker) and only then the trigger turns `live` — legacy first, so there is no gap and no double.
+ *      N defaults to 0 (대표 11-29 14:0x «그림자 모드 웬만해서는 만들지 마세요»): a new trigger with a legacy path
+ *      cuts over on its first tick, before the window fires, so its first run is already live. The proof is the
+ *      sim world and edge scenes before landing; correction happens live. `cutover_after: N` stays for the few
+ *      declarations that must earn N windows first.
  */
 import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { readDefinitionYaml } from '../definitions/yaml.js';
 import { debug } from '../debug/log.js';
 import { previousLoopFire } from './schedule-due.js';
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
+import { detectorOwner } from '../kit/supervisor-index/owners.js';
 import { evaluatePredicate, parsePredicate, parseWhen, type ConditionProbes, type Predicate } from './trigger-conditions.js';
 import type { OutcomeProbe } from './outcome-alarms.js';
 
@@ -56,6 +62,13 @@ export interface TriggerDecl {
   graphId: string;
   file: string;
   owner: string;
+  /**
+   * KPI-OWNERS (대표 11-29 16:2x · D18): the loop agent accountable for what this detector sees — the graph's one `supervisors:`
+   * primary (`loop:<agent>@N`), or the agent itself for a `from_agent` shim. Absent = nobody owns it: the register door refuses
+   * it (src/loops/trigger-cli.ts · `detectorOwnerRefusal`) and the tick lists it as an anomaly. `owner` stays the seat that
+   * receives the registry's exception card.
+   */
+  supervisor?: string;
   /** Exactly one of cron / condition. */
   cron?: string;
   condition?: ConditionDecl;
@@ -67,7 +80,7 @@ export interface TriggerDecl {
   /** Backoff before attempt k+1 (seconds), indexed by k-1; the last value repeats. */
   backoffSec: number[];
   legacy?: LegacyDecl;
-  /** Goal-verified shadow windows before cutover. */
+  /** Goal-verified shadow windows before cutover (default 0 = live from the first tick). */
   cutoverAfter: number;
   /** A due window older than this is not fired (restart catch-up fires only the latest window). */
   staleAfterMin: number;
@@ -141,11 +154,34 @@ export interface TickEvent {
   graphId: string;
   window?: string;
   event: 'fired' | 'deduped' | 'stale-skipped' | 'done' | 'retry-scheduled' | 'exception' | 'cutover' | 'cutover-failed' | 'goal-pending'
-    | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm';
+    | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm' | 'unknown-alarm';
   detail?: string;
 }
 
-const DEFAULT_POLICY = { goalDeadlineMin: 20, maxAttempts: 3, backoffSec: [60, 300], cutoverAfter: 2, staleAfterMin: 30 } as const;
+/** Declaration defaults — graphs/policies/trigger-registry.yaml (read once per process; a malformed pack throws). */
+export interface TriggerDeclDefaults { goalDeadlineMin: number; maxAttempts: number; backoffSec: number[]; cutoverAfter: number; staleAfterMin: number }
+export const triggerRegistryPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'trigger-registry.yaml');
+
+/** Pure: the pack text → defaults. Throws on a missing or negative key. */
+export function parseTriggerRegistryPolicy(text: string): TriggerDeclDefaults {
+  const y = (parseYaml(text) ?? {}) as { version?: unknown; defaults?: Record<string, unknown> };
+  if (y.version !== 1) throw new Error('trigger-registry policy: version must be 1');
+  const n = (k: string): number => {
+    const v = y.defaults?.[k];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`trigger-registry policy: defaults.${k} must be a number ≥ 0`);
+    return v;
+  };
+  const backoff = y.defaults?.backoff_sec;
+  if (!Array.isArray(backoff) || !backoff.length || !backoff.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0))
+    throw new Error('trigger-registry policy: defaults.backoff_sec must be a non-empty list of numbers ≥ 0');
+  return { goalDeadlineMin: n('goal_deadline_min'), maxAttempts: n('max_attempts'), backoffSec: backoff as number[],
+    cutoverAfter: n('cutover_after'), staleAfterMin: n('stale_after_min') };
+}
+
+let declDefaults: TriggerDeclDefaults | undefined;
+function triggerDeclDefaults(): TriggerDeclDefaults {
+  return declDefaults ??= parseTriggerRegistryPolicy(readFileSync(triggerRegistryPolicyPath(), 'utf8'));
+}
 /** Extra minutes past the goal deadline before a silent `running` claim is treated as a dead tick. */
 const RUNNING_GRACE_MIN = 10;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -190,6 +226,8 @@ export function openTriggerRegistry(stateRoot: string): Database {
     last_met INTEGER,
     last_evidence TEXT
   )`);
+  // TRIGGER-PRED-ABSENCE-MISMATCH: the predicate's evaluation memory (a `mismatch` streak) — JSON, one row per trigger.
+  try { db.exec('ALTER TABLE graph_trigger_conditions ADD COLUMN pred_memo TEXT'); } catch { /* already there */ }
   // OUTCOME-DONE-ALARMS: the latest outcome reading per graph ⊕ the episode it is in ⊕ the last alarm (dedupe).
   db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_outcomes (
     graph_id TEXT PRIMARY KEY,
@@ -235,7 +273,7 @@ async function outcomeStep(db: Database, row: TriggerRow, probe: OutcomeProbe, d
   // Claim the key first (guarded) so two concurrent ticks post one card.
   const claimed = db.query(`UPDATE graph_trigger_outcomes SET alarm_key = ?, alarm_at = ? WHERE graph_id = ? AND alarm_key IS ?`).run(key, at, row.graphId, prev?.alarmKey ?? null).changes === 1;
   if (!claimed) return;
-  const body = `[graph-outcome alarm] ${row.graphId}: the loop reports done but its outcome is ${reading.summary} — ${reading.detail}`;
+  const body = `[graph-outcome alarm] ${row.graphId}: the loop reports done but its outcome is ${reading.summary} — ${reading.detail}${row.supervisor ? ` · owner supervisor loop:${row.supervisor}` : ''}`;
   const to = [...new Set([row.owner.toUpperCase(), (deps.outcomeCc ?? 'OP').toUpperCase()])];
   const cards: string[] = [];
   for (const seat of to) cards.push(`${seat}:${await safeCard(deps, seat, body)}`);
@@ -304,20 +342,33 @@ export function readTriggerDecl(file: string, root: string): TriggerDecl {
       throw new Error(`trigger ${doc.graph_id}: loop.absorbs must be a list of other graph ids`);
     absorbs = [...new Set(loop.absorbs as string[])].sort();
   }
+  const own = detectorOwner(doc);
+  const defaults = triggerDeclDefaults();
   const backoff = Array.isArray(failure.backoff_sec) && failure.backoff_sec.every(v => typeof v === 'number' && v >= 0)
-    ? failure.backoff_sec as number[] : [...DEFAULT_POLICY.backoffSec];
+    ? failure.backoff_sec as number[] : [...defaults.backoffSec];
   return {
-    graphId: doc.graph_id, file, owner: loop.owner, ...(hasCron ? { cron: (trigger.cron as string).trim() } : { condition: condition! }),
+    graphId: doc.graph_id, file, owner: loop.owner, ...('agent' in own ? { supervisor: own.agent } : {}), ...(hasCron ? { cron: (trigger.cron as string).trim() } : { condition: condition! }),
     ...(typeof trigger.time_zone === 'string' ? { timeZone: trigger.time_zone } : {}),
     goal: goal.kind === 'file-mtime' ? { kind: 'file-mtime', path: goal.path as string } : { kind: 'ledger-line', path: goal.path as string, contains: goal.contains as string },
-    goalDeadlineMin: num(failure.goal_deadline_min, DEFAULT_POLICY.goalDeadlineMin),
-    maxAttempts: Math.max(1, Math.floor(num(failure.max_attempts, DEFAULT_POLICY.maxAttempts))),
-    backoffSec: backoff.length ? backoff : [...DEFAULT_POLICY.backoffSec],
+    goalDeadlineMin: num(failure.goal_deadline_min, defaults.goalDeadlineMin),
+    maxAttempts: Math.max(1, Math.floor(num(failure.max_attempts, defaults.maxAttempts))),
+    backoffSec: backoff.length ? backoff : [...defaults.backoffSec],
     ...(legacyDecl ? { legacy: legacyDecl } : {}),
-    cutoverAfter: Math.max(1, Math.floor(num(loop.cutover_after, DEFAULT_POLICY.cutoverAfter))),
-    staleAfterMin: num(trigger.stale_after_min, DEFAULT_POLICY.staleAfterMin),
+    cutoverAfter: Math.max(0, Math.floor(num(loop.cutover_after, defaults.cutoverAfter))),
+    staleAfterMin: num(trigger.stale_after_min, defaults.staleAfterMin),
     ...(absorbs?.length ? { absorbs } : {}),
   };
+}
+
+/**
+ * KPI-OWNERS register door: why this declaration may not be registered (null = it may). A detector without an owner
+ * supervisor, or one naming an agent this install does not have, is «보기만 하는 감지기» — refused, never registered silently.
+ * `agentsDir` = the graphs/loop-agents tree beside the declaration (repo · install · plugin package).
+ */
+export function detectorOwnerRefusal(decl: Pick<TriggerDecl, 'graphId' | 'supervisor'>, agentsDir: string): string | null {
+  if (!decl.supervisor) return `trigger ${decl.graphId}: no owner supervisor — declare supervisors: [{ ref: 'loop:<agent>@1', role: primary }] (KPI-OWNERS · D18: a detector nobody owns is refused)`;
+  if (!existsSync(join(agentsDir, decl.supervisor, 'agent.yaml'))) return `trigger ${decl.graphId}: owner supervisor ${decl.supervisor} has no ${join(agentsDir, decl.supervisor, 'agent.yaml')} (KPI-OWNERS)`;
+  return null;
 }
 
 function rowFrom(raw: Record<string, unknown>, db: Database): TriggerRow {
@@ -332,7 +383,8 @@ function rowFrom(raw: Record<string, unknown>, db: Database): TriggerRow {
 /**
  * Single registration. The same declaration twice is a no-op (`created: false`); a different declaration for an
  * already registered graph is refused unless `update` is set — two writers cannot silently overwrite each other.
- * New triggers start in `shadow` when they declare a legacy path, otherwise `live`.
+ * New triggers start in `shadow` when they declare a legacy path, otherwise `live`. With the default
+ * `cutoverAfter` 0 the shadow row only lasts until the next tick, which disables the legacy path and then runs live.
  */
 export function registerTrigger(db: Database, decl: TriggerDecl, options: { now?: Date; update?: boolean } = {}): { created: boolean; updated: boolean; row: TriggerRow; retired: string[] } {
   const json = JSON.stringify(decl);
@@ -479,7 +531,8 @@ async function fail(db: Database, row: TriggerRow, window: string, attempt: numb
   }
   if (!setFire(db, row.graphId, window, { status: 'exception', error: why }, at, { status: 'running', attempt })) return;
   const body = `[graph-trigger exception] ${row.graphId} window ${window} (${row.stage}) failed ${attempt}/${row.maxAttempts} attempts: ${why}. `
-    + `Goal: ${row.goal.kind} ${row.goal.path}. Re-run: eln loop trigger retry ${row.graphId} --window ${window}`;
+    + `Goal: ${row.goal.kind} ${row.goal.path}. Re-run: eln loop trigger retry ${row.graphId} --window ${window}`
+    + (row.supervisor ? `. Owner supervisor: loop:${row.supervisor}` : '');
   let card: string;
   try { card = await deps.postCard(row.owner, body); }
   catch (error) { card = `card-post-failed: ${error instanceof Error ? error.message : String(error)}`; }
@@ -541,8 +594,13 @@ export async function promoteTrigger(db: Database, graphId: string, deps: Pick<T
   return { row: rowFrom(db.query('SELECT * FROM graph_trigger_registry WHERE graph_id = ?').get(graphId) as Record<string, unknown>, db), events };
 }
 
-/** Roll a live trigger back to shadow: re-enable the legacy path first, then reset the shadow count. */
-export async function rollbackTrigger(db: Database, graphId: string, deps: Pick<TriggerTickDeps, 'scheduleAction' | 'vars' | 'now'>): Promise<TriggerRow> {
+/**
+ * Roll a live trigger back to shadow: re-enable the legacy path first, then reset the shadow count. At threshold 0
+ * the count restarts at -1, so a demoted trigger earns one goal-verified shadow window before it cuts over again
+ * (otherwise the next tick's step 0 would undo the rollback at once) — it still returns to live by itself.
+ */
+export async function rollbackTrigger(db: Database, graphId: string,
+  deps: Pick<TriggerTickDeps, 'scheduleAction' | 'vars' | 'now' | 'cutoverAfterOverride'>): Promise<TriggerRow> {
   const raw = db.query('SELECT * FROM graph_trigger_registry WHERE graph_id = ?').get(graphId) as Record<string, unknown> | null;
   if (!raw) throw new Error(`trigger not registered: ${graphId}`);
   const row = rowFrom(raw, db);
@@ -552,7 +610,8 @@ export async function rollbackTrigger(db: Database, graphId: string, deps: Pick<
     const path = expandTemplate(row.legacy.path, deps.vars, deps.now().toISOString());
     if (existsSync(path)) (await import('node:fs')).rmSync(path);
   }
-  db.query(`UPDATE graph_trigger_registry SET stage = 'shadow', shadow_successes = 0, updated_at = ? WHERE graph_id = ?`).run(deps.now().toISOString(), graphId);
+  const restart = effectiveCutoverAfter(row, deps.cutoverAfterOverride) === 0 ? -1 : 0;
+  db.query(`UPDATE graph_trigger_registry SET stage = 'shadow', shadow_successes = ?, updated_at = ? WHERE graph_id = ?`).run(restart, deps.now().toISOString(), graphId);
   return rowFrom(db.query('SELECT * FROM graph_trigger_registry WHERE graph_id = ?').get(graphId) as Record<string, unknown>, db);
 }
 
@@ -577,7 +636,7 @@ export function requestFire(db: Database, graphId: string, now = new Date(), rea
   return queued ? { window } : null;
 }
 
-interface ConditionState { fired_key: string | null; last_fire_at: string | null; max_wait_done: string | null }
+interface ConditionState { fired_key: string | null; last_fire_at: string | null; max_wait_done: string | null; pred_memo: string | null }
 
 /** Claim a condition fire with compare-and-set on the state row, so two concurrent ticks fire one run. */
 function claimConditionFire(db: Database, graphId: string, prev: ConditionState, next: { key: string; at: string }): boolean {
@@ -593,11 +652,13 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
   const now = deps.now();
   const at = now.toISOString();
   db.query('INSERT OR IGNORE INTO graph_trigger_conditions (graph_id) VALUES (?)').run(row.graphId);
-  const state = db.query('SELECT fired_key, last_fire_at, max_wait_done FROM graph_trigger_conditions WHERE graph_id = ?').get(row.graphId) as ConditionState;
+  const state = db.query('SELECT fired_key, last_fire_at, max_wait_done, pred_memo FROM graph_trigger_conditions WHERE graph_id = ?').get(row.graphId) as ConditionState;
   if (!deps.probes) throw new Error(`condition trigger ${row.graphId} needs condition probes`);
+  // A broken memo is a fresh start (a streak re-counts), never a stuck trigger.
+  const memo = (() => { try { const m = JSON.parse(state.pred_memo ?? '{}') as unknown; return m && typeof m === 'object' && !Array.isArray(m) ? m as Record<string, unknown> : {}; } catch { return {}; } })();
   let result;
   try {
-    result = await evaluatePredicate(cond.predicate, deps.probes, { expand: s => expandTemplate(s, deps.vars, at, row.timeZone), sinceIso: state.last_fire_at ?? row.registeredAt });
+    result = await evaluatePredicate(cond.predicate, deps.probes, { expand: s => expandTemplate(s, deps.vars, at, row.timeZone), sinceIso: state.last_fire_at ?? row.registeredAt, memo });
   } catch (error) {
     // A probe that cannot measure is not «false»: record it loudly; the fallback clock still runs below.
     const why = error instanceof Error ? error.message : String(error);
@@ -605,7 +666,13 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
     debug.log('loops.trigger-registry', 'condition-error', { graphId: row.graphId, why });
     result = null;
   }
-  if (result) db.query('UPDATE graph_trigger_conditions SET last_eval_at = ?, last_met = ?, last_evidence = ? WHERE graph_id = ?').run(at, result.met ? 1 : 0, result.evidence, row.graphId);
+  // TRIGGER-ABSENT-BOUNDARY: a source unreadable for unknown_alarm_after evaluations → one card per alarm key (never a fire).
+  if (result?.alarm && memo['alarm'] !== result.alarm.key) {
+    memo['alarm'] = result.alarm.key;
+    const card = await safeCard(deps, row.owner, `[graph-trigger unknown] ${row.graphId}: ${result.alarm.text}. Not firing — an unreadable source is not an absence.`);
+    events.push({ graphId: row.graphId, event: 'unknown-alarm', detail: `card ${card}: ${result.alarm.text}` });
+  }
+  if (result) db.query('UPDATE graph_trigger_conditions SET last_eval_at = ?, last_met = ?, last_evidence = ?, pred_memo = ? WHERE graph_id = ?').run(at, result.met ? 1 : 0, result.evidence, JSON.stringify(memo), row.graphId);
   const sinceFire = state.last_fire_at ? now.getTime() - Date.parse(state.last_fire_at) : Infinity;
   const fire = async (key: string, reason: string) => {
     const window = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
@@ -662,9 +729,9 @@ export async function tickTriggers(db: Database, deps: TriggerTickDeps, options:
   const results = await Promise.allSettled(rows.map(async row => {
     const now = deps.now();
     const at = now.toISOString();
-    // 0. threshold already met (e.g. global cutoverAfter 0): cut over before firing, so this window runs live.
+    // 0. threshold already met (default cutoverAfter 0 · or the global override): cut over before firing, so this window runs live.
     if (row.stage === 'shadow' && row.legacy && row.shadowSuccesses >= effectiveCutoverAfter(row, deps.cutoverAfterOverride)
-      && await cutover(db, row, deps, events, `at threshold ${effectiveCutoverAfter(row, deps.cutoverAfterOverride)} (config)`)) row.stage = 'live';
+      && await cutover(db, row, deps, events, `at threshold ${effectiveCutoverAfter(row, deps.cutoverAfterOverride)}`)) row.stage = 'live';
     // 1. due window (cron) or predicate edge (condition)
     if (row.condition) await conditionStep(db, row, row.condition, deps, events);
     const window = row.cron ? previousLoopFire(row.cron, now, row.timeZone) : null;

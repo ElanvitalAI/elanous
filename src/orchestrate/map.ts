@@ -12,7 +12,7 @@ import { binaryOnPath, execCli, parseWorkerOutput, runtimeBinary, runWorkerScrip
 export type Reducer = 'concat' | 'vote' | 'consensus' | 'llm-summary';
 export const REDUCERS: readonly Reducer[] = ['concat', 'vote', 'consensus', 'llm-summary'];
 /** Worker kinds: the three real CLIs, plus `sim` (a simulated pane — rehearsal and tests). */
-export type WorkerKind = WorkerRuntime | 'sim';
+export type MapWorkerRuntime = WorkerRuntime | 'sim';
 /** Same ceiling as the per-seat agent spawn guard family: a map never runs more than this many children at once. */
 export const MAX_PARALLEL_CAP = 6;
 export const DEFAULT_PARALLEL = 3;
@@ -21,7 +21,7 @@ export const MAX_ITEMS = 100;
 export interface MapChildResult {
   readonly n: number;
   readonly item: string;
-  readonly worker: WorkerKind;
+  readonly worker: MapWorkerRuntime;
   readonly ok: boolean;
   readonly attempts: number;
   readonly code: number;
@@ -46,20 +46,20 @@ export interface MapReceipt {
   readonly ok: number;
   readonly failed: number;
   readonly cancelled: boolean;
-  readonly failures: ReadonlyArray<{ n: number; item: string; worker: WorkerKind; error: string }>;
+  readonly failures: ReadonlyArray<{ n: number; item: string; worker: MapWorkerRuntime; error: string }>;
   readonly children: ReadonlyArray<Omit<MapChildResult, 'text'> & { chars: number }>;
   readonly reduce: { readonly reducer: Reducer; readonly output: string; readonly label?: string; readonly agreement?: number; readonly partial: boolean };
   readonly paths: { readonly dir: string; readonly result: string; readonly receipt: string; readonly feed: string };
 }
 
-export interface ChildSpec { readonly n: number; readonly item: string; readonly worker: WorkerKind; readonly prompt: string; readonly title: string; readonly dir: string; readonly attempt: number }
+export interface ChildSpec { readonly n: number; readonly item: string; readonly worker: MapWorkerRuntime; readonly prompt: string; readonly title: string; readonly dir: string; readonly attempt: number }
 export interface ChildOutcome { readonly code: number; readonly text: string; readonly pane: string; readonly durationMs: number; readonly model?: string; readonly error?: string; readonly elsError?: string }
 export type ChildRunner = (spec: ChildSpec, ctx: { readonly timeoutMs: number; readonly signal: AbortSignal; readonly els?: ElsLaunch; readonly onTab: (tab: string) => void }) => Promise<ChildOutcome>;
 
 export interface MapOptions {
   readonly task: string;
   readonly items: readonly string[];
-  readonly workers: readonly WorkerKind[];
+  readonly workers: readonly MapWorkerRuntime[];
   readonly reducer: Reducer;
   readonly maxParallel?: number;
   readonly timeoutMs?: number;
@@ -95,11 +95,11 @@ export function parseOver(over: string, read: (p: string) => string = (p) => rea
 }
 
 /** `--workers eln,codex,claude` or `eln:2,claude:1` → the rotation children take workers from. */
-export function parseWorkers(spec: string): WorkerKind[] {
-  const out: WorkerKind[] = [];
+export function parseWorkers(spec: string): MapWorkerRuntime[] {
+  const out: MapWorkerRuntime[] = [];
   for (const part of spec.split(',').map((p) => p.trim()).filter(Boolean)) {
     const [name, count] = part.split(':');
-    const kind = name as WorkerKind;
+    const kind = name as MapWorkerRuntime;
     if (![...WORKER_RUNTIMES, 'sim'].includes(kind)) throw new Error(`--workers: unknown worker «${name}» (eln · codex · claude · sim)`);
     const k = count === undefined ? 1 : Number(count);
     if (!Number.isInteger(k) || k < 1 || k > MAX_ITEMS) throw new Error(`--workers: bad count in «${part}»`);

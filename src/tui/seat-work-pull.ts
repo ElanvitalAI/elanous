@@ -3,15 +3,15 @@
 // 턴을 연다. 칸 본문은 큐 노티스(source 'work-pull')로, 턴 개시는 idle 문(queueWake) inject 로.
 // «일감 0» 은 큐 조회 결과 근거 줄로만 — 노티스·inject 없이 상태 카드행으로 돌아간다.
 //
-// KNOCK-USES-WORK-NEXT (OP 11-25 20:4x): 당기기는 `eln work next` 와 같은 함수 하나다 — workNext(seat,
-// liveWorkNextDeps(seat)). 옛 유닛층(seat-loop/work-pull.ts · «내 칸·주인 없음» 만 보던 별도 큐 조회)은 지웠다:
+// KNOCK-USES-WORK-NEXT (OP 11-25 20:4x): 당기기는 `eln work next` 와 같은 함수 하나다 — liveWorkNext(seat)
+// (현재 판 먼저 · claimable 0 일 때만 다음 판 · WORK-NEXT-CURRENT-BOARD-FIRST). 옛 유닛층(seat-loop/work-pull.ts · «내 칸·주인 없음» 만 보던 별도 큐 조회)은 지웠다:
 // 리더 보유 칸·타 스페이스 P0 풀·판정 자리 분리·막힘 칸 재제안이 노크에도 그대로 적용된다.
 // 이 모듈은 그 결과를 TUI 큐·idle 문에 잇는 배선일 뿐이고, 감시 지점(entry.ts idle 문 옆)에서 만들어 idle 마다 부른다.
 
 import { listChecklist } from '../release-loop/checklist.js';
-import { activeBoardVersion } from '../ops-dashboard/current-version.js';
+import { workingBoardVersion } from '../release-loop/working-version.js';
 import { workNext, type WorkNextDeps, type WorkNextResult } from '../steward/space/work-next.js';
-import { liveWorkNextDeps } from '../steward/space/work-next-cli.js';
+import { liveWorkNext } from '../kit/work-pull/board-walk-live.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -32,7 +32,7 @@ export interface SeatWorkPullDeps {
   busy: () => boolean;
   /** pull 구현(주입용) — 없으면 workNext(seat, workNextDeps(seat)). */
   pull?: (seat: string) => KnockPullResult;
-  /** work-next deps 공급(시험 우주 주입) — 없으면 `eln work next` 와 같은 liveWorkNextDeps. */
+  /** work-next deps 공급(시험 우주 주입 · 그 판 하나) — 없으면 `eln work next` 와 같은 liveWorkNext(판 걷기). */
   workNextDeps?: (seat: string) => WorkNextDeps;
   /** WIP-CONTINUE 15 분 기록(시험 주입) — 없으면 상태 루트 파일. */
   wipStore?: WipKnockStore;
@@ -45,10 +45,10 @@ export interface SeatWorkPullDeps {
   queueWake: unknown;
 }
 
-/** 현재 판 → WorkCell 매핑(owner 없음=null · priority 없음=P2 · 판 읽기 실패 시 빈 배열). */
+/** 일하는 판(WORK-NEXT-AFTER-CUT · 컷 끝난 판이면 다음 예정 판) → WorkCell 매핑(owner 없음=null · priority 없음=P2 · 판 읽기 실패 시 빈 배열). */
 export function checklistCells(): WorkCell[] {
   try {
-    return listChecklist(activeBoardVersion()).items.map((item) => ({
+    return listChecklist(workingBoardVersion()).items.map((item) => ({
       id: item.id,
       title: item.title,
       status: item.status,
@@ -88,10 +88,12 @@ export const wipContinueTurn = (cellId: string, line: string): string =>
  * work-next 결과 → 노크 결과. code 0 = 새 claim · code 4 = 내 ACTIVE 칸(WIP 1) — idle 이면 «계속» 턴 하나,
  * 같은 자리·칸은 15 분에 한 번(영속) · code 3 = «일감 0» ⊕ work-next 근거 분해.
  */
-export function knockResultOf(r: WorkNextResult, seat: string, wip: { store: WipKnockStore; now: number }): KnockPullResult {
+export function knockResultOf(r: WorkNextResult & { readonly version?: string; readonly versionReason?: string; readonly tried?: readonly string[] }, seat: string, wip: { store: WipKnockStore; now: number }): KnockPullResult {
   if (r.code === 0) {
     const lend = r.lentTo ? ` · pool.lend → ${r.lentTo}` : '';
-    return { kind: 'claimed', cell: { id: r.cell.id }, turnOpensWith: `[SEAT-WORK-PULL · eln work next] ${r.line}${lend}` };
+    // WORK-NEXT-CURRENT-BOARD-FIRST — a cell from a later board names its board (the hand's checklist writes go there).
+    const board = r.version && (r.tried?.length ?? 0) > 1 ? ` · board ${r.version} (${r.versionReason ?? 'fallthrough'})` : '';
+    return { kind: 'claimed', cell: { id: r.cell.id }, turnOpensWith: `[SEAT-WORK-PULL · eln work next] ${r.line}${lend}${board}` };
   }
   if (r.code === 4) {
     const key = `${seat.toUpperCase()}:${r.cell.id}`;
@@ -109,7 +111,8 @@ export function knockResultOf(r: WorkNextResult, seat: string, wip: { store: Wip
  * busy → null(당기지 않음). claimed → 칸 본문 노티스 + queueWake inject 1회. no-work → 근거 줄.
  */
 export function createSeatWorkPull(deps: SeatWorkPullDeps): () => { claimed: string; wip?: true } | { noWork: string } | null {
-  const pull = deps.pull ?? ((seat: string) => knockResultOf(workNext(seat, (deps.workNextDeps ?? liveWorkNextDeps)(seat)), seat,
+  // WORK-NEXT-CURRENT-BOARD-FIRST — live = the same board walk as `eln work next` (an injected deps = that one board).
+  const pull = deps.pull ?? ((seat: string) => knockResultOf(deps.workNextDeps ? workNext(seat, deps.workNextDeps(seat)) : liveWorkNext(seat), seat,
     { store: deps.wipStore ?? fileWipKnockStore(), now: (deps.now ?? Date.now)() }));
   return () => {
     if (deps.busy()) return null;
@@ -142,6 +145,16 @@ export interface SeatWorkPullMountDeps {
   readonly intervalMs?: number;
   readonly schedule?: (fire: () => void, intervalMs: number) => () => void;
   readonly log?: (event: string, data?: Record<string, unknown>) => void;
+  /** HAND-TAB-ONE-CONTRACT ⓓ — is this a judge seat on the seat contract? Absent = seat-roles.yaml (kind judge). */
+  readonly isJudgeSeat?: (seat: string) => boolean;
+}
+
+/** The live judge test: the seat's seat-roles.yaml rule is kind judge (JUD* · REVIEW*). Unreadable = not a judge. */
+export function liveIsJudgeSeat(seat: string): boolean {
+  try {
+    const sa = require('../kit/seat-area/index.js') as typeof import('../kit/seat-area/index.js');
+    return sa.seatRuleOf(seat, sa.liveSeatRoles().policy).rule.kind === 'judge';
+  } catch { return false; }
 }
 
 /**
@@ -151,6 +164,10 @@ export interface SeatWorkPullMountDeps {
  */
 export function mountSeatWorkPull(deps: SeatWorkPullMountDeps): (() => void) | null {
   if (deps.seat === null) return null;
+  // HAND-TAB-ONE-CONTRACT ⓓ — a judge seat never knocks on the maker board: its queue is the review queue (claimedBy), and
+  // the maker ≠ judge rule left every knock empty (11-28/29: JUD-3/B/C · REVIEW-1 ≈ 900–1,000 empty pulls a day each — ~40%
+  // of all pull noise). `eln work next` by hand still answers a judge with judge-space cells.
+  if ((deps.isJudgeSeat ?? liveIsJudgeSeat)(deps.seat)) { deps.log?.('work-pull.skipped', { seat: deps.seat, reason: 'judge-seat' }); return null; }
   const pull = createSeatWorkPull({
     seat: deps.seat,
     busy: deps.busy,

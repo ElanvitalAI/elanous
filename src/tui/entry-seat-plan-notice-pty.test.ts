@@ -37,7 +37,7 @@ test('a plan item started from its queue notice is closed when that turn ends wi
         // The model answers the plan notice by recording a finished plan.
         [TEST_FAKE_LLM_TOOL_CALL_ENV]: JSON.stringify([{ when: '[계획]', name: 'update_plan', args: { plan: [{ step: 'finish the merge report', status: 'completed' }] } }]),
       },
-      ready: { label: 'boot', until: (screen) => /Ctrl\+Q (종료|quit)/.test(screen) },
+      ready: { label: 'boot and plan status', until: (screen) => { seen.boot = screen; return /Ctrl\+Q (종료|quit)/.test(screen) && /계획\s+1\/1/.test(screen); } },
       steps: [
         // A queued notice starts when the running turn settles. The person talks first (a turn that has nothing to do with the plan) …
         { label: 'person turn', text: 'hello there', until: (screen) => { seen.human = screen; return screen.includes(HUMAN); } },

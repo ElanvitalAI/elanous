@@ -7,7 +7,7 @@ import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-di
 import { lastJsonObject, runGraph } from '../graph-runner/runner.js';
 import { LogStore } from '../mss/logging/log-store.js';
 import { prodInstanceRoot } from '../instance/resolve.js';
-import { DEFAULT_FACTS, DEFAULT_KEY, RETRO_DAILY_GRAPH, runShadowComparison } from '../../scripts/retro/shadow-compare.js';
+import { DEFAULT_FACTS, DEFAULT_KEY, RETRO_DAILY_GRAPH, runAnswerKeyDryRun } from '../../scripts/retro/answer-key-dry-run.js';
 import {
   assertInsightsCite, buildInsights, clusterFacts, draftActions, findRecurrences, normalizeFacts, resolveRetroMode,
   readPriorDays, retroBriefingLines, retroDayFile, runRetroStage, summaryLines,
@@ -18,8 +18,8 @@ afterEach(() => { resetElanousConfigDir(); for (const dir of dirs.splice(0)) rmS
 const tmp = () => { const dir = mkdtempSync(join(tmpdir(), 'retro-daily-')); dirs.push(dir); return dir; };
 const key = JSON.parse(readFileSync(DEFAULT_KEY, 'utf8'));
 
-test('shadow comparison: the graph reproduces RFC §0 five recurring problems with draft backlog (re-broke after green) first', async () => {
-  const result = await runShadowComparison();
+test('answer-key dry run: the graph reproduces RFC §0 five recurring problems with draft backlog (re-broke after green) first', async () => {
+  const result = await runAnswerKeyDryRun();
   expect(result.missed).toEqual([]);
   expect(result.falsePositives).toEqual([]);
   expect(result.firstRank).toBe('draft-backlog');
@@ -27,25 +27,44 @@ test('shadow comparison: the graph reproduces RFC §0 five recurring problems wi
   expect(result.actions).toBeLessThanOrEqual(3);
   expect(result.summary).toHaveLength(3);
   expect(result.wroteChecklist).toBe(false);
+  expect(result.mode).toBe('shadow');
   expect(result.ok).toBe(true);
 }, 60_000);
 
-test('shadow run writes only the day file under the run universe — no checklist, no briefing flag, sent=false', async () => {
+test('default run is live: only the day file under the run universe — briefing flag on, no checklist, sent=false', async () => {
   const root = tmp();
   const run = await runGraph(RETRO_DAILY_GRAPH, { input: { factsFile: DEFAULT_FACTS, day: '2026-10-07', greenCells: key.greenCells }, deps: { root } });
   expect(run.status).toBe('done');
   expect(run.path).toEqual(['collect', 'cluster', 'recur', 'insight', 'act', 'report', 'done']);
   const report = lastJsonObject(run.nodes.find(n => n.nodeId === 'report')?.output);
-  expect(report).toMatchObject({ mode: 'shadow', sent: false, wroteChecklist: false });
+  expect(report).toMatchObject({ mode: 'live', sent: false, wroteChecklist: false });
   const day = JSON.parse(readFileSync(retroDayFile(root, '2026-10-07'), 'utf8'));
-  expect(day.briefing).toBe(false);
+  expect(day.mode).toBe('live');
+  expect(day.briefing).toBe(true);
   expect(existsSync(join(root, 'retro', 'daily', '2026-10-07.md'))).toBe(true);
   expect(readdirSync(root).sort()).toEqual(['graph-runs', 'retro']);
-  // shadow 회고는 08:30 브리핑에 실리지 않는다.
-  expect(retroBriefingLines(root, '2026-10-07')).toEqual([]);
+  // live 회고는 08:30 브리핑에 세 줄로 실린다.
+  expect(retroBriefingLines(root, '2026-10-07')).toEqual([
+    '회고 1순위: draft 적체 5건 · 초록 뒤 재발',
+    '사실 23 · 반복 주제 5(draft 적체 · 우주 혼동 · 조용한 실패 · 멈춤을 읽을 수 없음 · 직렬화 재발)',
+    '조치 초안 3: RETRO-DRAFT-BACKLOG-20261007(OP), RETRO-UNIVERSE-CONFUSION-20261007(TC), RETRO-SILENT-FAILURE-20261007(TC) · live',
+  ]);
   // 인사이트는 실제 사실 id 만 인용한다.
   const ids = new Set(day.clusters.flatMap((c: { factIds: string[] }) => c.factIds));
   for (const insight of day.insights) for (const id of insight.cites) expect(ids.has(id)).toBe(true);
+}, 60_000);
+
+test('answer-key dry run input (mode shadow) records only — no briefing flag, no checklist, sent=false', async () => {
+  const root = tmp();
+  const run = await runGraph(RETRO_DAILY_GRAPH, { input: { factsFile: DEFAULT_FACTS, day: '2026-10-07', greenCells: key.greenCells, mode: 'shadow' }, deps: { root } });
+  expect(run.status).toBe('done');
+  const report = lastJsonObject(run.nodes.find(n => n.nodeId === 'report')?.output);
+  expect(report).toMatchObject({ mode: 'shadow', sent: false, wroteChecklist: false });
+  const day = JSON.parse(readFileSync(retroDayFile(root, '2026-10-07'), 'utf8'));
+  expect(day.briefing).toBe(false);
+  expect(readdirSync(root).sort()).toEqual(['graph-runs', 'retro']);
+  // 드라이런 회고는 08:30 브리핑에 실리지 않는다.
+  expect(retroBriefingLines(root, '2026-10-07')).toEqual([]);
 }, 60_000);
 
 test('dry-run writes nothing', async () => {
@@ -73,22 +92,22 @@ test('recur: a theme seen in a prior daily file ranks above a bigger one-day the
   const actions = draftActions(insights, rec, '2026-10-07');
   expect(actions).toHaveLength(3);
   expect(actions.every(a => a.status === 'draft' && a.evidence.length > 0)).toBe(true);
-  const summary = summaryLines(rec, actions, facts.length, 'shadow');
+  const summary = summaryLines(rec, actions, facts.length, 'live');
   expect(summary).toHaveLength(3);
   expect(summary[1]).toContain(`사실 ${facts.length} · 반복 주제`);
   expect(summary[1]).not.toContain('측정 불가');
 });
 
 test('summaryLines treats omitted measurement status on zero facts as unknown, but explicit success as zero', () => {
-  expect(summaryLines([], [], 0, 'shadow')).toEqual([
+  expect(summaryLines([], [], 0, 'live')).toEqual([
     '회고: 반복 판정 불가',
     '사실 측정 불가 · 반복 주제 측정 불가(판정 불가)',
-    '조치 초안 0: 없음 · shadow',
+    '조치 초안 0: 없음 · live',
   ]);
-  expect(summaryLines([], [], 0, 'shadow', false)).toEqual([
+  expect(summaryLines([], [], 0, 'live', false)).toEqual([
     '회고: 반복 없음',
     '사실 0 · 반복 주제 0(없음)',
-    '조치 초안 0: 없음 · shadow',
+    '조치 초안 0: 없음 · live',
   ]);
 });
 
@@ -115,20 +134,18 @@ test('cluster signature: failing test beats stop reason; unknown signatures surv
   expect(findRecurrences(clusters, [], [])[0]).toMatchObject({ theme: 'sig:test:src/a.test.ts', recurring: true });
 });
 
-test('mode: default shadow · live only from config · input can only force shadow', () => {
-  expect(resolveRetroMode({}, () => ({}))).toBe('shadow');
-  expect(resolveRetroMode({}, () => ({ retro: { daily: { mode: 'live' } } }))).toBe('live');
-  expect(resolveRetroMode({ mode: 'live' }, () => ({}))).toBe('shadow');
-  expect(resolveRetroMode({ mode: 'shadow' }, () => ({ retro: { daily: { mode: 'live' } } }))).toBe('shadow');
-  expect(resolveRetroMode({}, () => { throw new Error('unreadable'); })).toBe('shadow');
+test('mode: live by default with no config read · only the answer-key dry run input forces shadow', () => {
+  expect(resolveRetroMode({})).toBe('live');
+  expect(resolveRetroMode({ mode: 'live' })).toBe('live');
+  expect(resolveRetroMode({ mode: 'anything-else' })).toBe('live');
+  expect(resolveRetroMode({ mode: 'shadow' })).toBe('shadow');
 });
 
-test('live mode marks the day file for the 08:30 briefing (three lines)', async () => {
+test('default (live) marks the day file for the 08:30 briefing (three lines)', async () => {
   const root = tmp();
   const ctx = (outputs: Record<string, Record<string, unknown> | null>) => ({ input: { factsFile: DEFAULT_FACTS, day: '2026-10-07', greenCells: key.greenCells }, outputs });
-  const deps = { readConfig: () => ({ retro: { daily: { mode: 'live' } } }) };
   const outputs: Record<string, Record<string, unknown> | null> = {};
-  for (const stage of ['collect', 'cluster', 'recur', 'insight', 'act', 'report'] as const) outputs[stage] = await runRetroStage(stage, ctx(outputs), root, false, deps);
+  for (const stage of ['collect', 'cluster', 'recur', 'insight', 'act', 'report'] as const) outputs[stage] = await runRetroStage(stage, ctx(outputs), root, false);
   expect(outputs.report).toMatchObject({ mode: 'live', wroteChecklist: false });
   const lines = retroBriefingLines(root, '2026-10-07');
   expect(lines).toHaveLength(3);
@@ -191,7 +208,7 @@ test('collect passes the parent config-dir to retro facts and report retains fac
   expect(day.themes).toContainEqual(expect.objectContaining({ theme: 'draft-backlog', recurring: true, count: 2 }));
   expect(day.summary[1]).toContain('사실 2 · 반복 주제 1(draft 적체)');
   expect(readFileSync(retroDayFile(root, '2026-10-09').replace('.json', '.md'), 'utf8')).toContain('draft 적체');
-  expect(day.briefing).toBe(false);
+  expect(day.briefing).toBe(true);
 });
 
 test('production-shaped collect forwards the parent config-dir without adding a test flag', async () => {
@@ -254,7 +271,7 @@ test('real retro facts CLI agrees with a daily report on the explicitly selected
     'day', 'mode', 'briefing', 'generatedAt', 'factCount', 'truncated', 'unavailable', 'sources',
     'priorDays', 'clusters', 'themes', 'insights', 'actions', 'summary',
   ].sort());
-  expect(day).toMatchObject({ mode: 'shadow', briefing: false, unavailable: [], factCount: directFacts.facts.length });
+  expect(day).toMatchObject({ mode: 'live', briefing: true, unavailable: [], factCount: directFacts.facts.length });
   expect(day.sources.facts).toBe('retro facts --since 24h');
   expect(day.summary[1]).toContain('사실 2 · 반복 주제 1(draft 적체)');
   expect(day.themes).toContainEqual(expect.objectContaining({ theme: 'draft-backlog', recurring: true }));
@@ -371,13 +388,13 @@ test('empty successful lookup is 0; failed, malformed and unavailable lookups ar
   }
 });
 
-test('shadow comparison flags any recurring theme outside the answer key as a false positive', async () => {
+test('answer-key dry run flags any recurring theme outside the answer key as a false positive', async () => {
   const dir = tmp();
   const raw = JSON.parse(readFileSync(DEFAULT_FACTS, 'utf8'));
   for (const at of ['2026-10-07T14:00:00.000Z', '2026-10-07T14:10:00.000Z']) raw.facts.push({ store: 'current', at, category: 'self-dev.supervisor', event: 'resolved', kind: 'stop-reason', data: { stopReason: 'budget-exceeded' } });
   const facts = join(dir, 'facts.json');
   writeFileSync(facts, JSON.stringify(raw));
-  const result = await runShadowComparison(facts);
+  const result = await runAnswerKeyDryRun(facts);
   expect(result.falsePositives).toContain('sig:stop:budget-exceeded');
   expect(result.ok).toBe(false);
 }, 60_000);

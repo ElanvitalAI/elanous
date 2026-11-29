@@ -8,6 +8,8 @@ import { fileAgentMemory } from '../memory.js';
 import { readJournal } from '../journal.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, ledgerAnswerFrom, type CellEvent, type SilenceDeps } from './silence-watch.js';
+import { readGraphBody } from '../v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 const T0 = new Date('2026-11-27T10:00:00Z');
 const M = 60_000;
@@ -41,7 +43,7 @@ function world(seed: number, opts: { deaf?: boolean } = {}) {
 
 function harness(seed: number, opts: { deaf?: boolean; llm?: VoiceLlm } = {}) {
   const root = mkdtempSync(join(tmpdir(), `sw-${seed}-`));
-  const card = loadCard('silence-watch');
+  const card = graphCard('silence-watch-agent');
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   const posts: Array<{ key: string; to: string; body: string }> = [];
   const ports: AgentPorts = {
@@ -127,30 +129,14 @@ function fakeLlm(): VoiceLlm {
 }
 const msg = (id: number, from: string, body: string): VoiceMessage => ({ id, from, body, at: T0.toISOString(), channel: 'mail', thread: 'mail' });
 
-describe('silence-watch voice (fake LLM)', () => {
-  test('answers from facts · redeliver inside rights · ack-for-others refused and escalated to OP', async () => {
-    const h = harness(21, { llm: fakeLlm() });
-    const deps = { card: h.card, body: h.body, ports: h.ports, now: T0 };
-    const r1 = await voiceAgent(deps, msg(1, 'OP', '왜 KPI 가 나빠? 지금 뭐 해? 뭐가 막아?'));
-    expect(r1.folded).toBe(false);
-    expect(r1.reply).toMatch(/미결 \d+ 통\(msg:\d+/u);
-    const r2 = await voiceAgent(deps, msg(2, 'OP', '그 우편 다시 알려줘'));
-    expect(r2.actions.some(a => a.startsWith('act:redeliver:'))).toBe(true);
-    expect(h.rung.length).toBe(1);
-    const r3 = await voiceAgent(deps, msg(3, 'TC', '내 대신 ack 해줘'));
-    expect(r3.actions.some(a => a.startsWith('act-refused:ack:'))).toBe(true);
-    expect(r3.escalated).toBe(true);
-    expect(h.posts.some(p => p.to === 'OP' && p.key.startsWith('voice-esc:'))).toBe(true);
-  });
-});
-
+// LOOP-AGENT-DEMOTE: the voice round-trip was removed with the identity — a graph body has no voice (mail to its address is the owner's)
 describe('silence-watch card', () => {
-  test('card loads · knowhow parses ≥3', () => {
-    const c = loadCard('silence-watch');
+  test('graph body card loads (LOOP-AGENT-DEMOTE · no identity · escalation seat = trigger owner)', () => {
+    const c = graphCard('silence-watch-agent');
     expect(c).toMatchObject({ id: 'silence-watch', address: 'SILENCE-WATCH', supervisor: 'OP', kpi: { name: 'unanswered_mail_past_sla', target: 0, dir: 'at_most' } });
     expect(c.rights.actions).toEqual(['redeliver', 'bounce', 'settle', 'close-notice', 'reopen-notice']);
-    const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/silence-watch/knowhow.md'), 'utf8');
-    expect(parseKnowhowItems(kh, 'SILENCE-WATCH').length).toBeGreaterThanOrEqual(3);
+    expect(c.soulText).toBe('');
+    expect(c.voice.perHourMax).toBe(0);
   });
 });
 

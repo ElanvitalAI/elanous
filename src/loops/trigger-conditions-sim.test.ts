@@ -197,3 +197,69 @@ describe('predicate parsing', () => {
     expect([r.met, r.evidence]).toEqual([false, 'installed unknown (want 0.3.36)']);
   });
 });
+
+describe('TRIGGER-PRED-ABSENCE-MISMATCH — absent / mismatch parse and evaluate', () => {
+  test('absent and mismatch parse from YAML shapes; bad declarations are refused at register time', () => {
+    expect(parsePredicate({ kind: 'absent', source: { mail: { from: 'sim-seat', kind: 'report' } }, within_min: 20, while: { quantity: { value: 'hands-up-count' }, at_least: 1 } }))
+      .toEqual({ kind: 'absent', source: { mail: { from: 'SIM-SEAT', kind: 'report' } }, withinMin: 20, graceMin: 20, unknownAlarmAfter: 3, whileAtLeast: { quantity: { value: 'hands-up-count' }, atLeast: 1 } });
+    expect(parsePredicate({ kind: 'absent', name: 'v', source: { ledger: 'l.jsonl', match: { channel: 'c' } }, within_min: 60, while: { kind: 'minute-at-least', minute: 0 } }))
+      .toEqual({ kind: 'absent', name: 'v', source: { ledger: 'l.jsonl', match: { channel: 'c' }, atField: 'at' }, withinMin: 60, graceMin: 60, unknownAlarmAfter: 3, while: { kind: 'minute-at-least', minute: 0 } });
+    expect(parsePredicate({ kind: 'absent', source: { file: 'f' }, within_min: 30, grace_min: 45, unknown_alarm_after: 5 }))
+      .toEqual({ kind: 'absent', source: { file: 'f' }, withinMin: 30, graceMin: 45, unknownAlarmAfter: 5 });
+    expect(() => parsePredicate({ kind: 'absent', source: { file: 'f' }, within_min: 30, unknown_alarm_after: 0 })).toThrow('condition.unknown_alarm_after must be ≥ 1');
+    expect(parsePredicate({ kind: 'mismatch', a: { json: 'a.json', field: 'n' }, b: { git: { dir: { path: 'm.json', field: 'mirror' }, ref: 'refs/heads/main' } } }))
+      .toEqual({ kind: 'mismatch', a: { json: 'a.json', field: 'n' }, b: { git: { dir: { path: 'm.json', field: 'mirror' }, ref: 'refs/heads/main' } }, tolerance: 0, forEvals: 1, bucket: 1 });
+    expect(() => parsePredicate({ kind: 'absent', source: { file: 'f', json: 'j' }, within_min: 5 })).toThrow('condition.source needs exactly one of ledger | file | json | mail');
+    expect(() => parsePredicate({ kind: 'absent', source: { file: 'f' }, within_min: 0 })).toThrow('condition.within_min must be ≥ 1');
+    expect(() => parsePredicate({ kind: 'mismatch', a: { value: 'npm' }, b: { value: 'landed-count' } })).toThrow('condition.a.value must be landed-count|hands-up-count|installed-version|seats-with-pane');
+    expect(() => parsePredicate({ kind: 'mismatch', a: { value: 'landed-count' }, b: { value: 'landed-count' }, for: 0 })).toThrow('condition.for must be an integer ≥ 1');
+    expect(() => parsePredicate({ kind: 'mismatch', a: { value: 'landed-count' }, b: { value: 'landed-count' }, bucket: 0 })).toThrow('condition.bucket must be > 0');
+  });
+
+  test('absent: key = source + silence start; never seen waits out the grace (from the first watch); a newer occurrence is a new key', async () => {
+    at('2026-11-29T01:00:00Z');
+    pollRows = [JSON.stringify({ channel: 'c', at: '2026-11-29T00:10:00Z' }), JSON.stringify({ channel: 'other', at: '2026-11-29T00:50:00Z' }), 'not json'];
+    const pred = parsePredicate({ kind: 'absent', name: 'v', source: { ledger: 'l.jsonl', match: { channel: 'c' } }, within_min: 30 });
+    const r = await evaluatePredicate(pred, probes, { expand: s => s, sinceIso: '' });
+    expect([r.met, r.key, r.evidence]).toEqual([true, 'absent:v@2026-11-29T00:10:00.000Z', 'absent v: last 2026-11-29T00:10:00.000Z (50m ago) · window 30m']);
+    pollRows = [];
+    const memo: Record<string, unknown> = {};
+    const never = await evaluatePredicate(pred, probes, { expand: s => s, sinceIso: '', memo });
+    expect([never.met, never.key, never.evidence]).toEqual([false, 'absent:v@never', 'absent v: never seen (watching since 2026-11-29T01:00:00.000Z · grace 30m)']);
+    at('2026-11-29T01:30:00Z');
+    const graced = await evaluatePredicate(pred, probes, { expand: s => s, sinceIso: '', memo });
+    expect([graced.met, graced.key]).toEqual([true, 'absent:v@never']);
+    pollRows = [JSON.stringify({ channel: 'c', at: '2026-11-29T01:15:00Z' })];
+    const fresh = await evaluatePredicate(pred, probes, { expand: s => s, sinceIso: '', memo });
+    expect([fresh.met, fresh.key]).toEqual([false, 'absent:v@2026-11-29T01:15:00.000Z']);
+  });
+
+  test('mismatch: the streak lives in the memo · equal resets · unmeasured is not a disagreement', async () => {
+    at('2026-11-29T01:00:00Z');
+    const pred = parsePredicate({ kind: 'mismatch', name: 'p', a: { json: 'a', field: 'n' }, b: { json: 'b', field: 'n' }, for: 2 });
+    const memo: Record<string, unknown> = {};
+    const evalWith = async (a: unknown, b: unknown) => { json = { a: { n: a }, b: { n: b } }; return evaluatePredicate(pred, probes, { expand: s => s, sinceIso: '', memo }); };
+    const one = await evalWith(0, 24);
+    expect([one.met, one.evidence]).toEqual([false, 'mismatch p: a=0 b=24 (tolerance 0) · streak 1/2']);
+    at('2026-11-29T01:02:00Z');
+    const two = await evalWith(0, 24);
+    expect([two.met, two.key]).toEqual([true, 'mismatch:p:0|24@2026-11-29T01:00:00.000Z']);
+    const same = await evalWith(24, 24);
+    expect([same.met, same.evidence, memo]).toEqual([false, 'mismatch p: a=24 b=24 (tolerance 0) · streak 0/2', { 'mismatch:p': { streak: 0 } }]);
+    const gone = await evalWith(undefined, 24);
+    expect([gone.met, gone.key, gone.evidence]).toEqual([false, 'mismatch:p@unmeasured', 'mismatch p: a=unmeasured b=24 — unmeasured, not a disagreement']);
+    // no memo (a one-off evaluation): a streak of one
+    json = { a: { n: 1 }, b: { n: 2 } };
+    const lone = await evaluatePredicate(pred, probes, { expand: s => s, sinceIso: '' });
+    expect([lone.met, lone.evidence]).toEqual([false, 'mismatch p: a=1 b=2 (tolerance 0) · streak 1/2']);
+  });
+});
+
+describe('TRIGGER-ABSENT-BOUNDARY — time normalisation', () => {
+  test('ISO with Z / offset · epoch ms · epoch seconds → one instant; zone-less text and garbage → no time', async () => {
+    const { instant } = await import('./trigger-conditions.js');
+    expect([instant('2026-11-29T00:00:00Z'), instant('2026-11-29T09:00:00+09:00'), instant('2026-11-29T09:00:00+0900'), instant(1795910400000), instant(1795910400)])
+      .toEqual([1795910400000, 1795910400000, 1795910400000, 1795910400000, 1795910400000]);
+    expect([instant('2026-11-29 09:00:00'), instant('2026-11-29T09:00:00'), instant('soon'), instant(0), instant(null)]).toEqual([null, null, null, null, null]);
+  });
+});

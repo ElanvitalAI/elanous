@@ -20,7 +20,13 @@
           "kpis": [
             "unnormalized_cases",
             "host_load_per_cpu",
-            "orphans_over_2h"
+            "orphans_over_2h",
+            "hand_utilization",
+            "hand_ready_per_idle",
+            "hand_first_turn_fail_rate",
+            "land_slot_wait_p50",
+            "op_wakes_per_hour",
+            "block_auto_answer_share"
           ]
         }
       ]

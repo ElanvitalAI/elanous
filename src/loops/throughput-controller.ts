@@ -41,6 +41,8 @@ export interface TpReceipt { readonly pr: number; readonly head: string; readonl
 export interface ThroughputSnapshot {
   readonly now: string;
   readonly version: string | null;
+  /** WORK-NEXT-AFTER-CUT — the board `readyCells` counts (release-loop/working-version.ts) · absent = `version`. */
+  readonly supplyVersion?: { readonly version: string; readonly reason: string; readonly line: string };
   readonly targets: { readonly landsPerH: number; readonly greensPerH: number };
   /** Squash merges on origin/main in the last hour (all paths: land graph · direct · train). null = unmeasured. */
   readonly landsLastHour: number | null;
@@ -64,6 +66,8 @@ export interface ThroughputSnapshot {
   /** Pregate hosts in routing order (local first: node-b → minim5 → mbp — OPS-RULES §착지 가속 · local-hosts-before-paid-vm). */
   readonly pregateHosts: readonly string[];
   readonly hands: { readonly free: readonly string[]; readonly holdingIdle: readonly string[]; readonly working: number } | null;
+  /** IDLE-WITH-WORK-WAKE-ELS — judge seats whose els panes are all idle (null = unmeasured). The green batch then asks (request). */
+  readonly judgesIdle?: readonly string[] | null;
   /** Hands with an open ✋ older than FROZEN_MIN (blanket bans and unanswered hand-raises freeze them). */
   readonly frozen: readonly { readonly seat: string; readonly to: string; readonly ageMin: number; readonly msgId: number }[] | null;
   /** Yellow cells nobody owns with a done-when (what `eln work next` can hand out). */
@@ -81,6 +85,8 @@ export interface LeverAction {
   readonly do: 'jud-green-batch' | 'merge-main-request' | 'pregate-route' | 'tsc-rerun';
   readonly to: readonly string[];
   readonly body: string;
+  /** Mail kind (absent = info: rides the digest). `request` opens the receiver's turn — only when the work waits on an idle seat. */
+  readonly kind?: 'request';
 }
 
 export interface Lever {
@@ -217,7 +223,7 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   const free = s.hands?.free.length ?? null;
   if (pipeline !== null && pipeline < T.landsPerH && s.landsLastHour !== null && s.landsLastHour < T.landsPerH
       && (free === null || free > 0 || (s.readyCells !== null && s.readyCells < READY_PER_IDLE_HAND * Math.max(1, free))))
-    add('ready-drought', `pipeline ${pipeline} PRs (ready ${land?.readyToLand} · awaiting pregate ${waiting.length}) < ${T.landsPerH}/h · free hands ${free ?? '?'} · ready cells ${s.readyCells ?? '?'} (want ≥ ${READY_PER_IDLE_HAND}× free hands)`);
+    add('ready-drought', `pipeline ${pipeline} PRs (ready ${land?.readyToLand} · awaiting pregate ${waiting.length}) < ${T.landsPerH}/h · free hands ${free ?? '?'} · ready cells ${s.readyCells ?? '?'}${s.supplyVersion && s.supplyVersion.version !== s.version ? ` on ${s.supplyVersion.version} (${s.supplyVersion.reason})` : ''} (want ≥ ${READY_PER_IDLE_HAND}× free hands)`);
 
   // Which target misses by more (relative)? Unmeasured counts as no gap — «?» is never a reason to act.
   const gap = (v: number | null, t: number) => v === null || t <= 0 ? 0 : Math.max(0, (t - v) / t);
@@ -232,7 +238,7 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
 
   const safety: LeverAction[] = blind.map(r => {
     const other = s.pregateHosts.find(h => h !== r.host) ?? r.host;
-    return { key: `tsc-rerun:${r.pr}:${r.head.slice(0, 12)}`, do: 'tsc-rerun', to: [...new Set([r.author ?? 'OP', 'RES'])],
+    return { key: `tsc-rerun:${r.pr}:${r.head.slice(0, 12)}`, do: 'tsc-rerun', to: [...new Set([r.author ?? 'OP', 'OP'])],   // KPI-OWNERS 11-29: RES has no reader (ABSORBED_SEATS) — OP reads the re-run card with the author
       body: `[처리량 · tsc-blind] #${r.pr} @${r.head.slice(0, 12)} receipt on ${r.host}: tsc exit ${r.tscExit ?? 'none'} — no type verdict (OOM/kill). Re-run: pregate.py ${r.pr} --light --host ${other} (tsc heap 14GB). An empty tsc output or an exit outside 0/1/2 is a failure, never «clean».` };
   });
   const lever = leverFor(binding, s, { hot, waiting, judgeReady, nowMs, ceiling });
@@ -245,9 +251,14 @@ function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string
   switch (b.kind) {
     case 'green-judge': {
       const list = x.judgeReady.slice(0, 10);
+      const ask = list.length > 0 && (s.judgesIdle?.length ?? 0) > 0;
       return { ...base, what: `JUD signs ${list.length} green-triage (a) cells now`, commands: [`eln release checklist green-triage --version ${v}`, ...list.slice(0, 3).map(j => `eln release checklist evidence ${j.cell} --version ${v}   # then sign green (JUD)`)],
         doneWhen: `greens next hour ≥ ${Math.min(s.targets.greensPerH, list.length)}`,
-        actions: [{ key: `jud-green-batch:${list.map(j => j.cell).join(',')}`, do: 'jud-green-batch', to: ['JUD'],
+        // IDLE-WITH-WORK-WAKE-ELS (11-29 07:3x): an info batch never opens a turn — with judges idle and cells waiting it is a
+        // request (one turn now); a busy judiciary keeps the info batch for its next digest.
+        // The key carries `:request`, so a batch already sent as info is asked once more when the judges sit idle on it.
+        actions: [{ key: `jud-green-batch:${list.map(j => j.cell).join(',')}${ask ? ':request' : ''}`, do: 'jud-green-batch', to: ['JUD'],
+          ...(ask ? { kind: 'request' as const } : {}),
           body: `[처리량 · 초록 묶음] ${v}: ${list.length} cells are merged with a same-head receipt (green-triage a) — sign them green now (same-head receipt ⊕ focused exit 0 ⊕ sim/test-universe evidence = green; veto only with a file:line): ${list.map(j => `${j.cell}(${j.prs.map(p => `#${p}`).join(',')})`).join(' · ')}` }] };
     }
     case 'green-linkage':
@@ -294,7 +305,7 @@ function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string
 
 export interface ThroughputActuators {
   /** Post one card (msg store) and return its id. */
-  card(to: string, body: string): Promise<string> | string;
+  card(to: string, body: string, kind?: 'request'): Promise<string> | string;
   /** Keys sent in the last 6 h (dedupe — one card per PR head per kind). */
   sentKeys(): ReadonlySet<string>;
   /** Keys sent before the six-hour window. */
@@ -324,9 +335,9 @@ export async function executeThroughput(v: ThroughputVerdict, act: ThroughputAct
     if (stage !== 'live' || !act) { out.push({ key: a.key, status: 'would', evidence: `${a.do} → ${a.to.join(',')}` }); continue; }
     try {
       const mails: string[] = [];
-      for (const to of a.to) mails.push(String(await act.card(to, a.body)));
+      for (const to of a.to) mails.push(String(await act.card(to, a.body, a.kind)));
       act.record({ at: v.at, key: a.key, do: a.do, to: a.to, mail: mails });
-      out.push({ key: a.key, status: 'did', evidence: `${a.do} → ${a.to.join(',')} (mail ${mails.join(",")})` });
+      out.push({ key: a.key, status: 'did', evidence: `${a.do} → ${a.to.join(',')}${a.kind ? ` [${a.kind}]` : ''} (mail ${mails.join(",")})` });
     } catch (e) { out.push({ key: a.key, status: 'failed', evidence: (e instanceof Error ? e.message : String(e)).slice(0, 160) }); }
   }
   return out;

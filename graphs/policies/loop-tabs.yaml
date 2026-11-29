@@ -1,0 +1,13 @@
+# LOOP-TABS-IN-SUP (0.3.40 · OP 11-29) — where the loop-agent list tab «↻ loops (N)» lives. Read by name by the loop-tabs
+# reconciler (`eln loop trigger tabs` — run by `loop trigger register` at every rail and by `els` start) through
+# src/els/loop-agents.ts loadLoopTabsPolicy. Change the value here, not in TS. A malformed pack is refused (the reconciler
+# says why and changes no tab) — no silent default.
+#
+# S (11-29 measured): the reconciler put one list tab in the space NAMED after each loop's owner seat (OP 25 · TC 6 · JUD 1).
+#   A list tab moved into the supervision space was «in the wrong space» for it, so every rail / els start closed it and
+#   reopened it in OP / TC / JUD.
+version: 1
+tabs:
+  # The els space (its id, or its name) that holds the one «↻ loops (N)» tab listing every live loop agent. The reconciler
+  # finds it in `els ls` by id first, then by name; a space that is not there = a named error and no tab is closed or opened.
+  space: SUP

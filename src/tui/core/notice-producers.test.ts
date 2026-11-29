@@ -172,6 +172,19 @@ test('알림은 사람 입력 뒤로 — 경계 소비 순서는 큐가 이미 �
   if (head.kind === 'submit') expect(head.text).toBe('사람 입력');
 });
 
+test('quiet close guidance is limited to explicitly classified informational mail', async () => {
+  const { seatMessageNoticeParts } = await import('./notice-producers.js');
+  const seats = new Set(['TC']);
+  const render = (intent?: string, kind?: string) => seatMessageNoticeParts({ id: 1, sender: 'TC', intent, kind, body: 'context' }, seats, true).text;
+  const info = render('info', 'info');
+  expect(info).toContain('reply only: 일감 0');
+  expect(info).toContain('open work, request, human input, or tool-result follow-up');
+  expect(info).toContain('Otherwise continue the work');
+  for (const intent of ['request', 'decision', 'alert', 'unknown']) expect(render(intent)).not.toContain('reply only: 일감 0');
+  expect(render(undefined, 'unknown')).not.toContain('reply only: 일감 0');
+  expect(render('info', 'unknown')).not.toContain('reply only: 일감 0');
+});
+
 // FED-MAIL-WORK-ORDER (11-25) — the queue-notice turn frames federation-seat mail as a work order.
 test('queue notice: declared seat mail is a work order (body span exact); unknown sender keeps the plain block', async () => {
   const { seatMessageNoticeParts } = await import('./notice-producers.js');

@@ -26,12 +26,7 @@ const ORG_TEXT = 'org:\n  duties:\n    landing: TC\n    escalation-parent: OP\n 
 
 /** Literal v2 numbers per supervisor (body constants · card rights · KPI) — not read from the code. */
 const V2: Readonly<Record<string, { kpi: string; target: number; max: number; cool: number; esc: number; body: Record<string, number>; l0: string }>> = {
-  'run-supervisor': { kpi: 'zombie_runs', target: 0, max: 3, cool: 20, esc: 60, l0: 'TC', body: { pregate_zombie_min: 90, stale_record_min: 90, run_stall_min: 30, run_zombie_min: 120, run_window_h: 48 } },
   'run-doctor': { kpi: 're_success_ratio', target: 0.5, max: 4, cool: 30, esc: 120, l0: 'TC', body: { window_h: 24, settle_min: 60, retry_max_age_h: 6, loop_exception_min: 5, rail_window_min: 20, loop_normalize_attempts: 2, loop_case_sla_min: 60 } },
-  autopsy: { kpi: 'unclassified_deaths', target: 0, max: 3, cool: 10, esc: 120, l0: 'OP', body: { window_h: 24, classify_batch: 50, cell_repeat: 3, cell_window_days: 7, cells_per_day: 2 } },
-  macrophage: { kpi: 'orphans_over_2h', target: 0, max: 3, cool: 30, esc: 120, l0: 'RES', body: { recent_reap_min: 30, stale_worktree_days: 14, stale_stash_days: 14, oneshot_grace_h: 24 } },
-  'watchers-check': { kpi: 'missing_heartbeats', target: 0, max: 5, cool: 30, esc: 30, l0: 'OP', body: { recent_min: 1440 } },
-  'silence-watch': { kpi: 'unanswered_mail_past_sla', target: 0, max: 8, cool: 60, esc: 60, l0: 'OP', body: { sla_min: 30, lookback_h: 24 } },
   'train-manager': { kpi: 'hot_file_churn_refusals', target: 0, max: 3, cool: 30, esc: 90, l0: 'TC', body: { churn_window_min: 60 } },
   'release-rocket': { kpi: 'late_milestones', target: 0, max: 2, cool: 60, esc: 30, l0: 'OP', body: { grace_min: 15, waiver_window_min: 120 } },
   'hand-steward': { kpi: 'idle_hands_with_ready_cells', target: 0, max: 3, cool: 45, esc: 60, l0: 'OP', body: {} },
@@ -72,7 +67,9 @@ function editedPackage(base: string, id: string, edit: (yaml: string) => string)
 }
 
 // ── deeper verification (CEO 11-27 «v3 YAML 이 시뮬 월드에서 충분히 검증됐나») ─────────────────────────────────────────────
-const ALL10 = ['autopsy', 'hand-steward', 'land-steward', 'macrophage', 'release-rocket', 'run-doctor', 'run-supervisor', 'silence-watch', 'train-manager', 'watchers-check'];
+// LOOP-AGENT-DEMOTE (대표 11-29): autopsy · macrophage · run-supervisor · silence-watch · watchers-check are demoted graph bodies
+// (graphs/triggers/<id>-agent.yaml body: · no agent package) — the packages left are the v2-shell loop agents below.
+const ALL10 = ['hand-steward', 'land-steward', 'release-rocket', 'run-doctor', 'train-manager'];
 /** A fresh universe: only the agent packages and the trigger declarations, copied out of the repo. */
 function freshUniverse(base: string): string {
   const root = mkdtempSync(join(base, 'fresh-'));
@@ -103,7 +100,7 @@ function soakBody(ev: () => Ev, fixes: Map<string, number[]>, now: () => number)
 const deeper: readonly SimWorldScenario[] = [
   {
     id: 'SUP-V3-PORTABLE',
-    title: 'all 10 agent packages copied into a fresh universe (packages + trigger declarations only) lint clean and tick once from the copy',
+    title: 'all 5 v2-shell agent packages copied into a fresh universe (packages + trigger declarations only) lint clean and tick once from the copy',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
         const fresh = freshUniverse(ctx.universeRoot);
@@ -200,7 +197,7 @@ const deeper: readonly SimWorldScenario[] = [
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'SUP-V3-EQUIV',
-    title: 'nine agent.yaml lint clean · carry the v2 numbers and L0 · walk the v2 step order · same world ⇒ same reports with the v2 card and with the agent.yaml',
+    title: 'four agent.yaml lint clean · carry the v2 numbers and L0 · walk the v2 step order · same world ⇒ same reports with the v2 card and with the agent.yaml',
     async run(ctx) {
       const org = join(mkdtempSync(join(ctx.universeRoot, 'org-')), 'federation.yaml');
       writeFileSync(org, ORG_TEXT);
@@ -261,9 +258,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
         const cases: Array<[string, string, (y: string) => string, RegExp]> = [
-          ['missing-policy', 'silence-watch', y => y.replace(/^  sla_min: 30.*\n/mu, ''), /needs policy sla_min/u],
-          ['unknown-kind', 'autopsy', y => y.replace('kind: loop-agent.learn', 'kind: loop-agent.dream'), /unknown node kind loop-agent\.dream/u],
-          ['non-portable', 'macrophage', y => y.replace(/^goal: .*$/mu, 'goal: "/Users/someone/orphans"'), /not portable/u],
+          ['missing-policy', 'run-doctor', y => y.replace(/^  settle_min: 60.*\n/mu, ''), /needs policy settle_min/u],
+          ['unknown-kind', 'hand-steward', y => y.replace('kind: loop-agent.learn', 'kind: loop-agent.dream'), /unknown node kind loop-agent\.dream/u],
+          ['non-portable', 'release-rocket', y => y.replace(/^goal: .*$/mu, 'goal: "/Users/someone/orphans"'), /not portable/u],
           // YAML-SUPERVISORS-RUNTIME: the trigger shim has no wake of its own (no drift possible) — a wake with two kinds is refused
           ['two-wakes', 'run-doctor', y => y.replace(/^    condition:$/mu, "    cron: '*/5 * * * *'\n    condition:"), /exactly one of cron/u],
         ];

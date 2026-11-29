@@ -13,12 +13,14 @@ import { join } from 'node:path';
 import type { CellTrail, OwnCell } from '../land-graph/cell-link.js';
 import { bindingOf, type PrBindingPolicy } from '../land-graph/pr-binding.js';
 import type { PrFacts, ReceiptFacts } from './done-when.js';
-import { scenesNamed, simSceneIndex } from '../kit/requirement-judge/sim-evidence.js';
+import { diffScenesOf, loadSimEvidencePolicy, scenesNamed, simSceneIndex, simTestsInReceipt, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
 
 /** `body` absent = a cache row from before JUDGE-GREEN-PR-BINDING (re-read) · null = the PR has no body. */
 export interface PrMeta { readonly head: string | null; readonly files: readonly string[] | null; readonly title?: string; readonly body?: string | null; readonly headRef?: string | null;
   /** SIM-SCENES-OWN-DIFF: the registered scene ids in the PR-own change lines of `ownScenesHead` (cached · a merged head never changes). */
-  readonly ownScenes?: readonly string[]; readonly ownScenesHead?: string }
+  readonly ownScenes?: readonly string[]; readonly ownScenesHead?: string;
+  /** JUDGE-SCENE-FROM-PR-DIFF: the scenes the PR-own change registers under sim_evidence.scene_paths at `diffScenesHead` (cached). */
+  readonly diffScenes?: readonly string[]; readonly diffScenesHead?: string }
 export type ReceiptIn = ReceiptFacts;
 export interface CollectorDeps {
   /** PRs merged on origin/main (number → merge sha). */
@@ -40,18 +42,22 @@ export interface CollectorDeps {
   readonly policy?: PrBindingPolicy;
   /** Cells the PR's own post-merge sweep bound it to (land-graph cell-link.jsonl · pipelineCellsByPr). */
   readonly pipelineCells?: (pr: number) => readonly string[];
-  /** SIM-SCENES-OWN-DIFF: the PR-own change lines of `head` (src/git-smart/delta.ts prDelta → ownChangeLines) · null = unreadable
+  /** SIM-SCENES-OWN-DIFF: the PR-own change lines of `head` (src/kit/smart-merge/delta.ts prDelta → ownChangeLines) · null = unreadable
    *  (the body's scenes stay required) · absent = the body's scenes as named. */
   readonly ownChange?: (pr: number, head: string) => string | null;
-  /** PR metas fetched per call (goal.yaml green_rules.pr_meta_fetch_per_tick) · absent = no cap. */
+  /** PR metas fetched per call (goal.yaml green_rules.pr_meta_fetch_per_tick) · absent = no cap. The same cap bounds the
+   *  JUDGE-SCENE-FROM-PR-DIFF own-change reads per call (cached per merged head, so each PR is read once). */
   readonly metaFetchPerTick?: number;
+  /** judging.yaml sim_evidence (scene_paths) · absent = the policy file. */
+  readonly simPolicy?: SimEvidencePolicy;
 }
 
 export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<number, PrFacts> {
   const cachePath = d.cacheDir ? join(d.cacheDir, 'pr-meta.json') : null;
   let cache: Record<string, PrMeta> = {};
   try { if (cachePath && existsSync(cachePath)) cache = JSON.parse(readFileSync(cachePath, 'utf8')) as Record<string, PrMeta>; } catch { cache = {}; }
-  let dirty = false; let fetches = 0;
+  let dirty = false; let fetches = 0; let diffReads = 0;
+  const simPolicy = d.simPolicy ?? loadSimEvidencePolicy();
   const out = new Map<number, PrFacts>();
   for (const pr of new Set(prs)) {
     if (!d.merged.has(pr)) { out.set(pr, { pr, merged: false, landedHead: null, receipt: null, files: null, securityFindings: [], binding: null }); continue; }
@@ -72,17 +78,34 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     // touches — a body that names other PRs' scenes in prose (a status line · a projection · a copied body) bound them too
     // («GRD-FUEL-ALL-DRY · JB-SIM-CARRY-MERGE 영수 없음» on #40715 · «C4·C6·GRD…» on SIM-RECEIPT-CARRY).
     const index = simSceneIndex();
+    let ownText: string | null | undefined; // read once per PR per call (undefined = not read)
+    const readOwn = (head: string): string | null => { if (ownText === undefined) ownText = (() => { try { return d.ownChange!(pr, head); } catch { return null; } })(); return ownText; };
     let scenes = meta.body ? scenesNamed(meta.body, index) : [];
     if (scenes.length && landedHead && d.ownChange) {
       const row = cache[String(pr)];
       let own: readonly string[] | null = row?.ownScenesHead === landedHead && Array.isArray(row.ownScenes) ? row.ownScenes : null;
       if (!own) {
-        const text = (() => { try { return d.ownChange!(pr, landedHead); } catch { return null; } })();
-        if (text !== null) { own = scenesNamed(text, index); if (row) { cache[String(pr)] = { ...row, ownScenes: own, ownScenesHead: landedHead }; dirty = true; } }
+        const text = readOwn(landedHead);
+        if (text !== null) { own = scenesNamed(text, index); if (row) { cache[String(pr)] = { ...cache[String(pr)]!, ownScenes: own, ownScenesHead: landedHead }; dirty = true; } }
       }
       if (own) { const mine = new Set(own); scenes = scenes.filter(s => mine.has(s)); }
     }
-    out.set(pr, { pr, merged: true, landedHead, receipt, files: meta.files, securityFindings, binding: own, ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(scenes.length ? { scenes } : {}) });
+    // JUDGE-SCENE-FROM-PR-DIFF (11-30 · GH-PROXY-LAYER-FU · HAND-NAME-GENERAL …): the body names no scene of its own → the scenes
+    // the PR-own diff registers (pack row · expect key · scene code under sim_evidence.scene_paths) — read only by a sim criterion
+    let diffScenes: readonly string[] = [];
+    if (!scenes.length && landedHead && d.ownChange) {
+      const row = cache[String(pr)];
+      let ds: readonly string[] | null = row?.diffScenesHead === landedHead && Array.isArray(row.diffScenes) ? row.diffScenes : null;
+      if (!ds && (d.metaFetchPerTick === undefined || diffReads < d.metaFetchPerTick)) {
+        diffReads++;
+        const text = readOwn(landedHead);
+        if (text !== null) { ds = diffScenesOf(text, index, simPolicy); if (row) { cache[String(pr)] = { ...cache[String(pr)]!, diffScenes: ds, diffScenesHead: landedHead }; dirty = true; } }
+      }
+      diffScenes = ds ?? [];
+    }
+    // JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files its same-head receipt's focused stage ran and passed
+    const simTests = receipt ? simTestsInReceipt(meta.files, receipt.focusedList, receipt.focused, receipt.focusedExit, simPolicy) : [];
+    out.set(pr, { pr, merged: true, landedHead, receipt, files: meta.files, securityFindings, binding: own, ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(simTests.length ? { simTests } : {}) });
   }
   if (dirty && cachePath) { try { mkdirSync(d.cacheDir!, { recursive: true }); writeFileSync(cachePath, JSON.stringify(cache)); } catch { /* cache only */ } }
   return out;

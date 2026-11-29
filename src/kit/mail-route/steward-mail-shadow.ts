@@ -1,9 +1,10 @@
-// KIT mail-route · steward:mail SHADOW — the I/O half of steward-mail.ts: read a window of the recipient's mail from the
-// mail ledger (read-only), score it, ask Jev for the unstructured ones (capped · promote only), append one jsonl row per
-// new mail and rewrite the last report. Routes nothing (STEWARD-MAIL shadow stage).
+// KIT mail-route · steward:mail tick — the I/O half of steward-mail.ts: answer the open blocks on the recipients by the
+// blockAnswer table (BLOCK-AUTO-ANSWER), read a window of the recipient's mail from the mail ledger (read-only), score it, ask
+// Jev for the unstructured ones (capped · promote only), append one observation row per new mail, rewrite the last report and
+// the guardian KPI file. Routing itself happens at arrival (steward-mail.ts liveStewardRoute — live, no shadow stage).
 //
 // 세 얼굴: 관측 = <state>/steward/mail-shadow-<day>.jsonl ⊕ <state>/steward/mail-shadow.json ⊕ log `steward.mail.shadow` ·
-// 판단 근거 = steward-mail.yaml ⊕ router route ⊕ OP reply · 수복과 인계 = shadow only; any read failure → outcome fail
+// 판단 근거 = steward-mail.yaml ⊕ router route ⊕ OP reply · 수복과 인계 = any read failure → outcome fail
 // (the trigger cards its owner after two misses) and nothing else changes.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -109,6 +110,10 @@ export interface ShadowTickDeps {
   readonly senderAbove?: (from: string, to: string) => boolean | undefined;
   readonly windowMs?: number;
   readonly emit?: (event: string, data: Record<string, unknown>) => void;
+  /** BLOCK-AUTO-ANSWER — the block answer KPI over the answer ledger (absent = not reported). */
+  readonly blockKpi?: (nowMs: number) => { autoShare: number; answered: number; auto: number; byPattern: Readonly<Record<string, number>>; line: string };
+  /** Where the guardian reads the steward KPIs (absent = not written). */
+  readonly kpiFile?: string;
 }
 
 /**
@@ -150,11 +155,31 @@ export async function stewardMailShadowTick(deps: ShadowTickDeps): Promise<Recor
       routerAgreement: report.routerAgreement, silencedAnswered: report.silencedAnswered, fresh: fresh.length,
     });
   }
+  const blocks = deps.blockKpi?.(now.getTime());
   const out = join(dir, 'mail-shadow.json');
   const tmp = `${out}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ at: now.toISOString(), stage: 'shadow', policy: policy.source, reports }, null, 2)}\n`);
+  writeFileSync(tmp, `${JSON.stringify({ at: now.toISOString(), policy: policy.source, reports, ...(blocks ? { blockAnswers: blocks } : {}) }, null, 2)}\n`);
   renameSync(tmp, out);
+  if (deps.kpiFile) writeStewardKpi(deps.kpiFile, now, policy, reports, blocks);
   return reports;
+}
+
+/** BLOCK-AUTO-ANSWER — the guardian's KPI file (agent.yaml kpis op_wakes_per_hour · block_auto_answer_share). The OP figure
+ *  = wake-now ⊕ one per digest window over the last hour (what the live router opens · shadowReport wouldWakesPerHour). */
+export function writeStewardKpi(path: string, now: Date, policy: StewardMailPolicy, reports: Record<string, ShadowReport>,
+  blocks?: { autoShare: number; answered: number; auto: number; line: string }): void {
+  const op = [...policy.recipients][0] ?? 'OP';
+  const r = reports[op];
+  const row = {
+    at: now.toISOString(), recipient: op,
+    opWakesPerHour: r ? r.wouldWakesPerHour : null, opWakesPerHourMax: policy.kpi.wakesPerHourMax, mailsLastHour: r ? r.mails : null,
+    blockAutoAnswerShare: blocks && blocks.answered > 0 ? blocks.autoShare : null, blockAnswered: blocks?.answered ?? null, blockAuto: blocks?.auto ?? null,
+    line: `${r ? `${op} wakes ${r.wouldWakesPerHour}/h (≤${policy.kpi.wakesPerHourMax}) · mails ${r.mails}/h` : `${op} ?`}${blocks ? ` · ${blocks.line}` : ''}`,
+  };
+  mkdirSync(join(path, '..'), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(row, null, 2)}\n`);
+  renameSync(tmp, path);
 }
 
 /** The trigger node (graphs/triggers/steward-mail.yaml · recipe trigger-steward-mail-shadow). One JSON line out. */
@@ -165,11 +190,17 @@ async function main(): Promise<void> {
     const ctxPath = process.env.ELANOUS_GRAPH_CONTEXT;
     const ctx = ctxPath && existsSync(ctxPath) ? JSON.parse(readFileSync(ctxPath, 'utf8')) as { input?: { vars?: { stateRoot?: string } } } : {};
     const stateRoot = ctx.input?.vars?.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? elanousStateRoot();
+    // BLOCK-AUTO-ANSWER ② — first answer the open blocks on the recipients by the table (writes: answer rows · resume rows · mail).
+    const live = await import('./block-answer-live.js');
+    let swept: ReturnType<typeof live.liveBlockAnswerSweep> = [];
+    try { swept = live.liveBlockAnswerSweep({ source: 'steward:mail' }); } catch { swept = []; }
     const store = openMsgStoreReadOnly();
     try {
       const senderAbove = await ladderRelation();
-      const reports = await stewardMailShadowTick({ db: store.db, stateRoot, decide: await defaultStewardDecide(), ...(senderAbove ? { senderAbove } : {}) });
-      console.log(JSON.stringify({ outcome: 'ok', lines: Object.values(reports).map(r => r.line) }));
+      const reports = await stewardMailShadowTick({ db: store.db, stateRoot, decide: await defaultStewardDecide(), ...(senderAbove ? { senderAbove } : {}),
+        blockKpi: (nowMs) => live.liveBlockAnswerKpi(nowMs), kpiFile: join(stateRoot, 'loop-agents', 'guardian', 'steward-mail.json') });
+      const answered = swept.filter((r) => r.written && r.decision.verdict === 'answer').length;
+      console.log(JSON.stringify({ outcome: 'ok', blocksAnswered: answered, blocksCrown: swept.filter((r) => r.decision.verdict === 'crown').length, lines: Object.values(reports).map(r => r.line) }));
     } finally { store.close(); }
   } catch (error) {
     console.log(JSON.stringify({ outcome: 'fail', error: error instanceof Error ? error.message : String(error) }));

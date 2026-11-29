@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
-import { landedIn } from '../git-smart/delta.js';
+import { landedIn } from '../kit/smart-merge/delta.js';
 import { assessSimEvidence, loadSimEvidencePolicy, publishSimReceipt } from '../kit/requirement-judge/sim-evidence.js';
 import { receiptNameParts } from '../land-graph/pr-binding.js';
 import { simWorldScenarios as scenes } from '../ux-sim/sim-world/supervisors/sim-receipt-carry.js';

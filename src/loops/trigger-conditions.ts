@@ -11,6 +11,29 @@
  * Kinds reuse the COND-WATCH outcomes from #40074 (`watch: 'pr-merged:N' | 'pregate-receipt:N' | 'cell-status:…' |
  * 'seat-idle:S' | 'file-exists:P' | 'mail-from:S'`) and add the minimum the migrated graphs and the release graph need.
  * Probes are injected (sims use fakes); defaults read gh · checklist · els · the filesystem · npm.
+ *
+ * TRIGGER-PRED-ABSENCE-MISMATCH (SCHEDULE-TIME-MAP 11-29 · one predicate retires many watchers):
+ *   absent   — an expected occurrence (ledger row · file mtime · JSON timestamp · mail from a seat) did NOT appear within
+ *              `within_min`, optionally only while a guard holds (`while:` a predicate, or `{quantity, at_least}`).
+ *              key = source + silence start (the last occurrence, or `never`): one silence fires once.
+ *   mismatch — two measurements of the same quantity differ beyond `tolerance` for `for` consecutive evaluations
+ *              (the streak lives in the registry's per-trigger memo). key = pair + bucketed values: a new disagreement
+ *              (or the same pair drifting into another bucket) is a new edge; an unchanged one never re-fires.
+ *   An unreadable quantity is «unmeasured», never a disagreement (the streak resets).
+ *
+ * TRIGGER-ABSENT-BOUNDARY (the Prefect proactive-trigger window bugs · PrefectHQ/prefect#17685): `absent` rules, all
+ * kept in the trigger's memo (`pred_memo`, persisted by the registry — a restart loses none of it):
+ *   never      — a source never seen counts its silence from the first evaluation that watched it (`watchingSince`) and
+ *                fires only after `grace_min` (default `within_min`): no fire on register or restart.
+ *   boundary   — met when now − silence start ≥ within (inclusive); fire latency ≤ within + one registry tick.
+ *   re-arm     — a new occurrence is a new silence start → a new key → fires again; the same silence fires once.
+ *   unknown    — an unreadable source (probe error · unparsable JSON · a time without a zone) is NOT an absence: no fire;
+ *                `unknown_alarm_after` (default 3) consecutive unknown evaluations raise one alarm card per episode.
+ *   time       — ISO with Z or ±hh:mm, epoch ms, epoch seconds (< 1e11) normalise to epoch ms; a zone-less string is unknown.
+ *   guard      — `while:` only gates firing; a guard that flickers false never resets the window (it counts from the last
+ *                occurrence), so a silence that crossed the boundary while the guard was false fires on the first true tick.
+ *   clock jump — an evaluator gap longer than the window (sleep/wake · registry down) or a clock that went back (NTP)
+ *                restarts the window at that evaluation for older occurrences: time nobody watched is never «silence».
  */
 import { spawnSync as spawnGit } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -34,8 +57,13 @@ export type Predicate =
   | { kind: 'json-field'; path: string; field: string; equals: string | number | boolean }
   /** Checklist cells with this status number exactly `equals` (release: red = 0). */
   | { kind: 'cell-count'; status: 'green' | 'yellow' | 'red' | 'done'; equals: number }
-  /** A hand seat idle for ≥ idle_min with at least one open cell of `status` it owns (idle triage). */
-  | { kind: 'idle-with-open-cell'; status: 'yellow' | 'red'; idleMin: number }
+  /**
+   * A hand seat idle for ≥ idle_min with at least one open cell of `status` it owns (idle triage). IDLE-WITH-WORK-WAKE-ELS:
+   * `readyFrom: fed-kpi` also counts an idle seat the federation KPI lists as idle-with-work (pane idle · `eln work next`
+   * not empty since) — READY work it would pull · `exclude` = seats never targeted (OP's main tab · people). With either
+   * field the key is per seat AND idle episode (`SEAT@since:cells`): a new idle episode or a new seat is a new edge.
+   */
+  | { kind: 'idle-with-open-cell'; status: 'yellow' | 'red'; idleMin: number; readyFrom?: 'fed-kpi'; exclude?: string[] }
   /** Material change of structured state since the last fire: always met; the key is the digest. */
   | { kind: 'state-changed'; parts: Array<'landed-count' | 'idle-seats' | 'hands-up-count' | { file: string }> }
   /** The registry publishes this version (npm dist-tag / GitHub release). */
@@ -69,8 +97,36 @@ export type Predicate =
   /** A row in a jsonl event ledger whose fields match, at/after `since` (a time expression). Key = the first such row. */
   | { kind: 'event'; ledger: string; match: Record<string, Scalar>; since?: string }
   /** Deadline branch: met once `after` passes; key carries `then` so the graph routes to its timeout path once. */
-  | { kind: 'timeout'; after: string; then: string };
+  | { kind: 'timeout'; after: string; then: string }
+  /** A — expected-missing: `source` showed nothing for `withinMin` (only while the guard holds, when given). */
+  | { kind: 'absent'; name?: string; source: Occurrence; withinMin: number; graceMin: number; unknownAlarmAfter: number; while?: Predicate; whileAtLeast?: { quantity: Quantity; atLeast: number } }
+  /** B — disagree: `a` and `b` differ beyond `tolerance` on `forEvals` consecutive evaluations. */
+  | { kind: 'mismatch'; name?: string; a: Quantity; b: Quantity; tolerance: number; forEvals: number; bucket: number };
 export type Scalar = string | number | boolean;
+
+/** A path given literally, or read from a JSON file field (the gh mirror's `mirror` dir in mirror.json). */
+export type PathRef = string | { path: string; field: string };
+
+/** Where an expected occurrence shows up — each yields the instant of its latest occurrence, or null (never seen). */
+export type Occurrence =
+  /** The newest jsonl row whose fields match; its time is `atField` (ISO or epoch ms). */
+  | { ledger: string; match: Record<string, Scalar>; atField: string }
+  | { file: string }
+  /** A timestamp field of a JSON file (ISO or epoch ms), e.g. the gh mirror's lastOkAt. */
+  | { json: string; field: string }
+  /** The newest mail from a seat (optionally of one kind). */
+  | { mail: { from: string; kind?: string } };
+
+/** Built-in live quantities (probes below). */
+export const quantityValues = ['landed-count', 'hands-up-count', 'installed-version', 'seats-with-pane'] as const;
+export type QuantityValue = typeof quantityValues[number];
+
+/** One measurement: a JSON field · a count of matching jsonl rows · a built-in probe · a git ref (local, or advertised by a remote). */
+export type Quantity =
+  | { json: string; field: string }
+  | { count: string; match: Record<string, Scalar> }
+  | { value: QuantityValue }
+  | { git: { dir: PathRef; ref: string; remote?: PathRef } };
 
 /** A sha given literally, or read from a receipt JSON field (e.g. the cut receipt's `cutSha`). */
 export type ShaRef = string | { path: string; field: string };
@@ -86,6 +142,8 @@ export interface ConditionProbes {
   cells(): Promise<Array<{ id: string; status: string; owner?: string | null }>>;
   /** Seats whose every pane is idle, with the idle-since time when the journal knows it. */
   idleSeats(): Promise<Array<{ seat: string; sinceMs: number | null }>>;
+  /** IDLE-WITH-WORK-WAKE-ELS — hands the federation KPI counts idle-with-work (fed-state facts · src/fed-state/kpi.ts). */
+  idleWithWork?(): Promise<Array<{ seat: string; sinceMs: number }>>;
   /** Commits on origin/main of the dev repo. Throws when it cannot be counted — never resolves 0 for «unmeasured». */
   landedCount(): Promise<number>;
   handsUpCount(): Promise<number>;
@@ -95,12 +153,22 @@ export interface ConditionProbes {
   pulseDue?(rhythmPath: string): Promise<{ met: boolean; key: string; evidence: string }>;
   /** Named facts for time/fact atoms (default: trigger-facts.liveFacts over {stateRoot}/{seatState}). */
   facts?(): Facts;
+  /** `absent` mail source: epoch ms of the newest TURN mail from `from` (of `kind`, when given — automatic-door rows skipped); null = none. */
+  lastMailAt?(from: string, kind?: string): Promise<number | null>;
+  /** `seats-with-pane` quantity: seats holding at least one pane in els. Throws when els cannot be read. */
+  seatsWithPane?(): Promise<number>;
+  /** `git` quantity: the sha of `ref` in `dir`, or advertised by `remote` (ls-remote from `dir`); null = unreadable. */
+  gitRev?(dir: string, ref: string, remote?: string): Promise<string | null>;
 }
 
 export interface PredicateResult {
   met: boolean; key: string; evidence: string;
   /** A positive NO-GO (not merely «not yet»): the registry cards the owner once per key and never fires. */
   blocked?: string;
+  /** A source unreadable for too long (`absent` unknown streak): the registry cards the owner once per alarm key. */
+  alarm?: { key: string; text: string };
+  /** The predicate could not be measured (an `absent` source unknown) — `not` keeps it unknown instead of flipping it. */
+  unknown?: boolean;
 }
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 12);
@@ -110,6 +178,58 @@ function dayStart(now: Date): Date { const d = new Date(now); d.setHours(0, 0, 0
 
 function field(value: unknown, path: string): unknown {
   return path.split('.').reduce<unknown>((at, part) => at && typeof at === 'object' ? (at as Record<string, unknown>)[part] : undefined, value);
+}
+
+function scalarMatch(raw: unknown, at: string): Record<string, Scalar> {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.values(raw).every(v => ['string', 'number', 'boolean'].includes(typeof v)))
+    throw new Error(`${at} must be an object of scalars`);
+  return raw as Record<string, Scalar>;
+}
+
+function nonEmpty(value: unknown, at: string): string {
+  if (typeof value !== 'string' || !value) throw new Error(`${at} must be a non-empty string`);
+  return value;
+}
+
+function parsePathRef(raw: unknown, at: string): PathRef {
+  if (typeof raw === 'string' && raw) return raw;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const r = raw as Record<string, unknown>;
+    return { path: nonEmpty(r.path, `${at}.path`), field: nonEmpty(r.field, `${at}.field`) };
+  }
+  throw new Error(`${at} must be a path or {path, field}`);
+}
+
+/** `absent` source — exactly one of ledger · file · json · mail. */
+export function parseOccurrence(raw: unknown, at: string): Occurrence {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${at} must be an object`);
+  const o = raw as Record<string, unknown>;
+  const keys = ['ledger', 'file', 'json', 'mail'].filter(k => o[k] !== undefined);
+  if (keys.length !== 1) throw new Error(`${at} needs exactly one of ledger | file | json | mail`);
+  if (o.ledger !== undefined) return { ledger: nonEmpty(o.ledger, `${at}.ledger`), match: scalarMatch(o.match, `${at}.match`), atField: o.at_field === undefined ? 'at' : nonEmpty(o.at_field, `${at}.at_field`) };
+  if (o.file !== undefined) return { file: nonEmpty(o.file, `${at}.file`) };
+  if (o.json !== undefined) return { json: nonEmpty(o.json, `${at}.json`), field: nonEmpty(o.field, `${at}.field`) };
+  const m = o.mail as Record<string, unknown> | null;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error(`${at}.mail must be {from, kind?}`);
+  return { mail: { from: nonEmpty(m.from, `${at}.mail.from`).toUpperCase(), ...(m.kind !== undefined ? { kind: nonEmpty(m.kind, `${at}.mail.kind`) } : {}) } };
+}
+
+/** `mismatch` side / `absent` guard quantity — exactly one of json · count · value · git. */
+export function parseQuantity(raw: unknown, at: string): Quantity {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${at} must be an object`);
+  const q = raw as Record<string, unknown>;
+  const keys = ['json', 'count', 'value', 'git'].filter(k => q[k] !== undefined);
+  if (keys.length !== 1) throw new Error(`${at} needs exactly one of json | count | value | git`);
+  if (q.json !== undefined) return { json: nonEmpty(q.json, `${at}.json`), field: nonEmpty(q.field, `${at}.field`) };
+  if (q.count !== undefined) return { count: nonEmpty(q.count, `${at}.count`), match: scalarMatch(q.match, `${at}.match`) };
+  if (q.value !== undefined) {
+    if (!(quantityValues as readonly unknown[]).includes(q.value)) throw new Error(`${at}.value must be ${quantityValues.join('|')}`);
+    return { value: q.value as QuantityValue };
+  }
+  const g = q.git as Record<string, unknown> | null;
+  if (!g || typeof g !== 'object' || Array.isArray(g)) throw new Error(`${at}.git must be {dir, ref, remote?}`);
+  return { git: { dir: parsePathRef(g.dir, `${at}.git.dir`), ref: nonEmpty(g.ref, `${at}.git.ref`), ...(g.remote !== undefined ? { remote: parsePathRef(g.remote, `${at}.git.remote`) } : {}) } };
 }
 
 /** Validate a predicate from YAML; throws with the offending path so a bad declaration is refused at register time. */
@@ -141,7 +261,11 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
     }
     case 'idle-with-open-cell': {
       if (p.status !== 'yellow' && p.status !== 'red') throw new Error(`${at}.status must be yellow|red`);
-      return { kind: 'idle-with-open-cell', status: p.status, idleMin: p.idle_min === undefined ? 0 : int('idle_min') };
+      if (p.ready_from !== undefined && p.ready_from !== 'fed-kpi') throw new Error(`${at}.ready_from must be fed-kpi`);
+      if (p.exclude !== undefined && (!Array.isArray(p.exclude) || !p.exclude.every(x => typeof x === 'string' && x.trim()))) throw new Error(`${at}.exclude must be a list of seats`);
+      return { kind: 'idle-with-open-cell', status: p.status, idleMin: p.idle_min === undefined ? 0 : int('idle_min'),
+        ...(p.ready_from === 'fed-kpi' ? { readyFrom: 'fed-kpi' as const } : {}),
+        ...(Array.isArray(p.exclude) ? { exclude: (p.exclude as string[]).map(x => x.trim().toUpperCase()) } : {}) };
     }
     case 'state-changed': {
       if (!Array.isArray(p.parts) || !p.parts.length) throw new Error(`${at}.parts must be a non-empty list`);
@@ -190,6 +314,34 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       return { kind: 'event', ledger: str('ledger'), match: p.match as Record<string, Scalar>, ...(p.since !== undefined ? { since: p.since as string } : {}) };
     }
     case 'timeout': parseTimeExpr(str('after')); return { kind: 'timeout', after: str('after'), then: str('then') };
+    case 'absent': {
+      const withinMin = int('within_min');
+      if (withinMin < 1) throw new Error(`${at}.within_min must be ≥ 1`);
+      const source = parseOccurrence(p.source, `${at}.source`);
+      const graceMin = p.grace_min === undefined ? withinMin : int('grace_min');
+      const unknownAlarmAfter = p.unknown_alarm_after === undefined ? 3 : int('unknown_alarm_after');
+      if (unknownAlarmAfter < 1) throw new Error(`${at}.unknown_alarm_after must be ≥ 1`);
+      const name = { ...(p.name === undefined ? {} : { name: str('name') }), graceMin, unknownAlarmAfter };
+      if (p.while === undefined) return { kind: 'absent', source, withinMin, ...name };
+      const w = p.while as Record<string, unknown> | null;
+      if (w && typeof w === 'object' && !Array.isArray(w) && 'quantity' in w) {
+        if (typeof w.at_least !== 'number' || !Number.isFinite(w.at_least)) throw new Error(`${at}.while.at_least must be a number`);
+        return { kind: 'absent', source, withinMin, ...name, whileAtLeast: { quantity: parseQuantity(w.quantity, `${at}.while.quantity`), atLeast: w.at_least } };
+      }
+      return { kind: 'absent', source, withinMin, ...name, while: parsePredicate(p.while, `${at}.while`) };
+    }
+    case 'mismatch': {
+      const num = (k: string, dflt: number, min: number, integer: boolean) => {
+        if (p[k] === undefined) return dflt;
+        const v = p[k];
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < min || (integer && !Number.isInteger(v))) throw new Error(`${at}.${k} must be ${integer ? 'an integer' : 'a number'} ≥ ${min}`);
+        return v;
+      };
+      const bucket = num('bucket', 1, 0, false);
+      if (bucket <= 0) throw new Error(`${at}.bucket must be > 0`);
+      return { kind: 'mismatch', ...(p.name === undefined ? {} : { name: str('name') }), a: parseQuantity(p.a, `${at}.a`), b: parseQuantity(p.b, `${at}.b`),
+        tolerance: num('tolerance', 0, 0, false), forEvals: num('for', 1, 1, true), bucket };
+    }
     default: throw new Error(`${at}.kind ${String(p.kind)} is not a known predicate`);
   }
 }
@@ -224,8 +376,149 @@ export function parseWhen(raw: unknown, at = 'when'): Predicate {
   return { kind: 'any', of: [main, parsePredicate({ kind: 'timeout', after: t?.after, then: t?.then }, `${at}.timeout`)] };
 }
 
-/** Evaluate one predicate. `expand` resolves path templates ({seatState} …); `sinceIso` bounds watch outcomes. */
-export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes, opts: { expand: (s: string) => string; sinceIso: string; facts?: Facts }): Promise<PredicateResult> {
+type Expand = (s: string) => string;
+type Measured = number | string | null;
+
+const matches = (row: Record<string, unknown>, match: Record<string, Scalar>) => Object.entries(match).every(([k, v]) => field(row, k) === v);
+const matchId = (match: Record<string, Scalar>) => Object.keys(match).length ? `{${Object.entries(match).map(([k, v]) => `${k}=${String(v)}`).join(',')}}` : '';
+/**
+ * A timestamp normalised to epoch ms: ISO text WITH a zone (Z · ±hh:mm) · epoch ms · epoch seconds (< 1e11 — 1973 in ms).
+ * A zone-less string means a different instant on every host's timezone, so it is «no time» (null), like garbage.
+ */
+export function instant(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value < 1e11 ? value * 1000 : value;
+  if (typeof value === 'string' && /(?:Z|[+-]\d\d:?\d\d)$/u.test(value.trim())) { const t = Date.parse(value.trim()); return Number.isNaN(t) ? null : t; }
+  return null;
+}
+const pathRefId = (ref: PathRef, expand: Expand) => typeof ref === 'string' ? expand(ref) : `${expand(ref.path)}#${ref.field}`;
+
+export function occurrenceId(o: Occurrence, expand: Expand): string {
+  if ('ledger' in o) return `ledger:${expand(o.ledger)}${matchId(o.match)}`;
+  if ('file' in o) return `file:${expand(o.file)}`;
+  if ('json' in o) return `json:${expand(o.json)}#${o.field}`;
+  return `mail:${o.mail.from}${o.mail.kind ? `/${o.mail.kind}` : ''}`;
+}
+
+export function quantityId(q: Quantity, expand: Expand): string {
+  if ('json' in q) return `json:${expand(q.json)}#${q.field}`;
+  if ('count' in q) return `count:${expand(q.count)}${matchId(q.match)}`;
+  if ('value' in q) return q.value;
+  return `git:${pathRefId(q.git.remote ?? q.git.dir, expand)}@${q.git.ref}`;
+}
+
+/**
+ * The newest occurrence: `{ at }` (epoch ms · null = never seen — a missing ledger/file/field is «never») or
+ * `{ unknown }` when the source cannot be read (probe error · existing JSON that does not parse · a matching row or JSON
+ * field whose time is present but has no zone / does not parse). Unknown is never an absence.
+ */
+async function lastOccurrence(o: Occurrence, probes: ConditionProbes, expand: Expand): Promise<{ at: number | null } | { unknown: string }> {
+  try {
+    if ('ledger' in o) {
+      const lines = probes.readLines(expand(o.ledger));
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        let row: Record<string, unknown>; try { row = JSON.parse(lines[i]!) as Record<string, unknown>; } catch { continue; }
+        if (!row || typeof row !== 'object' || !matches(row, o.match)) continue;
+        const raw = field(row, o.atField);
+        if (raw === undefined || raw === null) continue; // an untimed row is not an occurrence
+        const t = instant(raw);
+        return t === null ? { unknown: `newest matching row has ${o.atField}=${JSON.stringify(raw)} (no zone / not a time)` } : { at: t };
+      }
+      return { at: null };
+    }
+    if ('file' in o) return { at: probes.mtimeMs(expand(o.file)) };
+    if ('json' in o) {
+      const path = expand(o.json);
+      const doc = probes.readJson(path);
+      if (doc === undefined) return probes.mtimeMs(path) === null ? { at: null } : { unknown: `${path} exists but does not parse` };
+      const raw = field(doc, o.field);
+      if (raw === undefined || raw === null) return { at: null };
+      const t = instant(raw);
+      return t === null ? { unknown: `${o.field}=${JSON.stringify(raw)} (no zone / not a time)` } : { at: t };
+    }
+    if (!probes.lastMailAt) throw new Error('absent mail source needs the lastMailAt probe');
+    return { at: await probes.lastMailAt(o.mail.from, o.mail.kind) };
+  } catch (error) {
+    return { unknown: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Per-trigger `absent` memory (pred_memo slot `absent:<id>`). Times are epoch ms of the evaluator clock. */
+interface AbsentMemo { watchingSince?: number; lastEvalAt?: number; resumedAt?: number; unknownStreak?: number; unknownSince?: string }
+
+function resolvePathRef(ref: PathRef, probes: ConditionProbes, expand: Expand): string | null {
+  if (typeof ref === 'string') return expand(ref);
+  const v = field(probes.readJson(expand(ref.path)), ref.field);
+  return typeof v === 'string' && v ? expand(v) : null;
+}
+
+/** One measurement; null = unmeasured (missing file/field · unreadable ref). Probe errors propagate (condition-error). */
+async function measure(q: Quantity, probes: ConditionProbes, expand: Expand): Promise<Measured> {
+  if ('json' in q) {
+    const v = field(probes.readJson(expand(q.json)), q.field);
+    return typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' || typeof v === 'boolean' ? String(v) : null;
+  }
+  if ('count' in q) {
+    let n = 0;
+    for (const line of probes.readLines(expand(q.count))) {
+      let row: Record<string, unknown>; try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+      if (row && typeof row === 'object' && matches(row, q.match)) n += 1;
+    }
+    return n;
+  }
+  if ('value' in q) {
+    if (q.value === 'landed-count') return probes.landedCount();
+    if (q.value === 'hands-up-count') return probes.handsUpCount();
+    if (q.value === 'installed-version') return probes.installedVersion();
+    if (!probes.seatsWithPane) throw new Error('seats-with-pane needs the seatsWithPane probe');
+    return probes.seatsWithPane();
+  }
+  if (!probes.gitRev) throw new Error('git quantity needs the gitRev probe');
+  const dir = resolvePathRef(q.git.dir, probes, expand);
+  const remote = q.git.remote === undefined ? undefined : resolvePathRef(q.git.remote, probes, expand);
+  if (dir === null || remote === null) return null;
+  return probes.gitRev(dir, q.git.ref, remote);
+}
+
+const show = (v: Measured) => v === null ? 'unmeasured' : typeof v === 'string' && /^[0-9a-f]{40}$/u.test(v) ? v.slice(0, 12) : String(v);
+const bucketOf = (v: number | string, bucket: number) => typeof v === 'number' ? String(Math.floor(v / bucket) * bucket) : show(v);
+const minutes = (ms: number) => Math.floor(ms / 60_000);
+
+/** Evaluate one predicate. `expand` resolves path templates ({seatState} …); `sinceIso` bounds watch outcomes.
+ *  `memo` is the trigger's evaluation memory (the registry persists it per trigger) — `mismatch` keeps its streak there. */
+/** One idle seat with work: its open cells (owned, of the predicate's status) and/or READY work from the fed KPI. */
+export interface IdleWorkTarget { seat: string; sinceMs: number | null; idleMin: number | null; cells: string[]; ready: boolean }
+
+export const targetLine = (t: IdleWorkTarget): string =>
+  `${t.seat}(${t.cells.length ? t.cells.join('+') : 'work next'}${t.idleMin === null ? '' : ` · idle ${t.idleMin}m`})`;
+
+/**
+ * The seats `idle-with-open-cell` is about — shared by the predicate (the edge) and the idle-wake node (one wake per seat).
+ * A seat counts only while its els panes are idle (a busy pane is never a target) for ≥ idle_min (idle-since unknown is
+ * not «idle long enough»), and it owns an open cell of `status` or (readyFrom fed-kpi) the KPI lists it idle-with-work.
+ */
+export async function idleWorkTargets(pred: Extract<Predicate, { kind: 'idle-with-open-cell' }>, probes: ConditionProbes, nowMs: number): Promise<IdleWorkTarget[]> {
+  const exclude = new Set(pred.exclude ?? []);
+  const idle = new Map((await probes.idleSeats())
+    .filter(s => pred.idleMin === 0 || (s.sinceMs !== null && nowMs - s.sinceMs >= pred.idleMin * 60_000))
+    .map(s => [s.seat.toUpperCase(), s.sinceMs] as const));
+  const cellsOf = new Map<string, string[]>();
+  for (const c of (await probes.cells()).filter(c => c.status === pred.status && c.owner)) {
+    const seat = String(c.owner).toUpperCase().split('/')[0]!;
+    cellsOf.set(seat, [...(cellsOf.get(seat) ?? []), c.id]);
+  }
+  const ready = new Set<string>();
+  if (pred.readyFrom === 'fed-kpi') {
+    if (!probes.idleWithWork) throw new Error('ready_from fed-kpi needs the idleWithWork probe');
+    for (const h of await probes.idleWithWork()) ready.add(h.seat.toUpperCase());
+  }
+  const seats = [...new Set([...cellsOf.keys(), ...ready])].filter(s => idle.has(s) && !exclude.has(s)).sort();
+  return seats.map(seat => {
+    const sinceMs = idle.get(seat) ?? null;
+    return { seat, sinceMs, idleMin: sinceMs === null ? null : Math.max(0, Math.floor((nowMs - sinceMs) / 60_000)), cells: [...(cellsOf.get(seat) ?? [])].sort(), ready: ready.has(seat) };
+  });
+}
+
+export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes, opts: { expand: (s: string) => string; sinceIso: string; facts?: Facts; memo?: Record<string, unknown> }): Promise<PredicateResult> {
   const now = probes.now();
   const facts = (): Facts => (opts.facts ??= probes.facts ? probes.facts() : liveFacts(opts.expand('{stateRoot}'), opts.expand('{seatState}'), now));
   switch (pred.kind) {
@@ -260,6 +553,69 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       }
       return { met: false, key: `event:${ledger}@none`, evidence: `event ${JSON.stringify(pred.match)} not in ${ledger}` };
     }
+    case 'absent': {
+      const id = pred.name ?? occurrenceId(pred.source, opts.expand);
+      const nowMs = now.getTime(); const withinMs = pred.withinMin * 60_000;
+      const memo = opts.memo ?? {}; const slot = `absent:${id}`;
+      const st = (memo[slot] ?? {}) as AbsentMemo;
+      const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : null;
+      // Evaluator gap (clock forward by more than a window: sleep/wake · registry down) or clock back (NTP): the window
+      // restarts here for older occurrences. Bookkeeping happens before the guard so a held guard never looks like a gap.
+      const lastEval = num(st.lastEvalAt);
+      const jumped = lastEval !== null && (nowMs - lastEval > withinMs || nowMs < lastEval);
+      const prevResumed = num(st.resumedAt);
+      const watching = num(st.watchingSince);
+      const next: AbsentMemo = { watchingSince: watching !== null && watching <= nowMs ? watching : nowMs, lastEvalAt: nowMs,
+        ...(jumped ? { resumedAt: nowMs } : prevResumed !== null && prevResumed <= nowMs ? { resumedAt: prevResumed } : {}),
+        ...(num(st.unknownStreak) ? { unknownStreak: num(st.unknownStreak)!, ...(typeof st.unknownSince === 'string' ? { unknownSince: st.unknownSince } : {}) } : {}) };
+      memo[slot] = next;
+      if (pred.while) {
+        const guard = await evaluatePredicate(pred.while, probes, opts);
+        if (guard.alarm) return { met: false, key: `absent:${id}@guard`, evidence: `absent ${id}: guard false — ${guard.evidence}`, alarm: guard.alarm };
+        if (!guard.met) return { met: false, key: `absent:${id}@guard`, evidence: `absent ${id}: guard false — ${guard.evidence}` };
+      }
+      if (pred.whileAtLeast) {
+        const v = await measure(pred.whileAtLeast.quantity, probes, opts.expand);
+        const qid = quantityId(pred.whileAtLeast.quantity, opts.expand);
+        if (typeof v !== 'number' || v < pred.whileAtLeast.atLeast)
+          return { met: false, key: `absent:${id}@guard`, evidence: `absent ${id}: guard ${qid}=${show(v)} < ${pred.whileAtLeast.atLeast}` };
+      }
+      const occ = await lastOccurrence(pred.source, probes, opts.expand);
+      if ('unknown' in occ) {
+        const streak = (next.unknownStreak ?? 0) + 1; const since = next.unknownSince ?? now.toISOString();
+        memo[slot] = { ...next, unknownStreak: streak, unknownSince: since };
+        const alarm = streak === pred.unknownAlarmAfter
+          ? { alarm: { key: `unknown:${id}@${since}`, text: `absent ${id}: source unreadable on ${streak} consecutive evaluations since ${since} — ${occ.unknown}` } } : {};
+        return { met: false, unknown: true, key: `absent:${id}@unknown`, evidence: `absent ${id}: source unknown (${occ.unknown}) · ${streak} in a row — not an absence`, ...alarm };
+      }
+      memo[slot] = { watchingSince: next.watchingSince, lastEvalAt: nowMs, ...(next.resumedAt !== undefined ? { resumedAt: next.resumedAt } : {}) };
+      // An occurrence «in the future» (the clock went back) is just seen: never an absence.
+      const last = occ.at === null ? null : Math.min(occ.at, nowMs);
+      const from = Math.max(last ?? next.watchingSince!, next.resumedAt ?? -Infinity);
+      const met = nowMs - from >= (last === null ? pred.graceMin : pred.withinMin) * 60_000;
+      const key = `absent:${id}@${last === null ? 'never' : new Date(occ.at!).toISOString()}`;
+      const restarted = next.resumedAt !== undefined && next.resumedAt > (last ?? next.watchingSince!) ? ` · window restarted ${new Date(next.resumedAt).toISOString()} (evaluator gap)` : '';
+      if (last === null) return { met, key, evidence: `absent ${id}: never seen (watching since ${new Date(next.watchingSince!).toISOString()} · grace ${pred.graceMin}m)${restarted}` };
+      return { met, key, evidence: `absent ${id}: last ${new Date(occ.at!).toISOString()} (${minutes(nowMs - last)}m ago) · window ${pred.withinMin}m${restarted}` };
+    }
+    case 'mismatch': {
+      const id = pred.name ?? `${quantityId(pred.a, opts.expand)}~${quantityId(pred.b, opts.expand)}`;
+      const a = await measure(pred.a, probes, opts.expand); const b = await measure(pred.b, probes, opts.expand);
+      const memo = opts.memo ?? {}; const slot = `mismatch:${id}`;
+      const prev = (memo[slot] ?? {}) as { streak?: unknown; since?: unknown };
+      if (a === null || b === null) {
+        memo[slot] = { streak: 0 };
+        return { met: false, key: `mismatch:${id}@unmeasured`, evidence: `mismatch ${id}: a=${show(a)} b=${show(b)} — unmeasured, not a disagreement` };
+      }
+      const differ = typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) > pred.tolerance : String(a) !== String(b);
+      const streak = differ ? (typeof prev.streak === 'number' && prev.streak > 0 ? prev.streak : 0) + 1 : 0;
+      // The episode starts at the first disagreeing evaluation: a mismatch that recovers and comes back with the same
+      // values is a new episode (a new key), while one that persists keeps its key until its values change bucket.
+      const since = streak > 1 && typeof prev.since === 'string' ? prev.since : now.toISOString();
+      memo[slot] = differ ? { streak, since } : { streak: 0 };
+      return { met: differ && streak >= pred.forEvals, key: `mismatch:${id}:${bucketOf(a, pred.bucket)}|${bucketOf(b, pred.bucket)}@${differ ? since : 'agree'}`,
+        evidence: `mismatch ${id}: a=${show(a)} b=${show(b)} (tolerance ${pred.tolerance}) · streak ${streak}/${pred.forEvals}` };
+    }
     case 'timeout': {
       const at = resolveTime(pred.after, facts());
       if (at === null) return { met: false, key: `timeout:${pred.then}@unresolved`, evidence: `timeout ${pred.after} unresolved` };
@@ -272,12 +628,15 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       const met = pred.kind === 'all' ? parts.every(x => x.met) : parts.some(x => x.met);
       const relevant = pred.kind === 'all' ? parts : parts.filter(x => x.met);
       const blocked = parts.map(x => x.blocked).filter((b): b is string => !!b);
+      const alarm = parts.find(x => x.alarm)?.alarm;
       return { met: met && !blocked.length, key: relevant.map(x => x.key).join('&'), evidence: parts.map(x => `${x.met ? '✓' : '✗'} ${x.evidence}`).join(' · '),
-        ...(blocked.length ? { blocked: blocked.join(' · ') } : {}) };
+        ...(blocked.length ? { blocked: blocked.join(' · ') } : {}), ...(alarm ? { alarm } : {}) };
     }
     case 'not': {
       const inner = await evaluatePredicate(pred.of, probes, opts);
-      return { met: !inner.met, key: `not(${inner.key})`, evidence: `not: ${inner.evidence}` };
+      // not(unknown) is still unknown — an unreadable inner absent never flips into «present».
+      if (inner.unknown) return { met: false, unknown: true, key: `not(${inner.key})`, evidence: `not: ${inner.evidence}`, ...(inner.alarm ? { alarm: inner.alarm } : {}) };
+      return { met: !inner.met, key: `not(${inner.key})`, evidence: `not: ${inner.evidence}`, ...(inner.alarm ? { alarm: inner.alarm } : {}) };
     }
     case 'watch': {
       const line = await probes.watch(pred.watch, opts.sinceIso);
@@ -304,14 +663,13 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       return { met: count === pred.equals, key: `cells:${pred.status}=${pred.equals}`, evidence: `${count} ${pred.status} cells (want ${pred.equals})` };
     }
     case 'idle-with-open-cell': {
-      const nowMs = now.getTime();
-      // Idle-since unknown is not «idle long enough» — only a measured idle span counts.
-      const idle = new Set((await probes.idleSeats())
-        .filter(s => pred.idleMin === 0 || (s.sinceMs !== null && nowMs - s.sinceMs >= pred.idleMin * 60_000))
-        .map(s => s.seat.toUpperCase()));
-      const cells = (await probes.cells()).filter(c => c.status === pred.status && c.owner);
-      const seats = [...new Set(cells.map(c => String(c.owner).toUpperCase().split('/')[0]!).filter(s => idle.has(s)))].sort();
-      return { met: seats.length > 0, key: `idle-open:${seats.join(',')}`, evidence: seats.length ? `idle with ${pred.status} cells: ${seats.join(', ')}` : `no idle seat owns a ${pred.status} cell` };
+      const targets = await idleWorkTargets(pred, probes, now.getTime());
+      if (pred.readyFrom === undefined && pred.exclude === undefined) {
+        const seats = targets.map(t => t.seat);
+        return { met: seats.length > 0, key: `idle-open:${seats.join(',')}`, evidence: seats.length ? `idle with ${pred.status} cells: ${seats.join(', ')}` : `no idle seat owns a ${pred.status} cell` };
+      }
+      return { met: targets.length > 0, key: `idle-work:${targets.map(t => `${t.seat}@${t.sinceMs ?? '?'}:${t.cells.join('+') || 'work-next'}`).join(',')}`,
+        evidence: targets.length ? `idle with work: ${targets.map(targetLine).join(', ')}` : 'no idle seat with open or ready work' };
     }
     case 'state-changed': {
       const values: string[] = [];
@@ -412,21 +770,19 @@ export function defaultConditionProbes(): ConditionProbes {
       return listChecklist(boardVersion()).items.map(i => ({ id: i.id, status: i.status, owner: i.owner ?? null }));
     },
     async idleSeats() {
-      const { spawnSync } = await import('node:child_process');
-      const out = spawnSync('els', ['ls', '--json'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
-      if (out.status !== 0) throw new Error(`els ls exit ${out.status}`);
-      const panes = (JSON.parse(out.stdout) as { panes?: Array<{ workspace?: string; status?: { state?: string; since?: number } | null }> }).panes ?? [];
-      const bySeat = new Map<string, { idle: boolean; sinceMs: number | null }>();
-      for (const pane of panes) {
-        const seat = (pane.workspace ?? '').toUpperCase();
-        if (!seat) continue;
-        const prev = bySeat.get(seat) ?? { idle: true, sinceMs: 0 };
-        const idle = (pane.status?.state ?? '').toUpperCase() === 'IDLE';
-        const since = typeof pane.status?.since === 'number' ? pane.status.since : null;
-        // A seat is idle since its most recently idled pane.
-        bySeat.set(seat, { idle: prev.idle && idle, sinceMs: prev.sinceMs === null || since === null ? null : Math.max(prev.sinceMs, since) });
-      }
-      return [...bySeat].filter(([, v]) => v.idle).map(([seat, v]) => ({ seat, sinceMs: v.sinceMs }));
+      const [{ spawnSync }, { installedBin }, { idleSeatsFromPanes }] = await Promise.all([import('node:child_process'), import('../instance/cli-bin.js'), import('../kit/els-idle/index.js')]);
+      // The tick runs from cron (PATH=/usr/bin:/bin) — the bare name `els` is not found there; the installed launcher is.
+      const out = spawnSync(installedBin('els'), ['ls', '--json'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
+      if (out.status !== 0) throw new Error(`els ls exit ${out.status}${out.error ? ` (${out.error.message})` : ''}`);
+      // Seats are panes (pane.seat), not els workspaces: a space holds many seats and an always-WORKING loops tab.
+      return idleSeatsFromPanes((JSON.parse(out.stdout) as { panes?: Parameters<typeof idleSeatsFromPanes>[0] }).panes ?? []);
+    },
+    async idleWithWork() {
+      const [{ readFacts }, { idleWithWorkHands, liveHasWork, liveHandPredicate }] = await Promise.all([import('../fed-state/ledger.js'), import('../fed-state/kpi.js')]);
+      const now = new Date();
+      // WORK-NEXT-CURRENT-BOARD-FIRST — the same «has work» as `eln work next` (board walk · peek) — never wake a hand into «일감 0».
+      // HAND-TAB-ONE-CONTRACT ⓐ — and only contract hands (no coordinator, no judge).
+      return idleWithWorkHands(readFacts({ until: now }).facts, now.getTime(), liveHasWork(now), liveHandPredicate());
     },
     async landedCount() {
       const { resolveDevRepoRoot } = await import('./throughput-controller-live.js');
@@ -453,6 +809,26 @@ export function defaultConditionProbes(): ConditionProbes {
       const { join } = await import('node:path');
       const { effectiveInstanceRoot } = await import('../instance/resolve.js');
       return pulseDueNow(livePulseProbes(), { rhythmPath, seatState: process.env.ELANOUS_SEAT_STATE ?? join(process.env.HOME ?? '', 'elanous-hq', 'seat-state'), stateRoot: effectiveInstanceRoot() });
+    },
+    async lastMailAt(from, kind) {
+      const [{ openMsgStoreReadOnly, canonicalSeatId }, { lastTurnMailAt }] = await Promise.all([import('../msg/msg-store.js'), import('../kit/mail-door/index.js')]);
+      const store = openMsgStoreReadOnly();
+      // OP-SILENCE-TURN-MAIL — only the seat's own turn speaks: rows an automatic door posted in its name do not count.
+      try { return lastTurnMailAt(store.db, canonicalSeatId(from), kind); } finally { store.close(); }
+    },
+    async seatsWithPane() {
+      const [{ spawnSync }, { installedBin }] = await Promise.all([import('node:child_process'), import('../instance/cli-bin.js')]);
+      const out = spawnSync(installedBin('els'), ['ls', '--json'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
+      if (out.status !== 0) throw new Error(`els ls exit ${out.status}${out.error ? ` (${out.error.message})` : ''}`);
+      const panes = (JSON.parse(out.stdout) as { panes?: Array<{ workspace?: string }> }).panes ?? [];
+      return new Set(panes.map(p => (p.workspace ?? '').toUpperCase()).filter(Boolean)).size;
+    },
+    async gitRev(dir, ref, remote) {
+      const args = remote ? ['--git-dir', dir, 'ls-remote', remote, ref] : ['--git-dir', dir, 'rev-parse', '--verify', '--quiet', ref];
+      const r = spawnGit('git', args, { encoding: 'utf8', timeout: 30_000 }); // Source: one small ref read (ls-remote of one ref) per tick.
+      if (r.status !== 0) return null;
+      const rev = String(r.stdout ?? '').trim().split(/\s+/u)[0] ?? '';
+      return /^[0-9a-f]{40}$/u.test(rev) ? rev : null;
     },
     async installedVersion() {
       const { installedCronRoot } = await import('../domains/schedule-registry.js');

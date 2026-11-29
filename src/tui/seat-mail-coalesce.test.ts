@@ -94,6 +94,7 @@ function world() {
   const adapter = createSeatMailAdapter();
   const acks: number[] = [];
   const logs: string[] = [];
+  const notifications: Array<Parameters<ReturnType<typeof seatMailOnArrived>>[0]> = [];
   const read = (_cwd: string, afterId: number): SeatMailMessageRead => ({
     seat: SEAT, messages: store.listByRecipient(SEAT, afterId, 1000).map(seatMailMessageOf), unreadTotal: store.unreadCount(SEAT),
   });
@@ -102,7 +103,7 @@ function world() {
       record: (input) => { store.recordReceipt({ ...input, source: 'tui-queue' }); },
       ack: (input) => { acks.push(input.messageId); store.ackMessage(input.recipient, input.messageId); },
     } },
-    mailAdapter: adapter, onReadError: () => {}, log: (event) => { logs.push(event); }, turnLifeLog: () => {},
+    mailAdapter: adapter, onArrived: (arrivals) => { notifications.push(arrivals); }, onReadError: () => {}, log: (event) => { logs.push(event); }, turnLifeLog: () => {},
     timer: { set: () => 'poll-timer', clear: () => {} },
   });
   const turns: string[] = [];
@@ -117,10 +118,94 @@ function world() {
       watcher.noteTurnFinished(true, 'responded');
     }
   };
-  return { store, queue, watcher, turns, acks, logs, runDoor };
+  return { store, queue, watcher, turns, acks, logs, notifications, runDoor };
 }
 
 describe('synthesis — 30-mail burst on an idle seat', () => {
+  test('same-poll ordinary mail occupies one notice', () => {
+    const w = world();
+    w.watcher.poll();
+    const senders = ['TC', 'UX', 'JUD', 'REL', 'MK'];
+    const ids = senders.map((sender) =>
+      w.store.post({ from: sender, to: SEAT, body: `ordinary from ${sender}`, kind: 'request' }).id);
+    w.watcher.poll();
+    expect(w.queue.items.filter((item) => item.source === 'seat-mail')).toHaveLength(1);
+    const bundle = w.queue.drainNotices();
+    expect(bundle.kind).toBe('notices');
+    if (bundle.kind !== 'notices') throw new Error('mail bundle was not queued');
+    const text = seatMailBundleText(bundle.notices);
+    expect(text).toContain('5 mails');
+    for (const sender of senders) expect(text).toContain(sender);
+    w.watcher.noteTurnFinished(true, 'responded');
+    expect([...w.acks].sort((a, b) => a - b)).toEqual(ids);
+  });
+
+  test('failed bundle is not acked and all messages retry after backoff', () => {
+    const t0 = Date.now();
+    setSystemTime(new Date(t0));
+    const w = world();
+    w.watcher.poll();
+    const ids = ['TC', 'UX', 'JUD', 'REL', 'MK'].map((from) =>
+      w.store.post({ from, to: SEAT, body: `request from ${from}`, kind: 'request' }).id);
+    w.watcher.poll();
+    const first = w.queue.drainNotices();
+    expect(first.kind).toBe('notices');
+    w.watcher.noteTurnFinished(false, 'failed');
+    expect(w.acks).toEqual([]);
+    expect(w.store.unreadCount(SEAT)).toBe(5);
+    setSystemTime(new Date(t0 + 15_001));
+    w.watcher.poll();
+    const retry = w.queue.drainNotices();
+    expect(retry.kind).toBe('notices');
+    if (retry.kind !== 'notices') throw new Error('retry was not queued');
+    expect(retry.notices.flatMap((notice) => notice.msgId === undefined ? [] : [notice.msgId]).sort((a, b) => a - b)).toEqual(ids);
+    w.watcher.noteTurnFinished(true, 'responded');
+    expect([...w.acks].sort((a, b) => a - b)).toEqual(ids);
+  });
+
+  test('busy turn accepts only some messages: rejected mail stays queued and is acked only on its own turn', () => {
+    const w = world();
+    w.watcher.poll();
+    const ids = ['TC', 'UX', 'JUD'].map((from) =>
+      w.store.post({ from, to: SEAT, body: `request from ${from}`, kind: 'request' }).id);
+    w.watcher.poll();
+    const onArrived = seatMailOnArrived({
+      busy: () => true, injectKey: () => {}, queueWake: 'wake',
+      enqueueMidTurn: (event) => Number(event.id) !== ids[1],
+      removeQueuedNotice: ({ msgId }) => {
+        const item = w.queue.logicalItems.find((candidate) => candidate.source === 'seat-mail' && candidate.msgId === msgId);
+        if (!item) return 0;
+        w.queue.cancel(item.id, 'mid-turn-carried');
+        return 1;
+      },
+    });
+    onArrived(w.notifications[0]);
+    expect(w.queue.items.filter((item) => item.source === 'seat-mail').map((item) => item.msgId)).toEqual([ids[1]]);
+    w.watcher.noteTurnFinished(true, 'responded');
+    expect([...w.acks].sort((a, b) => a - b)).toEqual([ids[0], ids[2]]);
+    expect(w.store.messageStatus(SEAT, ids[1]!)).not.toBe('acked');
+    expect(w.queue.drainNotices().kind).toBe('notices');
+    w.watcher.noteTurnFinished(true, 'responded');
+    expect([...w.acks].sort((a, b) => a - b)).toEqual(ids);
+  });
+
+  test('five mixed mails share one turn and retain the urgent body', () => {
+    const w = world();
+    w.watcher.poll();
+    const bodies = ['routine one', 'routine two', '🚨 urgent host down', 'routine three', 'routine four'];
+    const senders = ['TC', 'UX', 'JUD', 'REL', 'MK'];
+    const ids = bodies.map((body, i) => w.store.post({ from: senders[i]!, to: SEAT, body, kind: i === 2 ? 'alert' : 'info' }).id);
+    w.runDoor();
+    expect(w.notifications).toHaveLength(1);
+    expect(w.notifications[0]?.map((mail) => mail.msgId)).toEqual(ids);
+    expect(w.notifications[0]?.some((mail) => mail.text.includes('🚨 urgent host down'))).toBe(true);
+    expect(w.turns).toHaveLength(1);
+    expect(w.turns[0]).toContain('5 mails');
+    expect(w.turns[0]).toContain('🚨 urgent host down');
+    expect([...w.acks].sort((a, b) => a - b)).toEqual(ids);
+    w.runDoor();
+    expect(w.turns).toHaveLength(1);
+  });
   test('30 mails (10 request · 20 info) → 1 digest turn (queue cap 100 · SEAT-QUEUE-CAPACITY CEO 11-25 · was 2 turns at cap 20) · all 30 acked by id after the turns that carried them (MSG-FILTERS-RELAX)', () => {
     const w = world();
     w.watcher.poll(); // baseline

@@ -20,17 +20,17 @@ function world() {
 }
 
 describe('busNoticePort', () => {
-  test('a notice to a bus-reading L0 is one bus status; a request stays mail; RES climbs to OP', () => {
+  test('a notice to a bus-reading L0 is one bus status; a request stays mail; the resource kingdom seat (GUARDIAN · was RES) climbs to OP', () => {
     const w = world();
     try {
       const port = busNoticePort(w.mail, { notices: ['info', 'status'], readerWindowMs: 86_400_000 }, { stateRoot: w.root, from: 'GUARDIAN', org: () => DEFAULT_ORG, now: () => T0 });
-      const id = port('guardian-digest:1', 'RES', '[수호자 · 30분] 정리 0', 'status');
+      const id = port('guardian-digest:1', 'GUARDIAN', '[수호자 · 30분] 정리 0', 'status');
       expect(String(id).startsWith('bus:b-')).toBe(true);
-      expect(port('guardian-digest:1', 'RES', '[수호자 · 30분] 정리 0', 'status')).toBe(null);
-      expect(port('scale-up:1', 'RES', '[수호자 · 손 늘리기 제안]', 'request')).toBe(1);
-      expect(port('no-kind', 'RES', 'x')).toBe(2);
+      expect(port('guardian-digest:1', 'GUARDIAN', '[수호자 · 30분] 정리 0', 'status')).toBe(null);
+      expect(port('scale-up:1', 'GUARDIAN', '[수호자 · 손 늘리기 제안]', 'request')).toBe(1);
+      expect(port('no-kind', 'GUARDIAN', 'x')).toBe(2);
       const rows = readBus(w.root, 'OP').filter((i) => i.from === 'GUARDIAN');
-      expect(rows.map((i) => [i.type, i.refs.join(' ')])).toEqual([['status', 'seat:RES notice:status']]);
+      expect(rows.map((i) => [i.type, i.refs.join(' ')])).toEqual([['status', 'seat:GUARDIAN notice:status']]);
       expect(w.mailed).toEqual(['scale-up:1', 'no-kind']);
     } finally { w.done(); }
   });

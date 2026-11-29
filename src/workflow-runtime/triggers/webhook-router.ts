@@ -37,6 +37,7 @@ export interface WebhookRouterOpts {
   runWorkflow: (
     entry: WebhookEntry,
     body: string,
+    headers: Record<string, string | undefined>,
   ) => Promise<{ ok: true; runId: string } | { ok: false; error: string }>;  /** Looks up the secret named by an `hmac` auth's `secretRef`. Omitted
    *  = no secrets available (every hmac route answers 500). */
   resolveSecret?: (ref: string) => string | undefined | Promise<string | undefined>;
@@ -145,7 +146,7 @@ export function buildWebhookRouter(opts: WebhookRouterOpts): WebhookRouter {
       try { opts.onAuthRejected?.(entry, authFail); } catch { /* observation must not change the answer */ }
       return authFail;
     }
-    const result = await opts.runWorkflow(entry, req.body);
+    const result = await opts.runWorkflow(entry, req.body, req.headers);
     if (result.ok) {
       return {
         status: 202,

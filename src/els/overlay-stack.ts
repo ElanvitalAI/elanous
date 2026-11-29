@@ -56,6 +56,7 @@ export interface OverlayLayer {
   /** 'space' (default): shown only in its owner workspace and closed with it · 'all': shown in every space. */
   readonly pin?: 'space' | 'all';
   readonly ownerWorkspace?: string;
+  readonly ownerViewerId?: string;
   readonly minimized?: boolean;
   /** ELS-ELEMENT-HOST: which host draws it — absent = popup (this view, def.rect) · 'tile' (this view, a tile grid slot) ·
    *  'tab' (not drawn here: a host pane renders it full-pane, so it is hidden from the overlay view). */
@@ -105,6 +106,7 @@ export interface OpenSpec {
   readonly blocking?: boolean;
   readonly pin?: 'space' | 'all';
   readonly ownerWorkspace?: string;
+  readonly ownerViewerId?: string;
   readonly opaque?: boolean;
   readonly expiresAt?: number;
   readonly props?: unknown;
@@ -116,7 +118,7 @@ const DEFAULT_RECT: OverlayRect = { anchor: 'center', w: '60%', h: '50%' };
  *  expiry) instead of opening a second. A focusable layer is pushed on the focus stack. */
 export function openLayer(stack: OverlayStack, spec: OpenSpec): { stack: OverlayStack; id: string; raised: boolean } {
   const key = spec.key ?? 'default';
-  const existing = stack.layers.find((layer) => layer.kind === spec.kind && layer.key === key);
+  const existing = stack.layers.find((layer) => layer.kind === spec.kind && layer.key === key && layer.ownerWorkspace === spec.ownerWorkspace && layer.ownerViewerId === spec.ownerViewerId);
   if (existing) {
     const counter = stack.counter + 1;
     const layer: OverlayLayer = { ...existing, seq: counter, minimized: false,
@@ -134,7 +136,7 @@ export function openLayer(stack: OverlayStack, spec: OpenSpec): { stack: Overlay
   const layer: OverlayLayer = {
     id, kind: spec.kind, key, band, seq: counter, rect, focus: spec.focus ?? 'owns',
     ...(spec.blocking ? { blocking: true } : {}), ...(spec.pin ? { pin: spec.pin } : {}),
-    ...(spec.ownerWorkspace ? { ownerWorkspace: spec.ownerWorkspace } : {}), ...(spec.opaque === false ? { opaque: false } : {}),
+    ...(spec.ownerWorkspace ? { ownerWorkspace: spec.ownerWorkspace } : {}), ...(spec.ownerViewerId ? { ownerViewerId: spec.ownerViewerId } : {}), ...(spec.opaque === false ? { opaque: false } : {}),
     ...(spec.expiresAt !== undefined ? { expiresAt: spec.expiresAt } : {}), ...(spec.props !== undefined ? { props: spec.props } : {}),
   };
   const focus = layer.focus === 'none' ? stack.focus : [...stack.focus, id];
@@ -358,10 +360,12 @@ export function parseLayer(value: unknown): OverlayLayer | undefined {
     || !LAYER_BANDS.includes(band as LayerBand) || typeof seq !== 'number' || !Number.isInteger(seq) || !FOCUS_LEVELS.includes(focus as FocusLevel) || !rect) return undefined;
   if (value.pin !== undefined && value.pin !== 'space' && value.pin !== 'all') return undefined;
   if (value.ownerWorkspace !== undefined && typeof value.ownerWorkspace !== 'string') return undefined;
+  if (value.ownerViewerId !== undefined && (typeof value.ownerViewerId !== 'string' || !value.ownerViewerId)) return undefined;
   if (value.expiresAt !== undefined && (typeof value.expiresAt !== 'number' || !Number.isFinite(value.expiresAt))) return undefined;
   return { id, kind, key, band: band as LayerBand, seq, rect, focus: focus as FocusLevel,
     ...(value.blocking === true ? { blocking: true } : {}), ...(value.pin ? { pin: value.pin as 'space' | 'all' } : {}),
     ...(typeof value.ownerWorkspace === 'string' ? { ownerWorkspace: value.ownerWorkspace } : {}),
+    ...(typeof value.ownerViewerId === 'string' ? { ownerViewerId: value.ownerViewerId } : {}),
     ...(value.minimized === true ? { minimized: true } : {}), ...(value.frame === 'tile' || value.frame === 'tab' ? { frame: value.frame } : {}), ...(value.opaque === false ? { opaque: false } : {}),
     ...(typeof value.expiresAt === 'number' ? { expiresAt: value.expiresAt } : {}), ...(value.props !== undefined ? { props: value.props } : {}) };
 }

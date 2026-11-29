@@ -21,19 +21,30 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { BURST_LANES, recordLaunch, type BurstLane, type BurstLaunch, type BurstState, type LaneConfig, type ScaleDecision } from './op-pulse-burst.js';
 
-export type BurstDoor = 'els-new' | 'hosts-start' | 'none';
+export type BurstDoor = 'seat-open' | 'hosts-start' | 'none';
 
 export interface BurstActuatorPolicy {
   readonly stallAfterMin: number;
   readonly maxUnitsPerPulse: number;
   readonly costHoursCap: number;
   readonly pressureTargets: { readonly gateWaitMin: number; readonly reviewWaitMin: number; readonly landQueue: number; readonly readyPerHandDefault: number; readonly judgeWaitMinDefault: number };
-  readonly lanes: Readonly<Record<BurstLane, { readonly door: BurstDoor; readonly seatsDir?: string; readonly command?: readonly string[]; readonly timeoutSec?: number }>>;
+  readonly lanes: Readonly<Record<BurstLane, { readonly door: BurstDoor; readonly seatsDir?: string; readonly readbackMin?: number; readonly timeoutSec?: number;
+    /** REMOTE-HAND-TABS — hands lane only: this host's cap, then remote els tabs (see burst-actuators.yaml lanes.hands). */
+    readonly placement?: { readonly localMax: number; readonly remoteMax: number } }>>;
 }
 
 export const burstActuatorPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'burst-actuators.yaml');
 
-const DOORS: ReadonlySet<string> = new Set(['els-new', 'hosts-start', 'none']);
+const DOORS: ReadonlySet<string> = new Set(['seat-open', 'hosts-start', 'none']);
+
+function parsePlacement(row: Record<string, unknown>, lane: string): NonNullable<BurstActuatorPolicy['lanes'][BurstLane]['placement']> {
+  const int = (key: string, min: number): number => {
+    const n = row[key];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < min) throw new Error(`burst-actuators policy: invalid lanes.${lane}.${key}`);
+    return n;
+  };
+  return { localMax: int('local_max', 0), remoteMax: int('remote_max', 0) };
+}
 
 /** Parse the policy text. A missing / invalid value throws (the caller decides what an unreadable policy means). */
 export function parseBurstActuatorPolicy(text: string): BurstActuatorPolicy {
@@ -50,21 +61,15 @@ export function parseBurstActuatorPolicy(text: string): BurstActuatorPolicy {
     const row = rawLanes[lane];
     const door = row?.door ?? 'none';
     if (typeof door !== 'string' || !DOORS.has(door)) throw new Error(`burst-actuators policy: invalid lanes.${lane}.door`);
-    const strs = (k: string): string[] | undefined => {
-      const a = row?.[k];
-      if (a === undefined) return undefined;
-      if (!Array.isArray(a) || !a.every(x => typeof x === 'string' && x.length > 0)) throw new Error(`burst-actuators policy: invalid lanes.${lane}.${k}`);
-      return a as string[];
-    };
-    const command = strs('command');
     const seatsDir = row?.seats_dir;
-    if (door === 'els-new' && (!command?.length || typeof seatsDir !== 'string' || !seatsDir || seatsDir.includes('/'))) throw new Error(`burst-actuators policy: lanes.${lane} els-new needs command and seats_dir (one folder name)`);
+    if (door === 'seat-open' && (typeof seatsDir !== 'string' || !seatsDir || seatsDir.includes('/'))) throw new Error(`burst-actuators policy: lanes.${lane} seat-open needs seats_dir (one folder name)`);
     lanes[lane] = {
       door: door as BurstDoor,
       ...(typeof seatsDir === 'string' ? { seatsDir } : {}),
-      ...(command ? { command } : {}),
+      ...(door === 'seat-open' ? { readbackMin: num(row, 'readback_min', `lanes.${lane}.readback_min`, 1) } : {}),
       // A wired door must say how long one launch may take (no code default).
       ...(door !== 'none' ? { timeoutSec: num(row, 'timeout_sec', `lanes.${lane}.timeout_sec`, 1) } : {}),
+      ...(door === 'seat-open' && row?.local_max !== undefined ? { placement: parsePlacement(row, lane) } : {}),
     };
   }
   return {
@@ -117,6 +122,9 @@ export interface BurstActuators {
   readonly up: Partial<Record<BurstLane, BurstLaunchDoor>>;
   /** Close one launch by its exact id (scale-down). Absent = scale-downs stay planned only. */
   readonly close?: (launch: BurstLaunch) => Promise<void>;
+  /** HAND-NAME-GENERAL — did a launched hand take its first turn (a `work next` row for its seat since launch)? true · false ·
+   *  undefined = unknown (never closes on unknown). Absent = no readback. */
+  readonly firstTurn?: (launch: BurstLaunch) => boolean | undefined;
 }
 
 export type ActuationStatus = 'did' | 'partial' | 'would' | 'unwired' | 'failed' | 'blocked' | 'capped';
@@ -141,6 +149,23 @@ export async function actuateBurst(input: {
   const rows: ActuationRow[] = [];
   let unitsLeft = input.policy.maxUnitsPerPulse;
   const hoursLeft = Math.max(0, (Date.parse(state.until) - input.now.getTime()) / 3_600_000);
+  // HAND-NAME-GENERAL — first-turn readback: a hand launched more than readback_min ago that never pulled is closed (the
+  // beat says why) — a launch is not a working hand (11-29 03:2x: 8 hands sat on a Permission denied prompt for 7 h).
+  const readbackMin = input.policy.lanes.hands.readbackMin;
+  if (input.stage === 'live' && readbackMin && input.actuators?.firstTurn && input.actuators.close) {
+    for (const l of state.launches.filter(x => x.lane === 'hands' && !x.closedAt)) {
+      if ((input.now.getTime() - Date.parse(l.at)) / 60_000 < readbackMin) continue;
+      let pulled: boolean | undefined;
+      try { pulled = input.actuators.firstTurn(l); } catch { pulled = undefined; }
+      if (pulled !== false) continue;
+      const open = state.launches.filter(x => x.lane === 'hands' && !x.closedAt).length;
+      try {
+        await input.actuators.close(l);
+        state = { ...state, launches: state.launches.map(x => x === l ? { ...x, closedAt: input.now.toISOString() } : x) };
+        rows.push({ lane: 'hands', from: open, planned: 0, executed: -1, ids: [l.id], status: 'did', note: `${l.host ?? l.id}: no first turn (work next) in ${readbackMin} min — closed` });
+      } catch (e) { rows.push({ lane: 'hands', from: open, planned: 0, executed: 0, ids: [l.id], status: 'failed', note: `${l.host ?? l.id}: no first turn — close failed: ${msg(e)}` }); }
+    }
+  }
   for (const d of input.plan) {
     const planned = d.to - d.from;
     if (d.blocked || planned === 0) { rows.push({ lane: d.lane, from: d.from, planned: 0, executed: 0, ids: [], status: 'blocked', note: d.blocked ?? 'no step' }); continue; }

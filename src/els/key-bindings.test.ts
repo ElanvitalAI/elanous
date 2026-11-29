@@ -106,7 +106,8 @@ test('tile grid keys come from the same table', () => {
 test('the docs table: a markdown section per group with every row', () => {
   const md = shortcutsMarkdown();
   expect(md.startsWith('# els keyboard shortcuts\n')).toBe(true);
-  expect(md).toContain('## Panes & tabs\n\n| Keys | What it does | Where |\n|---|---|---|\n| `ctrl+b j / l / n` | Next tab | anywhere |');
+  expect(md).toContain('Tile-grid keys do not use the prefix');
+  expect(md).toContain('## Panes & tabs\n\n| Keys | What it does | Where |\n|---|---|---|\n| `ctrl+b j / l / n` | Next tab | normal view |');
   expect(md).toContain('| `ctrl+b q / Esc` | On it: hide (keeps running) | on the popup terminal |');
   expect(md).toContain('| `Enter` | Back to the pane (open the tile) | on the tile grid |');
   expect(md.match(/^## /gm)).toHaveLength(7);

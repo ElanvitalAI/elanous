@@ -132,6 +132,11 @@
       "greenSince": "2026-11-28 GH-BUDGET-GOVERNOR",
       "reason": "a seat over its hourly GraphQL budget gets one refusal naming the git alternative; writes and other seats pass"
     },
+    "smart-merge/SM-GH-BUDGET-ACTOR-ISOLATION": {
+      "expect": "green",
+      "greenSince": "2026-11-29 GH-BUDGET-PER-ACTOR",
+      "reason": "one actor of seat OP (a pump by cwd) exhausts its GraphQL cap: only it is refused; eln OP (own els pane) and the land graph (reserved lane) still read"
+    },
     "smart-merge/SM-GH-MIRROR-20FETCH": {
       "expect": "green",
       "greenSince": "2026-11-28 GH-PROXY-LAYER",
@@ -151,6 +156,11 @@
       "expect": "green",
       "greenSince": "2026-11-28 GH-PROXY-LAYER",
       "reason": "100 hand-shell gh pr view of one PR inside a minute: at most one GitHub read per read-cache window, every answer identical"
+    },
+    "smart-merge/SUP-SMART-MERGE-ONE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 SMART-MERGE-ONE",
+      "reason": "one kit/smart-merge API: list append merged · LLM within cap sees both features · over cap and FEATURE-CLASH cards with nothing pushed · hand-busy · needs-force · one of two concurrent · intended line vs genuine revert · same test changed on both sides → no append-union, unparsable answer → card, nothing pushed"
     }
   }
 }

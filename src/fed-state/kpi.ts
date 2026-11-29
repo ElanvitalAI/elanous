@@ -19,19 +19,10 @@ export interface FedKpi {
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
 /** Pure KPI over a fact list (window = [start, end)). */
-export function computeFedKpi(facts: readonly Fact[], start: Date, end: Date, opSeat = 'OP'): FedKpi {
+export function computeFedKpi(facts: readonly Fact[], start: Date, end: Date, opSeat = 'OP', hasWork?: (seat: string) => boolean, isHand?: (seat: string) => boolean, canon?: (seat: string) => string): FedKpi {
   const hours = Math.max((end.getTime() - start.getTime()) / 3_600_000, 1e-9);
   const inWin = facts.filter(f => { const t = Date.parse(f.ts); return t >= start.getTime() && t < end.getTime(); });
-  // idle-with-work: a hand's LATEST hand fact up to `end` (state carries across the window edge).
-  const lastHand = new Map<string, Fact>();
-  for (const f of facts) {
-    if (f.type !== 'hand' || !f.seat || Date.parse(f.ts) >= end.getTime()) continue;
-    const prev = lastHand.get(f.seat);
-    if (!prev || Date.parse(prev.ts) <= Date.parse(f.ts)) lastHand.set(f.seat, f);
-  }
-  // A hand idle since T has work unless it said so: workReady:false, or `eln work next` returned empty after T.
-  const emptyAfter = (seat: string, t: number) => facts.some(f => f.type === 'work' && f.state === 'empty' && f.seat === seat && Date.parse(f.ts) >= t && Date.parse(f.ts) < end.getTime());
-  const idleWithWorkSeats = [...lastHand.values()].filter(f => f.state === 'idle' && f.workReady !== false && !emptyAfter(f.seat!, Date.parse(f.ts))).map(f => f.seat!).sort();
+  const idleWithWorkSeats = idleWithWorkHands(facts, end.getTime(), hasWork, isHand, canon).map(h => h.seat);
   // one PR = one land even when coach-land and pr land both record it (dedupe by ref).
   const landFacts = inWin.filter(f => f.type === 'land');
   const landed = new Set(landFacts.filter(f => f.ref).map(f => f.ref)).size + landFacts.filter(f => !f.ref).length;
@@ -51,10 +42,56 @@ export function computeFedKpi(facts: readonly Fact[], start: Date, end: Date, op
       claims: n(f => (f.type === 'work' && f.state === 'claimed') || (f.type === 'cell' && f.state === 'claim')),
       stewardWakes: n(f => f.type === 'steward' && f.state === 'wake'),
       reclaims: n(f => f.type === 'steward' && f.state === 'reclaim'),
-      blocks: n(f => (f.type === 'work' && f.state === 'block') || (f.type === 'cell' && f.state === 'block')),
+      blocks: n(f => (f.type === 'work' && (f.state === 'block' || f.state === 'blocked')) || (f.type === 'cell' && f.state === 'block')),
       greens: n(f => f.type === 'green' || (f.type === 'cell' && f.state === 'green')),
     },
   };
+}
+
+/**
+ * idle-with-work — ONE definition (fed kpi · fed snapshot · the idle-with-work wake trigger): a hand's LATEST hand fact up
+ * to `endMs` (state carries across any window edge) says idle, and it has work unless it said so (workReady:false, or
+ * `eln work next` returned empty after it went idle). `sinceMs` = when that idle fact was written (the idle episode).
+ * WORK-NEXT-CURRENT-BOARD-FIRST — `hasWork` = «would `eln work next` find work for this hand now?» (the live callers pass
+ * kit/work-pull/board-walk-live liveSeatHasWork: the same board walk, no write) — 11-29 09:4x the KPI counted hands «idle with work»
+ * while their `work next` said «일감 0». Absent = the facts alone (pure callers · tests).
+ */
+export function idleWithWorkHands(facts: readonly Fact[], endMs: number, hasWork?: (seat: string) => boolean, isHand?: (seat: string) => boolean, canon?: (seat: string) => string): Array<{ seat: string; sinceMs: number }> {
+  // BLOCK-CHURN-AT-DOOR ⑤ — one hand = one row under its CURRENT name (registry aliases: 11-29 19:5x the KPI listed HAND-01
+  // and the closed TC-H-CX-1 alias of the same hand side by side). Rows under an old name count only for a hand that wrote
+  // nothing under its current name (the tab still runs under the old name) — once the current name writes, the old rows
+  // are a tab that is gone.
+  const nameOf = (seat: string): string => { if (!canon) return seat; try { return canon(seat); } catch { return seat; } };
+  const lastHand = new Map<string, Fact>();
+  const lastAlias = new Map<string, Fact>();
+  // HAND-TAB-ONE-CONTRACT ⓐ — only contract hands count (kit/seat-area/contract.ts liveIsContractHand: not a coordinator, not
+  // a judge) — 11-29 the KPI named MK · JUD-3 · JUD-B · REVIEW-1 «idle with work» while their `work next` was empty.
+  const counts = (seat: string): boolean => { if (!isHand) return true; try { return isHand(seat); } catch { return true; } };
+  for (const f of facts) {
+    if (f.type !== 'hand' || !f.seat || Date.parse(f.ts) >= endMs) continue;
+    const seat = nameOf(f.seat);
+    if (!counts(seat)) continue;
+    const into = seat === f.seat ? lastHand : lastAlias;
+    const prev = into.get(seat);
+    if (!prev || Date.parse(prev.ts) <= Date.parse(f.ts)) into.set(seat, { ...f, seat });
+  }
+  for (const [seat, f] of lastAlias) if (!lastHand.has(seat)) lastHand.set(seat, f);
+  const emptyAfter = (seat: string, t: number) => facts.some(f => f.type === 'work' && f.state === 'empty' && !!f.seat && nameOf(f.seat) === seat && Date.parse(f.ts) >= t && Date.parse(f.ts) < endMs);
+  const askWork = (seat: string): boolean => { if (!hasWork) return true; try { return hasWork(seat); } catch { return true; } };
+  // IDLE-WITH-WORK-CLAIM-FOR — an idle pane whose background capsule still runs waits on its own work (11-30: HAND-01 · HAND-12).
+  return [...lastHand.values()].filter(f => f.state === 'idle' && f.workReady !== false && !(typeof f.background === 'number' && f.background > 0)
+    && !emptyAfter(f.seat!, Date.parse(f.ts)) && askWork(f.seat!))
+    .map(f => ({ seat: f.seat!, sinceMs: Date.parse(f.ts) })).sort((a, b) => (a.seat < b.seat ? -1 : a.seat > b.seat ? 1 : 0));
+}
+
+/** BLOCK-CHURN-AT-DOOR ⑤ — the live seat-name rule (msg-store canonicalSeatId · registry aliases) · unloadable = none. */
+export function liveSeatCanon(): ((seat: string) => string) | undefined {
+  try { return (require('../msg/msg-store.js') as typeof import('../msg/msg-store.js')).canonicalSeatId; } catch { return undefined; }
+}
+
+/** The live contract-hand predicate (kit/seat-area/contract.ts) · unreadable = undefined (every seat counts, as before). */
+export function liveHandPredicate(): ((seat: string) => boolean) | undefined {
+  try { return (require('../kit/seat-area/contract.js') as typeof import('../kit/seat-area/contract.js')).liveIsContractHand(); } catch { return undefined; }
 }
 
 export function parseWindow(w: string): number {
@@ -63,8 +100,9 @@ export function parseWindow(w: string): number {
   return Number(m[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2] as 'm' | 'h' | 'd'];
 }
 
-/** Ledger-backed KPI — the TS entry pulse and the status board call. */
-export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubricPath?: string } = {}): FedKpi {
+/** Ledger-backed KPI — the TS entry pulse and the status board call. `hasWork` = {@link idleWithWorkHands}' live judgment
+ *  (callers that report idle-with-work pass {@link liveHasWork}; a landed/h-only reader leaves it out — no board reads). */
+export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubricPath?: string; hasWork?: ((seat: string) => boolean) | undefined } = {}): FedKpi {
   const end = opts.now ?? new Date();
   const start = new Date(end.getTime() - parseWindow(opts.window ?? '1h'));
   // hand state carries over: read everything up to end (hand facts are few; window filter applied inside).
@@ -73,7 +111,7 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
   // KPI read landed 0/h while main took 13 merges/h (OP 11-26 08:0x). main's first-parent «(#N)» commits are
   // the land truth; fold them in (deduped by ref in computeFedKpi). Explicit-path callers (tests) stay pure.
   const lands = opts.path ? [] : gitLandFacts(start, end);
-  const k = computeFedKpi(lands.length ? [...facts, ...lands] : facts, start, end);
+  const k = computeFedKpi(lands.length ? [...facts, ...lands] : facts, start, end, 'OP', opts.hasWork, liveHandPredicate(), opts.path ? undefined : liveSeatCanon());
   // Lands from git carry no decider — only ledger facts feed the achievement count.
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -81,6 +119,15 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
     k.opAchievement = a.seatAchievement(facts, 'OP', start, end, a.loadRubricPolicy(opts.rubricPath));
   } catch { /* fail-open: no line */ }
   return k;
+}
+
+/** WORK-NEXT-CURRENT-BOARD-FIRST — the live «has work» judgment (`eln work next`'s board walk, peek · the board as it is
+ *  now) · an unloadable wiring = none (the facts alone). */
+export function liveHasWork(end: Date): ((seat: string) => boolean) | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return (require('../kit/work-pull/board-walk-live.js') as typeof import('../kit/work-pull/board-walk-live.js')).liveSeatHasWork(end.getTime());
+  } catch { return undefined; }
 }
 
 /** First-parent main merge commits in [start, end) as land facts. Fail-open (no repo → []), cached 60 s per window. */
@@ -139,6 +186,6 @@ export function showFed(id: string, opts: { limit?: number; path?: string } = {}
 export function hqBlockLines(nowMs: number, path?: string): string[] {
   try {
     const { facts } = readFacts({ since: new Date(nowMs - 30 * 60_000), until: new Date(nowMs + 1), ...(path ? { path } : {}) });
-    return facts.filter((f) => f.type === 'work' && f.state === 'block').slice(-12).map((f) => `${f.cell ?? '?'} → ${f.to ?? '?'} (${f.seat ?? '?'})${f.kind ? ` · ${f.kind}` : ''}`);
+    return facts.filter((f) => f.type === 'work' && (f.state === 'block' || f.state === 'blocked')).slice(-12).map((f) => `${f.cell ?? '?'} → ${f.to ?? '?'} (${f.seat ?? '?'})${f.kind ? ` · ${f.kind}` : ''}`);
   } catch { return []; }
 }

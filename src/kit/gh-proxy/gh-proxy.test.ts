@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { classifyGhCall, parseGhGovernorPolicy, ghGovernorPolicyPath, type GovernorDeps } from '../gh-governor/index.js';
 import { isCacheableRead, isGhShim, readScope, resolveRealGh, runGhDoor, type DoorIo } from './door.js';
-import { realGit, setupMirror, type MirrorDeps } from './mirror.js';
+import { realGit, setupMirror, mirrorTick, mirrorStatePath, refreshOnce, isFresh, reconcileConsumers, type MirrorDeps, type MirrorState } from './mirror.js';
 import { ghProxyPolicyPath, parseGhProxyPolicy } from './policy.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -28,6 +28,36 @@ function capture(tty = false): DoorIo & { o: string; e: string } {
   const io = { o: '', e: '', stdoutIsTTY: tty, out: (b: Buffer) => { io.o += b.toString(); }, err: (b: Buffer) => { io.e += b.toString(); } };
   return io;
 }
+
+test('conflicting rewrite is preserved and fallback is not falsely reported as direct', () => {
+  const root = tmp(), gitDir = join(root, 'consumer.git'), now = Date.now();
+  expect(realGit(['init', '--bare', gitDir]).status).toBe(0);
+  const upstream = 'https://github.invalid/o/r.git';
+  const mirror = join(root, 'mirror.git');
+  const other = 'url.file:///other-mirror/.insteadOf';
+  expect(realGit(['--git-dir', gitDir, 'config', '--add', other, upstream]).status).toBe(0);
+  const s: MirrorState = { schema: 1, mirror, upstream, consumers: [gitDir], lastOkAt: now, lastTryAt: now, lastError: '', fallback: false, refreshes: 1, failures: 0 };
+  const d: MirrorDeps = { stateRoot: root, policy: proxyPolicy(), now: () => now, sleep: () => {}, git: realGit };
+  expect(reconcileConsumers(d, s)[0].error).toContain('conflicting insteadOf');
+  expect(realGit(['--git-dir', gitDir, 'config', '--get-all', `url.${mirror}.insteadOf`]).status).toBe(1);
+  expect(reconcileConsumers(d, { ...s, lastError: 'offline' })[0].error).toContain('fallback blocked');
+  expect(realGit(['--git-dir', gitDir, 'config', '--get-all', other]).stdout.trim()).toBe(upstream);
+});
+
+test('failed mirror falls back to the original URL without deleting other mirror values', () => {
+  const root = tmp(), gitDir = join(root, 'consumer.git'), now = Date.now();
+  expect(realGit(['init', '--bare', gitDir]).status).toBe(0);
+  const upstream = 'https://github.invalid/o/r.git', mirror = join(root, 'mirror.git');
+  const key = `url.${mirror}.insteadOf`;
+  expect(realGit(['--git-dir', gitDir, 'remote', 'add', 'origin', upstream]).status).toBe(0);
+  expect(realGit(['--git-dir', gitDir, 'config', '--add', key, upstream]).status).toBe(0);
+  expect(realGit(['--git-dir', gitDir, 'config', '--add', key, 'https://other.invalid/']).status).toBe(0);
+  const s: MirrorState = { schema: 1, mirror, upstream, consumers: [gitDir], lastOkAt: now, lastTryAt: now, lastError: 'offline', fallback: false, refreshes: 1, failures: 1 };
+  const d: MirrorDeps = { stateRoot: root, policy: proxyPolicy(), now: () => now, sleep: () => {}, git: realGit };
+  expect(reconcileConsumers(d, s)[0].change).toBe('to-github');
+  expect(realGit(['--git-dir', gitDir, 'remote', 'get-url', 'origin']).stdout.trim()).toBe(upstream);
+  expect(realGit(['--git-dir', gitDir, 'config', '--get-all', key]).stdout.trim()).toBe('https://other.invalid/');
+});
 
 describe('gh-proxy policy', () => {
   test('the shipped YAML parses', () => {
@@ -152,5 +182,37 @@ describe('mirror setup refusals', () => {
     expect(r.ok).toBe(false);
     expect(r.lines[0]).toStartWith(`REFUSE ${consumer}: explicit pushurl would follow the mirror`);
     expect(setupMirror(d, 'relative/mirror.git', 'https://github.invalid/acme/widget.git', [consumer]).lines).toEqual(['REFUSE mirror path must be absolute: relative/mirror.git']);
+  });
+});
+
+
+describe('mirror refresh regressions', () => {
+  test('failed refresh immediately falls back despite a recent successful fetch', () => {
+    const root = tmp(); const stateRoot = join(root, 'state'); const mirror = join(root, 'mirror');
+    mkdirSync(mirror, { recursive: true }); mkdirSync(join(stateRoot, 'gh-proxy'), { recursive: true });
+    const now = Date.now();
+    const s: MirrorState = { schema: 1, mirror, upstream: 'https://github.invalid/o/r.git', consumers: ['seat'], lastOkAt: now - 1000, lastTryAt: null, lastError: '', fallback: false, refreshes: 1, failures: 0 };
+    writeFileSync(mirrorStatePath(stateRoot), JSON.stringify(s));
+    let sleeps = 0; let fetches = 0; let routed = true;
+    const d: MirrorDeps = { stateRoot, policy: proxyPolicy(), now: () => now, sleep: () => { sleeps++; }, git: (args) => {
+      if (args.includes('fetch')) { fetches++; return { status: 1, stdout: '', stderr: 'offline' }; }
+      if (args.includes('--get-all')) return { status: routed ? 0 : 1, stdout: routed ? s.upstream + '\n' : '', stderr: '' };
+      if (args.includes('--unset-all')) { routed = false; return { status: 0, stdout: '', stderr: '' }; }
+      return { status: 0, stdout: '', stderr: '' };
+    } };
+    const result = mirrorTick(d);
+    expect(result.outcome).toBe('fail'); expect(result.fresh).toBe(false);
+    expect(fetches).toBe(1); expect(sleeps).toBe(0); expect(routed).toBe(false);
+    const failed = JSON.parse(readFileSync(mirrorStatePath(stateRoot), 'utf8'));
+    expect(failed.fallback).toBe(true);
+    expect(isFresh(failed, d.policy, now)).toBe(false);
+  });
+  test('a stale snapshot is rechecked under lock before fetching', () => {
+    const root = tmp(), stateRoot = join(root, 'state'), now = Date.now();
+    mkdirSync(join(stateRoot, 'gh-proxy'), { recursive: true });
+    const s: MirrorState = { schema: 1, mirror: join(root, 'mirror'), upstream: 'https://github.invalid/o/r.git', consumers: [], lastOkAt: null, lastTryAt: null, lastError: '', fallback: true, refreshes: 0, failures: 0 };
+    writeFileSync(mirrorStatePath(stateRoot), JSON.stringify({ ...s, lastOkAt: now, lastTryAt: now, refreshes: 1 }));
+    let calls = 0; const d: MirrorDeps = { stateRoot, policy: proxyPolicy(), now: () => now, sleep: () => {}, git: () => { calls++; return { status: 0, stdout: '', stderr: '' }; } };
+    expect(refreshOnce(d, s).result.skipped).toBe('interval'); expect(calls).toBe(0);
   });
 });

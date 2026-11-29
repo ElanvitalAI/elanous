@@ -1,17 +1,25 @@
 // SIM-WORLD supervisors · YAML-SUPERVISORS-RUNTIME (CEO 11-27 17:4x «9종 YAML 정의 최우선») — agent.yaml is the ONE runtime
-// source of the nine supervisors: the REAL trigger registry (readTriggerDecl → registerTrigger on a temp registry) builds the
+// source of the v2-shell supervisors: the REAL trigger registry (readTriggerDecl → registerTrigger on a temp registry) builds the
 // trigger from agent.yaml `wake:`; an edit there (condition → cron · a new minute) changes the registered row; the tick shim
 // with its own loop.trigger is refused; goal.yaml is what agent.yaml generates and a hand edit is a lint failure (never a
 // runtime stop). Expectations are independent literals (rule 11).
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cardsRoot } from '../../../loop-agent/card.js';
 import { lintSupervisor } from '../../../loop-agent/v3/supervisor.js';
+import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger } from '../../../loops/trigger-registry.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 const REPO = join(import.meta.dir, '..', '..', '..', '..');
-const NINE = ['autopsy', 'hand-steward', 'macrophage', 'release-rocket', 'run-doctor', 'run-supervisor', 'silence-watch', 'train-manager', 'watchers-check'];
+// LOOP-AGENT-DEMOTE (대표 11-29): autopsy · macrophage · run-supervisor · silence-watch · watchers-check are graph bodies now (their
+// trigger file has its own loop: head — no agent.yaml wake) — the shim-over-agent.yaml path is proven on the four v2-shell agents left.
+const NINE = ['hand-steward', 'release-rocket', 'run-doctor', 'train-manager'];
+/** The demoted graph bodies and their owner supervisor (literal · rule 11). */
+const DEMOTED: ReadonlyArray<readonly [string, string]> = [
+  ['watchers-check', 'guardian'], ['silence-watch', 'guardian'], ['macrophage', 'guardian'], ['fed-analyst', 'guardian'],
+  ['run-supervisor', 'run-doctor'], ['autopsy', 'run-doctor'], ['supervisor-auditor', 'judge-butler'],
+];
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 
 /** A temp `graphs/` tree (loop-agents/<id> ⊕ triggers) — the same layout the registry reads in the repo and an install. */
@@ -76,7 +84,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-YAML-SHIPPED',
-    title: 'the shipped nine: every shim names its agent and has no trigger · the registry decl comes from agent.yaml · goal.yaml is the generated card (parity lint clean)',
+    title: 'the shipped v2-shell four: every shim names its agent and has no trigger · the registry decl comes from agent.yaml · goal.yaml is the generated card (parity lint clean) · the demoted seven are graphs: own trigger · one primary owner · no agent package',
     async run() {
       for (const id of NINE) {
         const shim = readFileSync(join(REPO, 'graphs', 'triggers', `${id}-agent.yaml`), 'utf8');
@@ -86,6 +94,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const l = lintSupervisor(id, cardsRoot(), { parity: true });
         if (!l.ok) return fail('lint', `${id}: ${l.errors.join(' · ').slice(0, 200)}`);
         if (!readFileSync(join(cardsRoot(), id, 'goal.yaml'), 'utf8').startsWith(`# GENERATED from graphs/loop-agents/${id}/agent.yaml`)) return fail('goal-not-generated', id);
+      }
+      // LOOP-AGENT-DEMOTE (대표 11-29): the demoted seven — literal owner per graph (D18: the graph points at its supervisor)
+      for (const [id, owner] of DEMOTED) {
+        const g = readFileSync(join(REPO, 'graphs', 'triggers', `${id}-agent.yaml`), 'utf8');
+        if (g.includes('from_agent:') || !/^  trigger: /mu.test(g)) return fail('demoted-not-graph', `${id}: still a from_agent shim or no own trigger`);
+        const d = readTriggerDecl(`graphs/triggers/${id}-agent.yaml`, REPO);
+        if (!d.condition && !d.cron) return fail('demoted-no-wake', id);
+        const gb = readGraphBody(`${id}-agent`);
+        if (gb.owner.agent !== owner || gb.owner.version !== 1) return fail('demoted-owner', `${id}: loop:${gb.owner.agent}@${gb.owner.version} (want loop:${owner}@1)`);
+        if (existsSync(join(cardsRoot(), id))) return fail('demoted-package-left', `${id}: graphs/loop-agents/${id} still ships`);
       }
       return { ok: true };
     },

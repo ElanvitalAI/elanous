@@ -81,7 +81,7 @@ async function runGraphInProcess(options: Parameters<typeof runGraph>[1] = {}) {
       root: rootState,
       runBash: async (body, runOptions) => {
         if (/seat-retro[.]ts["][ ]+seat-retro/.test(body) && runOptions.env?.ELANOUS_GRAPH_CONTEXT) {
-          // Shadow (default) against an empty temp seat-state: the node runs, writes no seat file.
+          // Live (the only mode) against an empty temp seat-state: no ROLE.md seats → a loud skip, no seat file written.
           const contextPath = runOptions.env.ELANOUS_GRAPH_CONTEXT;
           const stageRoot = resolve(contextPath, '..', '..', '..', '..');
           const { runSeatRetroStage } = await import('./seat-retro.js');

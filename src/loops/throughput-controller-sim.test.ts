@@ -158,7 +158,7 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     expect(v.active.map(a => a.kind)).toContain('pregate-blind');
     expect(v.safety).toHaveLength(1);
     expect(v.safety[0]!.body).toContain('--host node-b');
-    expect(v.safety[0]!.to).toEqual(['TC-H-CC-2', 'RES']);
+    expect(v.safety[0]!.to).toEqual(['TC-H-CC-2', 'OP']);
     const did = await executeThroughput(v, null, 'manual');
     expect(did.map(d => d.status)).toEqual(['would']);
   });
@@ -177,6 +177,21 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     expect(v.lever.actions).toHaveLength(1);
     expect(v.lever.actions[0]!.to).toEqual(['JUD']);
     expect(v.lever.actions[0]!.body).toContain('CELL-1(#40270)');
+    expect(v.lever.actions[0]!.kind).toBeUndefined(); // judges unmeasured → the info batch (rides the digest)
+  });
+
+  test('IDLE-WITH-WORK-WAKE-ELS: judge backlog ⊕ judges idle → the green batch is a request (opens a turn) under its own key; busy judges keep info', async () => {
+    const w = seedWorld(4);
+    const idle = decideThroughput({ ...w, judgesIdle: ['JUDGE-A', 'JUDGE-B'] });
+    const info = decideThroughput({ ...w, judgesIdle: [] });
+    expect(idle.lever.actions[0]!.kind).toBe('request');
+    expect(info.lever.actions[0]!.kind).toBeUndefined();
+    expect(idle.lever.actions[0]!.key).toBe(`${info.lever.actions[0]!.key}:request`);
+    const kinds: Array<string | undefined> = [];
+    const did = await executeThroughput({ ...idle, throughputCards: 8 }, { card: (_to, _body, kind) => { kinds.push(kind); return String(kinds.length); },
+      sentKeys: () => new Set([info.lever.actions[0]!.key]), record: () => {} }, 'live');
+    expect(kinds).toEqual(['request']); // the same batch already sent as info is asked once as a request
+    expect(did.find(d => d.key.endsWith(':request'))!.evidence).toContain('[request]');
   });
 
   test('seed 5 land dead → land tick lever, ahead of the slot ceiling', () => {

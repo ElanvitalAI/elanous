@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -162,15 +162,12 @@ test("missing or invalid mount free blocks make an otherwise measured probe inco
   }
 });
 
-test("five-minute scheduled graph points only at the collector command and does not install a cron", () => {
-  const graph = parseYaml(readFileSync(join(import.meta.dir, "../../graphs/ops/resource-heartbeat-collect.yaml"), "utf8")) as {
-    loop: { trigger: { cron: string } }; entry_node: string; nodes: Array<{ node_id: string; recipe: string }>;
-  };
+// KPI-OWNERS (대표 11-29): graphs/ops/resource-heartbeat-collect.yaml is deleted — the guardian 맥박(pulse) sub absorbed it
+// (graphs/loop-agents/guardian/agent.yaml absorbs: resource-heartbeat-collect). The collector command stays in the recipes.
+test("the collector recipe stays and no scheduled graph installs a cron for it", () => {
   const recipes = parseYaml(readFileSync(join(import.meta.dir, "../../graphs/ops/recipes.yaml"), "utf8")) as Record<string, { command: string }>;
-  const entry = graph.nodes.find(node => node.node_id === graph.entry_node);
-  expect(graph.loop.trigger.cron).toBe("*/5 * * * *");
-  expect(entry?.recipe).toBe("cmd:resource-heartbeat-collect");
   expect(recipes["resource-heartbeat-collect"]?.command).toContain("host-readiness-collector.ts");
+  expect(existsSync(join(import.meta.dir, "../../graphs/ops/resource-heartbeat-collect.yaml"))).toBe(false);
 });
 
 test("an SSH timeout is isolated to that host and later hosts still collect", async () => {

@@ -1,0 +1,47 @@
+# PR-TRIAGE (대표 11-29 21:4x · «PR 트리아지를 정규 그래프로 · 주인 = 열차 관리자»). Merges the retired graphs/drafts/draft-cleanup.yaml
+# (classify → apply · never installed) with the policy graphs/policies/pr-aging.yaml (`triage:` section).
+# 11-29: 267 open PRs · 225 drafts · 68 drafts already carried a same-head pregate GREEN receipt — the land line starved.
+graph_id: pr-triage
+version: 1
+# D18: the one supervisor accountable for this graph — loop:train-manager (its agent.yaml supervises: pr-triage names it back
+# with the three KPIs it keeps: green_draft_prs · inactive_prs · open_prs).
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: PR 트리아지 — every open PR into one class (ready · pregate · incident · close · candidate) · owner train-manager
+  root: 판정국
+  managed_by: trigger-registry
+  description: >-
+    Condition-driven, not clock-driven: a new pregate receipt (PREGATE-GREEN changed) or a refreshed open-PR snapshot
+    (gh-governor) wakes the count node; once a day at the latest (max_wait). count measures the three KPIs from
+    graphs/policies/pr-aging.yaml triage.kpi — drafts with a same-head GREEN receipt (green_draft_prs) · heads unchanged
+    ≥ inactive_days (inactive_prs) · open PRs over open_prs_max — and fires run only when one breaches. run classifies each
+    open PR exactly once (src/kit/pr-aging triageRows): GREEN draft on base main → gh pr ready · fresh draft without a
+    receipt → pregate --light (one job per head) · conflict / stale-base / older-head receipt → one case to the writer
+    seat (kit/incident · domain pr-triage) · inactive ≥ 7 d with the cell green / done / absent → close with a comment
+    (an in-progress cell or an unreadable board → kept) · no cell ⊕ duplicate head or idle → close-candidate list.
+    Non-draft PRs stay the land graph's. Done-when = land-graph/pr-triage.json rewritten.
+  owner: TC # org duty «landing» — failure cards (goal deadline) go here
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{stateRoot}/gh-governor' }] }
+      cooldown_min: 30
+      max_wait_min: 1440
+      on_max_wait: fire
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/land-graph/pr-triage.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 2
+    backoff_sec: [120]
+entry_node: count
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: count, kind: agent, recipe: 'cmd:pr-triage-count', max_visits: 1 }
+  - { node_id: run, kind: agent, recipe: 'cmd:pr-triage-run', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: count, on: outcome, map: { due: run, idle: done, fail: failed, error: failed } }
+  - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -1,0 +1,61 @@
+# kit/incident policy — INCIDENT-ONE-OWNER-CLOCK ⊕ LOOP-AGENT-V3-CLOSED-LOOP readback (대표 11-29 10:3x · 16:2x «오늘 다»).
+# Read by src/kit/incident/index.ts (loadIncidentPolicy). Every policy number lives here — the code keeps only the shape.
+# A missing or malformed file → the built-in defaults below are NOT used silently: loadIncidentPolicy returns the parse
+# error and raise()/tick() refuse (fail-closed: an incident without a clock is the bug this kit removes).
+schema: incident-policy/1
+
+# The shared case ledger file: <stateRoot>/cases/<domain>.jsonl (kit/case-ledger). A caller may pass its own domain
+# (land-graph uses land-refusal) — the ladder, clock and merge rules are the same.
+domain: incident
+
+# The escalation ladder, bottom to top. Each step has the severity's clock; an expired clock climbs one step.
+# owner = the named owner (exactly one) · coordinator = the owner's coordinator · eln_op = the HQ coordinator · crown = 대표 card.
+# A step whose address equals the step below it is skipped (never mail the same seat twice for one climb).
+ladder: [owner, coordinator, eln_op, crown]
+eln_op: OP
+crown: CROWN
+
+# Severity → minutes on each ladder step (the clock restarts at every climb).
+clock_min:
+  P0: 15
+  P1: 60
+  P2: 240
+default_severity: P1
+
+# The coordinator above an owner: the raise() caller names it, else the first family rule that matches the owner
+# ($1 = capture group 1), else coordinator_default. A detection with no owner goes to the coordinator (never «someone»)
+# and the detector is listed as an alarm-fatigue (demotion) candidate.
+coordinator_default: OP
+families:
+  - match: '^([A-Z][A-Z0-9]*)-H-'
+    coordinator: '$1'
+
+# Flood guard: one detector with this many unresolved incidents folds every further new key into ONE roll-up incident
+# (flood:<detector>, owner = the detector's coordinator) · ladder mails per tick() are capped, the rest climb next tick ·
+# 대표 cards per first detector per hour are capped too — a further incident from that detector escalates folded into the
+# latest card (no second card; the incident row names the card it joined).
+flood:
+  open_per_detector_max: 12
+  mail_per_tick_max: 10
+  crown_per_detector_h: 1
+
+# Readback (closed-loop communication): every action names a predicate and a deadline; not met by the deadline → one retry
+# (the caller re-sends) → still not met → an incident owned by the issuer (or the readback's owner).
+readback:
+  retry: 1
+  severity: P1
+  deadline_min:
+    assign: 15   # assigned → the seat claims the cell
+    wake: 5      # woken → the seat's turn opens
+    request: 30  # request mail → a reply or an ack
+    default: 15
+
+# Demotion candidates: a detector that raised this many owner-less incidents inside the window.
+ownerless:
+  window_h: 24
+  demote_at: 3
+
+# One writer per ledger (an exclusive lock file holding the holder's pid · a dead pid is taken over at once): the longest
+# wait before a raise / tick / readback call gives up — the caller's next tick retries the same detection.
+lock:
+  wait_ms: 3000

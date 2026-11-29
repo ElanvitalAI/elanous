@@ -13,6 +13,8 @@ import { createRequestSizeGuard } from './request-size-guard.js';
 import { dispatchRead } from '../code-edit/tools.js';
 import { acquireFakeFetchDevice, type FakeFetchDevice } from '../ux-sim/fake-fetch.js';
 
+const TEST_MODEL = 'gpt-5.6-terra';
+
 type FetchCapture = { body: Record<string, unknown>; wireJson: string };
 
 let root = '';
@@ -97,7 +99,7 @@ describe.serial('Codex TUI request-size compact', () => {
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'preserve', content: 'x'.repeat(410_000) }] },
     ];
     const guard = createRequestSizeGuard({ compactOptions: () => ({ archiveDir: root }) });
-    for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) {}
+    for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) {}
     expect(captures[0]!.body.instructions).toContain(system);
     expect(captures[0]!.wireJson).toContain(user);
     expect(captures[0]!.wireJson.length).toBeLessThanOrEqual(400_000);
@@ -118,7 +120,7 @@ describe.serial('Codex TUI request-size compact', () => {
     ];
     const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: 'active-request', archiveDir: root }) });
     for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-      model: 'gpt-5.6-terra', requestSizeGuard: guard,
+      model: TEST_MODEL, requestSizeGuard: guard,
     })) { /* consume stream */ }
 
     const wire = captures[0]!.wireJson;
@@ -140,7 +142,7 @@ describe.serial('Codex TUI request-size compact', () => {
     ];
     const before = structuredClone(messages);
     const guard = createRequestSizeGuard({ compactOptions: () => ({ archiveDir: root }) });
-    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) {} };
+    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) {} };
     await expect(send()).rejects.toThrow('Codex request remains over');
     expect(messages).toEqual(before);
     expect(captures).toHaveLength(0);
@@ -161,7 +163,7 @@ describe.serial('Codex TUI request-size compact', () => {
     const before = structuredClone(messages);
     const guard = createRequestSizeGuard({ compactOptions: () => ({ archiveDir: root }) });
     const send = async () => { for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-      model: 'gpt-5.6-terra', requestSizeGuard: guard,
+      model: TEST_MODEL, requestSizeGuard: guard,
     })) { /* consume stream */ } };
     await expect(send()).rejects.toThrow('Codex request remains over');
     expect(messages).toEqual(before);
@@ -177,7 +179,7 @@ describe.serial('Codex TUI request-size compact', () => {
     ];
     const measurements: number[] = [];
     const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: 'quoted', archiveDir: dir }), onMeasured: m => measurements.push(m.requestChars) });
-    for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) {}
+    for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) {}
     const wire = captures[0]!;
     const input = wire.body.input as Array<{ type: string; output?: string }>;
     const stub = input.find(item => item.type === 'function_call_output')!.output!;
@@ -199,7 +201,7 @@ describe.serial('Codex TUI request-size compact', () => {
     const original = structuredClone(messages);
     let compacted = false;
     const guard = createRequestSizeGuard({ compactOptions: () => ({ archiveEnabled: false }), onCompacted: () => { compacted = true; } });
-    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ } };
+    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ } };
     await expect(send()).rejects.toThrow('Codex request remains over');
     expect(messages).toEqual(original);
     expect(compacted).toBe(false);
@@ -214,7 +216,7 @@ describe.serial('Codex TUI request-size compact', () => {
     const before = structuredClone(messages);
     let compacted = false;
     const guard = createRequestSizeGuard({ compactOptions: () => ({ archiveEnabled: false }), onCompacted: () => { compacted = true; } });
-    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ } };
+    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ } };
     await expect(send()).rejects.toThrow('Codex request remains over');
     expect(messages).toEqual(before);
     expect(compacted).toBe(false);
@@ -229,7 +231,7 @@ describe.serial('Codex TUI request-size compact', () => {
     ];
     let compacted: typeof messages | undefined;
     const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: 'fake', archiveDir: root }), onCompacted: m => { compacted = structuredClone(m); } });
-    for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ }
+    for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ }
     const block = (compacted![1]!.content as Array<{ content: string }>)[0]!;
     const path = block.content.match(/saved to: ([^\]]+)\]/)![1]!;
     const result = await dispatchRead({ file_path: path });
@@ -247,7 +249,7 @@ describe.serial('Codex TUI request-size compact', () => {
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'system-test', content: 'ok' }] },
     ];
     const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: 'system', archiveDir: root }) });
-    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) {} };
+    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) {} };
     await expect(send()).rejects.toThrow('Codex request remains over');
     expect(messages[0]!.content).toBe(original);
     expect(captures).toHaveLength(0);
@@ -263,7 +265,7 @@ describe.serial('Codex TUI request-size compact', () => {
     ];
     let compacted: typeof messages | undefined;
     const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: 'text', archiveDir: root }), onCompacted: m => { compacted = structuredClone(m); } });
-    for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ }
+    for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ }
     const text = compacted![0]!.content as string;
     const path = text.match(/saved to: ([^\]]+)\]/)![1]!;
     const result = await dispatchRead({ file_path: path });
@@ -295,7 +297,7 @@ describe.serial('Codex TUI request-size compact', () => {
     let compacted: typeof messages | undefined;
     guard.onCompacted = current => { compacted = structuredClone(current); };
     for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-      model: 'gpt-5.6-terra', requestSizeGuard: guard,
+      model: TEST_MODEL, requestSizeGuard: guard,
     })) { /* consume stream */ }
     expect(compacted?.[2]).toEqual(original[2]);
     expect(captures).toHaveLength(1);
@@ -330,7 +332,7 @@ describe.serial('Codex TUI request-size compact', () => {
     let compacted: typeof messages | undefined;
     guard.onCompacted = current => { compacted = structuredClone(current); };
     for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-      model: 'gpt-5.6-terra', requestSizeGuard: guard,
+      model: TEST_MODEL, requestSizeGuard: guard,
     })) { /* consume stream */ }
     expect(original[1]!.content).toEqual([
       { type: 'text', text: 'x'.repeat(410_000) },
@@ -381,7 +383,7 @@ describe.serial('Codex TUI request-size compact', () => {
     });
     try {
       for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-        model: 'gpt-5.6-terra', requestSizeGuard: guard,
+        model: TEST_MODEL, requestSizeGuard: guard,
         reasoningEffort: 'high',
         tools: [{ name: 'Read', description: 'read tool schema', parameters: { type: 'object', properties: {} } }],
       })) { /* consume stream */ }
@@ -429,7 +431,7 @@ describe.serial('Codex TUI request-size compact', () => {
       onCompacted: current => { accepted = structuredClone(current); },
     });
     for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-      model: 'gpt-5.6-terra', requestSizeGuard: guard,
+      model: TEST_MODEL, requestSizeGuard: guard,
     })) { /* consume stream */ }
     const blocks = accepted![1]!.content as Array<{ content: string }>;
     expect(blocks[0]!.content).toBe(short);
@@ -451,7 +453,7 @@ describe.serial('Codex TUI request-size compact', () => {
       compactOptions: () => ({ sessionId: 'escape-heavy', archiveDir }),
     });
     for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-      model: 'gpt-5.6-terra', requestSizeGuard: guard,
+      model: TEST_MODEL, requestSizeGuard: guard,
     })) { /* consume stream */ }
     const block = (messages[1]!.content as Array<{ content: string }>)[0]!;
     expect(block.content.length).toBeGreaterThan(original.length);
@@ -473,7 +475,7 @@ describe.serial('Codex TUI request-size compact', () => {
     const before = structuredClone(messages);
     const drain = async () => {
       for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-        model: 'gpt-5.6-terra', requestSizeGuard: guard,
+        model: TEST_MODEL, requestSizeGuard: guard,
       })) { /* consume stream */ }
     };
     await expect(drain()).rejects.toThrow('compaction-no-reduction');
@@ -493,7 +495,7 @@ describe.serial('Codex TUI request-size compact', () => {
     const archiveDir = join(root, 'structured-wire');
     const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: 'structured-wire', archiveDir }) });
     for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-      model: 'gpt-5.6-terra', requestSizeGuard: guard,
+      model: TEST_MODEL, requestSizeGuard: guard,
     })) { /* actual provider serialization with fake fetch only */ }
     expect(captures).toHaveLength(1);
     expect(captures[0]!.wireJson.length).toBeLessThanOrEqual(guard.maxChars);
@@ -523,7 +525,7 @@ describe.serial('Codex TUI request-size compact', () => {
       onMeasured: info => measurements.push(info),
     });
     for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-      model: 'gpt-5.6-terra', requestSizeGuard: guard,
+      model: TEST_MODEL, requestSizeGuard: guard,
     })) { /* fake fetch, actual serializer */ }
     expect(guard.maxChars).toBe(400_000);
     expect(measurements[0]?.compacted).toBe(true);
@@ -542,7 +544,7 @@ describe.serial('Codex TUI request-size compact', () => {
     const guard = createRequestSizeGuard({ compactOptions: () => ({ archiveEnabled: false }) });
     const drain = async () => {
       for await (const _event of PROVIDERS['openai-codex']!.streamChat!(messages, {
-        model: 'gpt-5.6-terra', requestSizeGuard: guard,
+        model: TEST_MODEL, requestSizeGuard: guard,
       })) { /* consume stream */ }
     };
     await expect(drain()).rejects.toThrow('Codex request remains over the 400000-character limit');
@@ -550,7 +552,7 @@ describe.serial('Codex TUI request-size compact', () => {
   });
 
   test('over-cap first request compacts the persisted session and sends current text plus image once', async () => {
-    const model = 'gpt-5.6-terra';
+    const model = TEST_MODEL;
     const codex = PROVIDERS['openai-codex']!;
     let sessionId = '';
     let historyUnchangedDuringCandidate = false;
@@ -622,8 +624,83 @@ describe.serial('Codex TUI request-size compact', () => {
     expect(measuredChars).toBeLessThanOrEqual(2_000);
   });
 
+  test('keeps a user row appended before the compaction snapshot on the wire', async () => {
+    const model = TEST_MODEL;
+    const codex = PROVIDERS['openai-codex']!;
+    let sessionId = '';
+    const pending = 'concurrent pending user input';
+    const provider: LLMProvider = {
+      ...codex,
+      streamChat(messages, opts = {}) {
+        const guard = opts.requestSizeGuard;
+        if (!guard) throw new Error('missing request-size guard');
+        guard.maxChars = 4_000;
+        const compact = guard.compactMessages;
+        guard.compactMessages = async (current, info) => {
+          appendMessage(sessionId, { role: 'user', content: pending, ts: new Date().toISOString() });
+          return compact(current, info);
+        };
+        return codex.streamChat!(messages, opts);
+      },
+    };
+    const session = createSession({ provider: provider.name, model, source: 'tui' });
+    sessionId = session.id;
+    for (let i = 0; i < 8; i++) appendMessage(session.id, {
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: i % 2 === 0 ? `human ${i}` : `assistant ${i} ${'history '.repeat(600)}`,
+      ts: new Date().toISOString(),
+    });
+    await runTurn({
+      userConfig: { llm: { provider: 'openai-codex', model, memoryJudge: { enabled: false, crossRecall: false } },
+        chat: { autoCompact: { enabled: true, triggerRatio: 0.9, preserveLastN: 2, preserveFirstN: 0,
+          partial: true, workingBudgetTokens: 128_000 }, compact: { archiveEnabled: false } } } as never,
+      sessionId: session.id, userText: 'current request', systemPrompt: 'system prompt',
+      skipMemoryInjection: true, provider,
+    });
+    expect(loadSession(sessionId)?.messages.some(row => row.content === pending)).toBe(true);
+    const request = [...captures].reverse().find(capture => capture.wireJson.includes('current request'));
+    expect(request?.wireJson).toContain(pending);
+    expect(request?.wireJson.split('current request')).toHaveLength(2);
+  });
+
+  test('preserves concurrent user input after a blocked request and sends it on resume', async () => {
+    const model = TEST_MODEL;
+    const codex = PROVIDERS['openai-codex']!;
+    const pending = 'pending input after failed request';
+    let sessionId = '';
+    const blockedProvider: LLMProvider = {
+      ...codex,
+      streamChat(messages, opts = {}) {
+        const guard = opts.requestSizeGuard;
+        if (!guard) throw new Error('missing request-size guard');
+        guard.maxChars = 100;
+        guard.compactMessages = async () => {
+          appendMessage(sessionId, { role: 'user', content: pending, ts: new Date().toISOString() });
+          return null;
+        };
+        return codex.streamChat!(messages, opts);
+      },
+    };
+    const session = createSession({ provider: codex.name, model, source: 'tui' });
+    sessionId = session.id;
+    const userConfig = {
+      llm: { provider: 'openai-codex', model, memoryJudge: { enabled: false, crossRecall: false } },
+      chat: { autoCompact: { enabled: true, triggerRatio: 0.9, preserveLastN: 2, preserveFirstN: 0,
+        partial: true, workingBudgetTokens: 128_000 }, compact: { archiveEnabled: false } },
+    } as never;
+    await expect(runTurn({ userConfig, sessionId, userText: 'first request', systemPrompt: 'system prompt',
+      skipMemoryInjection: true, provider: blockedProvider })).rejects.toThrow('Codex request remains over');
+    expect(captures).toHaveLength(0);
+    expect(loadSession(sessionId)?.messages.filter(row => row.content === pending)).toHaveLength(1);
+    await runTurn({ userConfig, sessionId, userText: 'resume request', systemPrompt: 'system prompt',
+      skipMemoryInjection: true, provider: codex });
+    const request = captures.find(capture => capture.wireJson.includes('resume request'));
+    expect(request).toBeDefined();
+    expect(request!.wireJson.split(pending)).toHaveLength(2);
+  });
+
   test('blocks a reduced Codex wire body that still exceeds the cap', async () => {
-    const model = 'gpt-5.6-terra';
+    const model = TEST_MODEL;
     const codex = PROVIDERS['openai-codex']!;
     const provider: LLMProvider = {
       ...codex,
@@ -669,7 +746,7 @@ describe.serial('Codex TUI request-size compact', () => {
   });
 
   test('does not send a Codex request when compaction cannot bring the wire body under the cap', async () => {
-    const model = 'gpt-5.6-terra';
+    const model = TEST_MODEL;
     const codex = PROVIDERS['openai-codex']!;
     const provider: LLMProvider = {
       ...codex,
@@ -760,7 +837,7 @@ describe.serial('SIM TURN-REQUEST-SIZE-LOSS — seeds 1–5', () => {
         onCompacted: (compacted) => { persisted = compacted.length; },
       });
       try {
-        for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ }
+        for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ }
         expect(captures).toHaveLength(1);
         const wire = captures[0]!.wireJson;
         expect(wire.length).toBeLessThanOrEqual(280_000); // maxChars 400 000 × trimTargetRatio 0.7
@@ -790,7 +867,7 @@ describe.serial('SIM TURN-REQUEST-SIZE-LOSS — seeds 1–5', () => {
         { role: 'user', content: [{ type: 'tool_result', tool_use_id: `big_${seed}`, content: `line ${seed}\n${'log '.repeat(size / 4)}` }] },
       ];
       const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: `big-${seed}`, archiveEnabled: true, archiveDir: join(root, 'archive') }) });
-      for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ }
+      for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ }
       expect(captures).toHaveLength(1);
       expect(captures[0]!.wireJson.length).toBeLessThanOrEqual(400_000);
       expect(captures[0]!.wireJson).toContain(`read the log ${seed}`);
@@ -805,7 +882,7 @@ describe.serial('SIM TURN-REQUEST-SIZE-LOSS — seeds 1–5', () => {
       const log = spyOn(debug, 'log');
       const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: `retry-${seed}`, archiveEnabled: true, archiveDir: join(root, 'archive') }) });
       try {
-        for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ }
+        for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ }
         expect(captures).toHaveLength(2);
         expect(captures[1]!.wireJson.length).toBeLessThan(captures[0]!.wireJson.length);
         expect(captures[1]!.wireJson.length).toBeLessThanOrEqual(Math.floor(captures[0]!.wireJson.length * 0.7)); // × trimTargetRatio
@@ -823,7 +900,7 @@ describe.serial('SIM TURN-REQUEST-SIZE-LOSS — seeds 1–5', () => {
     test(`seed ${seed}: root — a TUI seat session of many small rows is windowed to the CHAR budget, not just tokens`, async () => {
       // 11-27: the token window kept ~190k tokens of mostly-ASCII rows = 401–406k chars on the wire. Now the window
       // measures the stricter of tokens and chars (maxChars × trimTargetRatio), so the guard never has to fire.
-      const model = 'gpt-5.6-terra';
+      const model = TEST_MODEL;
       const session = createSession({ provider: 'openai-codex', model, source: 'tui' });
       const r = simRng(seed);
       let chars = 0;
@@ -866,7 +943,7 @@ describe.serial('SIM TURN-REQUEST-SIZE-LOSS — seeds 1–5', () => {
     messages.push({ role: 'user', content: 'still refused' });
     sseFor = () => contextWindowError;
     const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: 'retry-twice', archiveEnabled: true, archiveDir: join(root, 'archive') }) });
-    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ } };
+    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ } };
     await expect(send()).rejects.toThrow('exceeds the context window');
     expect(captures).toHaveLength(2);
   });
@@ -876,7 +953,7 @@ describe.serial('SIM TURN-REQUEST-SIZE-LOSS — seeds 1–5', () => {
     messages.push({ role: 'user', content: 'no archive' });
     const before = structuredClone(messages);
     const guard = createRequestSizeGuard({ compactOptions: () => ({ sessionId: 'no-archive', archiveEnabled: false }) });
-    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: 'gpt-5.6-terra', requestSizeGuard: guard })) { /* consume */ } };
+    const send = async () => { for await (const _ of PROVIDERS['openai-codex']!.streamChat!(messages, { model: TEST_MODEL, requestSizeGuard: guard })) { /* consume */ } };
     await expect(send()).rejects.toThrow('Codex request remains over');
     expect(messages).toEqual(before);
     expect(captures).toHaveLength(0);

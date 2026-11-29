@@ -28,7 +28,7 @@ import { spawnSync } from "node:child_process";
 import { isIP } from "node:net";
 import { isAbsolute, join, dirname, relative, resolve } from "node:path";
 import { homedir } from "node:os";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createProject, listProjects } from "../../project/project-store.js";
 import { handleOutputsGet, type OutputsDeps } from "./outputs-route.js";
@@ -83,6 +83,7 @@ import {
   type HqLlmProxyDeps,
 } from "./hq-llm-proxy.js";
 import { recordLlmProxyCall } from "../../resource-ledger/resource-ledger.js";
+import { createRemoteElsCapabilities, type RemoteElsCapabilities } from "./remote-els-capabilities.js";
 import { codexOAuthAvailable, getProviderForConfigAsync } from "../../llm.js";
 import { getSecretAsync } from "../config/secrets/index.js";
 import {
@@ -2277,6 +2278,7 @@ export function startNexusHttpServer(
   // forwardApi below needs the bound port's ws bridge, but the bridge const
   // is scoped inside the port loop — hoist the winning binding here.
   let boundBridge: ReturnType<typeof createWsBridge> | null = null;
+  const remoteElsCapabilities = createRemoteElsCapabilities();
 
   for (let i = 0; i < range; i += 1) {
     const port = startPort + i;
@@ -2352,6 +2354,7 @@ export function startNexusHttpServer(
             { hostname, port },
             gridDataSource,
             loopEdgesDataSource,
+            remoteElsCapabilities,
           )) ?? new Response(null, { status: 101 }),
         ...(websocketHandler ? { websocket: websocketHandler } : {}),
       } as unknown as Parameters<typeof Bun.serve>[0];
@@ -2501,6 +2504,7 @@ export function startNexusHttpServer(
                       { hostname, port: resolvedPort },
                       gridDataSource,
                       loopEdgesDataSource,
+                      remoteElsCapabilities,
                     )) ??
                     (await opts.appHost!.handle(apiRequest)) ??
                     // 출처: #39009 — bare 원점은 앱 호스트가 아니므로 appHost.handle
@@ -2894,6 +2898,13 @@ function isResourceLedgerTransportSecure(
   return tailPeer && tailHost;
 }
 
+/** The authenticated edge's external origin, or the direct request origin. */
+function remoteElsRequestOrigin(req: Request, opts: NexusHttpServerOpts, server: BunServerLike): string {
+  if (opts.trustedTlsEdge && secureMemberTransport(req, opts, server) && new URL(req.url).protocol === "http:")
+    return opts.trustedTlsEdge.origin;
+  return new URL(req.url).origin;
+}
+
 /**
  * HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — decideAuth 의 릴레이
  * 신뢰채널 emt_ 갈래가 회원 토큰을 검증할 손잡이를 메타-API 옵트에 묶는다.
@@ -2924,6 +2935,7 @@ export async function routeRequest(
   },
   gridDataSource?: GridDataSource,
   loopEdgesDataSource?: LoopEdgesDataSource,
+  remoteElsCapabilities?: RemoteElsCapabilities,
 ): Promise<Response | undefined> {
   // Register peer context before any HTTP handler reaches checkAuth. Missing
   // requestIP is explicitly unknown so same-origin headers fail closed.
@@ -3275,19 +3287,199 @@ export async function routeRequest(
     return jsonResponse({ error: "method-not-allowed" }, 405);
   }
 
-  // Warm-pool pool declarations are authoritative in the Nexus resource ledger.
-  // Machine credentials can read only declarations that include their host; owner bearer can publish declarations.
+  // The authenticated operator proxy and a verified browser session authorize a human's explicit read grant.
+  // The TUI receives only this short grant; neither the owner bearer nor the browser cookie goes to a child PTY.
+  if (pathname === "/v1/els/remote-hosts/consent") {
+    if (method !== "GET") return jsonResponse({ error: "method-not-allowed" }, 405);
+    if (!opts.metaApi || operatorSignal(req, opts.metaApi).operatorSource !== "op-proxy")
+      return jsonResponse({ error: "forbidden" }, 403);
+    if (!isResourceLedgerTransportSecure(req, opts, server))
+      return jsonResponse({ error: "secure-transport-required" }, 403);
+    let binding: { memberId: string; sessionDigest: string } | null | undefined;
+    try { binding = (opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))?.sessionBinding?.(req); }
+    catch { return jsonResponse({ error: "forbidden" }, 403); }
+    if (!binding || new URL(req.url).search) return jsonResponse({ error: "forbidden" }, 403);
+    const nonce = randomBytes(16).toString("base64");
+    const page = `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>원격 ELS 읽기 동의</title><main><h1>원격 ELS 호스트 목록 읽기</h1><p>이 브라우저에서 동의하면 60초 동안 이 Nexus의 호스트 메타 정보만 읽는 자격을 발급합니다.</p><button id="agree" type="button">동의하고 읽기 자격 발급</button><button id="revoke" type="button" disabled>읽기 자격 철회</button><button id="retry" type="button" disabled>이전 자격 철회 재시도</button><p id="status" role="status"></p><output id="grant"></output></main><script nonce="${nonce}">
+const agree=document.getElementById('agree');
+const revoke=document.getElementById('revoke');
+const retry=document.getElementById('retry');
+const status=document.getElementById('status');
+const output=document.getElementById('grant');
+let issuedId=null;
+let expiresAt=0;
+let issuing=false;
+let retrying=false;
+const revokingIds=new Set();
+const failedRevocations=new Map();
+const refreshRetry=()=>{
+  for(const [id,expiry] of failedRevocations)if(Date.now()>=expiry)failedRevocations.delete(id);
+  retry.disabled=retrying||failedRevocations.size===0;
+};
+agree.addEventListener('click',async()=>{
+  if(issuing)return;
+  if(issuedId&&!revokingIds.has(issuedId)&&Date.now()<expiresAt){
+    status.textContent='기존 읽기 자격 사용 중';
+    return;
+  }
+  issuing=true;
+  agree.disabled=true;
+  status.textContent='발급 중';
+  try {
+    const response=await fetch('/v1/els/remote-hosts/capabilities',{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:JSON.stringify({consent:true})});
+    if(!response.ok)throw new Error('refused');
+    const grant=await response.json();
+    const nextExpiry=Date.parse(grant.expiresAt);
+    if(!/^[a-f0-9]{16}$/.test(grant.id)||typeof grant.token!=='string'||!Number.isFinite(nextExpiry)||nextExpiry<=Date.now())throw new Error('invalid grant');
+    issuedId=grant.id;
+    expiresAt=nextExpiry;
+    output.textContent=grant.token;
+    revoke.disabled=false;
+    status.textContent='60초 동안 유효한 읽기 자격';
+  } catch { status.textContent='발급 거부됨'; }
+  finally { issuing=false; agree.disabled=false; }
+});
+revoke.addEventListener('click',async()=>{
+  const revokingId=issuedId;
+  if(!revokingId||revokingIds.has(revokingId))return;
+  const revokingExpiry=expiresAt;
+  revokingIds.add(revokingId);
+  revoke.disabled=true;
+  status.textContent='철회 중';
+  try {
+    const response=await fetch('/v1/els/remote-hosts/capabilities/'+revokingId,{method:'DELETE',credentials:'include'});
+    if(!response.ok)throw new Error('refused');
+    if(issuedId===revokingId){
+      issuedId=null;
+      expiresAt=0;
+      output.textContent='';
+      status.textContent='읽기 자격 철회됨';
+    }
+  } catch {
+    if(issuedId===revokingId)status.textContent='철회 실패';
+    else {
+      failedRevocations.set(revokingId,revokingExpiry);
+      status.textContent='이전 자격 철회 실패';
+      refreshRetry();
+    }
+  }
+  finally {
+    revokingIds.delete(revokingId);
+    revoke.disabled=!issuedId||revokingIds.has(issuedId);
+  }
+});
+retry.addEventListener('click',async()=>{
+  if(retrying)return;
+  refreshRetry();
+  const id=failedRevocations.keys().next().value;
+  if(!id)return;
+  retrying=true;
+  retry.disabled=true;
+  try {
+    const response=await fetch('/v1/els/remote-hosts/capabilities/'+id,{method:'DELETE',credentials:'include'});
+    if(!response.ok)throw new Error('refused');
+    failedRevocations.delete(id);
+    status.textContent='이전 자격 철회됨';
+  } catch { status.textContent='이전 자격 철회 재시도 실패'; }
+  finally { retrying=false; refreshRetry(); }
+});
+</script></html>`;
+    return new Response(page, { status: 200, headers: {
+      "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
+      "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    } });
+  }
+  const revokeRemoteEls = /^\/v1\/els\/remote-hosts\/capabilities\/([a-f0-9]{16})$/.exec(pathname);
+  if (revokeRemoteEls) {
+    if (method !== "DELETE") return jsonResponse({ error: "method-not-allowed" }, 405);
+    if (!opts.metaApi || operatorSignal(req, opts.metaApi).operatorSource !== "op-proxy")
+      return jsonResponse({ error: "forbidden" }, 403);
+    if (!isResourceLedgerTransportSecure(req, opts, server))
+      return jsonResponse({ error: "secure-transport-required" }, 403);
+    const origin = remoteElsRequestOrigin(req, opts, server);
+    if (req.headers.get("origin") !== origin || new URL(req.url).search)
+      return jsonResponse({ error: "forbidden" }, 403);
+    let binding: { memberId: string; sessionDigest: string } | null | undefined;
+    try { binding = (opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))?.sessionBinding?.(req); }
+    catch { return jsonResponse({ error: "forbidden" }, 403); }
+    return binding && remoteElsCapabilities?.revoke(revokeRemoteEls[1]!, origin, binding)
+      ? jsonResponse({ ok: true }) : jsonResponse({ error: "not-found" }, 404);
+  }
+  if (pathname === "/v1/els/remote-hosts/capabilities") {
+    if (method !== "POST") return jsonResponse({ error: "method-not-allowed" }, 405);
+    if (!opts.metaApi || operatorSignal(req, opts.metaApi).operatorSource !== "op-proxy")
+      return jsonResponse({ error: "forbidden" }, 403);
+    if (!isResourceLedgerTransportSecure(req, opts, server))
+      return jsonResponse({ error: "secure-transport-required" }, 403);
+    const origin = remoteElsRequestOrigin(req, opts, server);
+    if (req.headers.get("origin") !== origin || new URL(req.url).search ||
+        req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return jsonResponse({ error: "consent-required" }, 403);
+    let binding: { memberId: string; sessionDigest: string } | null | undefined;
+    try {
+      const members = opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders);
+      binding = members?.sessionBinding?.(req);
+      if (!members?.activeSessionDigest || !binding) return jsonResponse({ error: "consent-required" }, 403);
+    } catch { return jsonResponse({ error: "consent-required" }, 403); }
+    if (!binding || !remoteElsCapabilities) return jsonResponse({ error: "consent-required" }, 403);
+    let consent: unknown;
+    try {
+      const reader = req.body?.getReader();
+      if (!reader) return jsonResponse({ error: "consent-required" }, 403);
+      const chunks: Uint8Array[] = [];
+      let bytes = 0;
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        bytes += part.value.byteLength;
+        if (bytes > 128) { await reader.cancel(); return jsonResponse({ error: "consent-too-large" }, 413); }
+        chunks.push(part.value);
+      }
+      consent = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch { return jsonResponse({ error: "consent-required" }, 403); }
+    if (!consent || typeof consent !== "object" || Array.isArray(consent) ||
+        Object.keys(consent).length !== 1 || (consent as { consent?: unknown }).consent !== true)
+      return jsonResponse({ error: "consent-required" }, 403);
+    try {
+      const issued = remoteElsCapabilities.issue(origin, binding);
+      return new Response(JSON.stringify(issued), { status: 201, headers: {
+        "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
+      } });
+    } catch { return jsonResponse({ error: "grant-unavailable" }, 503); }
+  }
+
   if (pathname === "/v1/els/remote-hosts") {
-    // The normal /v1 gate accepts same-origin and some temporary credentials. This control-plane
-    // projection requires the owner bearer configured for this Nexus origin, even on loopback.
-    if (!opts.metaApi || bearerCredential(req, opts.metaApi) !== "bearer-match")
+    // The normal /v1 gate accepts same-origin and temporary credentials. This projection
+    // requires this Nexus origin's owner bearer or the exact short GET grant.
+    const offered = req.headers.get("authorization");
+    const presented = offered?.startsWith("Bearer ") ? offered.slice(7).trim() : "";
+    const owner = !!opts.metaApi && bearerCredential(req, opts.metaApi) === "bearer-match";
+    const scopedBinding = remoteElsCapabilities?.bindingFor(
+      presented, remoteElsRequestOrigin(req, opts, server), method, pathname);
+    let scoped = false;
+    if (scopedBinding) {
+      try {
+        scoped = !!(opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))
+          ?.activeSessionDigest?.(scopedBinding.memberId, scopedBinding.sessionDigest);
+      } catch { scoped = false; }
+    }
+    if (!owner && !scoped)
       return jsonResponse({ error: "unauthorized" }, 401);
     if (!isResourceLedgerTransportSecure(req, opts, server))
       return jsonResponse({ error: "secure-transport-required" }, 403);
     if (method !== "GET") return jsonResponse({ error: "method-not-allowed" }, 405);
+    if (!owner && new URL(req.url).search) return jsonResponse({ error: "query-not-allowed" }, 400);
     if (!opts.workerRegistrySnapshot) return jsonResponse({ error: "worker-registry-unavailable" }, 503);
     try {
       const body = projectRemoteElsHosts(opts.workerRegistrySnapshot(), Date.now());
+      if (scopedBinding) {
+        try {
+          if (!remoteElsCapabilities?.bindingFor(presented, remoteElsRequestOrigin(req, opts, server), method, pathname)
+            || !(opts.membersApi ?? defaultMembersApi(opts.appHost, opts.capabilityProviders))
+            ?.activeSessionDigest?.(scopedBinding.memberId, scopedBinding.sessionDigest))
+            return jsonResponse({ error: "unauthorized" }, 401);
+        } catch { return jsonResponse({ error: "unauthorized" }, 401); }
+      }
       return new Response(JSON.stringify(body), { status: 200, headers: {
         "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
       } });
@@ -3296,6 +3488,8 @@ export async function routeRequest(
     }
   }
 
+  // Warm-pool pool declarations are authoritative in the Nexus resource ledger.
+  // Machine credentials can read only declarations that include their host; owner bearer can publish declarations.
   if (pathname === "/v1/resource-ledger/pools") {
     if (method === "GET") {
       if (!isResourceLedgerTransportSecure(req, opts, server)) {

@@ -93,7 +93,7 @@ export function preflightMergeHistory(input: { pr: string; head: string; baseTip
   }
   // Proven resolution wins over an unmeasured sibling merge: the merge-base diff covers both.
   if (resolved.length > 0) {
-    // SMART-MERGE: merges git-smart wrote carry a `Smart-Merge:` trailer (rebuild / merge + ladder steps) — same rule as a
+    // SMART-MERGE: merges kit/smart-merge wrote carry a `Smart-Merge:` trailer (rebuild / merge + ladder steps) — same rule as a
     // hand-resolved merge (review the PR-own delta merge-base..head), only labelled.
     const smart = resolved.filter(m => /^Smart-Merge:/m.test(git(['show', '-s', '--format=%B', m]).stdout));
     return { status: 'clean', mergeCommits, reviewedDiff: 'merge-base', mergeBase: base.toLowerCase(), resolutionMerges: resolved, ...(smart.length ? { smartMerges: smart } : {}) };

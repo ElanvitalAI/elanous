@@ -1,5 +1,5 @@
 /**
- * The git seam for src/git-smart (SMART-MERGE · CEO 11-27): one synchronous runner bound to a working directory.
+ * The git seam for src/kit/smart-merge (SMART-MERGE · CEO 11-27): one synchronous runner bound to a working directory.
  * Lives under src/git-fs/ so the spawn-discipline ratchet (I-T4) sees every smart-merge git call go through the seam.
  */
 import { spawnSync } from 'node:child_process';

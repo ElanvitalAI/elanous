@@ -67,6 +67,73 @@ function MarkdownBody({ text }: { text: string }) {
   );
 }
 
+/** DEMO-1121-WEBCHAT-CITATION (0.3.30 · 대표 11-19 용평 데모 핵심) — 근거 인용 블록 렌더러.
+ *  계약 정본 = ChatCitation.sim.test.tsx (red-first · 시험이 재료보다 우선):
+ *   - 인용 컨테이너: data-elanous-citation · 영문 UI 라벨 'Source:' + 출처명 그대로
+ *   - locator 있으면 위치(예: 'paragraph 3') 표시 · url 있으면 <a href> 출처 링크
+ *   - 긴 구절(폴드 대상)은 기본 접힘 → data-elanous-citation-toggle 버튼(aria-expanded)
+ *     클릭으로 원문 구절(quote) 노출. 짧은 구절은 접지 않고 바로 보여 준다. */
+type CitationBlock = Extract<ChatBlock, { kind: 'citation' }>;
+
+/** 폴드 판정 — 이 길이를 넘거나 줄이 둘 이상이면 좁은 폭에서 기본 접힌다. */
+const CITATION_FOLD_MAX_CHARS = 120;
+
+/** JUD must ⓒ (#38941 r2) — only http(s) urls become anchors; anything else (e.g. `javascript:`)
+ *  renders as plain text, so a citation url can never become a click-time XSS vector.
+ *  React 19 does not sanitize javascript: hrefs on its own. */
+const SAFE_CITATION_URL = /^https?:\/\//i;
+
+function CitationBlockView({ block }: { block: CitationBlock }) {
+  const [open, setOpen] = useState(false);
+  const foldable = block.quote.length > CITATION_FOLD_MAX_CHARS || block.quote.includes('\n');
+  return (
+    <div
+      data-elanous-citation=""
+      className="rounded border border-border bg-muted/40 px-2 py-1.5 text-xs"
+    >
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="font-semibold text-muted-foreground">Source:</span>
+        <span>{block.sourceLabel}</span>
+        {block.locator && <span className="text-muted-foreground">· {block.locator}</span>}
+        {block.url && (SAFE_CITATION_URL.test(block.url) ? (
+          <a
+            href={block.url}
+            target="_blank"
+            rel="noreferrer"
+            className="break-all text-muted-foreground underline underline-offset-2"
+          >
+            {block.url}
+          </a>
+        ) : (
+          <span className="break-all text-muted-foreground">{block.url}</span>
+        ))}
+      </div>
+      {foldable ? (
+        <>
+          <button
+            type="button"
+            data-elanous-citation-toggle={true}
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            className="mt-1 cursor-pointer text-muted-foreground underline underline-offset-2"
+          >
+            {open ? 'Hide quote' : 'Show quote'}
+          </button>
+          {open && (
+            <blockquote className="mt-1 whitespace-pre-wrap break-words border-l-2 border-border pl-2">
+              {block.quote}
+            </blockquote>
+          )}
+        </>
+      ) : (
+        <blockquote className="mt-1 whitespace-pre-wrap break-words border-l-2 border-border pl-2">
+          {block.quote}
+        </blockquote>
+      )}
+    </div>
+  );
+}
+
 /** Phase B-3 (PWA chat streaming · 2026-05-06) — tool lifecycle pill.
  *  Collapsed: status icon + tool name + 1-line summary. Expanded
  *  (click to toggle): args JSON for inspection. Status icon glyphs
@@ -183,6 +250,10 @@ function BlocksBody({ blocks, showCards, mobileSimple = false }: { blocks: ChatB
         if (block.kind === 'mcp_app') {
           return <McpAppBlock key={`${block.toolId}-${idx}`} block={block} />;
         }
+        // DEMO-1121-WEBCHAT-CITATION — 근거 인용 블록(quote · 출처명 · 위치 · 링크).
+        if (block.kind === 'citation') {
+          return <CitationBlockView key={`citation-${idx}`} block={block} />;
+        }
         // M3 (PLAN-rich-dev-feedback-multi-surface · 2026-05-13) —
         // Feedback Envelope-derived blocks. Merge key is the
         // envelope blockId so React's reconciler keeps the same
@@ -249,7 +320,8 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   const finalText = split ? message.text.slice(message.finalTextStart ?? 0) : '';
   const priorText = split ? message.text.slice(0, message.finalTextStart ?? 0) : message.text;
   const visible = blocks.filter((block) =>
-    block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result',
+    block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
+    || block.kind === 'citation',
   );
   const hidden = blocks.filter((block) =>
     block.kind === 'tool_use' || block.kind === 'agent_thinking' || block.kind === 'agent_status'

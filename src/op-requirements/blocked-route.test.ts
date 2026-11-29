@@ -44,6 +44,59 @@ describe('REQ-BLOCK-ROUTE-TO-ASKEE', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  test('dormant ORCHESTRATOR remains pending across turns, then delivers once on return', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'req-pending-'));
+    let live = false;
+    const mails: Array<{ to: string; kind: string; body: string; refs: string[] }> = [];
+    try {
+      const turnEnd = (now: Date) => runRequirementTurnEnd({
+        seat: 'OP', humanTurn: null, now: () => now, stateRoot: () => root, log: () => {},
+        isLive: () => live, startTurnIfIdle: () => ({ opened: true, turnId: 't' }),
+        gather: async () => ({ seed: { delegated: [{ commitmentId: 'c-91', msgId: '91', text: 'finish the task', status: 'open', peer: 'ORCHESTRATOR' }] }, waitState: () => 'none' as const }),
+        postMail: (m) => { mails.push(m); return 101; }, coordinatorOf: () => 'OP',
+      });
+      await turnEnd(at(0));
+      await turnEnd(at(1));
+      let r = readStore(requirementStorePath(root, 'OP')).requirements[0]!;
+      expect(mails).toHaveLength(0);
+      expect(r.blockRoute?.pendingReask).toMatchObject({ to: 'ORCHESTRATOR', refs: ['req-reask:req:msg:91'], reason: 'recipient dormant; no legal alternate' });
+      expect(r.blockRoute?.reaskAt).toBeUndefined();
+      await turnEnd(at(2));
+      expect(mails).toHaveLength(0);
+      live = true;
+      await turnEnd(at(3));
+      await turnEnd(at(4));
+      r = readStore(requirementStorePath(root, 'OP')).requirements[0]!;
+      expect(mails).toHaveLength(1);
+      expect(mails[0]).toMatchObject({ to: 'ORCHESTRATOR', refs: ['req-reask:req:msg:91'] });
+      expect(r.blockRoute?.pendingReask).toBeUndefined();
+      expect(r.blockRoute?.reaskMsgId).toBe(101);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a failed post remains durable pending and can retry', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'req-post-fail-'));
+    let succeeds = false;
+    try {
+      const run = (now: Date) => runRequirementTurnEnd({
+        seat: 'OP', humanTurn: null, now: () => now, stateRoot: () => root, log: () => {}, isLive: () => true,
+        startTurnIfIdle: () => ({ opened: true, turnId: 't' }),
+        gather: async () => ({ seed: { delegated: [{ commitmentId: 'c-92', msgId: '92', text: 'finish', status: 'open', peer: 'ORCHESTRATOR' }] }, waitState: () => 'none' as const }),
+        postMail: () => succeeds ? 102 : undefined,
+      });
+      await run(at(0));
+      await run(at(1));
+      let r = readStore(requirementStorePath(root, 'OP')).requirements[0]!;
+      expect(r.blockRoute?.pendingReask?.refs).toEqual(['req-reask:req:msg:92']);
+      expect(r.blockRoute?.reaskAt).toBeUndefined();
+      succeeds = true;
+      await run(at(2));
+      r = readStore(requirementStorePath(root, 'OP')).requirements[0]!;
+      expect(r.blockRoute?.pendingReask).toBeUndefined();
+      expect(r.blockRoute?.reaskMsgId).toBe(102);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test('a hand seat silent after the re-ask → exception line to its coordinator; no coordinator above → stale', () => {
     const base: Requirement = { id: 'req:msg:9', source: { kind: 'delegated-request', msgId: '9', commitmentId: 'c9' }, title: 'fix it', closeCondition: 'x', next: 'y',
       status: 'blocked', revision: 1, createdAt: T0.toISOString(), updatedAt: T0.toISOString(), peer: 'TC-H1', blockRoute: { reaskAt: '2026-11-25T10:00:00.000Z' } };

@@ -3,8 +3,11 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
+import type { Socket } from 'node:net';
 import { authorizeRequest, isMutating } from './server-auth.js';
-import { createOverlayRegistry } from './overlay-registry.js';
+import { createOverlayRegistry, serveOverlayWatch, snapshotForOverlayViewer } from './overlay-registry.js';
+import { emptyStack, openLayer, parseStack, shownIn } from './overlay-stack.js';
 import { chooseFrame } from './elements/element.js';
 import { elementKeys, elementRenderers } from './elements/index.js';
 import { toast } from './elements/toast.js';
@@ -182,6 +185,114 @@ test('attach app: keys chain on the local copy — j, j (clamped at the last of 
   expect(updates.map((u) => (u as { cursor: number }).cursor)).toEqual([1, 1, 0]);   // two entries: the second j stays on the last row, k goes back
 });
 
+test('reopening an element in another workspace displays it in the requesting workspace', () => {
+  const { registry } = fresh('reopen-workspace');
+  expect(registry.apply({ action: 'open', kind: 'obsidian', ws: 'w1' }).exitCode).toBe(0);
+  expect(registry.apply({ action: 'open', kind: 'obsidian', ws: 'w2' }).exitCode).toBe(0);
+  const layer = registry.stack().layers.find((item) => item.kind === 'obsidian' && item.ownerWorkspace === 'w2');
+  expect(layer).toBeDefined();
+  expect(layer?.minimized).not.toBe(true);
+});
+
+test('reopening raises the existing layer in its own workspace without moving another', () => {
+  const { registry } = fresh('raise-own-workspace');
+  registry.apply({ action: 'open', kind: 'obsidian', ws: 'w1' });
+  registry.apply({ action: 'open', kind: 'obsidian', ws: 'w2' });
+  const before = registry.stack().layers.filter((layer) => layer.kind === 'obsidian');
+  const first = before.find((layer) => layer.ownerWorkspace === 'w1')!;
+  const second = before.find((layer) => layer.ownerWorkspace === 'w2')!;
+  const result = registry.apply({ action: 'open', kind: 'obsidian', ws: 'w1' });
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.message)).toMatchObject({ id: first.id, raised: true });
+  const after = registry.stack().layers.filter((layer) => layer.kind === 'obsidian');
+  expect(after).toHaveLength(2);
+  expect(after.find((layer) => layer.id === second.id)?.ownerWorkspace).toBe('w2');
+  expect(after.find((layer) => layer.id === first.id)!.seq).toBeGreaterThan(second.seq);
+});
+
+test('tiles in different workspaces do not consume each other’s layout slots', () => {
+  const { registry } = fresh('tile-workspace-isolation');
+  registry.apply({ action: 'open', kind: 'obsidian', frame: 'tile', ws: 'w1' });
+  const first = registry.stack().layers.find((layer) => layer.kind === 'obsidian' && layer.ownerWorkspace === 'w1')!;
+  registry.apply({ action: 'open', kind: 'obsidian', frame: 'tile', ws: 'w2' });
+  const layers = registry.stack().layers.filter((layer) => layer.kind === 'obsidian');
+  expect(layers.find((layer) => layer.id === first.id)?.rect).toEqual(first.rect);
+  expect(layers.find((layer) => layer.ownerWorkspace === 'w2')?.rect).toEqual(first.rect);
+});
+
+test('workbench opens its own workspace instead of moving another workspace’s element', () => {
+  const { registry } = fresh('workbench-workspace');
+  registry.apply({ action: 'open', kind: 'obsidian', ws: 'w1' });
+  const original = registry.stack().layers.find((item) => item.kind === 'obsidian')!;
+  expect(registry.apply({ action: 'workbench', ws: 'w2' }).exitCode).toBe(0);
+  const layers = registry.stack().layers.filter((item) => item.kind === 'obsidian');
+  expect(layers.find((item) => item.id === original.id)?.ownerWorkspace).toBe('w1');
+  expect(layers.some((item) => item.ownerWorkspace === 'w2' && item.id !== original.id)).toBe(true);
+});
+
+test('close by kind with a workspace targets only that workspace', () => {
+  const { registry } = fresh('close-workspace');
+  registry.apply({ action: 'open', kind: 'obsidian', ws: 'w1' });
+  registry.apply({ action: 'open', kind: 'obsidian', ws: 'w2' });
+  const request = { action: 'close' as const, kind: 'obsidian', ws: 'w1' };
+  expect(registry.workspaceOfRequest(request)).toBe('w1');
+  expect(registry.apply(request).exitCode).toBe(0);
+  expect(registry.stack().layers.filter((layer) => layer.kind === 'obsidian').map((layer) => layer.ownerWorkspace)).toEqual(['w2']);
+  expect(registry.apply(request).exitCode).toBe(1);
+});
+
+test('closing a workspace preserves the same element in another workspace', () => {
+  const { registry } = fresh('close-one-workspace');
+  registry.apply({ action: 'open', kind: 'obsidian', ws: 'w1' });
+  registry.apply({ action: 'open', kind: 'obsidian', ws: 'w2' });
+  const second = registry.stack().layers.find((layer) => layer.kind === 'obsidian' && layer.ownerWorkspace === 'w2')!;
+  registry.closeWorkspace('w1');
+  expect(registry.stack().layers.some((layer) => layer.ownerWorkspace === 'w1')).toBe(false);
+  expect(registry.stack().layers.find((layer) => layer.id === second.id)?.ownerWorkspace).toBe('w2');
+});
+
+test('foreign presence survives wire round trip without sensitive data or focus', () => {
+  const a = openLayer(emptyStack('pane:p1'), { kind: 'obsidian', key: 'private-a', band: 'float', ownerViewerId: 'device-a', ownerWorkspace: 'w1', pin: 'space', props: { secret: 'private-content' } });
+  const b = openLayer(a.stack, { kind: 'obsidian', key: 'private-b', band: 'float', ownerViewerId: 'device-b', ownerWorkspace: 'w2', pin: 'space', props: { secret: 'foreign-secret' } });
+  const snapshot = snapshotForOverlayViewer(b.stack, 'device-a');
+  const wire = JSON.stringify(snapshot);
+  expect(wire).not.toContain('foreign-secret');
+  expect(wire).not.toContain('private-b');
+  expect(wire).toContain('private-content');
+  const parsed = parseStack(JSON.parse(wire))!;
+  const marker = parsed.layers.find(layer => layer.ownerViewerId === 'device-b')!;
+  expect(marker).toBeDefined();
+  expect(marker.props).toBeUndefined();
+  expect(marker.focus).toBe('none');
+  expect(shownIn(marker, 'w2')).toBe(true);
+  expect(shownIn(marker, 'w1')).toBe(false);
+  expect(parsed.focus).not.toContain(marker.id);
+  expect(parsed.layers.find(layer => layer.id === a.id)?.ownerViewerId).toBe('device-a');
+});
+
+test('overlay watch tracks independent viewers until their last socket closes', () => {
+  const { registry } = fresh('viewer-watch');
+  class FakeSocket extends EventEmitter {
+    destroyed = false;
+    writableLength = 0;
+    write(_data: string): boolean { return true; }
+  }
+  const first = new FakeSocket();
+  const reconnect = new FakeSocket();
+  const other = new FakeSocket();
+  serveOverlayWatch(registry, first as unknown as Socket, 'device-a');
+  serveOverlayWatch(registry, reconnect as unknown as Socket, 'device-a');
+  serveOverlayWatch(registry, other as unknown as Socket, 'device-b');
+  first.emit('error', new Error('disconnected'));
+  first.emit('close');
+  expect(registry.viewerConnected('device-a')).toBe(true);
+  reconnect.emit('close');
+  expect(registry.viewerConnected('device-a')).toBe(false);
+  expect(registry.viewerConnected('device-b')).toBe(true);
+  other.emit('close');
+  expect(registry.viewerConnected('device-b')).toBe(false);
+});
+
 test('workspaceOfRequest: open → its ws; close by kind or id → the target layer owner (the door checks it)', () => {
   const { registry } = fresh('wsreq');
   registry.apply({ action: 'open', kind: 'obsidian', ws: 'w7' });
@@ -190,4 +301,30 @@ test('workspaceOfRequest: open → its ws; close by kind or id → the target la
   expect(registry.workspaceOfRequest({ action: 'close', kind: 'obsidian' })).toBe('w7');
   expect(registry.workspaceOfRequest({ action: 'close', id })).toBe('w7');
   expect(registry.workspaceOfRequest({ action: 'close', kind: 'toast' })).toBeUndefined();
+});
+
+test('viewer popups raise per owner and clean up only after final disconnect grace', async () => {
+  const { registry } = fresh('viewer-owner-lifecycle', { viewerGraceMs: 30 });
+  const a1 = registry.connectViewer('device-a');
+  const a2 = registry.connectViewer('device-a');
+  const b = registry.connectViewer('device-b');
+  const open = (viewerId: string) => json(registry.apply({ action: 'open', kind: 'obsidian', frame: 'popup', ws: 'w1', viewerId }).message);
+  const first = open('device-a');
+  const second = open('device-b');
+  expect(first.id).not.toBe(second.id);
+  expect(open('device-a')).toMatchObject({ id: first.id, raised: true });
+  expect(registry.stack().layers.map((l) => l.ownerViewerId).sort()).toEqual(['device-a', 'device-b']);
+  a1();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(registry.stack().layers).toHaveLength(2);
+  a2();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const reconnected = registry.connectViewer('device-a');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(registry.stack().layers).toHaveLength(2);
+  reconnected();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(registry.stack().layers.map((l) => l.ownerViewerId)).toEqual(['device-b']);
+  b();
+  registry.dispose();
 });

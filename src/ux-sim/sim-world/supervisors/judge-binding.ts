@@ -53,7 +53,9 @@ export async function wake(ctx: SimWorldScenarioContext, tag: string, engine: Si
   /** SUPERVISORS-EXECUTE-NOT-PROPOSE scenes: extra ports (runSimScene · post) ⊕ registered HOLDs ⊕ the PR files (security-4). */
   more?: { readonly ports?: Partial<ButlerPorts>; readonly holds?: ButlerView['holds']; readonly files?: (pr: number) => string[];
     /** SIM-RETRY-PER-BUILD · SIM-SCENES-OWN-DIFF scenes: the butler's build commit ⊕ the PR-own change lines port. */
-    readonly build?: string; readonly ownChange?: CollectorDeps['ownChange'] }): Promise<Outcome> {
+    readonly build?: string; readonly ownChange?: CollectorDeps['ownChange'];
+    /** JUDGE-SIM-TEST-IN-RECEIPT scenes: the test files the receipt's focused stage ran (receipt.json `focused`). */
+    readonly focusedList?: (pr: number) => string[] }): Promise<Outcome> {
   const root = join(ctx.universeRoot, tag);
   mkdirSync(join(root, 'land-graph'), { recursive: true });
   if (sweepRows.length) appendFileSync(join(root, 'land-graph', 'cell-link.jsonl'), sweepRows.map(r => JSON.stringify({ at: NOW.toISOString(), version: '0.3.39', mergedAt: NOW.toISOString(), ...r })).join('\n') + '\n');
@@ -64,7 +66,7 @@ export async function wake(ctx: SimWorldScenarioContext, tag: string, engine: Si
   const deps: CollectorDeps = {
     merged: new Map(prs.map(p => [p.pr, 'f'.repeat(40)] as const)), landedHead: pr => byPr.get(pr)?.landedHead ?? head(pr), cacheDir: join(root, 'butler'),
     prMeta: (pr): PrMeta | null => { const p = byPr.get(pr); return p ? { head: p.landedHead ?? head(pr), files: more?.files?.(pr) ?? [`src/sim-${pr}.ts`], title: p.title, body: p.body, headRef: p.headRef } : null; },
-    receipt: (pr, h) => { const at = byPr.get(pr)?.receiptHead ?? h; return { head: at, dir: `PREGATE-GREEN/${pr}-${at.slice(0, 12)}-minim5`, focusedFiles: 1, focused: { pass: 7, fail: 0 } }; },
+    receipt: (pr, h) => { const at = byPr.get(pr)?.receiptHead ?? h; return { head: at, dir: `PREGATE-GREEN/${pr}-${at.slice(0, 12)}-minim5`, focusedFiles: 1, focused: { pass: 7, fail: 0 }, ...(more?.focusedList ? { focusedList: more.focusedList(pr) } : {}) }; },
     security: () => [], cells: [...cells.values()], pipelineCells: pr => pipeline.get(pr) ?? [],
     ...(trails ? { trail: (id: string) => trails[id] } : {}),
     ...(more?.ownChange ? { ownChange: more.ownChange } : {}),

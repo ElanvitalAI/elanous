@@ -85,6 +85,10 @@ export interface PrFacts {
   readonly binding: PrCellBinding | null;
   /** JUDGE-SIM-RECEIPT: registered sim scene ids the PR body names (its scene table) — absent = none / body unknown. */
   readonly scenes?: readonly string[];
+  /** JUDGE-SCENE-FROM-PR-DIFF: registered scene ids the PR's own diff registers/changes (collector · sim criterion without a scene). */
+  readonly diffScenes?: readonly string[];
+  /** JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files (sim_evidence.sim_tests) its same-head receipt's focused stage ran and passed. */
+  readonly simTests?: readonly string[];
 }
 
 /** The receipt as judged (from the land graph's Receipt · src/cli/land-graph-cli.ts defaultLandDeps().receipt). */
@@ -96,6 +100,8 @@ export interface ReceiptFacts {
   readonly focusedBaseline?: { readonly mine: number; readonly onMain: number; readonly newFailures: readonly string[] };
   /** Taken on this older head and reused by patch-id (#40358 reuseByPatchId · PR-own delta equal). */
   readonly reusedFrom?: string;
+  /** JUDGE-SIM-TEST-IN-RECEIPT: the test files the receipt's focused stage ran (receipt.json `focused`) · absent = unknown. */
+  readonly focusedList?: readonly string[];
 }
 
 export type Verdict =

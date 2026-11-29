@@ -110,7 +110,9 @@ export async function versionInPlay(hqRoot: string, ledgerRoot: string): Promise
     if (!next) break;
     version = next;
   }
-  return version;
+  // WORK-NEXT-AFTER-CUT — once that board's cut is done (cutAt passed ⊕ cut.json / release branch), the next scheduled board.
+  const { liveWorkingVersion } = await import('../release-loop/working-version.js');
+  return liveWorkingVersion({ board: version, ledgerRoot }).version;
 }
 
 /** The planner snapshot from live state. Each probe fails open to null and is named in `unmeasured`. */
@@ -195,6 +197,39 @@ function cli(args: readonly string[]): string {
   return out;
 }
 
+/**
+ * OP's wake door — ONE path for every machine wake that speaks as OP (the planner's pull wake · the idle-with-work trigger
+ * IDLE-WITH-WORK-WAKE-ELS): the shared wake ledger claim (any waker inside `windowMs` → no second mail · RAIL30 ⑤ two
+ * unanswered wakes for the same cause → stop) → one OP mail of `kind` → wakeRecipient (els = input into an idle pane ·
+ * eln = its mail queue opens the turn · a human pane without opt-in is never typed into). Mail from OP sits above every
+ * seat on the ladder, so the seat router opens a turn for it (seat-mail-turn-policy «order»).
+ */
+export interface OpWakeIo {
+  /** Shared wake ledger (default: the instance's steward/wake-ledger.sqlite). */
+  ledgerPath?: string;
+  post?: (mail: { from: string; to: string; kind: string; body: string; refs: string[]; door: string }) => number;
+  knock?: (seat: string, id: number, message: { from: string; kind: string }) => Promise<{ result: string; reason?: string }>;
+}
+
+export async function opSeatWake(seat: string, lines: readonly string[], opts: { kind: string; cause: string; tag: string; ref: string; windowMs?: number; lastActivityMs?: number | null; now?: number }, io: OpWakeIo = {}):
+  Promise<{ posted: boolean; line: string; unanswered?: { count: number; raise: boolean } }> {
+  const { claimSeatWake, defaultWakeLedgerPath } = await import('../seat/wake-ledger.js');
+  const claim = claimSeatWake(io.ledgerPath ?? defaultWakeLedgerPath(), { seat, cell: opts.cause, by: 'OP', atMs: opts.now ?? Date.now(),
+    ...(opts.windowMs !== undefined ? { windowMs: opts.windowMs } : {}), ...(opts.lastActivityMs !== undefined ? { lastActivityMs: opts.lastActivityMs } : {}) });
+  if (!claim.ok) return { posted: false, line: claim.line, ...(claim.unanswered ? { unanswered: claim.unanswered } : {}) };
+  // OP-SILENCE-TURN-MAIL — a machine wake in OP's name is an automatic door (op-wake:<ref>), never OP's own turn.
+  const mail = { from: 'OP', to: seat, kind: opts.kind, body: `[${opts.tag}] ${lines.join(' · ')}`, refs: [opts.ref], door: `op-wake:${opts.ref}` };
+  let id: number;
+  if (io.post) id = io.post(mail);
+  else {
+    const { openMsgStore } = await import('../msg/msg-store.js');
+    const store = openMsgStore();
+    try { id = store.post(mail).id; } finally { store.close(); }
+  }
+  const woke = io.knock ? await io.knock(seat, id, { from: 'OP', kind: opts.kind }) : await (await import('./msg-wake.js')).wakeRecipient(seat, id, { from: 'OP', kind: opts.kind });
+  return { posted: true, line: `mail #${id} · ${woke.result}${woke.reason ? ` (${woke.reason})` : ''}` };
+}
+
 /** Live actuators for planner-owned actions. */
 export function liveNextActuators(roots: LiveRoots): NextActuators {
   return {
@@ -206,17 +241,8 @@ export function liveNextActuators(roots: LiveRoots): NextActuators {
       return `priorityOrder ${r.order.length} · hints ${Object.keys(r.hints).length}`;
     },
     async wake(seat, lines) {
-      const { openMsgStore } = await import('../msg/msg-store.js');
-      const { wakeRecipient } = await import('./msg-wake.js');
-      const { claimSeatWake, defaultWakeLedgerPath } = await import('../seat/wake-ledger.js');
-      // SHARED-WAKE-LEDGER: another waker inside its window → no second mail.
-      const claim = claimSeatWake(defaultWakeLedgerPath(), { seat, cell: 'op-pull', by: 'OP', atMs: Date.now() });
-      if (!claim.ok) return `skipped (${claim.line})`;
-      const store = openMsgStore();
-      let id: number;
-      try { id = store.post({ from: 'OP', to: seat, kind: 'coord', body: `[OP · pull] ${lines.join(' · ')}`, refs: ['op-pull-wake'] }).id; } finally { store.close(); }
-      const woke = await wakeRecipient(seat, id, { from: 'OP', kind: 'coord' });
-      return `mail #${id} · ${woke.result}${woke.reason ? ` (${woke.reason})` : ''}`;
+      const r = await opSeatWake(seat, lines, { kind: 'coord', cause: 'op-pull', tag: 'OP · pull', ref: 'op-pull-wake' });
+      return r.posted ? r.line : `skipped (${r.line})`;
     },
     async handMailBudget(hourlyCap) {
       const { openMsgStoreReadOnly } = await import('../msg/msg-store.js');

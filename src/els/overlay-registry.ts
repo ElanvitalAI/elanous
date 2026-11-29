@@ -7,6 +7,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Socket } from 'node:net';
+import { createOverlayViewerTracker } from './overlay-viewers.js';
 import type { ElsResult } from './core.js';
 import { elementOf } from './elements/index.js';
 import type { ElementContext, ElementDef, ElementFrame } from './elements/element.js';
@@ -27,6 +28,8 @@ export interface OverlayRequest {
   readonly props?: unknown;
   /** Owner workspace id (the attach view shows pin:'space' layers only in it). */
   readonly ws?: string;
+  /** Attach session that originated the action, when supplied by an interactive viewer. */
+  readonly viewerId?: string;
   readonly pin?: 'space' | 'all';
   readonly ttlMs?: number;
   /** ELS-ELEMENT-HOST: open → the frame (popup · tile · tab; omitted = the size rule for `view`, else popup);
@@ -45,6 +48,8 @@ const KEY = /^[A-Za-z0-9._-]{1,64}$/;
 
 export interface OverlayRegistry {
   readonly stack: () => OverlayStack;
+  readonly connectViewer: (viewerId: string) => () => void;
+  readonly viewerConnected: (viewerId: string) => boolean;
   readonly apply: (request: OverlayRequest) => ElsResult;
   /** The owner workspace of a layer (by id), for the door's own-workspace check. */
   readonly workspaceOfLayer: (id: string) => string | undefined;
@@ -58,6 +63,7 @@ export interface OverlayRegistry {
 
 export interface OverlayRegistryOptions {
   readonly dir: string;
+  readonly viewerGraceMs?: number;
   readonly now?: () => number;
   readonly setTimer?: (callback: () => void, ms: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
@@ -118,9 +124,22 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
   };
   /** ELS-ELEMENT-HOST: every tile-frame layer gets its slot of the tile grid (opening order), re-run after any tile change. */
   const layoutTiles = (stack: OverlayStack): OverlayStack => {
-    const tiles = stack.layers.filter((layer) => layer.frame === 'tile').sort((a, b) => openingOrder(a.id) - openingOrder(b.id));
-    const rects = tileRects(tiles.length);
-    return tiles.reduce((next, layer, slot) => JSON.stringify(layer.rect) === JSON.stringify(rects[slot]) ? next : updateLayer(next, layer.id, { rect: rects[slot]! }), stack);
+    // Workspaces do not share a viewport: an invisible tile in another space must not consume a slot here.
+    const groups = new Map<string | undefined, OverlayLayer[]>();
+    for (const layer of stack.layers.filter((one) => one.frame === 'tile')) {
+      const group = groups.get(layer.ownerWorkspace) ?? [];
+      group.push(layer);
+      groups.set(layer.ownerWorkspace, group);
+    }
+    let next = stack;
+    for (const tiles of groups.values()) {
+      tiles.sort((a, b) => openingOrder(a.id) - openingOrder(b.id));
+      const rects = tileRects(tiles.length);
+      for (const [slot, layer] of tiles.entries()) {
+        if (JSON.stringify(layer.rect) !== JSON.stringify(rects[slot])) next = updateLayer(next, layer.id, { rect: rects[slot]! });
+      }
+    }
+    return next;
   };
   /** Put a layer in `frame`: popup gets the element's own rect back, tab keeps its rect (hidden here), tiles re-layout. */
   const setFrame = (stack: OverlayStack, layer: OverlayLayer, def: ElementDef<unknown>, frame: ElementFrame): OverlayStack => {
@@ -140,15 +159,23 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
   const ok = (value: unknown): ElsResult => ({ exitCode: 0, message: JSON.stringify(value) });
   const bad = (message: string): ElsResult => ({ exitCode: 2, message: `els overlay: ${message}` });
   const target = (request: OverlayRequest) => request.id ? current.layers.find((layer) => layer.id === request.id)
-    : request.kind ? current.layers.filter((layer) => layer.kind === request.kind && (request.key === undefined || layer.key === request.key)).at(-1) : undefined;
+    : request.kind ? current.layers.filter((layer) => layer.kind === request.kind && (request.key === undefined || layer.key === request.key)
+      && (request.ws === undefined || layer.ownerWorkspace === request.ws)
+      && (request.viewerId === undefined || layer.ownerViewerId === undefined || layer.ownerViewerId === request.viewerId)).at(-1) : undefined;
 
+  const viewers = createOverlayViewerTracker((viewerId) => {
+    const owned = current.layers.filter((layer) => layer.ownerViewerId === viewerId && frameOf(layer) === 'popup');
+    if (owned.length) commit(layoutTiles(owned.reduce((stack, layer) => closeLayer(stack, layer.id), current)));
+  }, options.viewerGraceMs ?? 30_000);
   const registry: OverlayRegistry = {
     stack: () => current,
+    connectViewer: viewers.connect,
+    viewerConnected: viewers.isConnected,
     workspaceOfLayer: (id) => current.layers.find((layer) => layer.id === id)?.ownerWorkspace,
     workspaceOfRequest: (request) => request.action === 'open' || request.action === 'workbench' ? request.ws : target(request)?.ownerWorkspace,
     closeWorkspace: (ws) => commit(layoutTiles(closeWorkspace(current, ws))),
     onChange: (listener) => { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
-    dispose: () => { if (timer !== undefined) clearTimer(timer); timer = undefined; listeners.clear(); },
+    dispose: () => { if (timer !== undefined) clearTimer(timer); timer = undefined; viewers.dispose(); listeners.clear(); },
     apply(request) {
       if (!(OVERLAY_ACTIONS as readonly string[]).includes(request.action)) return bad(`unknown action ${JSON.stringify(request.action)} — ${OVERLAY_ACTIONS.join(' · ')}`);
       if (request.action === 'list') return ok(current);
@@ -169,6 +196,7 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
         const pin = request.pin ?? def.pinFor?.(props) ?? def.defaults.pin;
         const opened = openLayer(current, { kind: def.kind, key, band: def.defaults.band, focus: def.defaults.focus, rect: def.rect(props, others), props,
           ...(def.defaults.blocking ? { blocking: true } : {}), ...(pin ? { pin } : {}), ...(request.ws ? { ownerWorkspace: request.ws } : {}),
+          ...(frame === 'popup' && request.viewerId ? { ownerViewerId: request.viewerId } : {}),
           ...(ttl !== undefined ? { expiresAt: now() + ttl } : {}) });
         saveElement(def.kind, key, props);
         const placed = opened.stack.layers.find((one) => one.id === opened.id)!;
@@ -185,9 +213,10 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
           const def = elementOf(kind);
           if (!def || !def.frames.includes('tile')) { skipped.push(kind); continue; }
           // An element already open keeps its state: it only moves into the grid (open again would refresh its props).
-          const open = current.layers.find((one) => one.kind === kind && one.key === 'default');
-          const answer = open ? registry.apply({ action: 'frame', id: open.id, frame: 'tile' })
-            : registry.apply({ action: 'open', kind, frame: 'tile', ...(request.ws ? { ws: request.ws } : {}) });
+          const open = current.layers.find((one) => one.kind === kind && one.key === 'default' && one.ownerWorkspace === request.ws);
+          const viewer = request.viewerId ? { viewerId: request.viewerId } : {};
+          const answer = open ? registry.apply({ action: 'frame', id: open.id, frame: 'tile', ...viewer })
+            : registry.apply({ action: 'open', kind, frame: 'tile', ...(request.ws ? { ws: request.ws } : {}), ...viewer });
           if (answer.exitCode === 0) opened.push(kind); else skipped.push(kind);
         }
         return ok({ opened, skipped, note: skipped.length ? `not registered (or no tile frame): ${skipped.join(', ')}` : '' });
@@ -238,15 +267,35 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
 // 출처: same bound as subscribe — a watcher that does not read stops getting events once this much is queued.
 const WATCH_MAX_QUEUED_BYTES = 1_048_576;
 
+/** Preserve foreign-layer presence for workspace hints without exposing its content or making it focusable. */
+export function snapshotForOverlayViewer(stack: OverlayStack, viewerId?: string): OverlayStack {
+  const foreign = new Set<string>();
+  const layers = stack.layers.map((layer) => {
+    if (!layer.ownerViewerId || layer.ownerViewerId === viewerId) return layer;
+    foreign.add(layer.id);
+    return {
+      id: layer.id, kind: 'foreign-overlay', key: 'foreign', band: layer.band, seq: layer.seq,
+      rect: { anchor: 'center' as const, w: '1%' as const, h: '1%' as const }, focus: 'none' as const,
+      ownerViewerId: layer.ownerViewerId,
+      ...(layer.ownerWorkspace ? { ownerWorkspace: layer.ownerWorkspace } : {}),
+      ...(layer.pin ? { pin: layer.pin } : {}),
+      ...(layer.minimized ? { minimized: true } : {}),
+    };
+  });
+  return { ...stack, layers, focus: stack.focus.filter((id) => !foreign.has(id)) };
+}
+
 /** `overlay-watch`: one long connection — the stack at once, then every changed stack. Read-only; closing it unsubscribes. */
-export function serveOverlayWatch(registry: OverlayRegistry, socket: Socket): void {
+export function serveOverlayWatch(registry: OverlayRegistry, socket: Socket, viewerId?: string): void {
   if (socket.destroyed) return;
+  const disconnect = viewerId && /^[A-Za-z0-9._-]{1,128}$/.test(viewerId)
+    ? registry.connectViewer(viewerId) : () => {};
   const send = (stack: OverlayStack): void => {
     if (socket.destroyed || socket.writableLength > WATCH_MAX_QUEUED_BYTES) return;
-    socket.write(`${JSON.stringify({ type: 'overlay', stack })}\n`);
+    socket.write(`${JSON.stringify({ type: 'overlay', stack: snapshotForOverlayViewer(stack, viewerId) })}\n`);
   };
   const sub = registry.onChange(send);
-  const stop = (): void => sub.dispose();
+  const stop = (): void => { sub.dispose(); disconnect(); };
   socket.on('close', stop);
   socket.on('error', stop);
   send(registry.stack());

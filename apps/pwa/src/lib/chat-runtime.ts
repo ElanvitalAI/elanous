@@ -4,6 +4,7 @@
  */
 
 import { cardTextFromToolOutput } from './elanous-card';
+import { citationBlocksFromToolOutput } from './elanous-citation';
 import { parseDeployResult, type DeployResult } from './chat-deploy';
 import { contextSources, type ContextSource } from '../components/chat/context-sources';
 import type {
@@ -186,6 +187,29 @@ export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown): boolean 
   return true;
 }
 
+/** DEMO-1121-WEBCHAT-CITATION (JUD must ⓐ · #38941 r2) — a tool answer's ```elanous-citation```
+ *  fences become their own `kind: 'citation'` blocks (CitationBlockView renders them; fields
+ *  per elanous-citation.ts, the same shapes as the block union). Same rule as pushToolCards:
+ *  the pill never shows a tool's raw output text, so the fence must not reach the transcript —
+ *  the citation block replaces it. Returns how many blocks were pushed (0 when none). */
+export function pushCitationBlocks(blocks: ChatBlock[], rawOutput: unknown): number {
+  const citations = citationBlocksFromToolOutput(rawOutput);
+  let pushed = 0;
+  for (const citation of citations) {
+    if (blocks.some((b) => b.kind === 'citation'
+      && b.quote === citation.quote && b.sourceLabel === citation.sourceLabel && b.url === citation.url)) continue;
+    blocks.push({
+      kind: 'citation',
+      quote: citation.quote,
+      sourceLabel: citation.sourceLabel,
+      ...(citation.url !== undefined ? { url: citation.url } : {}),
+      ...(citation.locator !== undefined ? { locator: citation.locator } : {}),
+    });
+    pushed += 1;
+  }
+  return pushed;
+}
+
 export function pushDeployResult(blocks: ChatBlock[], toolId: string, toolName: string, rawOutput: unknown): boolean {
   const result = parseDeployResult(toolName, rawOutput);
   if (!result) return false;
@@ -251,6 +275,12 @@ export type ChatBlock =
   | { kind: 'deploy_result'; toolId: string; result: DeployResult }
   | { kind: 'text'; text: string }
   | { kind: 'image'; src: string; mediaType: string; alt?: string }
+  /** DEMO-1121-WEBCHAT-CITATION (0.3.30 · 대표 11-19 용평 데모 핵심) — 근거 인용 블록.
+   *  계약 정본 = ChatCitation.sim.test.tsx (red-first · 시험이 재료보다 우선):
+   *  quote(원문 구절) · sourceLabel(출처명 · 콘텐츠 데이터) · url(웹 근거 링크) ·
+   *  locator(원문 위치 · 예: 'paragraph 3'). 렌더는 ChatMessage.tsx 의
+   *  CitationBlockView — 컨테이너 data-elanous-citation · 영문 UI 라벨 'Source:'. */
+  | { kind: 'citation'; quote: string; sourceLabel: string; url?: string; locator?: string }
   | {
       kind: 'tool_use';
       id: string;
@@ -886,6 +916,8 @@ export async function runChatTurnStreaming(
   let feedbackCount = 0;
   let sourceUsage: SourceUsage = { firecrawl: 0, grok: 0, market: 0 };
   const countedSourceResults = new Set<string>();
+  // DEMO-1121-WEBCHAT-CITATION — 이 경로에서 만든 인용 블록 수(⛔📏 17차: 세면 내보낸다).
+  let citationCount = 0;
   const snapshot = (): ChatBlock[] => blocks.map((b) => ({ ...b }));
   /** ⛔⭐⭐⭐ **끝 관측을 «한 자리»에서만 낸다 — 성공이든 실패든.**
    *
@@ -910,6 +942,7 @@ export async function runChatTurnStreaming(
       //   ⇒ 대표 위젯 축에서 가장 알고 싶은 값이 세 경로 중 이 경로에서만 보이지 않았다.
       mcpApps: mcpAppCount,
       feedback: feedbackCount,
+      citations: citationCount,
     });
   };
   const personaId = chatPersonaId(ctx.sessionId);
@@ -1015,6 +1048,7 @@ export async function runChatTurnStreaming(
           blocks[idx] = updated;
         }
         pushToolCards(blocks, rawOutput);
+        citationCount += pushCitationBlocks(blocks, rawOutput);
         pushDeployResult(blocks, id, name, rawOutput);
         if (typeof resourceUri === 'string' && resourceUri.trim().length > 0) {
           mcpAppCount += 1;
@@ -1269,6 +1303,7 @@ export function runChatTurnObserver(
         blocks[idx] = updated;
       }
       pushToolCards(blocks, rawOutput);
+      pushCitationBlocks(blocks, rawOutput);
       pushDeployResult(blocks, id, name, rawOutput);
       if (typeof resourceUri === 'string' && resourceUri.trim().length > 0) {
         mcpAppCount += 1;
@@ -1601,6 +1636,7 @@ export async function runChatTurnAcp(
       //  ⛔ 「두 경로가 같은 일을 한다」고 «가정»하지 않는다 — 이 저장소에서 그 가정이 여러 번 틀렸다.
       // ⭐ 결과에 이미지가 있으면 «그려서» 보여 준다 — 링크만 남기지 않는다(대표 2026-08-21).
       pushToolCards(blocks, update.rawOutput);
+      pushCitationBlocks(blocks, update.rawOutput);
       pushDeployResult(blocks, update.toolCallId,
         idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.rawOutput);
       for (const img of mcpResultImages(update.rawOutput)) {

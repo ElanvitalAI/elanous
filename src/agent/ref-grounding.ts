@@ -132,11 +132,14 @@ export function localRefGroundingDigest(taskText: string, roots: string[] = refe
   let withMeta = 0;
   const sources = found.map(({ path, root, token }) => {
     const metadata = referenceMetadata(root, token);
+    // Cite a concrete file only when present; the directory itself is still useful
+    // for Grep/Glob and for reference checkouts without a README.
+    const citation = `ref:${token}/${existsSync(join(path, 'README.md')) ? 'README.md' : ''}`;
     if (metadata) {
       withMeta += 1;
-      return `- ${path}\n  카테고리: ${metadata.category}\n  경로: ${metadata.path}\n  참조 이유: ${metadata.reason}`;
+      return `- ${path} (${citation})\n  카테고리: ${metadata.category}\n  경로: ${metadata.path}\n  참조 이유: ${metadata.reason}`;
     }
-    return `- ${path}`;
+    return `- ${path} (${citation})`;
   });
   debug.log('ref-grounding', 'digest', { matched: found.length, withMeta });
   return `참조 소스 로컬 canonical (웹/GitHub 우회 대신 이걸 Read/Grep 하라 — 원문·최신·로컬):\n${sources.join('\n')}`;

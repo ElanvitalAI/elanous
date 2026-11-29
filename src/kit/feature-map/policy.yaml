@@ -1,0 +1,9 @@
+# kit/feature-map policy — FEATURE-CONTEXT (대표 11-29 22:0x «그 맥락(어떤 피처가 출발·구현·리뷰 마무리 중인지)을 누가 공급하나»).
+# Read by src/kit/feature-map/index.ts (loadFeatureMapPolicy). Every number lives here; the code keeps only the shape.
+schema: feature-map-policy/1
+# The context block handed to the conflict ladder's LLM step and card (bytes, UTF-8). Longer text is cut per feature.
+block_max_bytes: 2048
+# One PR summary line (characters) — the PR title ⊕ the first prose line of the body.
+summary_max_chars: 200
+# At most this many overlapping in-progress features go into one PR's block (largest shared-file overlap first).
+max_overlaps: 3

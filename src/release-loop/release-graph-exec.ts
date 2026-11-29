@@ -26,6 +26,8 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { evaluatePredicate, type ConditionProbes, type Predicate } from '../loops/trigger-conditions.js';
 
+const defaultRepoRoot = () => join(homedir(), 'elanous-hq', 'repo.git');
+
 export type Mode = 'shadow' | 'live';
 export type Phase = 'L-0' | 'L-1' | 'L-2' | 'L-3' | 'L-4' | 'L-5' | 'L-6' | 'L-7' | 'L-8' | 'L-9';
 export type Host = 'mshq' | 'minim5' | 'remote' | 'none';
@@ -96,6 +98,7 @@ export interface StepState {
 }
 
 export interface RunState {
+  rolloverAtCutDone?: boolean;
   version: string;
   quick: boolean;
   clock: ReleaseClock;
@@ -153,7 +156,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const seat = opts.seatState ?? join(homedir(), 'elanous-hq', 'seat-state');
   const uid = opts.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
   const pub = opts.publicRepo ?? 'ElanvitalAI/elanous';
-  const repo = paths.repo ?? join(homedir(), 'elanous-hq', 'repo.git');
+  const repo = paths.repo ?? defaultRepoRoot();
   const W = q(paths.worktree ?? join(repo, '.claude', 'wt', `release-${v}`));
   const home = dirname(files.prepDir);
   const N = q(files.notesFile); const NP = q(files.notesFile.replace(/\.md$/, '') + '.public.md');
@@ -241,7 +244,7 @@ export const REHEARSAL_STEP_IDS = ['cli-fresh', 'notes', 'roster', 'schedule', '
  */
 export function rehearsalSteps(version: string, clock: ReleaseClock, files: { notesFile: string; prepDir: string }, opts: PlanOptions = {}): StepDef[] {
   const paths = opts as PlanOptions & PlanPaths;
-  const repo = paths.repo ?? join(homedir(), 'elanous-hq', 'repo.git');
+  const repo = paths.repo ?? defaultRepoRoot();
   const W = join(repo, '.claude', 'wt', `release-${version}-rehearsal`);
   const home = dirname(files.prepDir);
   const all = releaseSteps(version, clock, files, { ...opts, repo, instanceRoot: join(home, 'instance'), worktree: W } as PlanOptions);
@@ -324,8 +327,11 @@ export interface ExecDeps {
   /** Mail: returns an id. Cards go to OP; stall/NO-GO also wake REL. */
   post(to: string, kind: string, body: string): string;
   planOptions?: PlanOptions & PlanPaths;
+  /** Override the committed notes read for isolated simulations. */
+  readNextNotes?(): string | null;
   /** CURRENT-RELEASE-ONE-SOURCE: flip the current board after the real publish of `published` (throws = retry next tick).
    *  Absent = no writer wired (sims): the step records «unwired» and is done. */
+  rolloverAtCut?(version: string): string[];
   flipBoard?(published: string, input: { by: string; cause: string; now: Date }): BoardFlipResult;
   /** RELEASE-PRESIGNED-AUTO: at `go`, a CEO pre-signed card whose conditions hold on this cut stands in for the missing OP GO
    *  vote (normal profile = auto cards only · quick-surgery = auto or surgery). `record` = live (writes the single use). */
@@ -665,6 +671,19 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     }
   }
 
+  // A real, successful cut (including REL's detected/marked cut) starts next-release work.
+  // Never act on a shadow would-run or rehearsal. Failures retry without modifying the source.
+  if (state.kind !== 'rehearsal' && state.steps.cut?.status === 'done' && !state.rolloverAtCutDone && deps.rolloverAtCut) {
+    try {
+      const copied = deps.rolloverAtCut(version);
+      state.rolloverAtCutDone = true;
+      progress();
+      log({ kind: 'cut-rollover', step: 'cut', copied });
+    } catch (error) {
+      log({ kind: 'cut-rollover-failed', step: 'cut', error: String(error) });
+    }
+  }
+
   // 2b. Board flip (CURRENT-RELEASE-ONE-SOURCE): once publish is REALLY done (graph exit 0 · REL detected · marked — never a
   //     shadow would-run), the tick moves the current board in-process, in both modes (the flip records a fact that already
   //     happened; a hand publish under a shadow graph flips too). Ignores a hard stop: the release is out. A failed write
@@ -733,6 +752,18 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       }
       if (!state.hardStop && strict && warnings.length) { stop(step.id, 'guard', `refused: ${warnings.join(' | ')}`, true); continue; }
       if (state.hardStop && !step.always) { continue; }
+      if (step.id === 'cut' && state.kind !== 'rehearsal') {
+        const repo = deps.planOptions?.repo ?? defaultRepoRoot();
+        const show = deps.readNextNotes ? null : spawnSync('git', ['-C', repo, 'show', 'origin/main:release/next.md'], { encoding: 'utf8' });
+        const notes = deps.readNextNotes ? deps.readNextNotes() : show?.status === 0 ? show.stdout : null;
+        const section = notes == null ? undefined : /^## What you get[^\S\r\n]*\r?\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(notes)?.[1];
+        if (!section?.replace(/<!--(?:.|\n)*?-->/g, '').trim()) {
+          const warning = notes != null ? 'release/next.md: What you get is empty or missing' : 'release/next.md: What you get could not be checked';
+          st.warnings = [...(st.warnings ?? []), warning];
+          log({ kind: 'advisory', step: step.id, warnings: [warning] });
+          card(step.id, 'adv:what-you-get', `[release graph advisory · ${version}] ${warning} — continuing.`);
+        }
+      }
       if (warnings.length) { st.warnings = [...(st.warnings ?? []), ...warnings]; log({ kind: 'advisory', step: step.id, warnings }); card(step.id, `adv:${step.id}`, `[release graph advisory · ${version}] ${step.id}: ${warnings.join(' | ')} — continuing.`); }
       if (step.cmd === null) { st.status = 'done'; st.by = 'graph(gate)'; st.startedAt = at; st.endedAt = at; progress(); log({ kind: 'gate-passed', step: step.id }); changed = true; continue; }
       if (mode === 'shadow') {

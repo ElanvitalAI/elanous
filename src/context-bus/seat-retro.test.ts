@@ -17,7 +17,6 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 const DAY = '2026-11-16';
-const LIVE = () => ({ context: { seatRetro: { mode: 'live' } } });
 const RETRO_HEAD = '# TC 자기 회고 (2시간마다 한 절 · 최신이 위)\n\n## 11-16 21:xx (손 회고)\n- 한 일: 손으로 쓴 줄\n';
 const MEMORY_HEAD = '- 손으로 쓴 기억 한 줄 · 이유 포함\n';
 
@@ -77,7 +76,7 @@ const count = (text: string, needle: string) => text.split(needle).length - 1;
 
 test('live: one dated RETRO section per day — re-running the same day replaces it, hand-written lines stay', async () => {
   const { root, seatRoot } = seatState(['TC']);
-  const deps = { seatStateRoot: seatRoot, readConfig: LIVE };
+  const deps = { seatStateRoot: seatRoot };
   const first = await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], [item('TC', 'release')]), root, false, deps);
   expect(first).toMatchObject({ outcome: 'ok', mode: 'live', seats: [{ seat: 'TC', retro: 'written', memory: 'written' }] });
   const retroFile = join(seatRoot, 'TC', 'RETRO.md');
@@ -108,7 +107,7 @@ test('ROLE.md is never edited; a dated proposal file carries the retro-daily act
   writeRetroDaily(root, 'TC');
   const roleFile = join(seatRoot, 'TC', 'ROLE.md');
   const roleBefore = readFileSync(roleFile);
-  const result = await runSeatRetroStage(ctx([], []), root, false, { seatStateRoot: seatRoot, readConfig: LIVE });
+  const result = await runSeatRetroStage(ctx([], []), root, false, { seatStateRoot: seatRoot });
   expect(result).toMatchObject({ retroDaily: { day: DAY, status: 'read' }, seats: [{ seat: 'TC', proposal: 'written' }] });
   expect(readFileSync(roleFile).equals(roleBefore)).toBe(true);
   const proposal = readFileSync(join(seatRoot, 'TC', roleProposalName(DAY)), 'utf8');
@@ -118,29 +117,39 @@ test('ROLE.md is never edited; a dated proposal file carries the retro-daily act
   expect(readFileSync(join(seatRoot, 'TC', 'RETRO.md'), 'utf8')).toContain(roleProposalName(DAY));
 });
 
-test('shadow (default) computes and emits but writes nothing to seat-state; the morning card stays off', async () => {
+test('live is the default with no config and no mode input: seat files, proposal and the morning card are written', async () => {
   const { root, seatRoot } = seatState(['TC', 'UX']);
   writeRetroDaily(root, 'TC');
-  const before = treeHash(seatRoot);
   const result = await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], [item('TC', 'release')]), root, false,
     { seatStateRoot: seatRoot });
-  expect(result).toMatchObject({ mode: 'shadow', seats: [{ seat: 'TC', retro: 'shadow', memory: 'shadow', proposal: 'shadow' },
-    { seat: 'UX', retro: 'shadow' }] });
-  expect(treeHash(seatRoot)).toBe(before);
+  expect(result).toMatchObject({ outcome: 'ok', mode: 'live', seats: [{ seat: 'TC', retro: 'written', memory: 'written', proposal: 'written' },
+    { seat: 'UX', retro: 'written', memory: 'none', proposal: 'none' }] });
+  const retro = readFileSync(join(seatRoot, 'TC', 'RETRO.md'), 'utf8');
+  expect(retro).toContain('<!-- seat-retro:2026-11-16 -->\n## 2026-11-16 밤 정리 (nightly-condense seat-retro · 자동)\n');
+  expect(retro).toContain('<!-- /seat-retro:2026-11-16 -->\n');
+  expect(existsSync(join(seatRoot, 'TC', 'ROLE.proposal-2026-11-16.md'))).toBe(true);
   expect(existsSync(join(seatRoot, '.seat-retro.lock'))).toBe(false);
-  // The only write is the shadow day file under the run universe.
-  expect(JSON.parse(readFileSync(seatRetroDayFile(root, DAY), 'utf8'))).toMatchObject({ mode: 'shadow', briefing: false });
-  expect(seatRetroMorningCard(root, DAY)).toBeNull();
-  // Config live but input forces shadow: still nothing.
-  await runSeatRetroStage({ ...ctx([], []), input: { mode: 'shadow' } }, root, false, { seatStateRoot: seatRoot, readConfig: LIVE });
-  expect(treeHash(seatRoot)).toBe(before);
+  expect(JSON.parse(readFileSync(join(root, 'context-memory', 'seat-retro-2026-11-16.json'), 'utf8'))).toMatchObject({ mode: 'live', briefing: true });
+  expect(seatRetroMorningCard(root, DAY)?.lines.map(line => line.seat)).toEqual(['TC']);
 });
 
-test('dry-run writes no file at all, not even the shadow day file', async () => {
+test('a legacy `mode: shadow` graph input is not a switch: the node still writes live', async () => {
   const { root, seatRoot } = seatState(['TC']);
+  const result = await runSeatRetroStage({ ...ctx([event(1, 'TC', 'alpha shipped')], []), input: { mode: 'shadow' } }, root, false,
+    { seatStateRoot: seatRoot });
+  expect(result).toMatchObject({ mode: 'live', seats: [{ seat: 'TC', retro: 'written' }] });
+  expect(readFileSync(join(seatRoot, 'TC', 'RETRO.md'), 'utf8')).toContain('<!-- seat-retro:2026-11-16 -->');
+});
+
+test('dry-run computes but writes no file at all, not even the day file', async () => {
+  const { root, seatRoot } = seatState(['TC']);
+  writeRetroDaily(root, 'TC');
   const before = treeHash(seatRoot);
-  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, true, { seatStateRoot: seatRoot, readConfig: LIVE });
+  const result = await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], [item('TC', 'release')]), root, true, { seatStateRoot: seatRoot });
+  expect(result).toMatchObject({ mode: 'live', dryRun: true, file: null,
+    seats: [{ seat: 'TC', retro: 'dry-run', memory: 'dry-run', proposal: 'dry-run' }] });
   expect(treeHash(seatRoot)).toBe(before);
+  expect(existsSync(join(seatRoot, '.seat-retro.lock'))).toBe(false);
   expect(existsSync(join(root, 'context-memory'))).toBe(false);
 });
 
@@ -154,7 +163,7 @@ test('a failure mid-write leaves RETRO.md byte-identical and no temp file behind
     return nodeFs.linkSync(from, to);
   }) as typeof nodeFs.linkSync };
   const result = await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false,
-    { seatStateRoot: seatRoot, readConfig: LIVE, fs: failingFs });
+    { seatStateRoot: seatRoot, fs: failingFs });
   expect(result).toMatchObject({ outcome: 'ok', failedSeats: ['TC'], seats: [{ seat: 'TC', retro: 'error', error: 'disk full (injected)' }] });
   expect(readFileSync(retroFile).equals(original)).toBe(true);
   expect(readdirSync(join(seatRoot, 'TC')).filter(name => name.includes('.seat-retro.'))).toEqual([]);
@@ -165,7 +174,7 @@ test('a crash between setting RETRO.md aside and moving the new text in is undon
   const retroFile = join(seatRoot, 'TC', 'RETRO.md');
   const original = readFileSync(retroFile, 'utf8');
   nodeFs.renameSync(retroFile, `${retroFile}.seat-retro.claim`);
-  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false, { seatStateRoot: seatRoot, readConfig: LIVE });
+  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false, { seatStateRoot: seatRoot });
   const text = readFileSync(retroFile, 'utf8');
   expect(text).toContain('- 한 일: 손으로 쓴 줄');
   expect(text.startsWith(original.split('\n')[0]!)).toBe(true);
@@ -187,7 +196,7 @@ test('a hand edit after the last read (just before the swap) is kept, and a file
     }
     return nodeFs.renameSync(from, to);
   }) as typeof nodeFs.renameSync };
-  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false, { seatStateRoot: seatRoot, readConfig: LIVE, fs: racingFs });
+  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false, { seatStateRoot: seatRoot, fs: racingFs });
   const text = readFileSync(retroFile, 'utf8');
   expect(text).toContain('- 읽은 뒤 손으로 더한 줄');
   expect(text).toContain('- 편집기가 다시 쓴 줄');
@@ -224,7 +233,7 @@ test('a `>>` append landing in the swap window keeps the whole original plus the
     }
   }) as typeof nodeFs.renameSync }, unlinked);
   const result = await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false,
-    { seatStateRoot: seatRoot, readConfig: LIVE, fs: racingFs });
+    { seatStateRoot: seatRoot, fs: racingFs });
   expect(appended).toBe(true);
   expect(result).toMatchObject({ seats: [{ seat: 'TC', retro: 'written' }] });
   const text = readFileSync(retroFile, 'utf8');
@@ -243,7 +252,7 @@ test('restart recovery after a crash with a `>>` file beside the set-aside origi
   writeFileSync(retroFile, '- 죽은 사이 >> 로 더한 줄\n');
   const unlinked: string[] = [];
   await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false,
-    { seatStateRoot: seatRoot, readConfig: LIVE, fs: recordingFs(nodeFs, unlinked) });
+    { seatStateRoot: seatRoot, fs: recordingFs(nodeFs, unlinked) });
   const text = readFileSync(retroFile, 'utf8');
   expect(text).toContain('- 죽은 사이 >> 로 더한 줄');
   expect(count(text, seatRetroBeginMarker(DAY))).toBe(1);
@@ -255,7 +264,7 @@ test('restart recovery after a crash with a `>>` file beside the set-aside origi
 test('collect window (KST) is used as is: a fact at KST 01:00 — before UTC midnight — is in the seat section', async () => {
   const { root, seatRoot } = seatState(['TC']);
   const early: CoordEvent = { ...event(1, 'TC', 'kst early fact'), at: '2026-11-15T16:00:00.000Z' };
-  const result = await runSeatRetroStage(ctx([early], []), root, false, { seatStateRoot: seatRoot, readConfig: LIVE });
+  const result = await runSeatRetroStage(ctx([early], []), root, false, { seatStateRoot: seatRoot });
   expect(result).toMatchObject({ seats: [{ seat: 'TC', counts: { events: 1 } }] });
   expect(readFileSync(join(seatRoot, 'TC', 'RETRO.md'), 'utf8')).toContain('kst early fact');
 });
@@ -273,7 +282,7 @@ test('collect without a window is a loud skip that writes nothing — never a si
     // A collect output that carries the day but no local window (the pre-#38187 shape).
     const collect = { day: DAY, events: [early], decisions: [] };
     const result = await runSeatRetroStage({ ...noWindow, outputs: { ...noWindow.outputs, collect } }, root, false,
-      { seatStateRoot: seatRoot, readConfig: LIVE });
+      { seatStateRoot: seatRoot });
     expect(result).toMatchObject({ outcome: 'ok', skipped: 'collect-window-missing', seats: [] });
     expect(logs).toContainEqual({ event: 'skip', data: { day: DAY, reason: 'collect-window-missing' }, level: 'error' });
     expect(treeHash(seatRoot)).toBe(before);
@@ -287,7 +296,7 @@ test('replaced seat files keep their original permission bits', async () => {
   const retroFile = join(seatRoot, 'TC', 'RETRO.md');
   nodeFs.chmodSync(memoryFile, 0o600);
   nodeFs.chmodSync(retroFile, 0o640);
-  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], [item('TC', 'release')]), root, false, { seatStateRoot: seatRoot, readConfig: LIVE });
+  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], [item('TC', 'release')]), root, false, { seatStateRoot: seatRoot });
   expect(readFileSync(memoryFile, 'utf8')).toContain(seatMemoryBeginMarker(DAY));
   expect(nodeFs.statSync(memoryFile).mode & 0o777).toBe(0o600);
   expect(nodeFs.statSync(retroFile).mode & 0o777).toBe(0o640);
@@ -296,7 +305,7 @@ test('replaced seat files keep their original permission bits', async () => {
 test('a same-day rerun with no candidates or owned actions retracts the day memory block and the node-written proposal', async () => {
   const { root, seatRoot } = seatState(['TC']);
   writeRetroDaily(root, 'TC');
-  const deps = { seatStateRoot: seatRoot, readConfig: LIVE };
+  const deps = { seatStateRoot: seatRoot };
   await runSeatRetroStage(ctx([], [item('TC', 'release')]), root, false, deps);
   const proposalFile = join(seatRoot, 'TC', roleProposalName(DAY));
   expect(existsSync(proposalFile)).toBe(true);
@@ -332,7 +341,7 @@ test('a hand edit landing between read and rename is kept: the section is rebuil
       nodeFs.appendFileSync(retroFile, '- 동시에 손으로 더한 줄\n');
     }
   }) as typeof nodeFs.writeFileSync };
-  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false, { seatStateRoot: seatRoot, readConfig: LIVE, fs: racingFs });
+  await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false, { seatStateRoot: seatRoot, fs: racingFs });
   const text = readFileSync(retroFile, 'utf8');
   expect(raced).toBe(true);
   expect(text).toContain('- 동시에 손으로 더한 줄');
@@ -343,7 +352,7 @@ test('two seats each get only their own facts', async () => {
   const { root, seatRoot } = seatState(['TC', 'UX']);
   expect(discoverSeats(seatRoot)).toEqual(['TC', 'UX']);
   await runSeatRetroStage(ctx([event(1, 'TC', 'tc fact'), event(2, 'UX', 'ux fact')], [item('UX', 'screen')]), root, false,
-    { seatStateRoot: seatRoot, readConfig: LIVE });
+    { seatStateRoot: seatRoot });
   const tc = readFileSync(join(seatRoot, 'TC', 'RETRO.md'), 'utf8');
   const ux = readFileSync(join(seatRoot, 'UX', 'RETRO.md'), 'utf8');
   expect(tc).toContain('tc fact');
@@ -361,13 +370,13 @@ test('an empty day writes an explicit «사실 없음» section and a seat-empty
   }) as typeof debug.log);
   try {
     const { root, seatRoot } = seatState(['TC']);
-    await runSeatRetroStage(ctx([], []), root, false, { seatStateRoot: seatRoot, readConfig: LIVE });
+    await runSeatRetroStage(ctx([], []), root, false, { seatStateRoot: seatRoot });
     expect(readFileSync(join(seatRoot, 'TC', 'RETRO.md'), 'utf8')).toContain('- 사실 없음: 이벤트 0 · 결정 0 · 기억 0 · 회고 조치 0');
     expect(logs).toContainEqual({ category: 'context.seat-retro', event: 'seat-empty', level: undefined });
     const empty = mkdtempSync(join(tmpdir(), 'tc-srn-empty-'));
     dirs.push(empty);
-    const none = await runSeatRetroStage(ctx([], []), empty, false, { seatStateRoot: join(empty, 'seat-state'), readConfig: LIVE });
-    expect(none).toMatchObject({ outcome: 'ok', seats: [] });
+    const none = await runSeatRetroStage(ctx([], []), empty, false, { seatStateRoot: join(empty, 'seat-state') });
+    expect(none).toMatchObject({ outcome: 'ok', seats: [], skipped: 'no-seats-with-role' });
     expect(logs).toContainEqual({ category: 'context.seat-retro', event: 'skip', level: 'error' });
   } finally { spy.mockRestore(); }
 });
@@ -380,14 +389,14 @@ test('a seat-list read error or a lock timeout is a loud per-run skip that still
   try {
     const { root, seatRoot } = seatState(['TC']);
     const unreadable = { ...nodeFs, readdirSync: (() => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); }) as typeof nodeFs.readdirSync };
-    expect(await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false, { seatStateRoot: seatRoot, readConfig: LIVE, fs: unreadable }))
-      .toMatchObject({ outcome: 'ok', seats: [], seatListError: expect.stringContaining('EACCES') });
+    expect(await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false, { seatStateRoot: seatRoot, fs: unreadable }))
+      .toMatchObject({ outcome: 'ok', seats: [], skipped: 'seat-list-unreadable', seatListError: expect.stringContaining('EACCES') });
     expect(logs).toContainEqual({ event: 'skip', level: 'error', reason: 'seat-list-unreadable' });
 
     const timedOut = async () => { throw new Error('lock acquisition timed out'); };
     const result = await runSeatRetroStage(ctx([event(1, 'TC', 'alpha shipped')], []), root, false,
-      { seatStateRoot: seatRoot, readConfig: LIVE, acquireLock: timedOut });
-    expect(result).toMatchObject({ outcome: 'ok', failedSeats: ['TC'], lockError: 'lock acquisition timed out' });
+      { seatStateRoot: seatRoot, acquireLock: timedOut });
+    expect(result).toMatchObject({ outcome: 'ok', skipped: 'lock-unavailable', failedSeats: ['TC'], lockError: 'lock acquisition timed out' });
     expect((result.seats as Array<{ retro: string; error?: string }>)[0]).toMatchObject({ retro: 'error', error: expect.stringContaining('lock unavailable') });
     expect(readFileSync(join(seatRoot, 'TC', 'RETRO.md'), 'utf8')).toBe(RETRO_HEAD);
     expect(logs).toContainEqual({ event: 'skip', level: 'error', reason: 'lock-unavailable' });
@@ -397,7 +406,7 @@ test('a seat-list read error or a lock timeout is a loud per-run skip that still
 test('morning card «어젯밤 이은 것» carries at most two lines, each with an evidence link', async () => {
   const { root, seatRoot } = seatState(['TC', 'UX', 'MK']);
   await runSeatRetroStage(ctx([event(1, 'TC', 'a'), event(2, 'UX', 'b'), event(3, 'MK', 'c'), event(4, 'MK', 'd')],
-    [item('TC', 'release')]), root, false, { seatStateRoot: seatRoot, readConfig: LIVE });
+    [item('TC', 'release')]), root, false, { seatStateRoot: seatRoot });
   const card = seatRetroMorningCard(root, DAY);
   expect(card?.title).toBe(SEAT_RETRO_CARD_TITLE);
   expect(card!.lines.length).toBeLessThanOrEqual(SEAT_RETRO_MORNING_MAX_LINES);

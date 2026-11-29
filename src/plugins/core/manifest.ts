@@ -282,7 +282,7 @@ const CLAUDE_MANIFEST_FILE = join('.claude-plugin', 'plugin.json');
 
 export function loadPluginManifestFromDir(
   pluginDir: string,
-  fallback: { id: string; name?: string; version?: string; description?: string; main?: string; allowClaudeManifest?: boolean },
+  fallback: { id?: string; name?: string; version?: string; description?: string; main?: string; allowClaudeManifest?: boolean },
 ): PluginManifestLoadResult {
   const generated = readPluginYamlGeneratedManifest(pluginDir);
   if (generated) {
@@ -315,7 +315,7 @@ export function loadPluginManifestFromDir(
     };
   }
 
-  const id = normalizeId(fallback.id, 'id');
+  const id = normalizeId(fallback.id ?? '', 'id');
   return {
     manifest: {
       id,

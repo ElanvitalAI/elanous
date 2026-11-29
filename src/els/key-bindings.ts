@@ -161,8 +161,8 @@ export function shortcutSections(context: ShortcutContext): ShortcutSection[] {
 
 /** The table as markdown (for the docs): one section per group, in the normal order. */
 export function shortcutsMarkdown(): string {
-  const where: Readonly<Record<ShortcutContext, string>> = { normal: 'anywhere', tile: 'on the tile grid', 'popup-term': 'on the popup terminal', overlay: 'with a popup open' };
-  const lines = ['# els keyboard shortcuts', '', 'Press **ctrl+b**, then the key. Inside els, **ctrl+b ?** shows this list.', ''];
+  const where: Readonly<Record<ShortcutContext, string>> = { normal: 'normal view', tile: 'on the tile grid', 'popup-term': 'on the popup terminal', overlay: 'with a popup open' };
+  const lines = ['# els keyboard shortcuts', '', 'For chords beginning with **ctrl+b**, press that prefix and then the listed key. Tile-grid keys do not use the prefix. Inside els, **ctrl+b ?** shows this list. Popup and tile contexts can change what a key does.', ''];
   for (const section of shortcutSections('normal')) {
     lines.push(`## ${section.group}`, '', '| Keys | What it does | Where |', '|---|---|---|');
     for (const one of section.rows) {

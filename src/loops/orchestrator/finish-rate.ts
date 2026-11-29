@@ -5,6 +5,7 @@ import { debug } from '../../debug/log.js';
 import { resolveDevRepoRoot } from '../throughput-controller-live.js';
 import { loadRunLedger, resolveFederatedRunLedgerTargets } from '../../self-implement/run-ledger.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
+import { resolveCliBin } from '../../storage/cli-bin.js';
 import type { LogTarget } from '../../cli/logs-cli.js';
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -192,7 +193,9 @@ function defaultListStarts(cutoff: number, targets?: readonly LogTarget[]): Star
 const REPO_UNAVAILABLE = 'repo unavailable';
 
 function defaultRunGh(args: string[], cwd: string): string {
-  return execFileSync('gh', args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 20 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  const gh = resolveCliBin('gh');
+  if (!gh) throw new Error('gh not found');
+  return execFileSync(gh, args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 20 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 function readPrs(runGh: (args: string[]) => string, args: string[]): Pr[] {

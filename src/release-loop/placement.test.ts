@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { addItem, checklistHistory, listChecklist, setItem } from './checklist.js';
-import { mergedPrsLast24h, placeCell, planPullForward, rebalance, seatMove } from './placement.js';
+import { mergedPrsLast24h, placeCell, planPullForward, rebalance, rolloverPublishedYellow, seatMove } from './placement.js';
 import { move } from './feature-store.js';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { listSchedules, setSchedule } from './release-schedule.js';
@@ -27,6 +27,60 @@ function setup() {
 afterEach(() => { resetElanousConfigDir(); if (ghRepo === undefined) delete process.env.GH_REPO; else process.env.GH_REPO = ghRepo; if (dir) rmSync(dir, { recursive: true, force: true }); dir = ''; });
 const cell = (id: string, priority: 'P0' | 'P1' | 'P2' = 'P2') => ({ id, title: id, owner: 'TC', priority, predecessors: [] });
 const deps = () => ({ now, merged24h: 2 });
+
+test('post-publish rollover preserves the original P0 verdict and retries without duplicates', () => {
+  setup();
+  addItem('0.2.14', cell('urgent', 'P0'));
+  setItem('0.2.14', 'urgent', { disposition: 'known-issue', evidence: 'verified evidence' }, 'OP');
+  const original = listChecklist('0.2.14').items.find(x => x.id === 'urgent');
+  expect(rolloverPublishedYellow('0.2.14', '0.2.15')).toEqual(['urgent']);
+  expect(listChecklist('0.2.14').items.find(x => x.id === 'urgent')).toEqual(original);
+  expect(listChecklist('0.2.15').items.find(x => x.id === 'urgent')).toMatchObject({ status: 'yellow', priority: 'P0', body: expect.stringContaining('verified evidence') });
+  expect(rolloverPublishedYellow('0.2.14', '0.2.15')).toEqual([]);
+});
+
+test('post-publish rollover refuses unrelated id collisions without overwriting', () => {
+  setup();
+  addItem('0.2.14', cell('collision'));
+  addItem('0.2.15', { ...cell('collision'), title: 'unrelated' }, { allowDuplicateId: true });
+  expect(() => rolloverPublishedYellow('0.2.14', '0.2.15')).toThrow('이월 충돌');
+  expect(listChecklist('0.2.15').items[0]?.title).toBe('unrelated');
+});
+
+test('cut rollover skips resolved source cells and preserves edited or resolved target cells on retry', () => {
+  setup();
+  addItem('0.2.14', cell('carry'));
+  addItem('0.2.14', cell('resolved'));
+  setItem('0.2.14', 'resolved', { status: 'green', evidence: 'done' }, 'OP');
+  expect(rolloverPublishedYellow('0.2.14', '0.2.15')).toEqual(['carry']);
+  setItem('0.2.15', 'carry', { status: 'green', evidence: 'target done' }, 'OP');
+  const target = listChecklist('0.2.15').items;
+  expect(target).toHaveLength(1);
+  expect(rolloverPublishedYellow('0.2.14', '0.2.15')).toEqual([]);
+  expect(listChecklist('0.2.15').items).toEqual(target);
+});
+
+test('competing cut rollovers copy each cell only once', async () => {
+  setup();
+  addItem('0.2.14', cell('race'));
+  const script = `import { setElanousConfigDir } from './src/elanous-config-dir.ts'; import { rolloverPublishedYellow } from './src/release-loop/placement.ts'; setElanousConfigDir(${JSON.stringify(dir)}); console.log(JSON.stringify(rolloverPublishedYellow('0.2.14','0.2.15')))`;
+  const start = () => Bun.spawn([process.execPath, '-e', script], { cwd: process.cwd(), env: process.env, stdout: 'pipe', stderr: 'pipe' });
+  const a = start(), b = start();
+  const [ae, be, ao, bo, ar, br] = await Promise.all([a.exited, b.exited, new Response(a.stdout).text(), new Response(b.stdout).text(), new Response(a.stderr).text(), new Response(b.stderr).text()]);
+  expect([ae, be], `${ar}\n${br}`).toEqual([0, 0]);
+  expect([JSON.parse(ao), JSON.parse(bo)].flat()).toEqual(['race']);
+  expect(listChecklist('0.2.15').items.map(x => x.id)).toEqual(['race']);
+  expect(listChecklist('0.2.14').items.find(x => x.id === 'race')?.status).toBe('yellow');
+});
+
+test('cut rollover is all-or-nothing when one target collides', () => {
+  setup();
+  addItem('0.2.14', cell('first'));
+  addItem('0.2.14', cell('collision'));
+  addItem('0.2.15', cell('collision'), { allowDuplicateId: true });
+  expect(() => rolloverPublishedYellow('0.2.14', '0.2.15')).toThrow();
+  expect(listChecklist('0.2.15').items.map(x => x.id)).toEqual(['collision']);
+});
 
 test('merged PR throughput is measured from the first-class query within the exact last 24 hours', () => {
   setup();

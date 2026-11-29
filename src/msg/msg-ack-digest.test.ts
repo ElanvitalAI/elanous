@@ -9,6 +9,7 @@ import { ackDigestInputs, recordAckDigest, saveAckDigestMemory, type AckDigestMe
 import { registerMsgCommands } from '../cli/msg-cli.js';
 import { dispatchMsgAck } from '../skills/tools/ops-ledger.js';
 import { listMemories, memoryRoot } from '../memory.js';
+import { listSeatMemories, seatMemoryDir } from '../seat-memory/seat-memory.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -102,14 +103,45 @@ test('eln msg ack --through prints the digest and saves one memory entry; a rout
   expect(saved).toHaveLength(1);
 });
 
-test('the default saver writes ONE entry into the `eln memory add` store', async () => {
-  const seat = `DIGEST${Date.now() % 1_000_000}`;
+test('duplicate ids in an ack do not duplicate the seat digest or leak to another seat or global memory', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ack-seat-duplicate-'));
+  dirs.push(dir);
+  const previous = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = dir;
+  const path = join(dir, 'messages.db');
+  const seed = new MsgStore(path);
+  let ids: number[];
+  try { ids = seedSix(seed, 'OP'); } finally { seed.close(); }
+  try {
+    const result = await dispatchMsgAck({ to: 'OP', ids: [...ids, ...ids] }, { openStore: () => new MsgStore(path), now: () => NOW });
+    expect(result.acked).toEqual(ids);
+    expect(result.digest?.summary).toContain('OP acked 6 mails');
+    const name = 'mail-digest-OP-20261124-0115';
+    expect(listSeatMemories(seatMemoryDir('OP')).filter(entry => entry.name === name)).toHaveLength(1);
+    expect(listSeatMemories(seatMemoryDir('TC')).filter(entry => entry.name === name)).toHaveLength(0);
+    expect(listMemories({}, memoryRoot()).filter(entry => entry.name === name)).toHaveLength(0);
+  } finally {
+    if (previous === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previous;
+  }
+});
+
+test('the default saver writes only to the recipient seat, never another seat or the global store', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ack-seat-memory-'));
+  dirs.push(dir);
+  const previous = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = dir;
+  const seat = 'OP';
   const store = new MsgStore(':memory:');
   try {
     const recorded = await recordAckDigest(seat, ackDigestInputs(store, seat, seedSix(store, seat)), { save: saveAckDigestMemory, now: () => NOW });
     expect(recorded!.saved).toBe(true);
     const name = `mail-digest-${seat}-20261124-0115`;
-    const entries = listMemories({}, memoryRoot()).filter(entry => entry.name === name);
+    const entries = listSeatMemories(seatMemoryDir(seat)).filter(entry => entry.name === name);
     expect(entries.map(entry => [entry.type, entry.description])).toEqual([['project', `${seat} acked 6 mails: 0 decisions · 1 alerts · 3 requests · 2 info (2 routine · 0 duplicate dropped)`]]);
-  } finally { store.close(); }
+    expect(listSeatMemories(seatMemoryDir('TC')).filter(entry => entry.name === name)).toHaveLength(0);
+    expect(listMemories({}, memoryRoot()).filter(entry => entry.name === name)).toHaveLength(0);
+  } finally {
+    store.close();
+    if (previous === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previous;
+  }
 });

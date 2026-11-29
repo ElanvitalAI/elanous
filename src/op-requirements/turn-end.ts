@@ -1,8 +1,11 @@
 // OP-REQUIREMENT-LOOP — the turn-end adapter: gather structured inputs, decide, open ONE continuation through the
 // existing internal-turn door, persist. entry.ts stays a hook; every read is fail-soft (a gather error never blocks
 // a turn end, it only seeds less).
+import { randomUUID } from 'node:crypto';
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../chat/internal-turn-contract.js';
 import { debug } from '../debug/log.js';
+import { liveByWake, routeDormant } from '../kit/mail-route/dormant.js';
+import { readHandRoutes } from '../kit/mail-route/hand-routes.js';
 import {
   decideTurnEnd, markStale, noteContinuationOpened, readStore, requirementStorePath, routeBlocked, seedRequirements, migrateUnreferencedDirectives, writeStore,
   type Requirement, type SeedInput, type WaitFor, type WaitState,
@@ -30,9 +33,11 @@ export interface RequirementTurnEndDeps {
    */
   raiseException?: (r: Requirement, line: string, gap: string) => string | undefined;
   /** Posts one mail (re-ask · exception line). Returns the message id. Default: the mail store, from = the seat. */
-  postMail?: (mail: { to: string; kind: 'question' | 'exception'; body: string; refs: string[] }) => number | undefined;
+  postMail?: (mail: { to: string; kind: 'question' | 'exception'; body: string; refs: string[] }, requestId?: string) => number | undefined;
   /** The coordinator seat above a seat (undefined = none known). Default: federation leadership → the seat itself for a leader, else OP. */
   coordinatorOf?: (seat: string) => string | undefined;
+  /** Test seam for the same live-seat probe used by the mail entrance. */
+  isLive?: (seat: string) => boolean;
 }
 
 function defaultRaiseException(seat: string, r: Requirement, line: string, gap: string): string | undefined {
@@ -59,9 +64,11 @@ function defaultRaiseException(seat: string, r: Requirement, line: string, gap: 
 }
 
 function defaultPostMail(seat: string): NonNullable<RequirementTurnEndDeps['postMail']> {
-  return (mail) => {
+  return (mail, requestId) => {
     const { openMsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
-    return openMsgStore().post({ from: seat, to: mail.to, kind: mail.kind, body: mail.body, refs: mail.refs }, { dedupe: true }).id;
+    const input = { from: seat, to: mail.to, kind: mail.kind, body: mail.body, refs: mail.refs };
+    const store = openMsgStore();
+    return requestId ? store.postIdempotent(requestId, input).id : store.post(input, { dedupe: true }).id;
   };
 }
 
@@ -155,7 +162,7 @@ export async function runRequirementTurnEnd(deps: RequirementTurnEndDeps): Promi
   if (decision.escalated.length) log(CATEGORY, 'escalated', { requirementIds: decision.escalated, count: decision.escalated.length });
   for (const e of decision.expired) log(CATEGORY, 'expired', { requirementId: e.requirementId, line: e.line });
   for (const b of decision.blocked) log(CATEGORY, 'blocked', { requirementId: b.requirementId, code: 'SAME_GAP' });
-  routeBlockedRequirements(store, decision.blocked, deps, now, log);
+  routeBlockedRequirements(store, decision.blocked, deps, now, log, () => writeStore(path, store));
   const waitingReplyTo = store.requirements
     .filter((r) => r.status === 'open' || r.status === 'blocked')
     .flatMap((r) => mailReplyId(r.waitFor?.condition));
@@ -188,6 +195,7 @@ export async function runRequirementTurnEnd(deps: RequirementTurnEndDeps): Promi
 export function routeBlockedRequirements(
   store: { requirements: Requirement[] }, fresh: ReadonlyArray<{ requirementId: string; line: string }>, deps: RequirementTurnEndDeps, now: Date,
   log: (category: string, event: string, data: Record<string, unknown>) => void,
+  persistBeforePost?: () => void,
 ): void {
   const seat = deps.seat!;
   const at = now.toISOString();
@@ -204,9 +212,29 @@ export function routeBlockedRequirements(
         if (card) r.exceptionCard = card;
         log(CATEGORY, 'blocked-route', { requirementId: r.id, route: 'ceo-card', gap: route.gap, ...(card ? { card } : {}) });
       } else if (route.kind === 'reask') {
-        const msgId = post({ to: route.to, kind: 'question', body: route.body, refs: [`req-reask:${r.id}`] });
-        r.blockRoute = { ...r.blockRoute, reaskAt: at, reaskTo: route.to, ...(msgId ? { reaskMsgId: msgId } : {}) };
-        log(CATEGORY, 'blocked-route', { requirementId: r.id, route: 'reask', to: route.to, ...(msgId ? { msgId } : {}) });
+        const pending: NonNullable<NonNullable<Requirement['blockRoute']>['pendingReask']> = r.blockRoute?.pendingReask ?? { to: route.to, body: route.body, refs: [`req-reask:${r.id}`], reason: 'not delivered' };
+        r.blockRoute = { ...r.blockRoute, pendingReask: pending };
+        const isLive = deps.isLive ?? liveByWake();
+        const dormant = readHandRoutes().dormant;
+        const address = pending.to.trim().toUpperCase();
+        const knownDormant = address in dormant.routes || dormant.resourceAddresses.has(address);
+        const reroute = pending.target ?? routeDormant({ from: seat, to: pending.to, body: pending.body, refs: pending.refs }, { isLive });
+        if (!pending.target && !reroute && knownDormant && !isLive(address)) {
+          pending.reason = 'recipient dormant; no legal alternate';
+          log(CATEGORY, 'blocked-route-pending', { requirementId: r.id, to: pending.to, reason: pending.reason });
+          continue;
+        }
+        const target = reroute ?? pending;
+        // Persist the exact delivery envelope before the irreversible post. On recovery neither
+        // live-seat changes nor a process crash may change a request's payload.
+        pending.target = { to: target.to, body: target.body, refs: target.refs };
+        const requestId = pending.requestId ??= `requirement-reask:${randomUUID()}`;
+        persistBeforePost?.();
+        const msgId = post({ to: target.to, kind: 'question', body: target.body, refs: target.refs }, requestId);
+        if (!msgId) throw new Error('re-ask post did not return a message id');
+        const { pendingReask: _pending, ...rest } = r.blockRoute;
+        r.blockRoute = { ...rest, reaskAt: at, reaskTo: target.to, reaskMsgId: msgId };
+        log(CATEGORY, 'blocked-route', { requirementId: r.id, route: 'reask', to: target.to, msgId });
       } else if (route.kind === 'exception') {
         const msgId = post({ to: route.to, kind: 'exception', body: route.body, refs: [`req-exception:${r.id}`] });
         r.blockRoute = { ...r.blockRoute, exceptionAt: at, exceptionTo: route.to };

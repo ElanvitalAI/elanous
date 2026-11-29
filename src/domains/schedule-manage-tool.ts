@@ -14,7 +14,7 @@ import { join } from 'node:path';
 
 import {
   openSchedulesDb, inventoryCrontab, inventoryInternalSchedules, listSchedules, readCrontab,
-  buildCronLine, addLineToCrontab, removeLineFromCrontab, setLineEnabled, applyCrontab, setScheduleMission,
+  buildCronLine, addLineToCrontab, removeLineFromCrontab, applyCrontab, setScheduleMission,
   deleteScheduleRow, setNote, parseCronLine, scriptName, wrapCronLine, wrapShellCronLine, unwrapCronLine, sharesCrontabLine, reindexCrontabEntry, repoRoot,
   type ScheduleRow,
 } from './schedule-registry.js';
@@ -100,8 +100,11 @@ export async function dispatchScheduleManage(args: Record<string, unknown>): Pro
     const byId = (id: string): ScheduleRow | { ambiguous: string[] } | undefined => {
       if (!id) return undefined;
       const all = listSchedules(sdb);
-      const exact = all.find(r => r.id === id || r.name === id);
+      const exact = all.find(r => r.id === id);
       if (exact) return exact;
+      const named = all.filter(r => r.name === id);
+      if (named.length === 1) return named[0];
+      if (named.length > 1) return { ambiguous: named.map(r => r.id) };
       const prefixed = all.filter(r => r.id.startsWith(id));
       if (prefixed.length === 1) return prefixed[0];
       if (prefixed.length > 1) return { ambiguous: prefixed.map(r => r.id) };
@@ -280,19 +283,29 @@ export async function dispatchScheduleManage(args: Record<string, unknown>): Pro
     }
     if (!target.raw) return { error: `원문 부재(수정 불가): ${args.id}` };
     if (action === 'enable' || action === 'disable') {
-      const next = setLineEnabled(current, target.raw, action === 'enable');
-      // ⭐ crontab 이 «안 변하면» 이미 그 상태였다는 뜻 — 쓰지 않고 그렇게 «말한다».
-      //   ⛔ 종전엔 무조건 성공 문면을 내서, 이미 꺼진 잡에 disable 을 쳐도 「disabled」라 답했다
-      //     (2026-08-19 실측: 그렇게 답하고 레지스트리 값은 enabled=true 그대로였다).
-      //     ⇒ 도구가 「했다」고 말하는데 값이 안 변하면 사람은 그것을 «검증하지 않는다».
-      if (next === current) {
-        inventoryCrontab(sdb); // 표시 정합만 회복(주석 줄을 읽어 enabled 를 내린다)
-        return { [action + 'd']: target.name, changed: false,
-          note: `이미 ${action === 'enable' ? '켜져' : '꺼져'} 있었다 — crontab 무변경(표시 정합만 회복).` };
+      if (target.source !== 'crontab') return { error: 'crontab 출처가 아닌 잡은 변경할 수 없습니다.', id: target.id };
+      const raw = target.raw.trim().replace(/^#+\s*/, '');
+      const matching = current.split('\n').filter(line => {
+        const text = line.trim();
+        return text === raw || (/^#/.test(text) && text.replace(/^#+\s*/, '') === raw);
+      });
+      if (matching.length !== 1) return { error: 'crontab 대상 원문이 없거나 중복되어 안전하게 변경할 수 없습니다.', id: target.id, changed: false };
+      const isEnabled = !matching[0]!.trim().startsWith('#');
+      if (isEnabled === (action === 'enable')) {
+        inventoryCrontab(sdb);
+        return { [action + 'd']: target.name, id: target.id, changed: false,
+          note: `이미 ${isEnabled ? '켜져' : '꺼져'} 있었다 — crontab 무변경.` };
       }
+      const next = current.split('\n').map(line => line === matching[0]
+        ? (action === 'enable' ? raw : `# ${raw}`) : line).join('\n');
       const backup = applyCrontab(next);
-      inventoryCrontab(sdb);
-      return { [action + 'd']: target.name, changed: true, backup };
+      try {
+        inventoryCrontab(sdb);
+      } catch (error) {
+        return { [action + 'd']: target.name, id: target.id, changed: true, backup,
+          warning: `crontab 변경됨, 레지스트리 동기화 실패: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      return { [action + 'd']: target.name, id: target.id, changed: true, backup };
     }
     if (action === 'update') {
       const cron = String(args.cron ?? '').trim();

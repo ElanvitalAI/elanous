@@ -5,32 +5,40 @@
 import type { LLMMessage } from '../llm.js';
 import { debug } from '../debug/log.js';
 import { buildSeatMemoryIndexSystemMessages, resolveSessionMemoryStore, seatMemoryIndexSnapshot, seatMemoryIndexStaleness, type SeatBootDeps } from '../seat/seat-boot-preamble.js';
-import { listSeatMemories, readSeatMemoryIndex, recallSeatMemoriesForTurn } from './seat-memory.js';
+import { listSeatMemories, readSeatMemoryIndex, recallSeatMemoriesForTurn, seatMemoryUpdatedAtMs } from './seat-memory.js';
 import { traceMemoryRecall } from './memory-trace.js';
 
 export interface SeatMemoryLayers { index: LLMMessage[]; recall: LLMMessage[] }
 
 const CROWN = '\u{1F451}';
-export interface CrownTailCaps { readonly prefix: string; readonly turnMaxCards: number; readonly turnMaxChars: number; readonly updateMaxChars: number }
+export interface CrownTailCaps { readonly prefix: string; readonly turnMaxCards: number; readonly turnMaxChars: number; readonly turnCardChars: number; readonly updateMaxChars: number }
 export interface CrownTail { readonly text: string; readonly cards: readonly string[]; readonly updates: number }
+
+const clipChars = (s: string, n: number): string => { const f = s.replace(/\s+/gu, ' ').trim(); const a = Array.from(f); return a.length <= n ? f : `${a.slice(0, n - 1).join('')}…`; };
 
 /**
  * ELN-OP-CROWN-MEMORY — the turn tail (user role · never the system prompt, so the cache prefix stays):
- *   S2 every live `crown-` card of the seat store, whatever the turn's words (a self-decided assign turn has no «MK» to key on) —
- *      newest expiry first, ≤ turnMaxCards · ≤ turnMaxChars · an expired one (description «만료 …» past) is skipped;
+ *   S2 the live `crown-` cards of the seat store, whatever the turn's words (a self-decided assign turn has no «MK» to key on) —
+ *      pinned first, then the newest write first (the card file's updatedAt) · one line per card = name ⊕ its description clipped
+ *      to turnCardChars (the body stays behind memory_search) · ≤ turnMaxCards · ≤ turnMaxChars · skipped: an expired card
+ *      (description «만료 …» past) and a superseded one (triage.supersededBy). MEMORY-CORE-BLOCK FU (11-29): the old order
+ *      (expiry, then name) with whole bodies (~1.3KB) let two old cards fill 1,500 chars on 49/49 turns.
  *   S1 the seat index lines the session-start snapshot does not hold (written after it · a long-running session never re-reads
  *      its index), ≤ updateMaxChars. Pure over the store files ⊕ the snapshot text.
  */
 export function crownTurnTail(opts: { seat: string; dir: string; nowMs: number; snapshot: string | null }, caps: CrownTailCaps): CrownTail | null {
   const { expiryOfDescription } = require('../kit/crown-directive/index.js') as typeof import('../kit/crown-directive/index.js');
-  const live = listSeatMemories(opts.dir).filter((e) => e.name.startsWith(caps.prefix)).map((e) => ({ e, exp: expiryOfDescription(e.description) }))
-    .filter((x) => x.exp === null || x.exp > opts.nowMs).sort((a, b) => (b.exp ?? 0) - (a.exp ?? 0) || a.e.name.localeCompare(b.e.name));
+  const live = listSeatMemories(opts.dir).filter((e) => e.name.startsWith(caps.prefix) && !e.triage?.supersededBy)
+    .filter((e) => { const exp = expiryOfDescription(e.description); return exp === null || exp > opts.nowMs; })
+    .map((e) => ({ e, at: seatMemoryUpdatedAtMs(opts.dir, e.file) }))
+    .sort((a, b) => Number(!!b.e.pinned) - Number(!!a.e.pinned) || b.at - a.at || a.e.name.localeCompare(b.e.name));
   const cards: string[] = []; const chunks: string[] = []; let used = 0;
   for (const { e } of live) {
     if (cards.length >= caps.turnMaxCards) break;
-    const chunk = `### ${e.name}\n${e.body}`;
-    if (used + chunk.length > caps.turnMaxChars) continue;
-    chunks.push(chunk); cards.push(e.name); used += chunk.length;
+    const desc = clipChars(e.description, caps.turnCardChars);
+    const chunk = desc ? `- ${e.name} — ${desc}` : `- ${e.name}`;
+    if (used + chunk.length + 1 > caps.turnMaxChars) continue;
+    chunks.push(chunk); cards.push(e.name); used += chunk.length + 1;
   }
   const updates: string[] = [];
   if (opts.snapshot !== null) {
@@ -43,7 +51,7 @@ export function crownTurnTail(opts: { seat: string; dir: string; nowMs: number; 
   }
   if (!cards.length && !updates.length) return null;
   const parts = [
-    ...(cards.length ? [`## ${CROWN} 지시 카드 — ${opts.seat} (만료 전까지 매 턴 · 배경이 아니라 지금 유효한 지시 · 배정/이관 직전 자동 대조)\n\n${chunks.join('\n\n')}`] : []),
+    ...(cards.length ? [`## ${CROWN} 지시 카드 — ${opts.seat} (만료 전까지 매 턴 · 핀 먼저 · 최신순 · 배경이 아니라 지금 유효한 지시 · 본문은 memory_search · 배정/이관 직전 자동 대조)\n${chunks.join('\n')}`] : []),
     ...(updates.length ? [`## 자리 기억 갱신 — ${opts.seat} (세션 시작 색인 뒤에 새로 쓴 줄 · 본문은 memory_search)\n${updates.join('\n')}`] : []),
   ];
   return { text: parts.join('\n\n'), cards, updates: updates.length };
@@ -56,7 +64,7 @@ function liveCrownTail(seat: string, dir: string, cwd: string, stale: boolean): 
     const kit = require('../kit/crown-directive/index.js') as typeof import('../kit/crown-directive/index.js');
     const p = kit.loadCrownDirectivePolicy();
     const tail = crownTurnTail({ seat, dir, nowMs: Date.now(), snapshot: stale ? seatMemoryIndexSnapshot(cwd) : null },
-      { prefix: kit.CROWN_CARD_PREFIX, turnMaxCards: p.turnMaxCards, turnMaxChars: p.turnMaxChars, updateMaxChars: p.updateMaxChars });
+      { prefix: kit.CROWN_CARD_PREFIX, turnMaxCards: p.turnMaxCards, turnMaxChars: p.turnMaxChars, turnCardChars: p.turnCardChars, updateMaxChars: p.updateMaxChars });
     if (tail) debug.log('memory', 'crown-tail', { seat, cards: tail.cards, updates: tail.updates, chars: tail.text.length });
     return tail?.text ?? null;
   } catch (error) {

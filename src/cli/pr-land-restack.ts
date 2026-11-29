@@ -11,8 +11,8 @@ import { delimiter, extname, join, resolve } from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import ts from 'typescript';
-import { parseMergeTreeConflictPaths } from './pr-land-conflict-merge.js';
-import { mergeTree } from '../git-smart/merge-tree.js';
+import { parseMergeTreeConflictPaths } from '../kit/smart-merge/append-merge.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 
 export type RestackClass = 'clean' | 'text' | 'semantic' | 'stack-squash' | 'unmeasured';
 

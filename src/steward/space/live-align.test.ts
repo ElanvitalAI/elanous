@@ -1,10 +1,10 @@
-// STEWARD-HQ-LIVE-ALIGN — live R1 on the shadow's numbers (graphs/policies/steward-hq.yaml `live`). Fixture = the 11-28
+// STEWARD-HQ-LIVE-ALIGN — live R1 on the steward:hq pair plan's numbers (graphs/policies/steward-hq.yaml `live`). Fixture = the 11-28
 // 22:25Z shape: shadow paired 3 idle TC hands to OP-held roster P0 cells while live R1 wrote 3 × «no-idle-hand-anywhere».
 // Expected values are literals (rule 11).
 import { describe, expect, test } from 'bun:test';
 import { buildFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { resolveScope } from './config.js';
-import { hqShadowReport, loadHqPolicy, loadLiveR1Policy, parseHqPolicy, parseLiveR1, planHqPairs, type HqPolicy } from './hq-shadow.js';
+import { loadHqPolicy, loadLiveR1Policy, parseHqPolicy, parseLiveR1, planHqPairs, type HqPolicy } from '../../kit/steward-hq/index.js';
 import { DEFAULT_LIVE_R1, emptyScopeState, planMatch, type Snapshot } from './model.js';
 import { buildSnapshot, type SnapshotSources } from './sources.js';
 import { recheckAssign } from './tick.js';
@@ -40,7 +40,7 @@ function snap(over: Partial<Snapshot> = {}): Snapshot {
 const assigns = (rows: readonly { action: string; target: string; seat?: string; lentFrom?: string }[]) =>
   rows.filter((r) => r.action === 'assign').map((r) => `${r.target}→${r.seat}${r.lentFrom ? ` (lent ${r.lentFrom})` : ''}`);
 
-describe('live R1 = the shadow numbers', () => {
+describe('live R1 = the steward:hq pair numbers', () => {
   test('before (no policy): HQ live assigns nothing — the 2 h clock holds the roster cells, TC hands are not lendable', () => {
     const plan = planMatch(snap(), { scope: live('OP'), state: emptyScopeState() });
     expect(assigns(plan.rows)).toEqual([]);
@@ -64,9 +64,9 @@ describe('live R1 = the shadow numbers', () => {
       ['assign', 'JEV-DECIDE-KIT', 'stalled-from:OP'], ['defer', 'THEME-UNTANGLE', 'tick-cap']]);
   });
 
-  test('the shadow plan uses the same backlog: reserve and umbrella out · no-pane hands listed, never paired', () => {
+  test('the HQ plan uses the same backlog: reserve and umbrella out · no-pane hands listed, never paired', () => {
     const policy: HqPolicy = { ...loadHqPolicy() };
-    const t = planHqPairs(snap(), policy, { at: ago(0), runId: 'r', source: 'tick' });
+    const t = planHqPairs(snap(), policy, { at: ago(0), runId: 'r' });
     expect(t.backlog).toEqual({ OP: 2 });
     expect(t.pairs.map((p) => `${p.cell}→${p.hand}`)).toEqual(['JEV-DECIDE-KIT→TC-H-CC-2', 'THEME-UNTANGLE→TC-H-CX-1']);
     expect(t.noPane).toEqual(['HAND-ELN-TA']);
@@ -98,7 +98,7 @@ describe('policy pack', () => {
     expect(parseLiveR1(undefined)).toEqual({ idleMin: 2, rosterStallExempt: true, directLend: true, notRosterMarkers: ['[예비 ', '[WIP 잔류 '] });
     expect(parseLiveR1({ idle_min: 5, direct_lend: false })).toEqual({ idleMin: 5, rosterStallExempt: true, directLend: false, notRosterMarkers: ['[예비 ', '[WIP 잔류 '] });
     expect(() => parseLiveR1({ direct_lend: 'yes' })).toThrow('live.direct_lend must be true|false');
-    expect(() => parseHqPolicy('mode: shadow\ncaps: {assign: 4, pregate: 3, judge: 2}\npriorities: [P0]\nidle_min: 2\nstall_min: 1\nmatch_lead_min: 1\nagreement_target: 0.9\nlive: [1]')).toThrow('live must be a mapping');
+    expect(() => parseHqPolicy('mode: live\ncaps: {assign: 4, pregate: 3, judge: 2}\npriorities: [P0]\nidle_min: 2\nstall_min: 1\nlive: [1]')).toThrow('live must be a mapping');
     const missing = loadLiveR1Policy('/nonexistent/steward-hq.yaml');
     expect([missing.source, missing.policy.idleMin, missing.policy.directLend]).toEqual(['default', 2, true]);
   });
@@ -118,15 +118,5 @@ describe('hand source: declared hands with no pane', () => {
     expect(s.seats.map((x) => [x.seat, x.activity, x.idleForMs === null ? null : 'ms'])).toEqual([
       ['TC-H-CX-1', 'idle', 'ms'], ['HAND-ELN-TA', 'no-pane', null], ['HAND-VM-GOLDEN', 'no-pane', null]]);
     expect(s.cells.map((c) => [c.id, c.dispatchKind, c.evidenceHead])).toEqual([['X', 'code', '[WIP 잔류 0.3.39] keep']]);
-  });
-
-  test('report: OP tab → a no-pane hand is kept apart and does not count against the hands-only agreement', () => {
-    const tick = planHqPairs(snap(), loadHqPolicy(), { at: ago(30), runId: 'r', source: 'tick' });
-    const r = hqShadowReport({ hq: 'OP', since: new Date(NOW - 60 * 60_000), until: new Date(NOW + 60_000), ticks: [tick], policy: loadHqPolicy(), facts: [
-      { ts: ago(25), type: 'cell', state: 'assign', decidedBy: 'OP', cell: 'JEV-DECIDE-KIT', to: 'TC-H-CC-2', kind: 'tab' },
-      { ts: ago(25), type: 'cell', state: 'assign', decidedBy: 'OP', cell: 'YAML-BOOTSTRAP-FROM-BUNDLE', to: 'HAND-ELN-TA', kind: 'tab' },
-    ] });
-    expect(r.opAssigned).toEqual({ tab: 2, stewardLive: 0, claims: 0, toCoordinator: 0, toNoPane: 1 });
-    expect([r.agreementRaw, r.agreement]).toEqual([0.5, 0.67]); // (1 + 1) / (2 + 2) · (1 + 1) / (2 + 1)
   });
 });

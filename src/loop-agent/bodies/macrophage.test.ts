@@ -10,8 +10,10 @@ import { tickAgent, type AgentPorts } from '../runtime.js';
 import type { Proc, ReapCandidate } from '../../guardian-agent/reaper.js';
 import { createBody, type MacrophageDeps } from './macrophage.js';
 import { scrapFacts, type ScrapDeps, type WorktreeInfo } from './macrophage-scrap.js';
+import { readGraphBody } from '../v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 /** scrapFacts reads the macrophage policies (stale_* · oneshot_grace_h) — run it under the card's own values. */
-const scrapUnder = (deps: ScrapDeps, nowMs: number): Promise<string[]> => withPolicies(loadCard('macrophage').policies, async () => scrapFacts(deps, nowMs));
+const scrapUnder = (deps: ScrapDeps, nowMs: number): Promise<string[]> => withPolicies(graphCard('macrophage-agent').policies, async () => scrapFacts(deps, nowMs));
 
 // The body delegates to the guardian reaper (decision 11-27): these tests fake the reaper's plan · kill · audit · lock and
 // check the card's own contract — one reap per target, a guardian-reaped target skipped, a kill mismatch is a failure.
@@ -39,7 +41,7 @@ function world(opts: { guardianReaped?: number[]; killMismatch?: boolean } = {})
 
 function harness(w: ReturnType<typeof world>) {
   const root = mkdtempSync(join(tmpdir(), 'mp-'));
-  const card = loadCard('macrophage');
+  const card = graphCard('macrophage-agent');
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   const posts: Array<{ key: string; to: string }> = [];
   const ports: AgentPorts = { memory, post(key, to) { if (posts.some(p => p.key === key)) return null; posts.push({ key, to }); return posts.length; }, beat: () => {}, speak: () => {}, llm: null };
@@ -120,11 +122,10 @@ describe('macrophage scrap: a partial read is «모름», never a partial count 
 });
 
 describe('macrophage card', () => {
-  test('card loads · knowhow parses ≥3', () => {
-    const c = loadCard('macrophage');
-    expect(c).toMatchObject({ id: 'macrophage', address: 'MACROPHAGE', supervisor: 'RES', kpi: { name: 'orphans_over_2h', target: 0, dir: 'at_most' } });
+  test('graph body card loads (LOOP-AGENT-DEMOTE · escalation seat = the trigger owner OP)', () => {
+    const c = graphCard('macrophage-agent');
+    expect(c).toMatchObject({ id: 'macrophage', address: 'MACROPHAGE', supervisor: 'OP', kpi: { name: 'orphans_over_2h', target: 0, dir: 'at_most' } });
     expect(c.rights.actions).toEqual(['reap']);
-    const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/macrophage/knowhow.md'), 'utf8');
-    expect(parseKnowhowItems(kh, 'MACROPHAGE').length).toBeGreaterThanOrEqual(3);
+    expect(c.soulText).toBe('');
   });
 });
