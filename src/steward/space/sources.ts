@@ -21,11 +21,11 @@ import { activityFromClock, sessionIdOfCommand, sessionModelActivityMs } from '.
 import { STEWARD_SPACE_DEFAULTS, type StewardSpaceConfig } from './config.js';
 import { readGreenTriageSources, triageGreen, type GreenTriageSources } from '../../release-loop/green-triage.js';
 import { lanesOfTriage, type CellLanes } from './cell-wait.js';
-import { loadHqPolicy } from './hq-shadow.js';
+import { loadHqPolicy } from '../../kit/steward-hq/index.js';
 import { readAllOpenPrs } from '../../kit/work-pull/open-pr-pages.js';
 import { livePullPolicy, readRoster, rosterRank, rosterRankRecord, type PullPolicy, type RosterRankLike } from '../../kit/work-pull/index.js';
 import { cellAreaPaths, liveSeatRoles, type SeatRolesPolicy } from '../../kit/seat-area/index.js';
-import type { CellView, HostView, JudgeCellView, MergedView, OpenHandView, PrView, ReceiptView, SeatView, Snapshot, VerdictView } from './model.js';
+import type { CellView, HostView, JudgeCellView, MergedView, OpenHandView, PrView, ReceiptView, SeatView, SnapBlock, Snapshot, VerdictView } from './model.js';
 
 export const DEFAULT_RECEIPTS_DIR = join(homedir(), 'elanous-hq/seat-state/RES/evidence/PREGATE-GREEN');
 /** review-results lives under the state root (resolver, never a literal home path — isolation gate). */
@@ -277,6 +277,9 @@ export interface SnapshotSources {
   readonly pull?: (version: string) => { policy: PullPolicy; rosterRank?: RosterRankLike };
   /** SEAT-AREA-GUARD — graphs/policies/seat-roles.yaml (kit/seat-area). Absent/throws = no area rule (named in sourceErrors). */
   readonly seatRoles?: () => SeatRolesPolicy;
+  /** ASSIGN-SINGLE-WRITER-AT-DOOR — the board's open `work block` rows with their answers (kit/work-pull/block-view liveBlockView).
+   *  Absent/throws = no block rule (named in sourceErrors). */
+  readonly blocks?: (version: string, cells: readonly CellView[], ladder: { parentOf(seat: string): string }) => Record<string, SnapBlock>;
 }
 
 /**
@@ -367,6 +370,19 @@ export function liveSources(config: StewardSpaceConfig | undefined, nowMs: numbe
       if (live.error) throw new Error(live.error);
       return live.policy;
     },
+    blocks: (version, cells, ladder) => {
+      const { liveBlockView } = require('../../kit/work-pull/block-view.js') as typeof import('../../kit/work-pull/block-view.js');
+      const view = liveBlockView(version, ladder, livePullPolicy().policy.blockResolve);
+      const byId = new Map(cells.map((c) => [c.id, c]));
+      const out: Record<string, SnapBlock> = {};
+      for (const [cell, row] of view.open) {
+        // WORK-BLOCK-CLOCK — a block nobody answered within release_min no longer holds the cell (no snapshot block row).
+        if (view.clockOf(byId.get(cell) ?? { id: cell }, nowMs) === 'released') continue;
+        const answeredAtMs = view.answeredAt(byId.get(cell) ?? { id: cell });
+        out[cell] = { on: row.on, by: row.by, at: row.at, ...(answeredAtMs !== undefined ? { answeredAtMs } : {}), ...(view.noReoffer(cell) ? { noReoffer: true } : {}) };
+      }
+      return out;
+    },
     declaredSeats: () => {
       const { declaredFederationSeats } = require('../../msg/seat-mail-trust.js') as typeof import('../../msg/seat-mail-trust.js');
       const { resolveSeatStateRoot } = require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js');
@@ -429,8 +445,9 @@ export function buildSnapshot(sources: SnapshotSources, nowMs: number): Snapshot
   const lanes = sources.lanes && list.version && Array.isArray(items) ? attempt('lanes', () => sources.lanes!(list.version, items), { cells: {} } as CellLanes) : undefined;
   const pull = sources.pull && list.version ? attempt('pull', () => sources.pull!(list.version), undefined) : undefined;
   const seatRoles = sources.seatRoles ? attempt('seatRoles', () => sources.seatRoles!(), undefined) : undefined;
+  const blocks = sources.blocks && list.version ? attempt('blocks', () => sources.blocks!(list.version, list.cells, ladder), undefined) : undefined;
   return { nowMs, hq, coordinators: [...coordinators].sort(), parent, seats, version: list.version, cells: list.cells, prs, merged,
-    receipts, verdicts, hosts: util.hosts, utilAgeMs: util.ageMs, openHands: hands, pulls, wakes, roles, judgeCells, ...(lanes ? { lanes } : {}), ...(pull ? { pull } : {}), ...(seatRoles ? { seatRoles } : {}), sourceErrors: errors };
+    receipts, verdicts, hosts: util.hosts, utilAgeMs: util.ageMs, openHands: hands, pulls, wakes, roles, judgeCells, ...(lanes ? { lanes } : {}), ...(pull ? { pull } : {}), ...(seatRoles ? { seatRoles } : {}), ...(blocks ? { blocks } : {}), sourceErrors: errors };
 }
 
 /** Nodes that must not act on a snapshot missing these sources. */

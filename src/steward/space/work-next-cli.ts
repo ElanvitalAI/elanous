@@ -1,24 +1,34 @@
 // `eln work next [--scope <space>] [--seat <seat>] [--json]` — live wiring for work-next.ts (ledger · ladder · activity clock).
-import { readAllOpenPrs } from '../../kit/work-pull/open-pr-pages.js';
-import { liveSeatFit } from '../../kit/seat-area/index.js';
+import { liveSeatFit, liveSeatRoles } from '../../kit/seat-area/index.js';
+import { workScopeOf } from '../../kit/seat-area/contract.js';
 import { recordFact } from '../../fed-state/ledger.js';
+import { liveSeatUsage } from '../../fed-state/work-event.js'; // HAND-POOL-LEDGER-SCALE — runtime on the claim row
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
-import { loadDeclaredSeatRoles, loadFederationLadder } from '../../msg/hand-raise-ladder.js';
+import { loadFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { livePullRequiresDoneWhen } from '../../seat/seat-assign-wip1.js';
 import { listChecklist, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
-import { activeBoardVersion } from '../../ops-dashboard/current-version.js';
-import { cellWaitOf, prDoneTodo, prNamesCell, type AuthorTree, type CellLanes, type CellWait, type WaitFacts } from './cell-wait.js';
-import { hasCoordinatorAuthority, livePullPolicy, recentDeclaredPr, readRoster, rosterRank, type BlockResolve } from '../../kit/work-pull/index.js';
-import { liveCellLanes, liveGhTargetDeps, liveSources, parsePanes, parsePrs, pullLedgerPath, resolveGhTarget } from './sources.js';
-import { appendJsonl, workNext, type BoardCell, type WorkNextDeps } from './work-next.js';
-import { blockState, cellBlocksPath, openBlocks, readCellBlockRows, workBlock, type CellBlockRow } from './cell-block.js';
+import { liveWorkingVersion, type WorkingVersion } from '../../release-loop/working-version.js';
+import { cellWaitOf, prDoneTodo, prNamesCell, type AuthorTree, type CellLanes, type CellWait } from './cell-wait.js';
+import { blockKindRefusal, hasCoordinatorAuthority, livePullPolicy, openPrHolder, recentDeclaredPr, rosterRank, type BlockResolve } from '../../kit/work-pull/index.js';
+import { blockWipRefusal, canonSeat, liveWriterPolicy, ownPrCells } from '../../kit/work-pull/seat-wip.js';
+import { liveSeatWip } from '../../kit/work-pull/seat-wip-live.js';
+import { liveWorkNext, liveWorkNextContext, type WorkNextContext } from '../../kit/work-pull/board-walk-live.js';
+import { authorOfBranch } from './model.js';
+import { pullLedgerPath } from './sources.js';
+import { appendJsonl, type BoardCell, type WorkNextDeps } from './work-next.js';
+import { onHandWorkEnded, pullRowEvents, workEventFact } from '../../fed-state/work-event.js';
+import { cellBlocksPath, readCellBlockRows, workBlock, type CellBlockRow } from './cell-block.js';
 import { defaultMsgStorePath, openMsgStore, openMsgStoreReadOnly } from '../../msg/msg-store.js';
+
+// BLOCK-CHURN-AT-DOOR — the PR writer policy (land-steward pack), read once per process.
+let writerPolicyMemo: { p: ReturnType<typeof liveWriterPolicy> } | undefined;
+const writerPolicy = (): ReturnType<typeof liveWriterPolicy> => (writerPolicyMemo ??= { p: liveWriterPolicy() }).p;
 
 /** Sender of the block exception mail — the steward's own address (tick.ts STEWARD_SENDER). */
 const BLOCK_MAIL_SENDER = 'ORCHESTRATOR';
@@ -93,139 +103,103 @@ export const WORK_NEXT_CHILD_TIMEOUT_MS = 8_000;
 /**
  * The live deps of `eln work next` for `seat` — ONE wiring shared by the CLI and the TUI idle pull knock
  * (seat-work-pull.ts · KNOCK-USES-WORK-NEXT 11-25): ledger · ladder · activity clock · waits · blocks · priorityOrder.
+ * `ctx` = the shared reads of a multi-board / multi-seat pull (absent = a fresh one for this call).
  */
-export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?: number } = {}): WorkNextDeps {
+export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?: number; ctx?: WorkNextContext } = {}): WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } {
   const seat = seatRaw.trim().toUpperCase();
-  const now = opts.now ?? Date.now();
-  const version = opts.version ?? activeBoardVersion();
-  const ladder = loadFederationLadder();
-  const roles = loadDeclaredSeatRoles();
-  const pull = livePullPolicy();
-  if (pull.error) debug.log('pool', 'work-pull-policy-unreadable', { error: pull.error });
-  // Owners' activity: the session clock (activity.ts). Panes unreadable → every owner counts as active (no lease is taken).
-  let active: Map<string, number> | null = null;
-  try {
-    const sources = liveSources(undefined, now, { childTimeoutMs: WORK_NEXT_CHILD_TIMEOUT_MS });
-    active = new Map(parsePanes(sources.panes(), now, sources.sessionActivity).flatMap((s) =>
-      s.lastActiveMs !== undefined ? [[s.seat, s.lastActiveMs] as const] : s.activity === 'idle' && s.idleForMs !== null ? [[s.seat, now - s.idleForMs] as const] : s.activity === 'working' ? [[s.seat, now] as const] : []));
-  } catch { active = null; }
-  // Waiting facts (open PRs ⊕ same-head receipts ⊕ verdicts), read once on first use. Unreadable → every cell counts as
-  // active (the pre-rail-30 behaviour: WIP 1 holds, nothing is skipped) — never a wrong claim.
-  let openPrs: import('./model.js').PrView[] | null | undefined;
-  const readOpenPrs = (): import('./model.js').PrView[] => {
-    if (openPrs === null) throw new Error('open PR source unavailable');
-    if (openPrs !== undefined) return openPrs;
-    try {
-      openPrs = parsePrs(readAllOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), 20_000));
-      return openPrs;
-    } catch (error) { openPrs = null; throw error; }
-  };
-  let facts: WaitFacts | null | undefined;
-  const waitFacts = (): WaitFacts | null => {
-    if (facts !== undefined) return facts;
-    try {
-      const sources = liveSources(undefined, now, { childTimeoutMs: WORK_NEXT_CHILD_TIMEOUT_MS });
-      facts = { prs: readOpenPrs(),
-        receipts: sources.receipts(), verdicts: sources.verdicts() };
-    } catch { facts = null; }
-    return facts;
-  };
-  // The board, read once (claims re-read nothing: swapOwnerIf checks the owner it ranked on).
-  let items: readonly BoardCell[] | undefined;
-  const boardCells = (): readonly BoardCell[] => (items ??= listChecklist(version).items as readonly BoardCell[]);
-  // STEWARD-READY-LANES — green-triage lanes (git log ⊕ receipt dirs · no network), independent of the PR read: an
-  // unreadable gh still keeps lane a off the board. Unreadable lanes → none (the pre-lane board).
-  let lanes: CellLanes | null | undefined;
-  const laneMap = (): CellLanes | undefined => {
-    if (lanes === undefined) { try { lanes = liveCellLanes(version, boardCells()); } catch { lanes = null; } }
-    return lanes ?? undefined;
-  };
+  const ctx = opts.ctx ?? liveWorkNextContext(opts.now ?? Date.now());
+  const now = ctx.now;
+  // WORK-NEXT-AFTER-CUT — the working version (the next scheduled board once the current board's cut is done); --version wins.
+  const working: WorkingVersion | null = opts.version ? null : ctx.working();
+  const version = opts.version ?? working!.version;
+  const { ladder, roles, pull } = ctx;
+  const boardCells = (): readonly BoardCell[] => ctx.cells(version);
+  const laneMap = (): CellLanes | undefined => ctx.lanes(version);
   const waitOf = (cell: BoardCell): CellWait | null => {
-    const f = waitFacts(); const l = laneMap();
+    const f = ctx.waitFacts(); const l = laneMap();
     return f || l ? cellWaitOf(cell.id, { prs: f?.prs ?? [], receipts: f?.receipts ?? [], verdicts: f?.verdicts ?? [], ...(l ? { lanes: l } : {}) }) : null;
   };
-  const prDone = (cell: BoardCell): string | null => { const f = waitFacts(); return f ? prDoneTodo(cell.id, f, authorTreeOf)?.line ?? null : null; };
-  // HAND-PULL-ON-BLOCK — cells parked by `eln work block` (unreadable ledger/mail → no block facts: the cell is a plain board cell).
-  const blocksFile = cellBlocksPath(effectiveInstanceRoot());
-  let blocks: Map<string, CellBlockRow> = new Map();
-  try { blocks = openBlocks(readCellBlockRows(blocksFile), version); } catch { blocks = new Map(); }
-  // Replies of ALL open blocks, read once on the first blocked cell (LAND10-SUPPLY · blockRepliesAtMs). Unreadable store →
-  // no replies: every open block stays 'blocked' (as a failed per-cell read did).
-  let replied: Map<string, number | undefined> | null = null;
-  const readReplies = (): Map<string, number | undefined> => {
-    const queries: BlockReplyQuery[] = [];
-    for (const [cell, block] of blocks) {
-      try { queries.push({ cell, block, board: ladder.parentOf(block.by).toUpperCase() }); } catch { /* no board → that block stays open */ }
-    }
-    try {
-      const store = openMsgStoreReadOnly(defaultMsgStorePath());
-      try { return blockRepliesAtMs(store.db, queries, pull.policy.blockResolve); } finally { store.close(); }
-    } catch { return new Map(); }
-  };
-  const blockOf = (cell: BoardCell) => {
-    const block = blocks.get(cell.id);
-    if (!block) return undefined;
-    replied ??= readReplies();
-    // cell-touch: the awaited seat changed the cell after the block (the board's updatedBy · no mail needed).
-    const touched = pull.policy.blockResolve.includes('cell-touch') && (cell.updatedBy ?? '').split('/')[0]!.trim().toUpperCase() === block.on.toUpperCase()
-      && cell.updatedAt > block.at ? Date.parse(cell.updatedAt) : undefined;
-    const mailed = replied.get(cell.id);
-    const at = [mailed, touched].filter((t): t is number => t !== undefined && Number.isFinite(t));
-    return blockState(block, seat, at.length ? Math.min(...at) : undefined, now);
-  };
-  let hints: Record<string, PullHint> | undefined;
+  const prDone = (cell: BoardCell): string | null => { const f = ctx.waitFacts(); return f ? prDoneTodo(cell.id, f, authorTreeOf)?.line ?? null : null; };
+  const blockOf = (cell: BoardCell) => ctx.blocks(version).stateOf(cell, seat, now);
   // pr-update progress: the latest update of an open PR naming the cell (the PR read above · unreadable → none).
   const prUpdatedMs = (cell: BoardCell): number | undefined => {
-    const f = waitFacts();
+    const f = ctx.waitFacts();
     const t = (f?.prs ?? []).filter((pr) => prNamesCell(pr, cell.id)).map((pr) => Date.parse((pr as { updatedAt?: string }).updatedAt ?? '')).filter((x) => Number.isFinite(x));
     return t.length ? Math.max(...t) : undefined;
   };
-  return {
+  // BLOCK-CHURN-AT-DOOR ① — the caller's own open PRs (writer by the #40846 rule) and the board cells they name · unreadable → none.
+  const ownPrs = (): readonly { pr: number; cell: string }[] => {
+    try { return ownPrCells(seat, ctx.openPrs(), boardCells(), writerPolicy(), canonSeat); } catch { return []; }
+  };
+  const out: WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } = {
+    ownPrCells: ownPrs,
+    // HAND-TAB-ONE-CONTRACT ⓒ — the open non-draft PRs naming a cell (pr-opened events · the context's PR read · unreadable → none).
+    prsNaming: (cell) => (ctx.waitFacts()?.prs ?? []).filter((pr) => !pr.draft && prNamesCell(pr, cell.id)).map((pr) => pr.number),
     now: () => now,
     version,
+    versionReason: working ? working.reason : 'explicit',
+    ...(working && working.reason !== 'board' ? { versionLine: working.line } : {}),
     cells: boardCells,
     lanes: laneMap,
     policy: () => pull.policy,
-    rosterRank: () => rosterRank(readRoster(effectiveInstanceRoot()), version),
+    rosterRank: () => rosterRank(ctx.roster(), version),
     setWriter: (id, input) => setWriterIf(version, id, input),
     prUpdatedMs,
     prProtected: (cell) => {
-      try { return recentDeclaredPr(cell.id, readOpenPrs(), now, pull.policy); }
+      try {
+        const prs = ctx.openPrs();
+        if (recentDeclaredPr(cell.id, prs, now, pull.policy)) return true;
+        // ASSIGN-SINGLE-WRITER-AT-DOOR — an open PR (draft too) naming the cell from ANOTHER seat holds it (door.open_pr_hold_min).
+        return openPrHolder(cell.id, seat, prs.map((pr) => ({ ...pr, author: authorOfBranch(pr.branch, ctx.knownSeats()) })), now, pull.policy) !== undefined;
+      }
       catch { return false; } // Unreadable PRs retain the pre-existing pull policy, rather than aborting work next.
     },
+    // HAND-TAB-ONE-CONTRACT ⓐ ⊕ 3/3 (OP decision 11-29 «하나의 정의»): coordinator authority · judge side · home scope AND a
+    // cell OWNER's scope (who may reclaim its stale cell) all read the ONE coordinator definition (`ladder` = the ladder ⊕
+    // seat-roles.yaml) — a TC hand whose pane sits outside the TC workspace is reclaimed by TC hands, not OP's.
     scopeOf: (s) => ladder.parentOf(s).toUpperCase(),
-    lastActiveMs: (s) => (active ? active.get(s) : now),
+    // HAND-TAB-ONE-CONTRACT — the caller pulls from its declared board (UX → UX · TC-H-* → TC wherever the pane sits), not
+    // the els workspace it happens to sit in (11-29: UX resolved to «OP or the pool»). Unreadable roles = the ladder.
+    homeScope: (() => { try { return workScopeOf(seat, liveSeatRoles().policy, ladder).scope; } catch { return ladder.parentOf(seat).toUpperCase(); } })(),
+    lastActiveMs: (s) => { const active = ctx.active(); return active ? active.get(s) : now; },
     waitOf,
     prDone,
     swap: (id, input) => swapOwnerIf(version, id, input),
-    record: (row) => appendJsonl(pullLedgerPath(effectiveInstanceRoot()), row),
+    // HAND-TAB-ONE-CONTRACT ⓒ — the one pull row every door writes (CLI · TUI knock · hand steward · board walk; a peek writes
+    // none) also writes the hand work events: a claim = `claimed`, a row naming waiting cells = check them for `pr-opened`.
+    record: (row) => { appendJsonl(pullLedgerPath(effectiveInstanceRoot()), row); pullRowEvents(seat, row, out, { usage: liveSeatUsage }); },
     // WORK-PULL-REACHES-ROSTER — coordinator authority from the ladder × policy `coordinator_depths` (HQ ⊕ coordinators).
     isCoordinator: (s) => hasCoordinatorAuthority(ladder.depthOf(s), pull.policy),
     // SEAT-AREA-GUARD — seat roles ⊕ areas through the one reader (kit/seat-area · graphs/policies/seat-roles.yaml).
     seatFit: (s, cell) => liveSeatFit()(s, cell),
     isJudge: (s) => isJudgeRole(s, { parentOf: (x) => ladder.parentOf(x), roleOf: (x) => roles[x.toUpperCase()] }),
-    priorityOrder: () => readPriorityOrder(effectiveInstanceRoot()).order,
-    hintOf: (cell) => { hints ??= readPriorityOrder(effectiveInstanceRoot()).hints ?? {}; const h = hints[cell.id]; return h && Date.parse(h.until) > now ? h.seat : undefined; },
+    priorityOrder: () => ctx.priority().order,
+    hintOf: (cell) => { const h = (ctx.priority().hints ?? {})[cell.id]; return h && Date.parse(h.until) > now ? h.seat : undefined; },
     lend: (row) => debug.log('pool', 'lend', row),
     blockOf,
+    // WORK-BLOCK-CLOCK ③ — which seat a skipped blocked cell waits on, and since when (work-next.jsonl skipped.blocked).
+    blockInfo: (cell) => { const b = ctx.blocks(version).open.get(cell.id); return b ? { on: b.on, by: b.by, at: b.at } : undefined; },
     requireDoneWhen: livePullRequiresDoneWhen,
     resume: (cell, by) => {
-      const block = blocks.get(cell.id);
-      if (block) appendJsonl(blocksFile, { op: 'resume', at: new Date(now).toISOString(), version, cell: cell.id, by, on: block.on } satisfies CellBlockRow);
+      const block = ctx.blocks(version).open.get(cell.id);
+      if (block) appendJsonl(cellBlocksPath(effectiveInstanceRoot()), { op: 'resume', at: new Date(now).toISOString(), version, cell: cell.id, by, on: block.on } satisfies CellBlockRow);
     },
   };
+  return out;
 }
 
 export async function runWorkNextCli(opts: { scope?: string; seat?: string; version?: string; json?: boolean }): Promise<number> {
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
   const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
   if (!seat) { console.error('work next: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
-  const deps = liveWorkNextDeps(seat, opts.version ? { version: opts.version } : {});
-  const result = workNext(seat, deps, opts.scope ? { scope: opts.scope } : {});
-  recordFact({ type: 'work', seat, state: result.code === 3 ? 'empty' : result.code === 0 ? 'claimed' : 'continue', ...('cell' in result ? { cell: result.cell.id } : {}), source: 'work-next' });
+  // WORK-NEXT-CURRENT-BOARD-FIRST — the working board first, the next scheduled boards only when it has 0 claimable.
+  const result = liveWorkNext(seat, { ...(opts.version ? { version: opts.version } : {}), ...(opts.scope ? { scope: opts.scope } : {}) });
+  // HAND-TAB-ONE-CONTRACT ⓒ — a claim's `claimed` event is written by the pull row (liveWorkNextDeps record · every door);
+  // empty / continue stay pull outcomes here.
+  if (result.code !== 0) recordFact({ type: 'work', seat, state: result.code === 3 ? 'empty' : 'continue', ...('cell' in result ? { cell: result.cell.id } : {}), source: 'work-next' });
   // DEV-REVIEW-COMMON: a claim starts cell-review@1 ⊕ pre-impl@1 on the claimed cell — detached, the hand never waits for it
   // (graphs/policies/dev-review.yaml cell_review.max_block_ms · once per criterion text · results on the board ⊕ dev-review ledger).
-  try { (await import('../../kit/dev-review/live.js')).onWorkClaimed(result, deps.version); } catch { /* review never blocks a claim */ }
+  try { (await import('../../kit/dev-review/live.js')).onWorkClaimed(result, result.version); } catch { /* review never blocks a claim */ }
   // MODEL-BY-DIFFICULTY: a claim sets the hand's model for the cell (applied at its next turn start · same tab).
   let modelLine: string | null = null;
   if (result.code === 0) {
@@ -246,6 +220,8 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   if (opts.json) console.log(JSON.stringify(result));
   else {
     console.log(result.line);
+    if (result.versionLine) console.log(`(${result.versionLine})`);
+    if (result.tried.length > 1 && result.code !== 3) console.log(`(board ${result.version} — ${result.versionReason ?? 'fallthrough'})`);
     if (modelLine) console.log(modelLine);
     if (result.code === 3 && result.breakdown) console.log(`(${result.breakdown})`);
     if (result.code === 0 && result.lentTo) console.log(`(pool.lend — borrowed into ${result.lentTo}; you return to the pool when the cell closes)`);
@@ -341,15 +317,23 @@ export function runWorkPriorityCli(entries: readonly string[], opts: { clear?: b
 }
 
 /** `eln work block <cell> --on <seat> --reason <text>` — park my cell on the board as blocked-on:<seat>, then `work next`. */
-export async function runWorkBlockCli(cellId: string, opts: { on?: string; reason?: string; seat?: string; version?: string; json?: boolean }): Promise<number> {
+export async function runWorkBlockCli(cellId: string, opts: { on?: string; reason?: string; kind?: string; about?: string; seat?: string; version?: string; json?: boolean }): Promise<number> {
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
   const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
   if (!seat) { console.error('work block: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
-  const version = opts.version ?? activeBoardVersion();
+  const version = opts.version ?? liveWorkingVersion().version;
   const ladder = loadFederationLadder();
   const blocksFile = cellBlocksPath(effectiveInstanceRoot());
-  const result = workBlock(seat, cellId, { on: opts.on ?? '', reason: opts.reason ?? '' }, {
+  const pull = livePullPolicy().policy;
+  // BLOCK-AUTO-ANSWER — `--about` is a structured topic from the mail steward's table (steward-mail.yaml blockAnswer.topics).
+  const answerPolicy = (await import('../../kit/mail-route/block-answer-live.js')).liveBlockAnswerPolicy();
+  const about = (opts.about ?? '').trim().toLowerCase();
+  if (about && answerPolicy.topics.size && !answerPolicy.topics.has(about)) { console.error(`work block: --about ${about} is not one of ${[...answerPolicy.topics].join(' · ')}`); return 2; }
+  const result = workBlock(seat, cellId, { on: opts.on ?? '', reason: opts.reason ?? '', ...(opts.kind ? { kind: opts.kind } : {}), ...(about ? { about } : {}) }, {
     hq: ladder.hq,
+    refuseWip: (s, id) => blockWipRefusal(s, id, liveSeatWip(s, id, version), pull),
+    refuseKind: (kind, id) => blockKindRefusal(kind, id, pull),
+    defaultKind: pull.blockDefaultKind,
     now: () => Date.now(),
     version,
     cells: () => listChecklist(version).items as readonly BoardCell[],
@@ -363,7 +347,8 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
     },
     record: (row) => appendJsonl(blocksFile, row),
   });
-  if (result.code === 0) recordFact({ type: 'work', seat, cell: cellId, state: 'block', to: (opts.on ?? '').toUpperCase(), kind: (opts.reason ?? '').slice(0, 120), source: 'work-block' });
+  if (result.code === 0) recordFact({ ...workEventFact({ seat, cell: cellId, event: 'blocked', source: 'work-block' }), to: (opts.on ?? '').toUpperCase(), kind: (opts.reason ?? '').slice(0, 120) });
+  if (result.code === 0) onHandWorkEnded({ seat, cell: cellId, event: 'blocked' }); // HAND-RELEASE-SANITIZE — a shared hand returns to the pool
   // HOLD-AUTO-REGISTER (rail 80 · the HOLD ledger stayed empty 4 cycles): a block that names a HOLD by another seat registers
   // it on that cell (owner = the seat it waits on · 2 h · fail-open) unless a registered HOLD of that owner already covers it.
   if (result.code === 0 && opts.on?.trim() && /\bHOLD\b/u.test(opts.reason ?? '')) {
@@ -377,7 +362,18 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
       }
     } catch { /* fail-open: the block stands */ }
   }
-  if (opts.json) console.log(JSON.stringify(result));
-  else (result.code === 0 ? console.log : console.error)(result.line);
+  // BLOCK-AUTO-ANSWER ② — the mail steward answers a block on one of its recipients at once, by its table (A WIP → pool ·
+  // B receipt standard · C writer · D launch path · crown stakes → one wake to the recipient · no rule → it waits).
+  let answer: Awaited<ReturnType<typeof import('../../kit/mail-route/block-answer-live.js')['answerAtBlockDoor']>> = null;
+  if (result.code === 0 && answerPolicy.answerFor.has((opts.on ?? '').trim().toUpperCase())) {
+    try { answer = (await import('../../kit/mail-route/block-answer-live.js')).answerAtBlockDoor(cellId, version); } catch { answer = null; }
+  }
+  if (opts.json) console.log(JSON.stringify(answer ? { ...result, answer: answer.decision } : result));
+  else {
+    (result.code === 0 ? console.log : console.error)(result.line);
+    const d = answer?.decision;
+    if (d?.verdict === 'answer') console.log(`steward:mail 자동 답 ${d.pattern} (${d.action === 'release' ? '칸은 풀로' : '칸은 너에게 먼저 돌아간다 — eln work next'}): ${d.text}`);
+    else if (d?.verdict === 'crown') console.log(`steward:mail: ${(opts.on ?? '').toUpperCase()} 의 결정으로 올렸다 (${d.why}) — 다음 칸으로 간다(eln work next).`);
+  }
   return result.code;
 }

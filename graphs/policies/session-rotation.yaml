@@ -1,0 +1,38 @@
+# SESSION-ROTATE-ON-COMPACT-FAIL (CEO 11-29 «맥락 & 기억 고도화» · CONTEXT-MEMORY-UPGRADE 처방 1) — the policy of the
+# session rotation valve (src/session/session-rotation.ts). A long seat session (OP: 33,012 rows · 1.29M tokens) rotates
+# at a turn boundary: the old record moves to an archive session, the live session keeps its id and restarts from one
+# handoff row. Rotation no longer depends on the summary: a summary that times out or fails is replaced by a
+# deterministic handoff (WORLD · open commitments · decision ids · PRs · recent human turns verbatim).
+# Read by name; change a value here, not in TS. Missing keys fall back to the defaults in code.
+version: 1
+trigger:
+  # Rotate when the stored conversation (audit rows excluded) is at least this many tokens — the turn window keeps
+  # ~70K, so past this most of the record is dropped unsummarized every turn.
+  record_tokens: 240000
+  # Rotate after this many consecutive no-op compactions (0.3.34 CONTEXT-BUDGET-ROTATION).
+  no_op_streak: 2
+  # Rotate when the session holds this many human turns.
+  human_turn_cap: 400
+# A rotated session does not rotate again for this long (persisted in the session meta — survives a restart). A failed
+# rotation backs off for the same window, so a broken store cannot make every turn retry.
+cooldown_min: 30
+summary:
+  # The LLM summary is aborted after this long (a real abort, not a post-hoc check) and the deterministic handoff is
+  # used. 11-29 measured: an 88K-token summary input on gpt-6.1-sol/terra answers in 60–100 s.
+  timeout_ms: 120000
+handoff:
+  # The handoff row is held to this many characters (request cap 400K → ≤ 15 %).
+  max_chars: 60000
+  # Recent human turns carried verbatim (the turn window kept 13).
+  recent_human_turns: 13
+  # One human row (and the reply shown after it) is cut past these lengths.
+  human_turn_chars: 4000
+  reply_chars: 800
+  # The WORLD block at rotation time is cut past this length.
+  world_chars: 8000
+  # At most this many PR numbers and decision ids are listed.
+  pr_max: 20
+  decision_max: 30
+  # Open commitments: bus commitments of the seat newer than this, scheduled wakeups still due.
+  commitment_window_hours: 72
+  commitment_max: 15

@@ -234,7 +234,7 @@ describe('Terra #40282 regressions', () => {
       expect(parse<{ open: string[] }>(await b.apply({ action: 'read', channel: 'ws:w1' }, OP)).open).toEqual([ask]);
       expect((await b.apply({ action: 'ack', channel: 'ws:w1', id: ask }, hand('p2'))).exitCode).toBe(0);
       expect(parse<{ message: ChannelMessage }>(await b.apply({ action: 'wait', channel: 'ws:w1', after: 0 }, hand('p2'))).message.body).toBe('old question');
-      expect((await b.apply({ action: 'post', channel: 'ws:w1', type: 'answer', body: 'late answer', replyTo: ask }, HUMAN)).exitCode).toBe(0); // past the 200 cap only a person posts
+      expect((await b.apply({ action: 'post', channel: 'ws:w1', type: 'answer', body: 'late answer', replyTo: ask }, HUMAN)).exitCode).toBe(0); // a person answers the old ask
       expect(parse<{ open: string[] }>(await b.apply({ action: 'read', channel: 'ws:w1' }, OP)).open).toEqual([]);
       b.dispose();
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -307,4 +307,35 @@ describe('sim — invariants hold for seeds 1..5', () => {
       } finally { rmSync(dir, { recursive: true, force: true }); }
     });
   }
+});
+
+// ELS-ROOM-CHANNEL-NO-LIFETIME-CAP (대표 11-29 03:0x): the lifetime cap guards run/pair conversations, never standing rooms.
+describe('lifetime cap per channel kind', () => {
+  const from = { role: 'loop' as const, seat: 'loop:guardian' };
+  test('judgePost: ws:/loop: rooms past maxMessages are accepted · run:/pair: and an unknown ref are capped', () => {
+    const meta: ChannelMeta = { policy: DEFAULT_POLICY };
+    expect(judgePost([], 200, meta, { type: 'say', body: 'x', from }, 0, parseChannelId('ws:supervisors'))).toEqual({ ok: true });
+    expect(judgePost([], 5000, meta, { type: 'say', body: 'x', from }, 0, parseChannelId('loop:guardian'))).toEqual({ ok: true });
+    expect(judgePost([], 200, meta, { type: 'say', body: 'x', from }, 0, parseChannelId('run:r1'))).toMatchObject({ ok: false, code: 'cap', pause: 'cap' });
+    expect(judgePost([], 200, meta, { type: 'say', body: 'x', from }, 0, parseChannelId('pair:p1+p2'))).toMatchObject({ ok: false, code: 'cap', pause: 'cap' });
+    expect(judgePost([], 200, meta, { type: 'say', body: 'x', from }, 0)).toMatchObject({ ok: false, code: 'cap' });
+  });
+
+  test('hub: a ws room past its cap keeps taking posts and a stale cap pause is lifted · a run channel still stops at its cap', async () => {
+    const dir = tmp();
+    // 출처: 내부 문서 `ELS-CHANNEL` §3-2 — a fixture cap small enough to reach in two posts
+    const tiny = 2;
+    try {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(join(dir, `${channelStem('ws:w1')}.meta.json`), `${JSON.stringify({ policy: { ...DEFAULT_POLICY, maxMessages: tiny }, paused: { reason: 'cap', at: 1 } })}\n`);
+      const hub = createChannelHub({ dir });
+      for (const p of ['p1', 'p2', 'p3', 'p4']) expect((await hub.apply({ action: 'post', channel: 'ws:w1', body: `room line ${p}` }, hand(p))).exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(join(dir, `${channelStem('ws:w1')}.meta.json`), 'utf8')).paused).toBeUndefined();
+      expect((await hub.apply({ action: 'open', channel: 'run:r9', policy: { maxMessages: tiny } }, hand('p1'))).exitCode).toBe(0);
+      expect((await hub.apply({ action: 'post', channel: 'run:r9', body: 'run one' }, hand('p1'))).exitCode).toBe(0);
+      expect((await hub.apply({ action: 'post', channel: 'run:r9', body: 'run two' }, hand('p2'))).exitCode).toBe(0);
+      expect(parse<{ refused: string; message: string }>(await hub.apply({ action: 'post', channel: 'run:r9', body: 'run three' }, hand('p3')))).toEqual({ refused: 'cap', message: 'channel holds 2 messages (cap 2)' });
+      hub.dispose();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });

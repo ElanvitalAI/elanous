@@ -84,6 +84,54 @@ describe('PR-ZOMBIE-AGING · land tick', () => {
     expect(st.posts.filter(([, b]) => b.includes('draft 로 돌림')).map(([to]) => to)).toEqual(['MK', 'UX']);
   });
 
+  test('15d non-draft conflicting PR is drafted and carded before a close proposal on the next tick', async () => {
+    const { st, d } = world();
+    // Reuse the isolated world but age PR 36101 beyond both thresholds.
+    d.headTimes = () => new Map([[H(36101), daysAgo(15)]]);
+    let drafted = false;
+    d.toDraft = () => { drafted = true; st.drafted.push(36101); return { ok: true }; };
+    d.listPrs = async () => [pr(36101, { author: 'MK', draft: drafted })];
+    const first = await tickLand(d);
+    expect(first.aging!.map(a => [a.pr, a.action])).toEqual([[36101, 'drafted']]);
+    expect(st.posts.map(([to]) => to)).toEqual(['MK']);
+    const second = await tickLand(d);
+    expect(second.aging!.map(a => [a.pr, a.action])).toEqual([[36101, 'proposed']]);
+    expect(st.posts.map(([to]) => to)).toEqual(['MK', 'MK', 'TC']);
+    expect(st.closed).toEqual([]);
+  });
+
+  test('a card failure after drafting is recovered next tick even when updatedAt becomes fresh', async () => {
+    const { root, st, d } = world();
+    let current = pr(36105, { updatedAt: '2026-11-20T02:30:00.000Z' });
+    d.listPrs = async () => [current];
+    d.prNow = async () => current;
+    d.toDraft = p => { st.drafted.push(p.number); current = { ...p, draft: true, updatedAt: NOW.toISOString() }; return { ok: true }; };
+    let fail = true;
+    d.post = (to, body) => { if (!body.includes('PR 노화')) return; if (fail) { fail = false; throw new Error('mail unavailable'); } st.posts.push([to, body]); };
+    await expect(tickLand(d)).rejects.toThrow('mail unavailable');
+    expect(st.drafted).toEqual([36105]);
+    expect(readLedger(root).filter(r => r.event === 'aging')).toHaveLength(0);
+    await tickLand(d);
+    await tickLand(d);
+    expect(st.drafted).toEqual([36105]);
+    expect(st.posts.map(([to]) => to)).toEqual(['UX']);
+    expect(st.posts[0]![1]).toContain('draft 상태 확인 (자동 전환 시도 후)');
+    expect(readLedger(root).filter(r => r.event === 'aging').map(r => [r.pr, r.stage])).toEqual([[36105, 'to-draft']]);
+  });
+
+  test('a failed draft attempt does not claim a subsequent manual draft', async () => {
+    const { root, st, d } = world();
+    let current = pr(36105, { updatedAt: '2026-11-20T02:30:00.000Z' });
+    d.listPrs = async () => [current];
+    d.prNow = async () => current;
+    d.toDraft = () => ({ ok: false, why: 'rejected' });
+    await tickLand(d);
+    current = { ...current, draft: true, updatedAt: NOW.toISOString() };
+    await tickLand(d);
+    expect(st.posts.filter(([, body]) => body.includes('PR 노화'))).toHaveLength(0);
+    expect(readLedger(root).filter(r => r.event === 'aging')).toHaveLength(0);
+  });
+
   test('no policy on the deps → no aging at all (the land body is unchanged)', async () => {
     const { st, d } = world({ prAging: null });
     const t = await tickLand(d);

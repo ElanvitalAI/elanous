@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { addItem, listChecklist, swapOwnerIf } from '../../release-loop/checklist.js';
-import { workNext, type BoardCell, type WorkNextDeps } from './work-next.js';
+import { workNext, readyCells, poolCandidates, type BoardCell, type WorkNextDeps } from './work-next.js';
 
 const V = '9.9.9';
 const NOW = Date.parse('2026-11-25T08:00:00.000Z');
@@ -25,6 +25,23 @@ function deps(over: Partial<WorkNextDeps> = {}, rows: Record<string, unknown>[] 
     ...over,
   };
 }
+
+describe('predecessor safety in both selectors', () => {
+  test('missing or unfinished predecessors block; green and done predecessors allow selection', () => {
+    const cell = (id: string, status: string, predecessors: string[] = []): BoardCell => ({ id, title: id, status, predecessors, updatedAt: '2026-11-25T00:00:00Z' });
+    const cells = [cell('OPEN', 'yellow'), cell('GREEN', 'green'), cell('DONE', 'done'),
+      cell('MISSING-DEP', 'yellow', ['ABSENT']), cell('OPEN-DEP', 'yellow', ['OPEN']),
+      cell('READY', 'yellow', ['GREEN', 'DONE'])];
+    const common = { seat: 'TC-1', scope: 'TC', nowMs: NOW, scopeOf: () => 'TC', lastActiveMs: () => undefined };
+    const local = readyCells(cells, common).map((c) => c.id);
+    const pool = poolCandidates(cells, { ...common, isCoordinator: () => false, isJudge: () => false, priorityOrder: [], skills: [] }).map((c) => c.cell.id);
+    for (const ids of [local, pool]) {
+      expect(ids).not.toContain('MISSING-DEP');
+      expect(ids).not.toContain('OPEN-DEP');
+      expect(ids).toContain('READY');
+    }
+  });
+});
 
 describe('eln work next', () => {
   test('two seats claim concurrently → one wins, the other gets the next cell or exit 3', () => {
@@ -58,6 +75,20 @@ describe('eln work next', () => {
     expect([r.code, r.line]).toEqual([4, 'WIP 1 — continue your own cell MINE · my cell · done-when: my cell']);
     expect(listChecklist(V).items.find((i) => i.id === 'FREE')?.owner).toBeUndefined();
     expect(rows.map((x) => [x.seat, x.outcome, x.cell])).toEqual([['TC-1', 'wip', 'MINE']]);
+  });
+
+  test('IDLE-WITH-WORK-CLAIM-FOR: a wait-parked own cell (open park · unanswered) is out of WIP 1 → the next cell; answered → WIP again', () => {
+    ledger();
+    addItem(V, { id: 'PARKED', title: 'waits on TC', priority: 'P1', owner: 'TC-1' });
+    addItem(V, { id: 'NEXT', title: 'next cell', priority: 'P0' });
+    let state: 'blocked' | 'reoffer' = 'blocked';
+    const blockOf = (c: BoardCell) => (c.id === 'PARKED' ? state : undefined);
+    const r = workNext('TC-1', deps({ blockOf }));
+    expect([r.code, r.code === 0 ? r.cell.id : null]).toEqual([0, 'NEXT']);
+    expect(listChecklist(V).items.find((i) => i.id === 'PARKED')?.owner).toBe('TC-1'); // the park keeps the cell
+    state = 'reoffer'; // TC answered: PARKED is active again — with NEXT also held, the hand continues PARKED first (P1 rank aside)
+    const again = workNext('TC-1', deps({ blockOf }));
+    expect(again.code).toBe(4);
   });
 
   test('empty board → exit 3 «일감 0»; a cell with an open predecessor or another scope\'s live owner is not READY', () => {

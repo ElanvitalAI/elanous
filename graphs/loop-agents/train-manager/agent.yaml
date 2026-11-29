@@ -38,6 +38,10 @@ card:
     - apply-pin
     - release-pin
     - propose-pin
+    - serialize-pair
+    - clash-card
+    - abandon-feature
+    - overlap-settle
   wake_events:
     - land-graph ledger 변경(착지·거부)
     - 새 pregate 영수(PREGATE-GREEN)
@@ -46,7 +50,7 @@ card:
 goal: "충돌이 난 핫파일 줄마다 착지 순서 핀(정책 팩 lane_order.pins 또는 기차 매니저가 직접 건 런타임 핀 · TTL)이 있고, 같은 파일 충돌 거부(stale-base-revert · merge-conflict · main-moved-overlap)가 0"
 policies:   # tier ① — the only numbers (the body reads them through pv() · change behaviour here, not in code)
   hot_file_churn_refusals_max: 0
-  max_per_tick: 3
+  max_per_tick: 3   # pins ⊕ overlap actions (serialize · clash · abandon · settle) share the same cap — the rest go next tick
   cooldown_min: 30
   escalate_after_min: 90
   heartbeat_every_min: 15
@@ -86,6 +90,14 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
   serves:
     - "TC (L0 · landing)"
     - "같은 파일을 고치는 PR 주인"
+# supervises (LOOP-AGENT-DEMOTE · D18) — the land graph's throughput KPI is the train's (land-graph.yaml names
+# loop:train-manager@1 back). The land-steward package itself is demoted in the follow-up (landing path · after 0.3.40).
+supervises:
+  - { graph: land-graph, kpis: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next] }   # KPI-OWNERS: land-steward's four KPIs — one owner
+  # PR-TRIAGE (대표 11-29 21:4x): the PR triage graph (graphs/triggers/pr-triage.yaml) — every open PR into one class and its action.
+  # KPI values = land-graph/pr-triage.json `kpi` · maxima = graphs/policies/pr-aging.yaml triage.kpi (green_draft_prs_max 0 ·
+  # inactive_prs_max 0 · open_prs_max) · a breach is the graph's own trigger to act (ready · pregate · incident · close).
+  - { graph: pr-triage, kpis: [green_draft_prs, inactive_prs, open_prs] }
 wake:
   registered_as: train-manager-agent
   trigger:
@@ -119,9 +131,14 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: apply-pin, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act, default: true, fallback: propose-pin }
   - { id: release-pin, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act }
   - { id: propose-pin, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act }
+  # FEATURE-OVERLAP-MAP (대표 11-29 22:1x · kit/feature-overlap act.ts) — the overlap map's actions, run on the map this tick observed
+  - { id: serialize-pair, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act }    # strong (merge-tree conflict · both queued) → runtime pin in landing order
+  - { id: clash-card, channel: mail, target: receiver, serves: [hot_file_churn_refusals], cost: $policies.cost_act }     # two cells, same doc/decision, same symbol/conflict → one incident
+  - { id: abandon-feature, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act }   # liveness below threshold → cell back / PR triage c·d
+  - { id: overlap-settle, channel: self, target: self, serves: [hot_file_churn_refusals], cost: $policies.cost_act }    # strong / abandon cases whose condition is gone → resolved
 authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — the pin is applied, not proposed; TC gets an FYI line only
-  executes: [apply-pin]
-  undo: { apply-pin: release-pin }
+  executes: [apply-pin, serialize-pair]   # the clash card · abandon hand-off · settle are card rights (medium pairs: recorded only, no mail) (mail / the node's own door)
+  undo: { apply-pin: release-pin, serialize-pair: release-pin }
   limits: [pin_ttl_min, pins_active_max, max_per_tick, cooldown_min]
   respect_hold: true   # an active wildcard HOLD (eln hold) → no pin this tick (journal «held»)
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget

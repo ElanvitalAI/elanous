@@ -1,5 +1,9 @@
 graph_id: op-bulletin
 version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 연방 30분 공보 — 연방 맥박 (missing_heartbeats).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: OP 30-minute federal bulletin
   root: 조율자
@@ -28,7 +32,6 @@ loop:
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/op-bulletin'
-  cutover_after: 2
 entry_node: write
 terminal_nodes: [done, failed]
 nodes:

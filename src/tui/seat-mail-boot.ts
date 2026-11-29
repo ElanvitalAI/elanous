@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { seatHandoffStateRoot } from '../memory.js';
@@ -72,6 +72,22 @@ export function resolveSeatId(
   return SEAT_ID.test(seat) ? seat : null;
 }
 
+/** The seat's HQ seat-state folder (the one path rule the boot snapshot and {@link ensureSeatStateDir} share). */
+function seatStateDirOf(seat: string, home?: string): string { return join(home ?? homedir(), 'elanous-hq', 'seat-state', seat); }
+
+/**
+ * IDLE-WITH-WORK-CLAIM-FOR ④ (11-30 HAND-16 · HAND-08 «mail watch not bound: no seat-state for this folder»): a pool hand tab
+ * opened in seats/<SEAT> before anyone made ~/elanous-hq/seat-state/<SEAT> never bound its mail watch — the boot snapshot
+ * returned null, so OP's assignments sat unread (HAND-16: 5 × SEAT-ASSIGN, 0 turns). The seat folder names the seat; boot
+ * makes its seat-state folder (path segment only · never from env) so the watch binds. Fail-open: a failed mkdir = as before.
+ */
+export function ensureSeatStateDir(cwd: string, deps: { home?: string } = {}): string | null {
+  const seat = ([...cwd.matchAll(SEAT_IN_PATH)].at(-1)?.[1] ?? '').trim().toUpperCase();
+  if (!SEAT_ID.test(seat)) return null;
+  const dir = seatStateDirOf(seat, deps.home);
+  try { mkdirSync(dir, { recursive: true }); return dir; } catch { return null; }
+}
+
 /** A small, read-only snapshot for the next TUI's first frame. */
 export function readSeatMailSnapshot(
   cwd: string,
@@ -87,7 +103,7 @@ export function readSeatMailSnapshot(
   // resolveSeatId 가 같은 판정(내측 segments 우선·COORD_ID 폴백)을 수행한다.
   const seat = resolveSeatId(cwd, { env });
   if (seat === null) return null;
-  const seatDir = join(deps.home ?? homedir(), 'elanous-hq', 'seat-state', seat);
+  const seatDir = seatStateDirOf(seat, deps.home);
   try {
     if (!statSync(seatDir).isDirectory()) return null;
   } catch (error) {
@@ -285,6 +301,7 @@ export function createSeatMailPlanRuntime(
     mailAdapter?: SeatMailPlanWireOptions['mailAdapter'];
   }>,
 ): { header: ReturnType<typeof createSeatMailHeaderHook>; runtime: SeatPlanRuntime | null } {
+  ensureSeatStateDir(options.cwd, options.deps ?? {});
   const snapshot = readSeatMailSnapshot(options.cwd, options.deps ?? {});
   if (!snapshot || snapshot.unread === null) return { header: createSeatMailHeaderHook(options.cwd, options.deps ?? {}), runtime: null };
   let runtime: SeatPlanRuntime | null = null;

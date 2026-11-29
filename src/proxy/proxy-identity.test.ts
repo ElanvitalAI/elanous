@@ -130,6 +130,15 @@ describe('verify — the calling process must descend from the granted pid ⊕ s
 });
 
 describe('authority — allow-list · deny-list · audit rows · OP notice', () => {
+  test('failed best-effort notice still leaves durable audit for recovery', () => {
+    const r = root(); const { lookup, procs } = table();
+    writeProxyGrant(r, procs.get(100)!, T0);
+    const result = proxyAuthority({ stateRoot: r, op: 'seat-assign', target: 'TC A12', pid: 102, lookup, now: T0, selfUid: UID, notify: () => { throw new Error('notice unavailable'); }, log: () => {} });
+    expect(result.ok).toBe(true);
+    const rows = readFileSync(join(r, 'proxy', 'audit.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(rows.find(row => row.event === 'action' && row.op === 'seat-assign')).toBeDefined();
+  });
+
   test('an allowed op from the proxy session is audited and noticed; a deny-listed op never passes', () => {
     const r = root();
     const { lookup, procs } = table();

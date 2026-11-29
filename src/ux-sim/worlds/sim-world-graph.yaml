@@ -29,3 +29,5 @@ scenarios:
   - { id: LA3S-LLM, module: src/ux-sim/sim-world/graph/loop-agent-v3-smart.ts }
   - { id: LA3S-POLICY, module: src/ux-sim/sim-world/graph/loop-agent-v3-smart.ts }
   - { id: LA3S-AGENTS, module: src/ux-sim/sim-world/graph/loop-agent-v3-smart.ts }
+  - { id: GRAPH-WHEN-IF-ELSE, module: src/ux-sim/sim-world/graph/graph-when-if-else.ts }
+  - { id: GRAPH-PR-TRIAGE, module: src/ux-sim/sim-world/graph/graph-pr-triage.ts }

@@ -8,11 +8,11 @@
 //   판단 근거 = rules only (no LLM): free hand idle ≥ live.idle_min (graphs/policies/steward-hq.yaml · 2 min) · an idle owner (≥ 10 min) of a yellow cell is woken there, never reassigned · coordinator-held roster cells move at once · yellow P0/P1 stalled ≥ 2 h · same-head receipt · verdict files · caps
 //   수복과 인계 = one batched exception card per tick to the scope's coordinator (≤ 10 lines + count) · only refused /
 //               ambiguous rows are exceptions; «no free hand» / «over the cap» is capacity → `defer` (11-25 15:37 flood:
-//               64+45+32 escalate rows in one shadow tick were capacity, not decisions)
+//               64+45+32 escalate rows in one tick were capacity, not decisions)
 
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { cellWaitOf, handLeaseMinutes, prNamesCell, type CellLanes } from './cell-wait.js';
-import { comparePull, legacyPullPolicy, liveWriter, recentDeclaredPr, pullClass, type PullPolicy, type RosterRankLike } from '../../kit/work-pull/index.js';
+import { comparePull, holdLine, legacyPullPolicy, liveWriter, recentDeclaredPr, pullClass, snapshotWriterHold, type PullPolicy, type RosterRankLike, type WriterHold } from '../../kit/work-pull/index.js';
 import { seatTakesCell, type SeatRolesPolicy } from '../../kit/seat-area/index.js';
 import { STEWARD_SPACE_DEFAULTS as D, STEWARD_SPACE_FORBIDDEN_HOSTS, type ResolvedScope, type StewardSpaceProfile } from './config.js';
 
@@ -128,8 +128,13 @@ export interface Snapshot {
   /** SEAT-AREA-GUARD — graphs/policies/seat-roles.yaml (plain data: the snapshot is persisted as JSON). Absent = every
    *  hand fits every cell (the pre-policy steward). */
   readonly seatRoles?: SeatRolesPolicy;
+  /** ASSIGN-SINGLE-WRITER-AT-DOOR — the board's open `work block` rows (cell → awaited seat · the hand that parked it · when
+   *  the awaited seat answered). Plain data (persisted as JSON). Absent = unknown → no block rule. */
+  readonly blocks?: Readonly<Record<string, SnapBlock>>;
   readonly sourceErrors: readonly string[];
 }
+
+export interface SnapBlock { readonly on: string; readonly by: string; readonly at: string; readonly answeredAtMs?: number; readonly noReoffer?: boolean }
 
 /** SEAT-AREA-GUARD — may this hand be handed this cell (seat-roles.yaml · kit/seat-area)? `area` = it fits by its area
  *  (preferred over a general hand). No policy in the snapshot = yes, generally. */
@@ -153,6 +158,14 @@ const liveWriterInSnap = (snap: Snapshot, cell: CellView): string | undefined =>
   return liveWriter(cell, { nowMs: snap.nowMs, ...(activityMs !== undefined ? { activityMs } : {}), ...(prs.length ? { prUpdatedMs: Math.max(...prs) } : {}) }, snap.pull?.policy ?? legacyPullPolicy());
 };
 
+/** ASSIGN-SINGLE-WRITER-AT-DOOR — who already writes this cell, if anyone but `seat` ('' = any hand): kit/work-pull
+ *  snapshotWriterHold over this snapshot (the writer event's lease · an open `work block` · an open PR naming the cell from
+ *  another seat). */
+function writerHoldInSnap(snap: Snapshot, cell: CellView, seat: string, known: ReadonlySet<string>): WriterHold | undefined {
+  const lw = liveWriterInSnap(snap, cell);
+  return snapshotWriterHold(snap, cell, seat, { authorOf: (branch) => authorOfBranch(branch, known), ...(lw ? { liveWriter: lw } : {}) }, snap.pull?.policy ?? legacyPullPolicy());
+}
+
 export type RowAction = 'reclaim' | 'wake' | 'assign' | 'dispatch' | 'judge-assign' | 'handoff' | 'watch' | 'digest' | 'escalate' | 'reject' | 'ambiguous' | 'defer';
 
 export interface Row {
@@ -169,8 +182,6 @@ export interface Row {
   /** reclaim: the cell's owner exactly as the ledger holds it (the compare-and-set expectation). */
   readonly owner?: string;
   readonly priority?: string;
-  /** shadow = «would do» only · live = executed (see `done`). */
-  readonly mode: 'shadow' | 'live';
   readonly done?: boolean;
   readonly error?: string;
 }
@@ -184,6 +195,8 @@ export interface ScopeState {
   /** WAKE-OWNER: seat → last steward wake (cell · count of wakes with no activity since the first of them). */
   woken?: Record<string, { at: string; cell: string; count: number }>;
   lastDigestAt?: string;
+  /** STEWARDS-LIVE — open X incidents (kit/incident key → the exception row keys it carries); closed once none is open. */
+  incidents?: Record<string, string[]>;
   /** `escalations` = this tick's exception rows (reject · ambiguous · escalate) · `wanting` = cells left without a hand,
    *  which HQ may cover by lending an idle hand of another scope. */
   lastTick?: { at: string; runId: string; counts: Record<string, number>; idleLeft: string[]; escalations: Row[]; wanting?: string[]; rollup: string };
@@ -256,8 +269,9 @@ const PRIORITY_RANK: Record<string, number> = { P0: 0, P1: 1 };
 
 /** Yellow P0/P1 cells this scope must move: unowned cells belong to HQ; an owned cell belongs to its owner's scope and
  *  is movable once untouched ≥ 2 h while its owner is not working. */
-export function movableCells(snap: Snapshot, scope: string, state: ScopeState, r1: LiveR1Policy = LEGACY_R1): CellView[] {
+export function movableCells(snap: Snapshot, scope: string, state: ScopeState, r1: LiveR1Policy = LEGACY_R1, held?: { cell: string; hold: WriterHold }[]): CellView[] {
   const working = new Set(snap.seats.filter((s) => s.activity === 'working').map((s) => s.seat));
+  const known = knownSeatsOf(snap);
   const pull = snap.pull;
   // WORK-PULL-REACHES-ROSTER — the shared priorities (work-pull.yaml order.priorities · OP's table and `work next` use the
   // same) · a cell a hand is live-writing is that hand's · «[WIP 잔류 …]» never moves.
@@ -265,7 +279,7 @@ export function movableCells(snap: Snapshot, scope: string, state: ScopeState, r
   const roster = (c: CellView): boolean => (pull ? pullClass(c.evidenceHead, pull.policy) === 'roster' : isRosterCell(c, r1.notRosterMarkers));
   return snap.cells
     .filter((c) => c.status === 'yellow' && ranked(c) && isAssignableCell(c))
-    .filter((c) => !pull || (pullClass(c.evidenceHead, pull.policy) !== 'never' && liveWriterInSnap(snap, c) === undefined && !recentDeclaredPr(c.id, snap.prs, snap.nowMs, pull.policy)))
+    .filter((c) => !pull || pullClass(c.evidenceHead, pull.policy) !== 'never')
     // A cell waiting on someone else (verdict · receipt · HOLD · train — its PR is done) is not work to push (the board's
     // rule · 11-28 22:25Z replay: JEV-DECIDE-KIT / JEV-MEMORY-RECALL were awaiting a receipt and still drew hands).
     .filter((c) => !cellWaitOf(c.id, snap))
@@ -279,10 +293,14 @@ export function movableCells(snap: Snapshot, scope: string, state: ScopeState, r
       // A coordinator is always «working» on coordination; its held cells move on age alone.
       return (!working.has(owner) || !isHand(snap, owner)) && ageMs(c.updatedAt, snap.nowMs) >= D.stallMinutes * MIN;
     })
+    // ASSIGN-SINGLE-WRITER-AT-DOOR — a cell another seat writes is not pushed at a hand (the door takes the next cell). After
+    // the scope rules, so the record names only cells this scope would have moved; the live-writer case is recorded here too.
+    .filter((c) => { const hold = writerHoldInSnap(snap, c, '', known); if (hold) held?.push({ cell: c.id, hold }); return !hold; })
+    .filter((c) => !pull || (liveWriterInSnap(snap, c) === undefined && !recentDeclaredPr(c.id, snap.prs, snap.nowMs, pull.policy)))
     .sort(pull ? (a, b) => comparePull(a, b, pull.policy, pull.rosterRank) || Date.parse(a.updatedAt) - Date.parse(b.updatedAt) || a.id.localeCompare(b.id) : cellOrder);
 }
 
-/** Free hands anywhere (HQ direct lending · the shadow plan): idle ≥ idleMin · not waiting on an open ✋ · no workable
+/** Free hands anywhere (HQ direct lending · the steward:hq pair plan): idle ≥ idleMin · not waiting on an open ✋ · no workable
  *  yellow cell of its own (WIP 1 — an owner is woken on its cell by its own scope, never lent). Longest idle first. */
 export function freeHands(snap: Snapshot, idleMin: number): SeatView[] {
   const waiting = new Set(snap.openHands.flatMap((h) => [h.sender, h.blockedSeat]).filter((s): s is string => !!s).map((s) => s.trim().toUpperCase()));
@@ -331,7 +349,6 @@ export function planReclaim(snap: Snapshot, input: { scope: ResolvedScope; recla
   // YAML-scaled limit explicitly, or null when the pool measurement is unknown.
   const limit = input.reclaimLimit === undefined ? 8 : input.reclaimLimit;
   if (limit === null || !Number.isSafeInteger(limit) || limit < 0) return [];
-  const mode = scope.mode === 'live' ? 'live' : 'shadow';
   const known = knownSeatsOf(snap);
   return snap.cells
     .filter((c) => c.status === 'yellow' && !UNOWNED(c.owner))
@@ -339,7 +356,7 @@ export function planReclaim(snap: Snapshot, input: { scope: ResolvedScope; recla
     .filter(({ owner, until }) => isHand(snap, owner) && scopeOf(snap, owner) === scope.scope && until < snap.nowMs)
     .sort((a, b) => a.until - b.until || a.c.id.localeCompare(b.c.id))
     .slice(0, limit)
-    .map(({ c, owner, until }) => ({ node: 'r1', scope: scope.scope, action: 'reclaim' as const, target: c.id, seat: owner, owner: c.owner!, priority: c.priority, mode,
+    .map(({ c, owner, until }) => ({ node: 'r1', scope: scope.scope, action: 'reclaim' as const, target: c.id, seat: owner, owner: c.owner!, priority: c.priority,
       reason: `lease-expired:${Math.floor((snap.nowMs - until) / MIN)}m` }));
 }
 
@@ -382,7 +399,6 @@ export function planWake(snap: Snapshot, input: { scope: ResolvedScope; state: S
   const board = snap.cells.some((c) => c.status === 'yellow' && isAssignableCell(c) && (UNOWNED(c.owner) || reclaimed.has(c.id) || ownerSeat(c.owner) === scope.scope) && !waitOf(c.id));
   // Free hands are seen from `freeIdleMin` (policy · 2 min); an idle OWNER is still woken only after the 10 min it always had.
   const freeIdleMin = Math.min(input.freeIdleMin ?? D.idleMinMinutes, D.idleMinMinutes);
-  const mode = scope.mode === 'live' ? 'live' : 'shadow';
   const rows: Row[] = [];
   const nudges: Row[] = [];
   const owners = new Set<string>();
@@ -411,7 +427,7 @@ export function planWake(snap: Snapshot, input: { scope: ResolvedScope; state: S
     const cell = own[0];
     const hold = (): void => { for (const c of own) held.add(c.id); };
     const prior = answered.includes(hand.seat) ? undefined : state.woken?.[hand.seat];
-    const base = { node: 'r1', scope: scope.scope, target: cell?.id ?? hand.seat, seat: hand.seat, ...(cell?.priority ? { priority: cell.priority } : {}), mode } as const;
+    const base = { node: 'r1', scope: scope.scope, target: cell?.id ?? hand.seat, seat: hand.seat, ...(cell?.priority ? { priority: cell.priority } : {}) } as const;
     if (pulled) { hold(); continue; }
     if (waiting.has(hand.seat)) { hold(); rows.push({ ...base, action: 'defer', reason: 'wake-skip:open-hand' }); continue; }
     const other = snap.wakes?.[hand.seat];
@@ -452,7 +468,6 @@ export interface MatchInput {
 /** Rows ⊕ idle hands left over ⊕ cells left without a hand (capacity — `defer`, never an exception row). */
 export function planMatch(snap: Snapshot, input: MatchInput): { rows: Row[]; idleLeft: string[]; wanting: string[]; wake: WakePlan } {
   const { scope, state } = input;
-  const mode = scope.mode === 'live' ? 'live' : 'shadow';
   // Idle owners first: woken on their own cell, never free hands; their held cells are not reassigned this tick.
   // PULL default (대표 11-25 17:1x): leases that ran out go back to the board first; R1 is the safety net — it wakes idle
   // hands that did not pull and pushes only P0/demo cells (and HQ's cross-scope lending of those).
@@ -464,15 +479,20 @@ export function planMatch(snap: Snapshot, input: MatchInput): { rows: Row[]; idl
   const rows: Row[] = [...reclaim, ...wake.rows];
   const woken = new Set(wake.rows.filter((r) => r.action === 'wake').map((r) => r.seat));
   const hands = idleHands(snap, scope.scope, state, r1.idleMin).filter((s) => !wake.owners.has(s.seat) && !woken.has(s.seat) && !busy.has(s.seat)).map((s) => ({ seat: s.seat, from: undefined as string | undefined }));
-  const cells = movableCells(snap, scope.scope, state, r1).filter((c) => !wake.held.has(c.id) && !reclaimed.has(c.id) && isPushCell(c));
+  const known = knownSeatsOf(snap);
+  const writerHeld: { cell: string; hold: WriterHold }[] = [];
+  const heldBy = (c: CellView): WriterHold | undefined => { const hold = writerHoldInSnap(snap, c, '', known); if (hold && !writerHeld.some((h) => h.cell === c.id)) writerHeld.push({ cell: c.id, hold }); return hold; };
+  const movHeld: { cell: string; hold: WriterHold }[] = [];
+  const cells = movableCells(snap, scope.scope, state, r1, movHeld).filter((c) => !wake.held.has(c.id) && !reclaimed.has(c.id) && isPushCell(c));
+  for (const h of movHeld) { const c = snap.cells.find((x) => x.id === h.cell); if (c && isPushCell(c) && !wake.held.has(c.id)) writerHeld.push(h); }
   if (scope.scope === snap.hq) {
     const byId = new Map(snap.cells.map((c) => [c.id, c]));
     for (const id of input.wanting ?? []) {
       const cell = byId.get(id);
-      if (cell && cell.status === 'yellow' && isAssignableCell(cell) && !cellWaitOf(cell.id, snap) && isPushCell(cell) && !wake.held.has(cell.id) && !cells.some((c) => c.id === cell.id)) cells.push(cell);
+      if (cell && cell.status === 'yellow' && isAssignableCell(cell) && !cellWaitOf(cell.id, snap) && isPushCell(cell) && !wake.held.has(cell.id) && !cells.some((c) => c.id === cell.id) && !heldBy(cell)) cells.push(cell);
     }
     for (const lend of input.lendable ?? []) if (!busy.has(lend.seat) && !hands.some((h) => h.seat === lend.seat)) hands.push({ seat: lend.seat, from: lend.from });
-    // Direct lending: every scope's free hand (same «free» as the shadow plan) — not waiting for a sub-scope's idleLeft.
+    // Direct lending: every scope's free hand (same «free» as the steward:hq pair plan) — not waiting for a sub-scope's idleLeft.
     if (r1.directLend) {
       for (const s of freeHands(snap, r1.idleMin)) {
         if (busy.has(s.seat) || hands.some((h) => h.seat === s.seat) || within(state.seatCooldown[s.seat], snap.nowMs, D.cooldownMinutes)) continue;
@@ -485,7 +505,7 @@ export function planMatch(snap: Snapshot, input: MatchInput): { rows: Row[]; idl
   let budget = scope.caps.assign;
   const wanting: string[] = [];
   for (const cell of cells) {
-    if (budget <= 0) { rows.push({ node: 'r1', scope: scope.scope, action: 'defer', target: cell.id, reason: 'tick-cap', priority: cell.priority, mode }); continue; }
+    if (budget <= 0) { rows.push({ node: 'r1', scope: scope.scope, action: 'defer', target: cell.id, reason: 'tick-cap', priority: cell.priority }); continue; }
     // An idle owner gets its own stalled cell back first (a reminder, not a reassignment).
     const own = ownerSeat(cell.owner);
     // Maker ≠ judge (RX-1..4 · 11-25: JUD-B / JUD-3 proposed for implementation cells): only same-side hands qualify.
@@ -498,13 +518,13 @@ export function planMatch(snap: Snapshot, input: MatchInput): { rows: Row[]; idl
     if (index < 0) index = hands.findIndex(fits);
     if (index < 0) {
       // Capacity, not a decision: the cell waits for the next idle hand (HQ sees it as `wanting` and may lend one).
-      rows.push({ node: 'r1', scope: scope.scope, action: 'defer', target: cell.id, reason: scope.scope === snap.hq ? 'no-idle-hand-anywhere' : 'no-hand-in-scope', priority: cell.priority, mode });
+      rows.push({ node: 'r1', scope: scope.scope, action: 'defer', target: cell.id, reason: scope.scope === snap.hq ? 'no-idle-hand-anywhere' : 'no-hand-in-scope', priority: cell.priority });
       wanting.push(cell.id);
       continue;
     }
     const [hand] = hands.splice(index, 1);
     budget--;
-    rows.push({ node: 'r1', scope: scope.scope, action: 'assign', target: cell.id, seat: hand!.seat, priority: cell.priority, mode,
+    rows.push({ node: 'r1', scope: scope.scope, action: 'assign', target: cell.id, seat: hand!.seat, priority: cell.priority,
       reason: UNOWNED(cell.owner) ? 'unowned' : own === hand!.seat ? 'own-stalled' : `stalled-from:${own}`,
       ...(hand!.from ? { lentFrom: hand!.from } : {}) });
   }
@@ -521,17 +541,21 @@ export function planMatch(snap: Snapshot, input: MatchInput): { rows: Row[]; idl
     .filter((c) => !cellWaitOf(c.id, snap) && !wake.held.has(c.id) && !within(state.assigned[c.id]?.at, snap.nowMs, D.cooldownMinutes))
     .sort(cellOrder);
   const nudged: Row[] = [];
+  // ASSIGN-SINGLE-WRITER-AT-DOOR — checked lazily (only cells a free hand would take), so a quiet tick records nothing.
+  const freeForHand = (c: CellView): boolean => !heldBy(c);
   for (const nudge of wake.nudges) {
     if (assigned.has(nudge.seat)) continue;
     // A cell whose lease just ran out on this hand goes to another hand, not straight back.
     const cell = boardCells.find((c) => !taken.has(c.id) && judgeSide(snap, nudge.seat!) === judgeCell(snap, c) && areaFits(snap, nudge.seat!, c)
-      && !reclaim.some((r) => r.target === c.id && ownerSeat(r.owner ?? r.seat) === nudge.seat));
+      && !reclaim.some((r) => r.target === c.id && ownerSeat(r.owner ?? r.seat) === nudge.seat) && freeForHand(c));
     if (!cell) { nudged.push(nudge); continue; }
     taken.add(cell.id);
-    rows.push({ node: 'r1', scope: scope.scope, action: 'assign', target: cell.id, seat: nudge.seat!, ...(cell.priority ? { priority: cell.priority } : {}), mode,
+    rows.push({ node: 'r1', scope: scope.scope, action: 'assign', target: cell.id, seat: nudge.seat!, ...(cell.priority ? { priority: cell.priority } : {}),
       reason: `pull-for-idle:${nudge.reason}` });
   }
   rows.push(...nudged);
+  // One record row per tick: the cells the doors left alone because another seat writes them (capacity, not an exception).
+  if (writerHeld.length) rows.push({ node: 'r1', scope: scope.scope, action: 'defer', target: 'single-writer', reason: `single-writer ${writerHeld.length}: ${holdLine(writerHeld)}` });
   const nudgedSeats = new Set([...nudged.map((r) => r.seat), ...rows.filter((r) => r.reason.startsWith('pull-for-idle:')).map((r) => r.seat)]);
   return { rows, idleLeft: hands.filter((h) => h.from === undefined && !nudgedSeats.has(h.seat)).map((h) => h.seat), wanting, wake };
 }
@@ -567,7 +591,6 @@ export function openHosts(snap: Snapshot, input: Pick<ReceiptInput, 'hosts' | 'h
 
 export function planReceipts(snap: Snapshot, input: ReceiptInput): Row[] {
   const { scope } = input;
-  const mode = scope.mode === 'live' ? 'live' : 'shadow';
   const known = knownSeatsOf(snap);
   const rows: Row[] = [];
   const inflight = new Map(input.inflightByHost);
@@ -579,13 +602,13 @@ export function planReceipts(snap: Snapshot, input: ReceiptInput): Row[] {
   for (const pr of wanting) {
     const head12 = pr.head.slice(0, 12);
     const target = `#${pr.number}`;
-    if (budget <= 0) { rows.push({ node: 'r2', scope: scope.scope, action: 'defer', target, head12, reason: 'tick-cap', mode }); continue; }
+    if (budget <= 0) { rows.push({ node: 'r2', scope: scope.scope, action: 'defer', target, head12, reason: 'tick-cap' }); continue; }
     const host = openHosts(snap, { ...input, inflightByHost: inflight })[0];
-    if (!host) { rows.push({ node: 'r2', scope: scope.scope, action: 'defer', target, head12, reason: 'no-host-slot', mode }); continue; }
+    if (!host) { rows.push({ node: 'r2', scope: scope.scope, action: 'defer', target, head12, reason: 'no-host-slot' }); continue; }
     inflight.set(host, (inflight.get(host) ?? 0) + 1);
     budget--;
     const author = prScope(snap, pr, known).author;
-    rows.push({ node: 'r2', scope: scope.scope, action: 'dispatch', target, head12, host, reason: 'no-same-head-receipt', mode, ...(author ? { seat: author } : {}) });
+    rows.push({ node: 'r2', scope: scope.scope, action: 'dispatch', target, head12, host, reason: 'no-same-head-receipt', ...(author ? { seat: author } : {}) });
   }
   return rows;
 }
@@ -615,7 +638,6 @@ function noJudgeHandReason(snap: Snapshot, scope: string, state: ScopeState): st
  *  `caps.judge` = hands per tick. */
 export function planJudge(snap: Snapshot, input: { scope: ResolvedScope; state: ScopeState }): Row[] {
   const { scope, state } = input;
-  const mode = scope.mode === 'live' ? 'live' : 'shadow';
   const rows: Row[] = [];
   const hands = idleHands(snap, scope.scope, state).filter((h) => judgeSide(snap, h.seat));
   const yellow = new Set(snap.cells.filter((c) => c.status === 'yellow').map((c) => c.id));
@@ -640,7 +662,7 @@ export function planJudge(snap: Snapshot, input: { scope: ResolvedScope; state: 
   const noHand = hands.length ? '' : noJudgeHandReason(snap, scope.scope, state);
   let next = 0;
   for (const item of queue) {
-    const base = { node: 'r3', scope: scope.scope, target: item.target, ...(item.head12 ? { head12: item.head12 } : {}), mode } as const;
+    const base = { node: 'r3', scope: scope.scope, target: item.target, ...(item.head12 ? { head12: item.head12 } : {}) } as const;
     if (noHand) { rows.push({ ...base, action: 'defer', reason: noHand }); continue; }
     let hand: SeatView | undefined;
     for (let k = 0; k < pool.length; k++) {
@@ -659,7 +681,6 @@ export function planJudge(snap: Snapshot, input: { scope: ResolvedScope; state: 
 /** PASS on the current head = the existing poller/train lands it (no new landing path). An open PR whose PASS is older
  *  than 30 min is an ambiguous row for the coordinator; a hold verdict is not a hand-off. */
 export function planHandoff(snap: Snapshot, input: { scope: ResolvedScope }): Row[] {
-  const mode = input.scope.mode === 'live' ? 'live' : 'shadow';
   const rows: Row[] = [];
   for (const pr of snap.prs.filter((p) => !p.draft)) {
     const head12 = pr.head.slice(0, 12);
@@ -669,7 +690,7 @@ export function planHandoff(snap: Snapshot, input: { scope: ResolvedScope }): Ro
     if (!pass) continue;
     const stale = snap.nowMs - pass.atMs >= D.passNotLandedMinutes * MIN;
     rows.push({ node: 'r4', scope: input.scope.scope, action: stale ? 'ambiguous' : 'handoff', target: `#${pr.number}`, head12,
-      reason: stale ? 'pass-not-landed' : 'pass-to-poller', mode });
+      reason: stale ? 'pass-not-landed' : 'pass-to-poller' });
   }
   return rows;
 }
@@ -701,7 +722,6 @@ export function minutesToNextCut(nowMs: number, cutTimes: readonly string[], off
 
 export function planWatch(snap: Snapshot, input: WatchInput): { rows: Row[]; resolvedCells: string[]; resolvedPrs: string[] } {
   const { scope, state } = input;
-  const mode = scope.mode === 'live' ? 'live' : 'shadow';
   const rows: Row[] = [];
   const resolvedCells: string[] = [];
   const resolvedPrs: string[] = [];
@@ -713,17 +733,17 @@ export function planWatch(snap: Snapshot, input: WatchInput): { rows: Row[]; res
     const age = ageMs(a.at, snap.nowMs);
     if (age >= 2 * 60 * MIN) { resolvedCells.push(cellId); continue; }
     if (age >= 20 * MIN && seats.get(a.seat)?.activity === 'idle')
-      rows.push({ node: 'r5', scope: scope.scope, action: 'ambiguous', target: cellId, seat: a.seat, reason: 'assign-not-picked', mode });
+      rows.push({ node: 'r5', scope: scope.scope, action: 'ambiguous', target: cellId, seat: a.seat, reason: 'assign-not-picked' });
   }
   for (const [pr, d] of Object.entries(state.dispatched)) {
     const number = Number(pr);
     if (hasReceipt(snap, number, d.head12)) {
       const receipt = snap.receipts.find((r) => r.pr === number && r.head12 === d.head12)!;
-      rows.push({ node: 'r5', scope: scope.scope, action: 'watch', target: `#${pr}`, head12: d.head12, host: receipt.host, reason: `receipt:${receipt.status}`, mode });
+      rows.push({ node: 'r5', scope: scope.scope, action: 'watch', target: `#${pr}`, head12: d.head12, host: receipt.host, reason: `receipt:${receipt.status}` });
       resolvedPrs.push(pr);
     } else if (!snap.prs.some((p) => p.number === number && p.head.startsWith(d.head12))) resolvedPrs.push(pr);
     else if (ageMs(d.at, snap.nowMs) >= D.pregateStuckMinutes * MIN) {
-      rows.push({ node: 'r5', scope: scope.scope, action: 'ambiguous', target: `#${pr}`, head12: d.head12, host: d.host, reason: 'pregate-stuck', mode });
+      rows.push({ node: 'r5', scope: scope.scope, action: 'ambiguous', target: `#${pr}`, head12: d.head12, host: d.host, reason: 'pregate-stuck' });
       resolvedPrs.push(pr);
     }
   }
@@ -731,13 +751,13 @@ export function planWatch(snap: Snapshot, input: WatchInput): { rows: Row[]; res
     const next = minutesToNextCut(snap.nowMs, input.cutTimes, input.timeZoneOffsetMinutes);
     const open = snap.cells.filter((c) => c.priority === 'P0' && (c.status === 'yellow' || c.status === 'red'));
     if (next && next.minutes <= input.cutWindowMinutes && open.length > 0)
-      rows.push({ node: 'r5', scope: scope.scope, action: 'ambiguous', target: `cut@${next.cut}`, reason: `cut-readiness:P0-open=${open.length}:in=${next.minutes}m`, mode });
+      rows.push({ node: 'r5', scope: scope.scope, action: 'ambiguous', target: `cut@${next.cut}`, reason: `cut-readiness:P0-open=${open.length}:in=${next.minutes}m` });
   }
   if (scope.profile === 'resource') {
     const backlog = snap.prs.filter((p) => !p.draft && !hasReceipt(snap, p.number, p.head.slice(0, 12))).length;
     const stopped = snap.hosts.filter((h) => h.stopped).map((h) => h.host);
     if (backlog > 10 && stopped.length > 0)
-      rows.push({ node: 'r5', scope: scope.scope, action: 'ambiguous', target: 'vm-pressure', reason: `receiptless=${backlog}:stopped=${stopped.join(',')}`, mode });
+      rows.push({ node: 'r5', scope: scope.scope, action: 'ambiguous', target: 'vm-pressure', reason: `receiptless=${backlog}:stopped=${stopped.join(',')}` });
   }
   return { rows, resolvedCells, resolvedPrs };
 }

@@ -171,6 +171,8 @@ export function buildUpdateGoalToolSpec(): LLMToolSpec {
           type: 'string',
           description: '보조 설명(선택). blocked 의 시도한 대안 등.',
         },
+        attempts: { type: 'integer', minimum: 0, description: 'blocked/waiting 시 시도 횟수(2 이상).' },
+        nextCheck: { type: 'string', description: 'blocked/waiting 시 다음 확인 시각 또는 조건.' },
       },
       required: ['status', 'evidence'],
       additionalProperties: false,
@@ -517,6 +519,12 @@ const KNOWN_ANSWER_RESEARCH_TOOLS: ReadonlySet<string> = new Set([
   'Agent', 'skill_exec', 'WebSearch', 'WebFetch', 'OmniSearch',
 ]);
 
+export function validGoalWait(args: Record<string, unknown>): boolean {
+  return args.status !== 'blocked' && args.status !== 'waiting'
+    || (Number.isInteger(args.attempts) && (args.attempts as number) >= 2
+      && typeof args.nextCheck === 'string' && args.nextCheck.trim().length > 0);
+}
+
 /** 이 turn 의 새 메시지에서 마지막 `update_goal` 도구 호출을 찾아 구조화 종결 상태를
  *  반환한다. status 가 enum 밖이면 무시(null). evidence/reason 은 문자열만 수용. */
 function findGoalUpdate(
@@ -530,7 +538,7 @@ function findGoalUpdate(
       if (bb.type !== 'tool_use' || bb.name !== UPDATE_GOAL_TOOL_NAME) continue;
       const inp = bb.input ?? {};
       const status = inp.status === 'complete' ? 'complete' : inp.status === 'blocked' ? 'blocked' : inp.status === 'waiting' ? 'waiting' : null;
-      if (!status) continue;
+      if (!status || !validGoalWait(inp)) { found = null; continue; }
       found = {
         status,
         evidence: typeof inp.evidence === 'string' ? inp.evidence : '',
@@ -701,6 +709,8 @@ export async function runGoalLoop(
   const intentStallProvider = await resolveIntentStallProvider(opts.intentStallProvider);
   const intentStallGuard = intentStallProvider !== null && GOAL_INTENT_STALL_PROVIDERS.has(intentStallProvider);
   let anyToolActivity = false;
+  let askedHuman = false;
+  let holdWithoutAttempt = false;
   let intentStallReprompts = 0;
   // GOAL-LOOP-MIDRUN-STALL — 도구를 쓴 «뒤»의 말뿐인 턴 재촉은 런당 1회뿐이다.
   let intentStallMidrunUsed = false;
@@ -724,6 +734,7 @@ export async function runGoalLoop(
   ): GoalLoopResult => {
     if (terminalPublished) return result;
     terminalPublished = true;
+    try { debug.log('seat', 'turn-outcome', { sessionId: ctx.sessionId, askedHuman, holdWithoutAttempt, stopReason: result.stopReason }, { level: 'info' }); } catch { /* observation must not block completion */ }
     // TUI-H1-GOALLOOP-EMPTY-TAIL — 완료 판정 한 줄: 목표가 닫혔나(goal-complete) · 사람에게 보일 답이 있나
     //   (answer-present) · 둘 다 아니다(none — 빈 답이거나 «[NO FINAL SYNTHESIS]» 경고가 최종 답).
     try {
@@ -1111,7 +1122,7 @@ export async function runGoalLoop(
       terminalToolNames: [...(ctx.terminalToolNames ?? []), UPDATE_GOAL_TOOL_NAME],
       ...(opts.terminalCompletionShortcut !== false ? {
         terminalCompletionAccepted: (name: string, args: Record<string, unknown>) => name === UPDATE_GOAL_TOOL_NAME
-          && (args.status === 'complete' || args.status === 'waiting')
+          && (args.status === 'complete' || args.status === 'waiting') && validGoalWait(args)
           && typeof args.evidence === 'string' && args.evidence.trim().length > 0,
       } : {}),
       // The visible-answer hint also guards ACP's legacy empty-tail path; only
@@ -1123,6 +1134,7 @@ export async function runGoalLoop(
           error: 'verified member connection required', code: 'VERIFIED_OWNER_REQUIRED',
         });
         dispatchCount += 1;
+        if (name === 'AskUserQuestion' || name === 'ask_user_question' || name === 'HarnessAskUser') askedHuman = true;
         if (name !== UPDATE_GOAL_TOOL_NAME) toolCallsThisIteration += 1;
         // ELN-WAIT-NOT-POLL ②' — AgentOutput peek 외의 도구가 하나라도 오면 이 반복은 «대기만 남은» 모양이 아니다.
         if (name !== UPDATE_GOAL_TOOL_NAME && name !== 'AgentOutput') iterationOnlyLiveChildPeeks = false;
@@ -1137,6 +1149,10 @@ export async function runGoalLoop(
           // Observability must not prevent the selected tool from dispatching.
         }
         if (name === UPDATE_GOAL_TOOL_NAME) {
+          if (!validGoalWait(args)) {
+            holdWithoutAttempt = true;
+            return Promise.resolve({ error: 'blocked/waiting requires attempts >= 2 and a nonempty nextCheck' });
+          }
           const ack = () => Promise.resolve({ ok: true, recorded: (args as { status?: unknown }).status ?? null });
           // TUI-SEAT-TURN-CAP — 진행 선언도 «다른 일» 이다: 빈 우편 조회 연속을 끊는다(리뷰 r1).
           emptyMailStreak = 0;

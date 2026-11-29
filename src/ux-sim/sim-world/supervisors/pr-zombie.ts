@@ -5,9 +5,10 @@
 // PRs (head ≤ 6 d), every one waiting for a receipt in the land ledger. Driven through the real code on main:
 //   ① supply   kit/pr-aging splitSupply (graphs/policies/pr-aging.yaml) → readLandLedger → decideThroughput: pipeline = F
 //              (without the policy the same world reads Z+S+F — the 11-28 number)
-//   ② aging    tickLand live (the land steward's body): every zombie under 14 d is drafted with one author card, every one
-//              ≥ 14 d gets one close proposal (author ⊕ landing owner) · nothing closed · the fresh and the stale non-conflicting
-//              PRs are untouched · a second tick sends nothing new
+//   ② aging    tickLand live (the land steward's body): tick 1 drafts every zombie (head ≥ 7 d ⊕ conflict) with one author
+//              card · tick 2 gives every drafted zombie ≥ 14 d one close proposal (author ⊕ landing owner) — draft first, the
+//              close proposal on a later tick (#40844) · nothing closed · the fresh and the stale non-conflicting PRs are
+//              untouched · a third tick sends nothing new
 // Expected values are literals or counts written from the world's own seeded rows (rule 11), never from the kit's verdicts.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,10 +38,10 @@ function buildWorld(seed: number): WorldPr[] {
 }
 const pr = (n: number, author: string): PrInfo => ({ number: n, head: H(n), base: 'main', draft: false, state: 'OPEN', title: `pr ${n}`, author, files: [`src/f${n}.ts`] });
 
-const snapshot = (awaiting: ReadonlyArray<{ pr: number; sinceMin: number }>, stale: number[] | null): ThroughputSnapshot => ({
+const snapshot = (awaiting: ReadonlyArray<{ pr: number; sinceMin: number }>, stale: number[] | null, readyToLand = 1): ThroughputSnapshot => ({
   now: NOW.toISOString(), version: '0.3.40', targets: { landsPerH: 10, greensPerH: 10 },
   landsLastHour: 2, graphLandsLastHour: 2, greensLastHour: 10, judgeReady: [], landsWithoutCell: 0,
-  land: { readyToLand: 1, slots: 2, mode: 'live', lastTickAgeMin: 2, avgTickMin: 6 },
+  land: { readyToLand, slots: 2, mode: 'live', lastTickAgeMin: 2, avgTickMin: 6 },
   churn: [], openPrs: [], awaitingPregate: awaiting, staleExcluded: stale, receipts: [], pregateHosts: ['sim-host-a'],
   hands: { free: ['TC-H-1'], holdingIdle: [], working: 3 }, frozen: [], readyCells: 30,
 });
@@ -65,6 +66,15 @@ async function oneSeed(root: string, seed: number): Promise<SimWorldScenarioOutc
   const pipe = (heads: ReadonlyMap<number, string>, stale: number[] | null) =>
     decideThroughput(snapshot(readLandLedger(stateRoot, NOW.getTime(), heads).awaiting ?? [], stale)).measured;
   const mBefore = pipe(before.heads, null); const mAfter = pipe(after.heads, after.stale);
+  // An actual empty PR list, even with old no-receipt rows in the ledger, is measured as zero, not unknown.
+  const empty = splitSupply([], commit, policy, NOW.getTime());
+  const emptyAwaiting = readLandLedger(stateRoot, NOW.getTime(), empty.heads).awaiting;
+  if (empty.heads.size !== 0 || empty.stale.length !== 0 || emptyAwaiting === null || emptyAwaiting.length !== 0) {
+    return fail('empty-supply-ledger', `seed ${seed}: heads ${empty.heads.size}, stale ${empty.stale.length}, awaiting ${JSON.stringify(emptyAwaiting)}`);
+  }
+  const emptySnapshot = snapshot(emptyAwaiting, empty.stale, 0);
+  const emptyPipeline = decideThroughput(emptySnapshot).measured.pipeline;
+  if (emptyPipeline !== 0) return fail('empty-supply-pipeline', `seed ${seed}: pipeline ${emptyPipeline}, want 0`);
   const total = counts.zombie + counts.stale + counts.fresh;
   if (mBefore.pipeline !== 1 + total) return fail('supply-before', `seed ${seed}: pipeline ${mBefore.pipeline} ≠ ready 1 + ${total}`);
   if (mAfter.pipeline !== 1 + counts.fresh || mAfter.staleExcluded !== counts.zombie + counts.stale) {
@@ -88,9 +98,12 @@ async function oneSeed(root: string, seed: number): Promise<SimWorldScenarioOutc
   };
   await tickLand(d);
   const cardsAfterFirst = cards.length;
+  const proposedAfterFirst = cards.filter(c => c.body.includes('닫기 제안')).length;
+  await tickLand(d);
+  const cardsAfterSecond = cards.length;
   await tickLand(d);
   const z = world.filter(w => w.kind === 'zombie');
-  const wantDraft = z.filter(w => w.ageDays < 14).map(w => w.pr.number).sort((a, b) => a - b);
+  const wantDraft = z.map(w => w.pr.number).sort((a, b) => a - b);   // every world zombie is ≥ 8 d old with a conflict
   const wantClose = z.filter(w => w.ageDays >= 14).map(w => w.pr.number).sort((a, b) => a - b);
   const gotDraft = [...drafted].sort((a, b) => a - b);
   const closeCards = cards.filter(c => c.body.includes('닫기 제안'));
@@ -98,11 +111,14 @@ async function oneSeed(root: string, seed: number): Promise<SimWorldScenarioOutc
   if (JSON.stringify(gotDraft) !== JSON.stringify(wantDraft)) return fail('drafts', `seed ${seed}: drafted ${gotDraft.length} want ${wantDraft.length}`);
   if (JSON.stringify(gotClose) !== JSON.stringify(wantClose)) return fail('close-proposals', `seed ${seed}: proposed ${gotClose.length} want ${wantClose.length}`);
   if (closed.length) return fail('closed-by-code', `seed ${seed}: ${closed.join(',')}`);
-  // one author card per draft (TC) · two per close proposal (author TC ⊕ landing owner TC → one seat once) · none on tick 2
-  if (cardsAfterFirst !== wantDraft.length + wantClose.length || cards.length !== cardsAfterFirst) return fail('cards', `seed ${seed}: ${cardsAfterFirst} then ${cards.length}`);
+  // tick 1: one author card per draft (TC), no close proposal yet · tick 2: one card per close proposal (author TC ⊕ landing
+  // owner TC → one seat once) · tick 3: none
+  if (cardsAfterFirst !== wantDraft.length || proposedAfterFirst !== 0 || cardsAfterSecond !== wantDraft.length + wantClose.length || cards.length !== cardsAfterSecond) {
+    return fail('cards', `seed ${seed}: ${cardsAfterFirst} (proposals ${proposedAfterFirst}) then ${cardsAfterSecond} then ${cards.length}`);
+  }
   const untouched = world.filter(w => w.kind !== 'zombie').some(w => drafted.includes(w.pr.number) || cards.some(c => c.body.includes(`#${w.pr.number} `)));
   if (untouched) return fail('non-zombie-touched', `seed ${seed}`);
-  return { row: { seed, zombies: counts.zombie, stale: counts.stale, fresh: counts.fresh, before: mBefore.pipeline!, after: mAfter.pipeline!, drafted: gotDraft.length, closeProposals: gotClose.length } };
+  return { row: { seed, zombies: counts.zombie, zombiesOld: z.filter(w => w.ageDays >= 14).length, stale: counts.stale, fresh: counts.fresh, before: mBefore.pipeline!, after: mAfter.pipeline!, emptyPipeline, drafted: gotDraft.length, closeProposals: gotClose.length } };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

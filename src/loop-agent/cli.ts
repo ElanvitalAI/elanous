@@ -257,6 +257,25 @@ async function journalCmd(target: string | undefined, o: AgentOpts): Promise<voi
 }
 
 export function registerAgentCommands(loop: Command): void {
+  // LOOP-AGENT-DEMOTE: the one door of every demoted graph body (graphs/triggers/<graph>.yaml body: · src/loop-agent/v3/graph-body.ts)
+  loop.command('body <graph> [verb]')
+    .description('Demoted loop graph body (LOOP-AGENT-DEMOTE · no identity): `tick` runs observe → act → judge → finish under the graph body: numbers · `show` prints the body and its owner supervisor')
+    .option('--json')
+    .action(async (graph: string, verb: string | undefined, o: { json?: boolean }) => {
+      try {
+        const gbm = await import('./v3/graph-body.js');
+        if ((verb ?? 'show') === 'show') {
+          const gb = gbm.readGraphBody(graph);
+          print({ graphId: gb.graphId, kind: gb.kind, owner: gb.owner, id: gb.card.id, supervisor: gb.card.supervisor, kpi: gb.card.kpi, policies: gb.card.policies ?? {} }, o.json,
+            `${gb.graphId} · body ${gb.kind} · supervised by loop:${gb.owner.agent}@${gb.owner.version} · escalation seat ${gb.card.supervisor} · KPI ${gb.card.kpi.name} ${gb.card.kpi.dir} ${gb.card.kpi.target}`);
+          return;
+        }
+        if (verb !== 'tick') throw new Error(`unknown verb ${verb} — show|tick`);
+        const { report: r } = await gbm.graphBodyTick(graph);
+        print(r, o.json, `${graph} ${r.level} · ${r.kpiLine} · 대상 ${r.subjects} · 행동 ${r.acted.length}/${r.planned}${r.failed.length ? ` · 실패 ${r.failed.join(',')}` : ''}${r.breach ? ` · breach ${r.breach}` : ''}${r.escalated ? ' · → owner' : ''}${r.error ? ` · error ${r.error}` : ''}`);
+        if (r.error) process.exitCode = 1;
+      } catch (e) { console.error(`loop body: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
   loop.command('agent <id> [verb] [args...]')
     .description('LOOP-AGENT v2 (generic): `list` · `lint [<id>]` (v3 agent.yaml) · `gen [<id>]` (goal.yaml ← agent.yaml) · `room` (voices ⊕ ws:supervisors) · `journal <id> [--since 2h|ISO|today] | journal --all --today` (교정 일지 · rollup ⊕ KPI) · `<id> card|status|tick|voice|retro [ls] [--since 6h]|memory [--grep q]|knowhow ls|show|add|lesson ls|approve|reject|add|level <l>|policy [key value]`')
     .option('--json').option('--all').option('--today').option('--since <when>').option('--by <seat>').option('--grep <q>').option('--reason <text>')

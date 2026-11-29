@@ -1,24 +1,25 @@
 import { describe, expect, test } from 'bun:test';
-import { isLoopTabTitle, loopHomeSeat, loopsBySeat, loopsListCount, loopsListLines, loopsListTitle, loopTabLines, loopTone, planLoopTabs, type LoopAgent } from './loop-agents.js';
+import { isDeclaredLoopTabSpace, isLoopTabTitle, loadLoopTabsPolicy, loopHomeSeat, loopsBySeat, loopsListCount, loopsListLines, loopsListTitle, loopTabLines, loopTabsTarget, loopTone, parseLoopTabsPolicy, planLoopTabs, type LoopAgent, type LoopTabsTarget } from './loop-agents.js';
 
-// Org as of 11-26: REL's and RES's supervision duties moved to OP; landing moved JUD → TC (JUD keeps veto).
+// Org as of 11-26: the release · resource supervision duties moved to OP; landing moved JUD → TC (JUD keeps veto).
+// KPI-OWNERS (11-29): the default holders of those duties are the loop agents RELEASE-ROCKET · GUARDIAN (REL · RES had no reader).
 const DUTIES = { 'release-supervision': 'OP', 'resource-supervision': 'OP', landing: 'TC', veto: 'JUD', board: 'OP' };
 const agent = (id: string, owner: string, extra: Partial<LoopAgent> = {}): LoopAgent => ({ id, owner, stage: 'live', lastStatus: 'done', lastAt: '2026-11-26T07:40:00.000Z', ...extra });
 const NOW = Date.parse('2026-11-26T07:43:00.000Z');
 
 describe('loop agent owner mapping', () => {
-  test('REL and RES triggers sit under OP once their supervision duty moved; TC and JUD stay', () => {
-    expect(loopHomeSeat('REL', DUTIES)).toBe('OP');
-    expect(loopHomeSeat('res', DUTIES)).toBe('OP');
+  test('RELEASE-ROCKET and GUARDIAN triggers sit under OP once their supervision duty moved; TC and JUD stay', () => {
+    expect(loopHomeSeat('RELEASE-ROCKET', DUTIES)).toBe('OP');
+    expect(loopHomeSeat('guardian', DUTIES)).toBe('OP');
     expect(loopHomeSeat('TC', DUTIES)).toBe('TC');
     expect(loopHomeSeat('JUD', DUTIES)).toBe('JUD');
     expect(loopHomeSeat('OP', DUTIES)).toBe('OP');
   });
-  test('REL keeps its own triggers while it still holds release-supervision', () => {
-    expect(loopHomeSeat('REL', { 'release-supervision': 'REL' })).toBe('REL');
+  test('RELEASE-ROCKET keeps its own triggers while it still holds release-supervision', () => {
+    expect(loopHomeSeat('RELEASE-ROCKET', { 'release-supervision': 'RELEASE-ROCKET' })).toBe('RELEASE-ROCKET');
   });
-  test('grouping: release-traffic (REL) and res-burst-lease (RES) under OP, space-advisor-tc under TC, retired hidden', () => {
-    const grouped = loopsBySeat([agent('release-traffic', 'REL'), agent('res-burst-lease', 'RES'), agent('board-steward', 'OP'), agent('space-advisor-tc', 'TC'), agent('old', 'OP', { stage: 'retired' })], DUTIES);
+  test('grouping: release-traffic (RELEASE-ROCKET) and res-burst-lease (GUARDIAN) under OP, space-advisor-tc under TC, retired hidden', () => {
+    const grouped = loopsBySeat([agent('release-traffic', 'RELEASE-ROCKET'), agent('res-burst-lease', 'GUARDIAN'), agent('board-steward', 'OP'), agent('space-advisor-tc', 'TC'), agent('old', 'OP', { stage: 'retired' })], DUTIES);
     expect([...grouped.keys()]).toEqual(['OP', 'TC']);
     expect(grouped.get('OP')!.map((one) => one.id)).toEqual(['release-traffic', 'res-burst-lease', 'board-steward']);
     expect(grouped.get('TC')!.map((one) => one.id)).toEqual(['space-advisor-tc']);
@@ -59,40 +60,63 @@ describe('loop tab view', () => {
   });
 });
 
-describe('loop-tabs reconciler plan: ONE «↻ loops (N)» tab per space (CEO 11-26 11:1x)', () => {
-  test('first run over today\'s per-loop tabs: closes every «↻ <id>» tab, opens one list tab per space with its count', () => {
-    const bySeat = loopsBySeat([agent('release-rocket', 'REL'), agent('op-pulse', 'OP'), agent('res-ready-pool', 'RES'), agent('space-advisor-tc', 'TC')], DUTIES);
-    const plan = planLoopTabs(bySeat, [
-      { tab: 't1', title: '↻ op-pulse', workspace: 'OP' },
-      { tab: 't2', title: '↻ release-rocket', workspace: 'OP' },
-      { tab: 't3', title: '↻ gone', workspace: 'OP' },
-      { tab: 't4', title: 'OP', workspace: 'OP' },
-      { tab: 't5', title: '↻ space-advisor-tc [build unknown]', workspace: 'TC' },
-      { tab: 't6', title: 'federation board', workspace: 'OP' },
-    ]);
-    expect(plan.open).toEqual([{ ws: 'OP', count: 3 }, { ws: 'TC', count: 1 }]);
-    expect(plan.close).toEqual([{ tab: 't1', id: 'op-pulse' }, { tab: 't2', id: 'release-rocket' }, { tab: 't3', id: 'gone' }, { tab: 't5', id: 'space-advisor-tc' }]);
+describe('loop-tabs reconciler plan: ONE «↻ loops (N)» tab in the declared space (LOOP-TABS-IN-SUP 11-29)', () => {
+  // The declared space as `els ls` shows it: id «wsup1» · name «SUP» · the policy value the tab is opened with.
+  const SUP: LoopTabsTarget = { id: 'wsup1', name: 'SUP', declared: 'SUP' };
+  const four = () => loopsBySeat([agent('release-rocket', 'REL'), agent('op-pulse', 'OP'), agent('res-ready-pool', 'RES'), agent('space-advisor-tc', 'TC')], DUTIES);
+
+  test('placed in SUP with the right count: open 0 · close 0 (rail and els start leave it alone)', () => {
+    expect(planLoopTabs(four(), [
+      { tab: 'a', title: '↻ loops (4) [build abc]', workspace: 'SUP', address: 'els:wsup1/a/p1' },
+      { tab: 'b', title: 'OP', workspace: 'OP', address: 'els:wop/b/p2' },
+    ], SUP)).toEqual({ open: [], close: [] });
   });
-  test('in sync: a matching list tab per space is kept (workspace case and build badge ignored) — nothing to do', () => {
-    const bySeat = loopsBySeat([agent('op-pulse', 'OP'), agent('op-retro', 'OP'), agent('space-advisor-tc', 'TC')], DUTIES);
-    expect(planLoopTabs(bySeat, [
-      { tab: 'a', title: '↻ loops (2)', workspace: 'op' },
-      { tab: 'b', title: '↻ loops (1) [build unknown]', workspace: 'TC' },
-    ])).toEqual({ open: [], close: [] });
+
+  test('the 11-29 shape (one tab per owner-named space): all close, one opens in SUP by its id with every loop', () => {
+    const plan = planLoopTabs(four(), [
+      { tab: 'a', title: '↻ loops (3)', workspace: 'OP', address: 'els:wop/a/p1' },
+      { tab: 'b', title: '↻ loops (1)', workspace: 'TC', address: 'els:wtc/b/p2' },
+    ], SUP);
+    expect(plan).toEqual({ open: [{ ws: 'wsup1', count: 4, space: 'SUP' }], close: [{ tab: 'a', id: 'loops' }, { tab: 'b', id: 'loops' }] });
   });
-  test('stale count, duplicate list tab, and a space with no loops left: closed; the right one opened', () => {
-    const bySeat = loopsBySeat([agent('op-pulse', 'OP'), agent('op-retro', 'OP'), agent('op-bulletin', 'OP')], DUTIES);
-    const plan = planLoopTabs(bySeat, [
-      { tab: 'a', title: '↻ loops (2)', workspace: 'OP' },
-      { tab: 'b', title: '↻ loops (1)', workspace: 'TC' },
-    ]);
-    expect(plan.open).toEqual([{ ws: 'OP', count: 3 }]);
-    expect(plan.close).toEqual([{ tab: 'a', id: 'loops' }, { tab: 'b', id: 'loops' }]);
-    const dup = planLoopTabs(bySeat, [{ tab: 'x', title: '↻ loops (3)', workspace: 'OP' }, { tab: 'y', title: '↻ loops (3)', workspace: 'OP' }]);
-    expect(dup).toEqual({ open: [], close: [{ tab: 'y', id: 'loops' }] });
+
+  test('a list tab in a wrong space: one close · one open into SUP', () => {
+    expect(planLoopTabs(four(), [{ tab: 'x', title: '↻ loops (4)', workspace: 'OP', address: 'els:wop/x/p1' }], SUP))
+      .toEqual({ open: [{ ws: 'wsup1', count: 4, space: 'SUP' }], close: [{ tab: 'x', id: 'loops' }] });
   });
-  test('retired triggers do not count; no triggers at all = no list tab', () => {
-    expect(planLoopTabs(loopsBySeat([agent('old', 'OP', { stage: 'retired' })], DUTIES), [])).toEqual({ open: [], close: [] });
+
+  test('the space is matched by id: another space that happens to be named SUP is not it', () => {
+    expect(planLoopTabs(four(), [{ tab: 'x', title: '↻ loops (4)', workspace: 'SUP', address: 'els:wother/x/p1' }], SUP))
+      .toEqual({ open: [{ ws: 'wsup1', count: 4, space: 'SUP' }], close: [{ tab: 'x', id: 'loops' }] });
+  });
+
+  test('per-loop tabs, a stale count and a duplicate in SUP close; retired loops do not count; no loops = no tab', () => {
+    const plan = planLoopTabs(four(), [
+      { tab: 't1', title: '↻ op-pulse', workspace: 'SUP', address: 'els:wsup1/t1/p1' },
+      { tab: 't2', title: '↻ loops (2)', workspace: 'SUP', address: 'els:wsup1/t2/p2' },
+    ], SUP);
+    expect(plan).toEqual({ open: [{ ws: 'wsup1', count: 4, space: 'SUP' }], close: [{ tab: 't1', id: 'op-pulse' }, { tab: 't2', id: 'loops' }] });
+    const dup = planLoopTabs(four(), [
+      { tab: 'k', title: '↻ loops (4)', workspace: 'SUP', address: 'els:wsup1/k/p1' },
+      { tab: 'd', title: '↻ loops (4)', workspace: 'SUP', address: 'els:wsup1/d/p2' },
+    ], SUP);
+    expect(dup).toEqual({ open: [], close: [{ tab: 'd', id: 'loops' }] });
+    expect(planLoopTabs(loopsBySeat([agent('old', 'OP', { stage: 'retired' })], DUTIES), [{ tab: 'z', title: '↻ loops (1)', workspace: 'SUP', address: 'els:wsup1/z/p1' }], SUP))
+      .toEqual({ open: [], close: [{ tab: 'z', id: 'loops' }] });
+  });
+
+  test('the declared space is found by id, then by name; missing = a named error', () => {
+    const spaces = [{ id: 'wop', name: 'OP' }, { id: 'wsup1', name: 'SUP' }];
+    expect(loopTabsTarget('SUP', spaces)).toEqual({ id: 'wsup1', name: 'SUP', declared: 'SUP' });
+    expect(loopTabsTarget('wsup1', spaces)).toEqual({ id: 'wsup1', name: 'SUP', declared: 'wsup1' });
+    expect(() => loopTabsTarget('SUP', [{ id: 'wop', name: 'OP' }])).toThrow('loop-tabs policy space «SUP» is not an els space (graphs/policies/loop-tabs.yaml tabs.space) — no loop tab changed');
+  });
+
+  test('policy pack: the shipped file declares SUP · malformed packs are refused by field', () => {
+    expect(loadLoopTabsPolicy()).toEqual({ space: 'SUP' });
+    expect(() => parseLoopTabsPolicy('version: 2\ntabs:\n  space: SUP\n')).toThrow('loop-tabs policy: version must be 1');
+    expect(() => parseLoopTabsPolicy('version: 1\ntabs: {}\n')).toThrow('loop-tabs policy: tabs.space must name an els space (its id or name)');
+    expect([isDeclaredLoopTabSpace('sup', 'SUP'), isDeclaredLoopTabSpace('OP', 'SUP'), isDeclaredLoopTabSpace('SUP', undefined)]).toEqual([true, false, false]);
   });
   test('titles: the list tab is not a per-loop tab', () => {
     expect(loopsListTitle(10)).toBe('↻ loops (10)');

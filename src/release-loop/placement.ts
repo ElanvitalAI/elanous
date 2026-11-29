@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { resolveRepositoryName } from '../harness/repository-name.js';
-import { addItem, checklistHistory, listChecklist, ownerMatches, parseOwner, setItem, validateCeoLoad, type Checklist, type ChecklistItem } from './checklist.js';
+import { addItem, rolloverYellowAtCut, checklistHistory, listChecklist, ownerMatches, parseOwner, setItem, validateCeoLoad, type Checklist, type ChecklistItem } from './checklist.js';
 import { assignedVersions, move, moveMany, releasedVersion } from './feature-store.js';
 import { debug } from '../debug/log.js';
 import { placementConfig, validCeoCap, type CeoCalendar } from './placement-config.js';
@@ -295,6 +295,12 @@ function moveConstraint(
       return `의존 칸 ${dependent.id} 이전 판으로만 이동 가능`;
   }
   return null;
+}
+
+/** Copy open work at a real cut, keeping both prior verdicts and target edits intact. */
+export function rolloverPublishedYellow(from: string, to: string): string[] {
+  if (versionOrder(to, from) <= 0) throw new CliUserError('이월 대상은 이후 판이어야 한다');
+  return rolloverYellowAtCut(from, to);
 }
 
 /** Only unstarted cells inside the two-hour pre-deadline window move; a dry run never writes. */

@@ -71,9 +71,9 @@ export interface CompactOptions {
   /** Override the summariser's target model. When omitted, the same
    *  provider the chat loop is using picks up. */
   model?: string;
-  /** Maximum seconds to wait for the summary — on timeout we return
-   *  null and callers decide whether to abort /compact or proceed
-   *  with an empty summary. Default 45s. */
+  /** Maximum milliseconds to wait for the summary — the call is aborted and
+   *  `compact summarise timed out` is thrown; callers decide whether to
+   *  abort /compact or proceed without a summary. Default 45s. */
   timeoutMs?: number;
 }
 
@@ -162,18 +162,28 @@ async function compactHistorySlice(
   ];
 
   let text = '';
-  const deadline = Date.now() + (opts.timeoutMs ?? 45_000);
+  // SESSION-ROTATE-ON-COMPACT-FAIL — the deadline aborts the call. It used to be checked only after the stream ended,
+  // so a summary that took 60–100 s (11-29 OP: 88K-token input on gpt-6.1-sol/terra) was produced in full, paid for,
+  // and then thrown away as «timed out» — 54 of 54 rotations in 24 h.
+  const timeoutMs = opts.timeoutMs ?? 45_000;
+  const abort = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { timedOut = true; abort.abort(); reject(new Error('compact summarise timed out')); }, timeoutMs);
+  });
   try {
     // usageSite = upkeep: a spend-policy stop never blocks compaction (contexts would grow without bound).
-    text = await streamLLM(req, () => { /* no live echo */ }, {
+    text = await Promise.race([streamLLM(req, () => { /* no live echo */ }, {
       ...(opts.model ? { model: opts.model } : {}),
       usageSite: 'compact-summary',
-    });
+      signal: abort.signal,
+    }), deadline]);
   } catch (err) {
+    if (timedOut) throw new Error('compact summarise timed out');
     throw new Error(`compact summarise failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (Date.now() > deadline) {
-    throw new Error('compact summarise timed out');
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   return { summary: stripCompactScratchpad(text), sourceTurns };

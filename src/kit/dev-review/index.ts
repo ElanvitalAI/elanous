@@ -37,6 +37,9 @@ export interface DevReviewPolicy {
   readonly cellReview: { readonly maxBlockMs: number; readonly writer: string; readonly writeWhen: readonly ReviewReason[]; readonly strengthenWhen: readonly ReviewReason[]; readonly appendOnly: boolean; readonly maxChars: number };
   readonly preImpl: { readonly maxFuPerCell: number; readonly fuPriority: 'P0' | 'P1' | 'P2' };
   readonly postImpl: { readonly maxPrsPerTick: number; readonly maxFuPerPr: number };
+  /** CELL-REVIEW-FU-ONE-PER-PARENT — FU cells one parent may have on the board across pre-impl and post-impl (an FU cell
+   *  itself never opens one: {@link fuParentOf}). */
+  readonly followUp: { readonly maxPerParent: number };
   readonly ledgerFile: string;
 }
 /** The pack's own values — used only when dev-review.yaml is unreadable (named in the ledger row as `policy: default`). */
@@ -45,8 +48,9 @@ export const defaultDevReviewPolicy: DevReviewPolicy = {
   sections: { judgeLine: { labels: ['판정식', '판정선', 'PASS 조건', 'done-when'], universe: ['시뮬', '시험 우주', '운영 읽기', '합성', 'sim world', 'synthetic', 'test universe', 'focused'] },
     mustEdge: { labels: ['필수', '엣지', 'must', 'edge'] }, failurePaths: { labels: ['실패 경로', '실패 꼴', '거부', 'failure path'] } },
   cellReview: { maxBlockMs: 1500, writer: 'DEV-REVIEW', writeWhen: ['empty'], strengthenWhen: ['decomposition_uncertain', 'no_must', 'sections_missing'], appendOnly: true, maxChars: 900 },
-  preImpl: { maxFuPerCell: 3, fuPriority: 'P2' },
-  postImpl: { maxPrsPerTick: 3, maxFuPerPr: 3 },
+  preImpl: { maxFuPerCell: 1, fuPriority: 'P2' },
+  postImpl: { maxPrsPerTick: 3, maxFuPerPr: 1 },
+  followUp: { maxPerParent: 1 },
   ledgerFile: 'dev-review/ledger.jsonl',
 };
 export const devReviewPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'dev-review.yaml');
@@ -64,6 +68,7 @@ export function parseDevReviewPolicy(text: string): DevReviewPolicy {
   const jl = isRecord(s.judge_line) ? s.judge_line : {}; const me = isRecord(s.must_edge) ? s.must_edge : {}; const fp = isRecord(s.failure_paths) ? s.failure_paths : {};
   const cr = isRecord(y.cell_review) ? y.cell_review : {}; const pre = isRecord(y.pre_impl) ? y.pre_impl : {}; const post = isRecord(y.post_impl) ? y.post_impl : {};
   const ledger = isRecord(y.ledger) ? y.ledger : {};
+  const fu = isRecord(y.follow_up) ? y.follow_up : {};
   return {
     version: String(y.version),
     sections: { judgeLine: { labels: strings(jl.labels, d.sections.judgeLine.labels), universe: strings(jl.universe, d.sections.judgeLine.universe) },
@@ -73,6 +78,7 @@ export function parseDevReviewPolicy(text: string): DevReviewPolicy {
       appendOnly: cr.append_only !== false, maxChars: count(cr.max_chars, d.cellReview.maxChars) },
     preImpl: { maxFuPerCell: count(pre.max_fu_per_cell, d.preImpl.maxFuPerCell), fuPriority: pre.fu_priority === 'P0' || pre.fu_priority === 'P1' ? pre.fu_priority : 'P2' },
     postImpl: { maxPrsPerTick: count(post.max_prs_per_tick, d.postImpl.maxPrsPerTick), maxFuPerPr: count(post.max_fu_per_pr, d.postImpl.maxFuPerPr) },
+    followUp: { maxPerParent: count(fu.max_per_parent, d.followUp.maxPerParent) },
     ledgerFile: typeof ledger.file === 'string' && ledger.file.trim() && !ledger.file.startsWith('/') && !ledger.file.split('/').includes('..') ? ledger.file : d.ledgerFile,
   };
 }
@@ -184,10 +190,30 @@ export async function reviewCellCriterion(cell: ReviewCell, deps: CellReviewDeps
 }
 
 // ── pre-impl@1 — core vs edge, edges → FU cells up-front ────────────────────────────────────────────────────────────────
-export interface FuCell { readonly id: string; readonly title: string; readonly text: string }
+/** `parent` = the cell the edge came from — the FU's predecessor on the board (never offered before the parent is done). */
+export interface FuCell { readonly id: string; readonly title: string; readonly text: string; readonly parent: string }
 /** The judge's FU id for an independent edge (sign-decision.ts edgeFus) — the later sign finds the same cell and adds nothing. */
 export const edgeFuCell = (cell: string, text: string): FuCell =>
-  ({ id: `${cell}-FU-${createHash('sha256').update(text).digest('hex').slice(0, 8).toUpperCase()}`, title: `${cell} — ${text}`, text });
+  ({ id: `${cell}-FU-${createHash('sha256').update(text).digest('hex').slice(0, 8).toUpperCase()}`, title: `${cell} — ${text}`, text, parent: cell });
+/** SUPPLY-UNBLOCK (11-29 16:52 · 16:55: FU of FU of FU cells on the board) — the parent of an FU cell by the FU id contract
+ *  ({@link edgeFuCell} «<parent>-FU-<sha8>» · a hand-named «<parent>-FU»), or null when `id` is not an FU cell. An FU cell
+ *  never opens an FU of its own: its edges stay in it (the judge reads them at its sign). */
+export function fuParentOf(id: string): string | null {
+  const t = id.trim();
+  const tail = t.lastIndexOf('-FU');
+  if (tail <= 0) return null;
+  const rest = t.slice(tail + 3);
+  if (rest === '') return t.slice(0, tail);
+  if (rest.length === 9 && rest[0] === '-' && /^[0-9A-F]{8}$/u.test(rest.slice(1))) return t.slice(0, tail);
+  return null;
+}
+/** How many FU cells `cell` may still open: 0 for an FU cell · else min(cap, max_per_parent − FU cells it already has). */
+function fuRoom(cell: string, cap: number, existing: readonly string[], policy: DevReviewPolicy): { room: number; note: string } {
+  const parent = fuParentOf(cell);
+  if (parent) return { room: 0, note: `FU cell of ${parent} — no FU of a FU (edges stay in this cell)` };
+  const room = Math.max(0, Math.min(cap, policy.followUp.maxPerParent - existing.length));
+  return { room, note: room === 0 && existing.length ? `parent already has FU ${existing.slice(0, 3).join(',')} (max ${policy.followUp.maxPerParent} per parent)` : '' };
+}
 export interface PreImplResult {
   readonly outcome: 'core' | 'split' | 'hold'; readonly cell: string;
   readonly core: readonly BoardRequirement[]; readonly fus: readonly FuCell[]; readonly deferred: number;
@@ -195,7 +221,8 @@ export interface PreImplResult {
   readonly goal?: { readonly precheck: string; readonly rubric: string; readonly rubricFu: readonly string[] };
   readonly why: string;
 }
-export function preImplSplit(input: { cell: string; requirements: readonly BoardRequirement[]; goalDocument?: string; targetPaths?: readonly string[] }, policy: DevReviewPolicy = defaultDevReviewPolicy): PreImplResult {
+/** `existingFus` = FU cells of `cell` already on the board (port fusOf) — counted against follow_up.max_per_parent. */
+export function preImplSplit(input: { cell: string; requirements: readonly BoardRequirement[]; goalDocument?: string; targetPaths?: readonly string[]; existingFus?: readonly string[] }, policy: DevReviewPolicy = defaultDevReviewPolicy): PreImplResult {
   let goal: PreImplResult['goal'];
   if (input.goalDocument?.trim()) {
     const precheck = precheckGoalDocument(input.goalDocument, { targetPaths: input.targetPaths ?? [] });
@@ -204,14 +231,15 @@ export function preImplSplit(input: { cell: string; requirements: readonly Board
   }
   const core = input.requirements.filter(r => r.classification === 'must');
   const edges = input.requirements.filter(r => r.classification === 'edge').map(r => edgeFuCell(input.cell, r.text));
-  const fus = edges.slice(0, policy.preImpl.maxFuPerCell);
+  const { room, note } = fuRoom(input.cell, policy.preImpl.maxFuPerCell, (input.existingFus ?? []).filter(id => !edges.some(e => e.id === id)), policy);
+  const fus = edges.slice(0, room);
   if (!core.length) return { outcome: 'hold', cell: input.cell, core, fus: [], deferred: edges.length, ...(goal ? { goal } : {}), why: 'no must under the judge line — nothing to implement against' };
   return { outcome: fus.length ? 'split' : 'core', cell: input.cell, core, fus, deferred: edges.length - fus.length, ...(goal ? { goal } : {}),
-    why: `must ${core.length} → this PR · edge ${edges.length} → FU ${fus.length}${edges.length > fus.length ? ` (+${edges.length - fus.length} over the cap, left to the sign)` : ''}` };
+    why: `must ${core.length} → this PR · edge ${edges.length} → FU ${fus.length}${edges.length > fus.length ? ` (+${edges.length - fus.length} over the cap, left to the sign)` : ''}${note && edges.length ? ` · ${note}` : ''}` };
 }
 
 // ── post-impl@1 — first pregate: the judge's sign decision on the PR's own facts, before the judge ──────────────────────────
-export interface PostImplInput { readonly cell: string; readonly criterion: string | undefined; readonly pr: number; readonly head: string; readonly facts: Readonly<Record<string, unknown>> }
+export interface PostImplInput { readonly cell: string; readonly criterion: string | undefined; readonly pr: number; readonly head: string; readonly facts: Readonly<Record<string, unknown>>; readonly existingFus?: readonly string[] }
 export type PostImplOutcome = 'clean' | 'fu' | 'flagged' | 'untrusted';
 export interface PostImplResult {
   readonly outcome: PostImplOutcome; readonly cell: string; readonly pr: number; readonly head: string;
@@ -242,9 +270,12 @@ export async function postImplCheck(input: PostImplInput, deps: PostImplDeps = {
     return { ...base, outcome: 'untrusted', predicted: 'sign', why: decision.note, fus: [],
       line: evidenceSafe(`${tag} 판정 예측 = 기준 증거로 서명 · ${decision.note}`) };
   }
-  const fus = decision.followUps.filter(f => f.reason === 'edge' && f.mode === 'cell').slice(0, policy.postImpl.maxFuPerPr)
-    .map(f => ({ id: f.id, title: f.title, text: f.title.startsWith(`${input.cell} — `) ? f.title.slice(input.cell.length + 3) : f.title }));
-  return { ...base, outcome: fus.length ? 'fu' : 'clean', predicted: 'sign', why: decision.note, fus,
+  const edgeFus = decision.followUps.filter(f => f.reason === 'edge' && f.mode === 'cell');
+  const { room, note } = fuRoom(input.cell, policy.postImpl.maxFuPerPr, (input.existingFus ?? []).filter(id => !edgeFus.some(f => f.id === id)), policy);
+  const fus = edgeFus.slice(0, room)
+    .map(f => ({ id: f.id, title: f.title, text: f.title.startsWith(`${input.cell} — `) ? f.title.slice(input.cell.length + 3) : f.title, parent: input.cell }));
+  const why = note && edgeFus.length > fus.length ? `${decision.note} · ${note}` : decision.note;
+  return { ...base, outcome: fus.length ? 'fu' : 'clean', predicted: 'sign', why, fus,
     line: evidenceSafe(`${tag} 판정 예측 = 서명 · ${decision.note}${fus.length ? ` · 엣지 FU ${fus.map(f => f.id).join(',')}` : ''}`) };
 }
 
@@ -253,8 +284,10 @@ export interface DevReviewLedgerRow { readonly at: string; readonly unit: 'cell-
 export interface DevReviewPorts {
   /** Write the criterion when the cell still holds `before` (snapshot guard). false = changed under us / write refused. */
   readonly writeCriterion: (cell: string, before: string, after: string) => boolean;
-  /** Add a FU cell when absent (the judge's addFollowUp shape). */
+  /** Add a FU cell when absent (the judge's addFollowUp shape) · its predecessor is `fu.parent`. */
   readonly addFollowUp: (fu: FuCell, priority: string) => 'added' | 'exists' | 'failed';
+  /** CELL-REVIEW-FU-ONE-PER-PARENT — the FU cells of `parent` already on the board ({@link fuParentOf}). Absent = none known. */
+  readonly fusOf?: (parent: string) => readonly string[];
   /** One evidence line onto the cell (idempotent on the exact line). */
   readonly appendEvidence: (cell: string, line: string) => boolean;
   readonly record: (row: DevReviewLedgerRow) => void;
@@ -279,6 +312,7 @@ const prior = (outputs: Readonly<Record<string, unknown>>, name: string): unknow
 export function createDevReviewHandlers(deps: DevReviewHandlerDeps): InProcessHandlerRegistry {
   const policy = deps.policy ?? defaultDevReviewPolicy;
   const { ports } = deps;
+  const existingFusOf = (cell: string): readonly string[] => { try { return ports.fusOf?.(cell) ?? []; } catch { return []; } };
   const criterion: InProcessHandler = async (ctx) => {
     const cell = cellOf(asInput(ctx.input).cell);
     if (!cell) return { ok: true, outcome: 'untrusted', result: { outcome: 'untrusted', why: 'cell-review input has no cell {id,title}' } };
@@ -299,14 +333,18 @@ export function createDevReviewHandlers(deps: DevReviewHandlerDeps): InProcessHa
     const i = asInput(ctx.input);
     const cell = typeof i.cell === 'string' ? i.cell : cellOf(i.cell)?.id;
     if (!cell) return { ok: true, outcome: 'hold', result: { outcome: 'hold', why: 'pre-impl input has no cell' } };
-    const r = preImplSplit({ cell, requirements: requirementsOf(i.requirements), ...(typeof i.goal_document === 'string' ? { goalDocument: i.goal_document } : {}),
+    const existingFus = existingFusOf(cell);
+    const r = preImplSplit({ cell, requirements: requirementsOf(i.requirements), ...(existingFus.length ? { existingFus } : {}), ...(typeof i.goal_document === 'string' ? { goalDocument: i.goal_document } : {}),
       ...(Array.isArray(i.target_paths) ? { targetPaths: i.target_paths.filter((p): p is string => typeof p === 'string') } : {}) }, policy);
     return { ok: true, outcome: r.outcome, result: r };
   };
   const openFus = (unit: 'pre-impl' | 'post-impl', cell: string, fus: readonly FuCell[]): Record<string, string> => {
     const opened: Record<string, string> = {};
-    for (const fu of fus) opened[fu.id] = ports.write ? ports.addFollowUp(fu, policy.preImpl.fuPriority) : 'shadow';
-    if (fus.length) ports.record({ at: iso(ports), unit, cell, outcome: 'fu', fus: opened, write: ports.write, policy: policy.version });
+    // the last guard at the board write: an FU cell opens none · a parent never passes follow_up.max_per_parent
+    const { room, note } = fuRoom(cell, fus.length, existingFusOf(cell).filter(id => !fus.some(f => f.id === id)), policy);
+    for (const fu of fus.slice(0, room)) opened[fu.id] = ports.write ? ports.addFollowUp({ ...fu, parent: fu.parent || cell }, policy.preImpl.fuPriority) : 'shadow';
+    if (fus.length) ports.record({ at: iso(ports), unit, cell, outcome: 'fu', fus: opened, write: ports.write, policy: policy.version,
+      ...(fus.length > room ? { skipped: fus.slice(room).map(f => f.id), why: note } : {}) });
     return opened;
   };
   const openPre: InProcessHandler = (ctx) => {
@@ -324,7 +362,8 @@ export function createDevReviewHandlers(deps: DevReviewHandlerDeps): InProcessHa
     const pr = typeof i.pr === 'number' ? i.pr : Number(i.pr);
     if (typeof i.cell !== 'string' || !Number.isSafeInteger(pr) || typeof i.head !== 'string')
       return { ok: true, outcome: 'untrusted', result: { outcome: 'untrusted', why: 'post-impl input needs cell · pr · head' } };
-    const r = await postImplCheck({ cell: i.cell, criterion: typeof i.criterion === 'string' ? i.criterion : undefined, pr, head: i.head, facts: asInput(i.facts) }, { ...deps, policy });
+    const existingFus = existingFusOf(i.cell);
+    const r = await postImplCheck({ cell: i.cell, criterion: typeof i.criterion === 'string' ? i.criterion : undefined, pr, head: i.head, facts: asInput(i.facts), ...(existingFus.length ? { existingFus } : {}) }, { ...deps, policy });
     return { ok: true, outcome: r.outcome, result: r };
   };
   const recordPost: InProcessHandler = (ctx) => {

@@ -14,19 +14,39 @@ export function landedPrsFromSubjects(subjects: string): Set<number> {
   return out;
 }
 
-/** els panes → seat → {state, since}: the busiest pane wins when a seat has two. */
-export function paneStatesOf(panes: readonly { seat?: unknown; status?: unknown }[]): Map<string, PoolPane> {
+/** A pane's seat: its own `seat` field, else the `/seats/<SEAT>` folder of its cwd (a remote els host lists its panes
+ *  without a seat — REMOTE-HAND-TABS 11-29: the node-b hand HAND-17 read as «no pane»). */
+export function paneSeatOf(pane: { seat?: unknown; cwd?: unknown }): string | undefined {
+  if (typeof pane.seat === 'string' && pane.seat) return pane.seat.toUpperCase();
+  if (typeof pane.cwd !== 'string') return undefined;
+  const m = /\/seats\/([A-Za-z][A-Za-z0-9_-]{0,63})\/?$/.exec(pane.cwd);
+  return m ? m[1]!.toUpperCase() : undefined;
+}
+
+/** els panes → seat → {state, since}: the busiest pane wins when a seat has two. A pane still under a renamed seat's old
+ *  name counts for the new name (HAND-NAME-GENERAL aliases · 11-29 16:2x: 14 renamed hands HAND-03~16 read as «no pane»
+ *  while their TC-H-* tabs idled outside the pool). */
+export function paneStatesOf(panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[], aliases: ReadonlyMap<string, string> = new Map()): Map<string, PoolPane> {
   const rank = (state: string): number => (state === 'EXITED' ? 0 : state === 'IDLE' ? 1 : 2);
   const out = new Map<string, PoolPane>();
   for (const pane of panes) {
-    if (typeof pane.seat !== 'string' || !pane.seat) continue;
+    const raw = paneSeatOf(pane);
+    if (!raw) continue;
     const status = pane.status as { state?: unknown; since?: unknown } | undefined;
     if (!status || typeof status.state !== 'string' || typeof status.since !== 'number') continue;
-    const seat = pane.seat.toUpperCase();
+    const seat = aliases.get(raw) ?? raw;
     const prev = out.get(seat);
     if (!prev || rank(status.state) > rank(prev.state)) out.set(seat, { state: status.state, since: status.since });
   }
   return out;
+}
+
+/** The seat registry's alias map (old name → general name) · unreadable = none. */
+function liveAliases(stateRoot: string): ReadonlyMap<string, string> {
+  try {
+    const reg = require('../loops/seat-registry.js') as typeof import('../loops/seat-registry.js');
+    return reg.registryAliasMap(reg.seatRegistryPath(stateRoot));
+  } catch { return new Map(); }
 }
 
 function idleCloseHours(): number | undefined {
@@ -37,7 +57,7 @@ function idleCloseHours(): number | undefined {
   } catch { return undefined; }
 }
 
-export async function liveHandPool(input: { panes?: readonly { seat?: unknown; status?: unknown }[]; now?: number; cwd?: string } = {}): Promise<HandPoolEntry[]> {
+export async function liveHandPool(input: { panes?: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[]; now?: number; cwd?: string } = {}): Promise<HandPoolEntry[]> {
   const now = input.now ?? Date.now();
   const { declaredFederationSeats } = require('../msg/seat-mail-trust.js') as typeof import('../msg/seat-mail-trust.js');
   const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
@@ -48,8 +68,9 @@ export async function liveHandPool(input: { panes?: readonly { seat?: unknown; s
   let history: Parameters<typeof buildHandPool>[0]['history'] = [];
   try {
     const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
-    const { activeBoardVersion } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
-    const list = listChecklist(activeBoardVersion());
+    // WORK-NEXT-AFTER-CUT — the board hands work on (claims after a cut land on the next scheduled board).
+    const { workingBoardVersion } = require('../release-loop/working-version.js') as typeof import('../release-loop/working-version.js');
+    const list = listChecklist(workingBoardVersion());
     cells = list.items;
     history = list.history;
   } catch { /* no checklist → no cells */ }
@@ -57,12 +78,13 @@ export async function liveHandPool(input: { panes?: readonly { seat?: unknown; s
   const git = spawnSync('git', ['log', 'origin/main', `--since=${LANDED_WINDOW}`, '--format=%s'], { cwd: input.cwd ?? process.cwd(), encoding: 'utf8', timeout: 10_000 });
   if (git.status === 0) landedPrs = landedPrsFromSubjects(git.stdout);
   // OWNER-IDLE-WAKE: an unreadable pane list (null) is «unknown», not «no panes» — the ledgers alone decide then.
-  let panes: readonly { seat?: unknown; status?: unknown }[] | null | undefined = input.panes;
+  let panes: readonly { seat?: unknown; cwd?: unknown; status?: unknown }[] | null | undefined = input.panes;
   if (!panes) {
     try { panes = await (require('../cli/els-cli.js') as typeof import('../cli/els-cli.js')).federationPanesForPool(); } catch { panes = null; }
   }
   const hours = idleCloseHours();
-  const pool = buildHandPool({ now, seats, ladder, cells, history, landedPrs, ...(panes ? { panes: paneStatesOf(panes) } : {}), ...(hours ? { idleCloseHours: hours } : {}) });
+  const aliases = liveAliases(resolveSeatStateRoot());
+  const pool = buildHandPool({ now, seats, ladder, cells, history, landedPrs, aliases, ...(panes ? { panes: paneStatesOf(panes, aliases) } : {}), ...(hours ? { idleCloseHours: hours } : {}) });
   // SEAT-AREA-GUARD — a seat whose role says pool: false (graphs/policies/seat-roles.yaml) is not a hand, whatever its depth.
   // Pool seats with areas (MK · UX) stay; which cells fit them is the area rule at every pairing site (kit/seat-area).
   try {

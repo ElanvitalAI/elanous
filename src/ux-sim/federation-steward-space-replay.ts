@@ -1,11 +1,12 @@
 // SIM-STEWARD-SPACE-FLOOD-1125 — the 행정관 graph (graphs/steward/space.yaml) driven through its REAL node runner
-// (src/steward/space/tick.ts r0…x, shadow, temp state root) from two inputs:
+// (src/steward/space/tick.ts r0…x, every scope live, temp state root) from two inputs:
 //   (1) the SIM-STEWARD-AB-1125 world (federation-steward-ab-world buildWorld · OP + TC + JUD · 12 hands · 20 cells · 15 PRs)
 //       at a given second of its hour — panes come from `idleAt` (status.since = the minute a hand went idle);
 //   (2) a recorded snapshot (`<state>/steward/space/runs/<runId>.json` → `snapshot`), replayed as raw source output, with
 //       optional per-seat «idle since» overrides (els `status.since`, which the recorded snapshot did not keep).
-// Output = per-scope action counts ⊕ the exception card each scope would send (lines · total). Shadow only: no mail, no
-// assignment, no pregate. The node runner is injectable so the same input can be replayed through another tree's runner
+// Output = per-scope action counts ⊕ the exception card each scope sends (lines · total). There is no shadow stage (CEO
+// 11-29): the scopes run live against fake outside effects — mail, assignment and pregate are recorded and succeed, nothing
+// leaves the temp root. The node runner is injectable so the same input can be replayed through another tree's runner
 // (before/after measurement).
 //
 // 세 얼굴: 관측 = counts per scope · card lines · 판단 근거 = real planners (model.ts) on a fixed snapshot ·
@@ -72,20 +73,21 @@ export function snapshotFromWorld(world: World, atS: number): Snapshot {
   };
 }
 
-const NO_EFFECTS: StewardEffects = {
-  mail: () => { throw new Error('shadow sim: mail must not be sent'); },
-  assignCell: () => { throw new Error('shadow sim: no assignment'); },
-  dispatchPregate: () => { throw new Error('shadow sim: no pregate'); },
-  releaseCell: () => { throw new Error('shadow sim: no reclaim'); },
+/** The fake outside: every door accepts (the replay measures the planners, not the doors) and nothing leaves the process. */
+const FAKE_OUTSIDE: StewardEffects = {
+  mail: () => {},
+  assignCell: () => ({ ok: true, via: 'sim' }),
+  dispatchPregate: () => ({ ok: true }),
+  releaseCell: () => ({ ok: true }),
 };
 
-/** One shadow tick over every scope of `sources`, through `runNode` (default: this tree's runner). */
+/** One live tick over every scope of `sources` (`defaultMode: live`), through `runNode` (default: this tree's runner). */
 export function runSpaceTick(sources: SnapshotSources, nowMs: number, opts: { config?: StewardSpaceConfig; runNode?: SpaceNodeRunner; scopes?: readonly string[] } = {}): SpaceTickOutcome {
   const root = mkdtempSync(join(tmpdir(), 'sim-steward-space-'));
   const runNode = opts.runNode ?? runStewardSpaceNode;
   try {
-    const deps: TickDeps = { root, now: () => new Date(nowMs), config: opts.config ?? { pregateHosts: ['minim5', 'node-b', 'node-c'] }, sources: () => sources, effects: NO_EFFECTS };
-    const input: TickInput = { runId: `sim-${nowMs}`, shadow: true };
+    const deps: TickDeps = { root, now: () => new Date(nowMs), config: opts.config ?? { defaultMode: 'live', pregateHosts: ['minim5', 'node-b', 'node-c'] }, sources: () => sources, effects: FAKE_OUTSIDE };
+    const input: TickInput = { runId: `sim-${nowMs}` };
     for (const node of STEWARD_SPACE_NODES) {
       const result = runNode(node, input, deps);
       if (result.outcome !== 'ok') throw new Error(`steward space node ${node} failed`);

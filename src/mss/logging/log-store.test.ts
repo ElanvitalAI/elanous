@@ -1617,3 +1617,19 @@ describe('read-only open (LF7-b) — 연합 조회 불변식', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+
+describe('CLI grep alternation isolation', () => {
+  it('OR is opt-in and literal logs_query pipe remains literal', () => {
+    const store = new LogStore(':memory:');
+    try {
+      store.insertBatch([
+        { rec: rec({event: 'alpha-only'}), surface: 'nexus' },
+        { rec: rec({event: 'bravo-only'}), surface: 'nexus' },
+        { rec: rec({event: 'alpha|bravo'}), surface: 'nexus' },
+      ]);
+      expect(store.query({grep:'alpha|bravo'})).toHaveLength(1);
+      expect(store.query({grep:'alpha|bravo', grepAlternation:true})).toHaveLength(3);
+    } finally { store.close(); }
+  });
+});

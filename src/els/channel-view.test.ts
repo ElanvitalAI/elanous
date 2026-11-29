@@ -91,3 +91,55 @@ test('the tile survives a lost server: one error line per outage, retry, catch u
   expect(text).toContain('01:05 TC·p3  second');
   expect(text).toContain('reconnected');
 });
+
+// ELS-ROOM-CHANNEL-NO-LIFETIME-CAP (11-29): an installed build names `current`, so a reopened tab follows updates.
+test('the view tab of an installed build runs through the install «current» link, never a version folder', () => {
+  const v = '/Users/u/.local/share/elanous/versions/0.3.38-dev.0-abc/node_modules/elanous/bin/elanous.mjs';
+  const cur = '/Users/u/.local/share/elanous/current/node_modules/elanous/bin/elanous.mjs';
+  expect(selfCommand(['/b/bun', v], '/b/bun', (p) => p === cur)).toEqual(['/b/bun', cur]);
+  expect(selfCommand(['/b/bun', v], '/b/bun', () => false)).toEqual(['elanous']);
+  expect(selfCommand(['/b/bun', '/repo/bin/elanous.mjs'], '/b/bun', () => false)).toEqual(['/b/bun', '/repo/bin/elanous.mjs']);
+});
+
+test('a refused credential stops the retries with one reopen line (no reconnect loop)', async () => {
+  const { PassThrough } = await import('node:stream');
+  const input = new PassThrough();
+  const written: string[] = [];
+  const out = { write: (t: string) => { written.push(t); return true; }, isTTY: false };
+  let asks = 0;
+  const ask = async () => { asks++; return { exitCode: 1 as const, message: 'auth: invalid credential' }; };
+  const running = runChannelView('ws:supervisors', ask as never, { out, input, sleep: async () => {} });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 2));
+  input.write('/quit\n');
+  expect(await running).toBe(0);
+  const text = written.join('');
+  expect(asks).toBe(1);
+  expect(text.split("els channel: this tab's credential is no longer valid — close it and reopen: els channel open ws:supervisors").length - 1).toBe(1);
+  expect(text).not.toContain('reconnected');
+  expect(text).not.toContain('auth: invalid credential');
+});
+
+test('the same outage after every reconnect is one error line, one «reconnected» and a ×10 counter — not a line per flap', async () => {
+  const { PassThrough } = await import('node:stream');
+  const input = new PassThrough();
+  const written: string[] = [];
+  const out = { write: (t: string) => { written.push(t); return true; }, isTTY: false };
+  let waits = 0;
+  const ask = async (r: { action: string }) => {
+    if (r.action === 'read') return { exitCode: 0 as const, message: JSON.stringify({ messages: [] }) };
+    waits++;
+    if (waits <= 12) return { exitCode: 1 as const, message: 'els: the els server closed the connection without an answer' };
+    await new Promise<void>(() => {});
+    return { exitCode: 0 as const, message: '{}' };
+  };
+  const running = runChannelView('ws:supervisors', ask as never, { out, input, sleep: async () => {} });
+  for (let i = 0; i < 100 && waits < 13; i++) await new Promise((r) => setTimeout(r, 2));
+  input.write('/quit\n');
+  expect(await running).toBe(0);
+  const lines = written.join('').trim().split('\n').slice(1);
+  expect(lines).toEqual([
+    'els: the els server closed the connection without an answer',
+    'reconnected',
+    'els: the els server closed the connection without an answer — again ×10 (reconnecting)',
+  ]);
+});

@@ -13,7 +13,7 @@
 //    · a criterion that names scenes needs those scenes; a criterion that reads as a sim / synthetic event (`markers`) and
 //      names none needs the cell's E4 run line — otherwise not green, with the exact run to request.
 // SIM-RECEIPT-CARRY (11-28 19:xx · greens 3/h): a receipt measured on an older head of the PR still binds when the carry rule
-//    says the PR-own change is the same (`deps.carries` = src/git-smart/delta.ts carryProof — main merges only after it) — the
+//    says the PR-own change is the same (`deps.carries` = src/kit/smart-merge/delta.ts carryProof — main merges only after it) — the
 //    land graph's smart-merge / direct-land merges moved the head and every honest receipt died. A run whose run id binds a
 //    PR head is also published to `publish.root` (the one shared receipt root every reader lists), wherever it ran.
 import { spawnSync } from 'node:child_process';
@@ -37,12 +37,21 @@ export interface SimEvidencePolicy {
   /** SIM-RECEIPT-CARRY: where a PR-bound run's summary.json is copied (one of `roots` · YAML gives its index) · `host` = the
    *  host whose judge reads it — «hq» = the resource-facts HQ host (off that host the copy goes over ssh) · null root = none. */
   readonly publish: { readonly root: string | null; readonly host: string | null };
+  /** JUDGE-SCENE-FROM-PR-DIFF: where a PR registers a scene (pack yaml · expect json · scene code) — a criterion that reads as a
+   *  sim and names no scene takes the scenes the PR's own diff touches under these paths · `diffScenesMax` caps them (over = none). */
+  readonly scenePaths: readonly string[];
+  readonly diffScenesMax: number;
+  /** JUDGE-SIM-TEST-IN-RECEIPT: a PR-own file is a sim test when it ends in `.test.ts` and starts with one of `paths` or ends in
+   *  one of `suffixes` — run by the same-head receipt's focused stage, passed, it is the sim receipt of a criterion naming no scene. */
+  readonly simTests: { readonly paths: readonly string[]; readonly suffixes: readonly string[] };
 }
 export const DEFAULT_SIM_POLICY: SimEvidencePolicy = {
   roots: ['~/.elanous-test'], runIdBinding: '{pr}-{head12}', minSeeds: 5, engines: ['legacy', 'graph'], passVerdicts: ['pass', 'promoted'],
   markers: ['시뮬', '시험 우주', '합성 사건', '합성 이벤트', '합성 주입', 'sim world', 'synthetic event'],
   request: { scene: 'eln --test sim world run {world} --seed {seed} --engine both --only {scene} --run-id {pr}-{head12}-s{seed}-{scene}', e4: 'eln release checklist evidence run {cell}' },
   publish: { root: null, host: null },
+  scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'], diffScenesMax: 6,
+  simTests: { paths: ['src/ux-sim/'], suffixes: ['.sim.test.ts', '-sim.test.ts'] },
 };
 const policyFile = fileURLToPath(new URL('../../../graphs/policies/judging.yaml', import.meta.url));
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -67,6 +76,9 @@ export function loadSimEvidencePolicy(path: string = policyFile): SimEvidencePol
       markers: strings(s.markers, DEFAULT_SIM_POLICY.markers),
       request: { scene: typeof req.scene === 'string' ? req.scene : DEFAULT_SIM_POLICY.request.scene, e4: typeof req.e4 === 'string' ? req.e4 : DEFAULT_SIM_POLICY.request.e4 },
       publish: { root: pubRoot, host: text(pub.host) },
+      scenePaths: strings(s.scene_paths, DEFAULT_SIM_POLICY.scenePaths),
+      simTests: { paths: strings(isRecord(s.sim_tests) ? s.sim_tests.paths : undefined, DEFAULT_SIM_POLICY.simTests.paths), suffixes: strings(isRecord(s.sim_tests) ? s.sim_tests.suffixes : undefined, DEFAULT_SIM_POLICY.simTests.suffixes) },
+      diffScenesMax: typeof s.diff_scenes_max === 'number' && Number.isInteger(s.diff_scenes_max) && s.diff_scenes_max >= 1 ? s.diff_scenes_max : DEFAULT_SIM_POLICY.diffScenesMax,
     };
   } catch { return DEFAULT_SIM_POLICY; }
 }
@@ -103,6 +115,34 @@ export function scenesNamed(text: string, index: ReadonlyMap<string, string>): s
   return out.sort();
 }
 
+/**
+ * JUDGE-SCENE-FROM-PR-DIFF (11-30 01:4x · greens 1/h): the registered scene ids on the PR's OWN changed lines (`ownChange` =
+ * src/kit/smart-merge/delta.ts ownChangeLines) inside the files under `policy.scenePaths` — a pack row `- id: X`, an expect key
+ * `"<world>/X"`, the scene's own code. File headers and context are not read; a prose mention elsewhere never binds a scene.
+ */
+export function diffScenesOf(ownChange: string, index: ReadonlyMap<string, string>, policy: Pick<SimEvidencePolicy, 'scenePaths'> = loadSimEvidencePolicy()): string[] {
+  if (!ownChange) return [];
+  const keep: string[] = []; let on = false;
+  for (const l of ownChange.split('\n')) {
+    if (l.startsWith('diff --git ')) { const path = /^diff --git a\/(\S+) b\//u.exec(l)?.[1] ?? ''; on = policy.scenePaths.some(p => path.startsWith(p)); continue; }
+    if (!on || l.startsWith('+++') || l.startsWith('---')) continue;
+    if (l.startsWith('+') || l.startsWith('-')) keep.push(l.slice(1));
+  }
+  return scenesNamed(keep.join('\n'), index);
+}
+
+/** JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files that its receipt's focused stage ran — only when that stage passed
+ *  (raw pass > 0 ∧ fail 0, or the step exit 0). `files` = the PR's files · `focused` = receipt.json `focused`. */
+export function simTestsInReceipt(files: readonly string[] | null, focused: readonly string[] | undefined, result: { readonly pass: number; readonly fail: number } | { readonly exit: number } | null, stepExit: number | null | undefined,
+  policy: Pick<SimEvidencePolicy, 'simTests'> = loadSimEvidencePolicy()): string[] {
+  if (!files?.length || !focused?.length) return [];
+  const passed = (result && 'pass' in result ? result.pass > 0 && result.fail === 0 : result && 'exit' in result ? result.exit === 0 : false) || stepExit === 0;
+  if (!passed) return [];
+  const ran = new Set(focused);
+  const isSim = (f: string) => f.endsWith('.test.ts') && (policy.simTests.paths.some(p => f.startsWith(p)) || policy.simTests.suffixes.some(x => f.endsWith(x)));
+  return [...new Set(files.filter(f => isSim(f) && ran.has(f)))].sort();
+}
+
 export interface SimSummaryIn { readonly runId: string; readonly summary: Pick<SimWorldSummary, 'scenarios'> & Partial<SimWorldSummary> }
 const expand = (root: string): string => (root.startsWith('~/') ? join(homedir(), root.slice(2)) : root);
 /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the test universe a self-run writes into — the first sim_evidence root (resolved), so the
@@ -128,7 +168,13 @@ export function readSimSummaries(policy: SimEvidencePolicy = loadSimEvidencePoli
   return out;
 }
 
-export interface SimPrIn { readonly pr: number; readonly head: string | null; /** registered scene ids its body names (collector) */ readonly scenes?: readonly string[] }
+export interface SimPrIn { readonly pr: number; readonly head: string | null; /** registered scene ids its body names (collector) */ readonly scenes?: readonly string[];
+  /** JUDGE-SCENE-FROM-PR-DIFF: registered scene ids its own diff registers/changes (collector diffScenesOf) — read only when the
+   *  criterion reads as a sim, names no scene and the cell has no E4 line (never makes a non-sim criterion stricter). */
+  readonly diffScenes?: readonly string[];
+  /** JUDGE-SIM-TEST-IN-RECEIPT: its own sim test files the same-head receipt's focused stage ran and passed (collector) — read
+   *  under the same condition as diffScenes, after them. */
+  readonly simTests?: readonly string[] }
 export interface SimEvidenceInput { readonly cellId: string; readonly criterion: string; /** the cell's E4 run line (done-when simEvidenceLine) */ readonly e4Line: string | null; readonly prs: readonly SimPrIn[] }
 export type SimEvidenceResult =
   | { readonly need: 'none' }
@@ -139,16 +185,23 @@ export type SimEvidenceResult =
       readonly runs?: { readonly pr: number; readonly head: string; readonly scenes: ReadonlyArray<{ readonly world: string; readonly scene: string }> } };
 
 /** SIM-RECEIPT-CARRY: may a receipt measured on `receiptHead` (12 hex · from its run id) stand for PR `pr`'s landed `head`?
- *  The live port is src/git-smart/delta.ts carryProofAt — ancestor · only merge commits after it · PR-own lines identical. */
+ *  The live port is src/kit/smart-merge/delta.ts carryProofAt — ancestor · only merge commits after it · PR-own lines identical. */
 export type SimCarry = (receiptHead: string, pr: number, head: string) => { readonly ok: boolean; readonly reason?: string };
 
 /** Pure: does the cell carry the sim / synthetic-event receipt its criterion asks for? */
 export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: readonly SimSummaryIn[]; index?: ReadonlyMap<string, string>; policy?: SimEvidencePolicy; carries?: SimCarry }): SimEvidenceResult {
   const policy = deps.policy ?? loadSimEvidencePolicy();
   const index = deps.index ?? simSceneIndex();
-  const named = [...new Set([...scenesNamed(input.criterion, index), ...input.prs.flatMap(p => (p.scenes ?? []).filter(s => index.has(s)))])].sort();
+  let named = [...new Set([...scenesNamed(input.criterion, index), ...input.prs.flatMap(p => (p.scenes ?? []).filter(s => index.has(s)))])].sort();
   const lower = input.criterion.toLowerCase();
   const marker = policy.markers.find(m => lower.includes(m.toLowerCase())) ?? null;
+  // JUDGE-SCENE-FROM-PR-DIFF: «시뮬 꼴 · 장면 id 없음 · E4 없음» → the scenes the cell's own PR diff registers (the butler runs them)
+  let fromDiff = false; let diffOver = 0;
+  if (!named.length && marker && !input.e4Line) {
+    const d = [...new Set(input.prs.flatMap(p => (p.diffScenes ?? []).filter(s => index.has(s))))].sort();
+    if (d.length && d.length <= policy.diffScenesMax) { named = d; fromDiff = true; } else diffOver = d.length;
+  }
+  const via = fromDiff ? ' (PR diff 의 장면)' : '';
   // a run id of the landed head binds as before · one of an older head of the same PR binds only through the carry rule
   const memo = new Map<string, ReturnType<SimCarry>>();
   const refusedCarry: Array<{ readonly s: SimSummaryIn; readonly head12: string; readonly reason: string }> = [];
@@ -187,13 +240,22 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       const from = [...new Set(recs.map(x => x.carriedFrom).filter((x): x is string => !!x))].sort();
       notes.push(`${scene} 시드 ${seeds.size}·${[...engines].sort().join('+')}·regression 0${from.length ? ` (승계 ← ${from.join('·')} · PR 고유 변경 동일)` : ''}`);
     }
-    if (gaps.length) return { need: 'missing', why: `시뮬 영수 미충족 — ${gaps.join(' · ')}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
+    if (gaps.length) return { need: 'missing', why: `시뮬 영수 미충족${via} — ${gaps.join(' · ')}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
       ...(first?.head ? { runs: { pr: first.pr, head: first.head, scenes: named.filter(s => index.has(s)).map(scene => ({ world: index.get(scene)!, scene })) } } : {}) };
-    return { need: 'met', rows, note: `sim ${notes.join(' / ')}` };
+    return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}` };
+  }
+  if (marker && !input.e4Line) {
+    // JUDGE-SIM-TEST-IN-RECEIPT (11-30 · HAND-NAME-GENERAL · WEBHOOK-E4 · CX7 …): the PR's own sim test file ran in the same-head
+    // receipt's focused stage and passed — that run IS the sim receipt (같은 head 영수 + focused exit 0 · 대표 not over-strict)
+    const withTests = input.prs.filter(p => p.head && (p.simTests ?? []).length);
+    if (withTests.length) return { need: 'met',
+      rows: withTests.map(p => ({ id: `SIM-TEST-${p.pr}`, text: JSON.stringify({ pr: p.pr, head: p.head!.slice(0, 12), files: p.simTests, ran: 'same-head receipt focused · pass' }) })),
+      note: `sim 시험 파일(같은 head 영수 focused 통과) ${withTests.map(p => `#${p.pr} ${p.simTests!.join('·')}`).join(' / ')}` };
   }
   if (marker) {
     if (input.e4Line) return { need: 'met', rows: [{ id: 'E4-RUN', text: input.e4Line }], note: `E4 합성 사건 영수 (${/runId (\S+)/u.exec(input.e4Line)?.[1] ?? 'evidence-run'} rc 0)` };
-    return { need: 'missing', why: `완료조건이 시뮬/합성 사건 꼴(«${marker}») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음`, request: fill(policy.request.e4, '') };
+    const diffWhy = (diffOver ? ` · PR diff 장면 ${diffOver}개 > 상한 ${policy.diffScenesMax}` : ' · PR diff 에 등록 장면 없음') + ' · 같은 head 영수 focused 에 PR 의 시뮬 시험 파일 없음';
+    return { need: 'missing', why: `완료조건이 시뮬/합성 사건 꼴(«${marker}») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음${diffWhy}`, request: fill(policy.request.e4, '') };
   }
   return { need: 'none' };
 }

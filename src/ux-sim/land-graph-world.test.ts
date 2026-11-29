@@ -45,6 +45,14 @@ const EXPECTED: Record<string, string> = {
   'security4-terra-security-finding': 'refuse security-finding',
   'non-security-terra-fail-lands': 'landed',
   'jud-hold-verdict-file-vetoes': 'hold · held',
+  'incident-one-owner-request': 'case 1 · request 1 to branch-seat · deadline yes · card mail 0',
+  'incident-same-pr-rerefused-once': 'ticks 3 · requests 1 · cases 1',
+  'incident-no-owner-coordinator': 'owner TC · basis coordinator',
+  'incident-pr-body-writer-wins': 'owner UX · basis pr-body',
+  'incident-owner-silent-escalates': 'ladder branch-seat,TC,OP · after 0 · state escalated',
+  'incident-owner-push-resolves': 'resolved · landed · acted 1/1',
+  'incident-flood-cap': 'tick1 8 · tick2 4 · deferred 4',
+  'ready-excludes-gate-refused': 'ready 0 · gate-refused 1 · cause kept',
 };
 
 describe('land-graph-world', () => {

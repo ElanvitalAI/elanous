@@ -52,6 +52,8 @@ export function registerPulseCommands(program: Command): void {
       const { readFileSync, writeFileSync } = await import('node:fs');
       const { planNextActions, executeNextActions, renderNextActionBlock } = await import('./op-next-action.js');
       const now = new Date();
+      // OP-TURN-STATE-FIRST: the saved snapshot's one ranked blocker leads (the same line as op world · fed snapshot/kpi/analyze).
+      if (!o.json && !o.snapshot) { const top = (await import('../fed-observe/fed-observe-cli.js')).savedTopBlockerLines({ now }); if (top.length) console.log(`${top.join('\n')}\n`); }
       // THROUGHPUT-CONTROLLER: the hour's binding constraint first (read only here — the pulse pulls machine levers).
       if (!o.json && !o.snapshot) console.log(`${(await (await import('./throughput-controller-live.js')).runThroughputLive({ stateRoot: await stateRoot(), seatState: seatState() }, now, 'manual')).block}\n`);
       const state = o.snapshot ? JSON.parse(readFileSync(o.snapshot, 'utf8')) as import('./op-next-action.js').NextActionState

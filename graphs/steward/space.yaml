@@ -1,14 +1,23 @@
 # STEWARD-SPACE — 행정관 (대표 11-25 «서브 조율자 밑에 두는 행정관» · 조율자 L1 «규칙만» 층 · LOOP-AGENTS §1a 레시피 · §2 규칙 8·10·11)
 # One logical instance per coordinator scope (`steward:<scope>`, scopes from the federation ladder — els journal ⊕
-# federation.yaml, never a literal list). Input `{scope?, shadow?, seat?}` from `graph run --input` or the event payload;
+# federation.yaml, never a literal list). Input `{scope?, seat?}` from `graph run --input` or the event payload;
 # no scope = every scope (sub-coordinators first, HQ last). Mode per scope = config `loops.stewardSpace` (off by default).
 # All nodes are deterministic `cmd:` recipes (src/steward/space/tick.ts) — no LLM, no new landing path (r4 = hand-off).
 graph_id: steward-space
+# Owner supervisors (D18 · KPI-OWNERS · OP 11-29 21:2x «행정관은 루프 에이전트가 아니라 그래프(LLM 0) · 주인 감독 아래»):
+# primary = hand-steward (idle_hands_with_ready_cells — the maker pairs: R1 scope ⊕ steward:hq through the SAME claim-for door
+# hand-steward calls, src/kit/work-pull/claim-for.ts). One owner per graph (KPI-OWN lint «supervised-twice»): the judge side
+# (steward:JUD R3·R4) stays in this graph under the same owner — judge-butler owns judging itself, not this graph.
+supervisors:
+  - { ref: 'loop:hand-steward@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: 행정관 (교통정리 위성)
   # Registration root — `eln loop start steward-space --yes` installs the */10 cron (one `loop cron` line · guarded log).
-  # The cron runs with no input: a scope acts only when `loops.stewardSpace.scopes.<SCOPE>.mode` is shadow/live.
+  # The cron runs with no input: a scope acts only when `loops.stewardSpace.scopes.<SCOPE>.mode` is live.
   root: 조율자
+  # BLOCK-AUTO-ANSWER ① — the steward's mail address (src/steward/space/tick.ts STEWARD_SENDER · block exception mail): a
+  # declared system sender (src/kit/mail-route/system-senders.ts), trusted at the seat-mail frame.
+  voice: ORCHESTRATOR
   trigger:
     cron: '*/10 * * * *'
     events: [pr-opened, pr-updated, pregate-done, landed, seat-idle, cell-changed, handraise-timeout]

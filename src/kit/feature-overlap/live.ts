@@ -1,0 +1,200 @@
+// kit/feature-overlap live — the map's nodes from the ledgers that already exist (no new store) ⊕ read-only git.
+//   open PRs      → kit/work-pull/open-pr-pages readAllOpenPrs (the governed open-PR snapshot · files included · no new gh call)
+//   ready         → a PREGATE-GREEN receipt directory of the same head (<seat-state>/RES/evidence/PREGATE-GREEN/<pr>-<head12>-…)
+//   landing-queue → the land graph ledger's latest decision on the current head is land / wait (slot)
+//   claimed       → fed-state work events (claimed · not yet pr-opened / done / blocked · #40809) ⊕ the board cell (named paths ·
+//                   cited docs · D-ids · done-when) · a yellow cell held by the seat
+//   wip           → the claiming hand's worktree (kit/hand-release findWorktrees · the branch naming the cell) — real diff
+//   liveness      → els panes (the hand's tab: activity · closed) · diff mtimes · commit / push times · receipt time · claim time ·
+//                   the hand return ritual (fed-state hand:released) · cell green
+// Fail-open per source: an unreadable source is listed in `unmeasured` and its nodes are left out (never guessed).
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { loadLivenessPolicy, type Evidence, type LivenessPolicy } from '../pin-liveness/index.js';
+import { buildOverlapMap, loadOverlapPolicy, overlapPeersOf, type FeatureNode, type OverlapMap, type OverlapPolicy } from './index.js';
+import { commitTimeMs, fetchPrHead, hasCommit, headSymbols, mergeTreeConflicts, spawnGit, worktreeDiff, type GitRunner } from './git.js';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const req = <T>(p: string): T => require(p) as T;
+
+export interface LiveOverlapOpts {
+  readonly stateRoot?: string; readonly repo?: string; readonly nowMs?: number;
+  readonly policy?: OverlapPolicy; readonly liveness?: LivenessPolicy; readonly git?: GitRunner;
+  /** fetch missing queued heads into the object store (no ref written) — default true */
+  readonly fetch?: boolean;
+}
+export interface LiveOverlap { readonly map: OverlapMap; readonly unmeasured: readonly string[]; readonly version: string | null }
+
+const PATH_TOKEN = /(?:^|[\s`'"(\[,])((?:src|scripts|graphs|docs|test|tests|apps|packages|bin|catalog)\/[\w@./-]*[\w-])/gu;
+/** Paths a cell names in its own text (title · body · done-when · refs) — the claim-time prediction. */
+export function predictedPaths(text: string): string[] {
+  return [...new Set([...text.matchAll(PATH_TOKEN)].map(m => m[1]!.replace(/[.,]+$/u, '')))].sort();
+}
+/** Concepts of a cell: `cell:<id>` · `doc:<path>` (a cited .md) · `decision:D-nn`. */
+export function cellConcepts(id: string, text: string, refs: readonly string[]): string[] {
+  const docs = [...refs, ...predictedPaths(text)].filter(r => /\.md$/u.test(r)).map(r => `doc:${r}`);
+  const ds = [...text.matchAll(/\bD-?\d{1,4}\b/gu)].map(m => `decision:${m[0].replace(/^D-?/u, 'D-')}`);
+  return [...new Set([`cell:${id}`, ...docs, ...ds])].sort();
+}
+
+const upper = (s: string | undefined | null): string => (s ?? '').split('/')[0]!.trim().toUpperCase();
+const ms = (iso: string | undefined | null): number | null => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? t : null; };
+
+export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
+  const nowMs = o.nowMs ?? Date.now();
+  const policy = o.policy ?? loadOverlapPolicy();
+  const liveness = o.liveness ?? loadLivenessPolicy();
+  const git = o.git ?? spawnGit;
+  const t = policy.gitTimeoutMs;
+  const unmeasured: string[] = [];
+  const miss = (what: string, e: unknown): void => { unmeasured.push(`${what} (${(e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 120)})`); };
+  const stateRoot = o.stateRoot ?? req<typeof import('../../autopilot/state-paths.js')>('../../autopilot/state-paths.js').elanousStateRoot();
+  const repo = o.repo ?? req<typeof import('../../release-loop/green-triage.js')>('../../release-loop/green-triage.js').HQ_REPO_DIR;
+  const seatStateRoot = req<typeof import('../../knowledge/docs-roots.js')>('../../knowledge/docs-roots.js').defaultSeatStateRoot();
+  const base = 'origin/main';
+
+  // board (current release) ─────────────────────────────────────────────────────────────────────────────────────────
+  let version: string | null = null;
+  const cells = new Map<string, { status: string; owner: string; text: string; refs: string[]; doneWhen: string | null; updatedAt: number | null }>();
+  try {
+    version = req<typeof import('../../release-loop/working-version.js')>('../../release-loop/working-version.js').liveWorkingVersion().version;
+    for (const i of req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js').listChecklist(version).items) {
+      const refs = i.refs ?? [];
+      cells.set(i.id, { status: i.status, owner: upper(i.writer?.seat ?? i.owner), text: [i.title, i.body ?? '', i.doneCriterion ?? '', i.source ?? '', refs.join(' ')].join('\n'), refs, doneWhen: i.doneCriterion ?? null,
+        updatedAt: ms((i as { updatedAt?: string }).updatedAt) });
+    }
+  } catch (e) { miss('board', e); }
+
+  // tabs (els panes) ─────────────────────────────────────────────────────────────────────────────────────────────────
+  let tabs: Map<string, number | null> | null = null;
+  try {
+    const src = req<typeof import('../../steward/space/sources.js')>('../../steward/space/sources.js');
+    const run = req<typeof import('../../instance/spawn-elanous.js')>('../../instance/spawn-elanous.js');
+    const r = run.spawnElanousSync(['side', 'ls', '--json'], { encoding: 'utf8', timeout: t });
+    const views = src.parsePanes(JSON.parse(String(r.stdout ?? '')), nowMs);
+    // exited / done panes are closed tabs (left out) · working = alive now · idle = alive until it went quiet
+    tabs = new Map(views.filter(v => v.activity !== 'exited' && v.activity !== 'done')
+      .map(v => [v.seat, v.activity === 'working' ? nowMs : v.lastActiveMs ?? (v.idleForMs !== null ? nowMs - v.idleForMs : null)] as const));
+  } catch (e) { miss('tabs', e); }
+
+  // fed-state: work events ⊕ released rituals ─────────────────────────────────────────────────────────────────────────
+  const claims = new Map<string, { seat: string; cell: string; at: number }>();
+  try {
+    const facts = req<typeof import('../../fed-state/ledger.js')>('../../fed-state/ledger.js').readFacts().facts;
+    const events = req<typeof import('../../fed-state/work-event.js')>('../../fed-state/work-event.js').handWorkEvents(facts);
+    for (const e of events) {
+      const k = `${e.seat}|${e.cell}`;
+      if (e.event === 'claimed') claims.set(k, { seat: e.seat, cell: e.cell, at: ms(e.ts) ?? nowMs });
+      else claims.delete(k);
+    }
+    for (const f of facts) if (f.type === 'hand' && f.state === 'released' && f.seat && f.cell) {
+      const k = `${upper(f.seat)}|${f.cell}`; const c = claims.get(k);
+      if (c && (ms(f.ts) ?? 0) >= c.at) claims.delete(k);
+    }
+  } catch (e) { miss('work-events', e); }
+
+  const nodes: FeatureNode[] = [];
+  // claimed / wip nodes ──────────────────────────────────────────────────────────────────────────────────────────────
+  let handRelease: { seatsRoot: string; depth: number } | null = null;
+  try {
+    const p = req<typeof import('../hand-release/index.js')>('../hand-release/index.js').loadHandReleasePolicy();
+    handRelease = { seatsRoot: join(dirname(seatStateRoot), p.seatsDir), depth: p.worktreeDepth };
+  } catch (e) { miss('hand-worktrees', e); }
+  for (const c of claims.values()) {
+    const cell = cells.get(c.cell);
+    if (!cell) continue;
+    const ended = cell.status === 'green' ? 'cell-green' : cell.owner && cell.owner !== c.seat ? 'cell-moved' : tabs && !tabs.has(c.seat) ? 'tab-closed' : null;
+    const tabAt = tabs?.get(c.seat) ?? null;
+    const evidence: Evidence[] = [{ source: 'claim', atMs: c.at }, { source: 'cell-lease', atMs: cell.updatedAt }, { source: 'tab', atMs: tabAt }];
+    let stage: FeatureNode['stage'] = 'claimed';
+    let files = predictedPaths(cell.text);
+    if (handRelease && !ended) {
+      try {
+        const hr = req<typeof import('../hand-release/live.js')>('../hand-release/live.js');
+        const seatDir = join(handRelease.seatsRoot, c.seat);
+        const names = req<typeof import('../hand-release/index.js')>('../hand-release/index.js').namesCell;
+        const wt = existsSync(seatDir) ? hr.findWorktrees(seatDir, handRelease.depth, handRelease.seatsRoot).find(w => w.branch && names(w.branch, c.cell)) : undefined;
+        const d = wt ? worktreeDiff(git, wt.path, base, t) : null;
+        if (d && d.files.length) { stage = 'wip'; files = d.files; evidence.push({ source: 'diff-change', atMs: d.changedMs }, { source: 'commit', atMs: d.commitMs }); }
+      } catch { /* the claim stays a prediction */ }
+    }
+    nodes.push({ id: `cell:${c.cell}`, stage, cell: c.cell, seat: c.seat, writer: c.seat, files, concepts: cellConcepts(c.cell, cell.text, cell.refs), doneWhen: cell.doneWhen, evidence, ended });
+  }
+
+  // PR nodes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+  let prs: Array<import('../gh-governor/open-pr-snapshot.js').OpenPrRecord> = [];
+  try { prs = req<typeof import('../work-pull/open-pr-pages.js')>('../work-pull/open-pr-pages.js').readAllOpenPrs({ cwd: repo, args: [] }) as typeof prs; } catch (e) { miss('open-prs', e); }
+  let ledger: Array<import('../../land-graph/land-graph.js').LedgerRow> = [];
+  try { ledger = req<typeof import('../../land-graph/land-graph.js')>('../../land-graph/land-graph.js').readLedger(stateRoot).filter(r => !r.synthetic); } catch (e) { miss('land-ledger', e); }
+  const lastDecision = new Map<number, import('../../land-graph/land-graph.js').LedgerRow>();
+  for (const r of ledger) if (r.event === 'decision') lastDecision.set(r.pr, r);
+  const greenRoot = join(seatStateRoot, 'RES', 'evidence', 'PREGATE-GREEN');
+  let greens: string[] = [];
+  try { greens = existsSync(greenRoot) ? readdirSync(greenRoot) : []; } catch (e) { miss('receipts', e); }
+  const cellOf = (body: string): string | null => { try { return req<typeof import('../../pr-tool/census.js')>('../../pr-tool/census.js').cellIdFromBody(body); } catch { return null; } };
+  let writerPolicy: ReturnType<typeof import('../work-pull/seat-wip.js').liveWriterPolicy> = null;
+  const wip = (() => { try { return req<typeof import('../work-pull/seat-wip.js')>('../work-pull/seat-wip.js'); } catch { return null; } })();
+  try { writerPolicy = wip?.liveWriterPolicy() ?? null; } catch { writerPolicy = null; }
+  let symbolBudget = policy.symbolHeadsMax; let fetchBudget = policy.fetchHeadsMax;
+  for (const p of prs) {
+    if (p.state && p.state !== 'OPEN') continue;
+    const head = p.headRefOid; const body = p.body ?? '';
+    const receipt = greens.find(n => n.startsWith(`${p.number}-${head.slice(0, 12)}-`));
+    const dec = lastDecision.get(p.number);
+    const queuedNow = !p.isDraft && dec && dec.head === head && (dec.action === 'land' || dec.action === 'wait');
+    const stage: FeatureNode['stage'] = p.isDraft ? 'pr-opened' : queuedNow ? 'landing-queue' : receipt ? 'ready' : 'pr-opened';
+    const cell = cellOf(body);
+    const c = cell ? cells.get(cell) : undefined;
+    const evidence: Evidence[] = [{ source: 'pr-updated', atMs: ms(p.updatedAt) }];
+    if (receipt) { try { evidence.push({ source: 'pregate', atMs: statSync(join(greenRoot, receipt)).mtimeMs }); } catch { /* no time */ } }
+    if (queuedNow) evidence.push({ source: 'land-queue', atMs: ms(dec!.at) });
+    let symbols: string[] | undefined;
+    if (stage === 'ready' || stage === 'landing-queue') {
+      let have = hasCommit(git, repo, head, t);
+      if (!have && o.fetch !== false && fetchBudget > 0) { fetchBudget--; have = fetchPrHead(git, repo, p.number, t) && hasCommit(git, repo, head, t); }
+      if (have) {
+        evidence.push({ source: 'commit', atMs: commitTimeMs(git, repo, head, t) });
+        if (symbolBudget > 0) { symbolBudget--; symbols = headSymbols(git, repo, base, head, t) ?? undefined; }
+      }
+    }
+    nodes.push({ id: `pr:${p.number}`, stage, pr: p.number, head, ...(p.headRefName ? { branch: p.headRefName } : {}), cell, author: p.author?.login ?? null, draft: !!p.isDraft,
+      writer: wip ? wip.prWriterSeat({ number: p.number, title: p.title ?? '', branch: p.headRefName ?? '', body }, writerPolicy) ?? null : null,
+      files: [...new Set(p.files.map(f => f.path))].sort(), ...(symbols ? { symbols } : {}),
+      concepts: c && cell ? cellConcepts(cell, c.text, c.refs) : cell ? [`cell:${cell}`] : [], doneWhen: c?.doneWhen ?? null, evidence,
+      ended: c?.status === 'green' ? 'cell-green' : null });
+  }
+  const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && hasCommit(git, repo, a.head, t) && hasCommit(git, repo, b.head, t) ? mergeTreeConflicts(git, repo, a.head, b.head, t) : null);
+  return { map: buildOverlapMap(nodes, policy, liveness, nowMs, conflicts), unmeasured, version };
+}
+
+/** kit/feature-map's `overlapPeers(pr)` seam: the PRs this PR overlaps on the live map, strongest first ([] on any fault). */
+export function liveOverlapPeers(pr: number, o: LiveOverlapOpts = {}): number[] {
+  try { return overlapPeersOf(liveOverlapMap(o).map, pr); } catch { return []; }
+}
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+/** The train manager's live ports (all but the pin port, which the body fills from its own lane-pin deps). `open` = not resolved. */
+export function liveOverlapActPorts(o: { stateRoot: string; version: string | null; by: string; mail: (key: string, to: string, body: string) => unknown; now?: () => Date }):
+  Omit<import('./act.js').OverlapActPorts, 'runtimePins' | 'putPin'> {
+  const now = o.now ?? (() => new Date());
+  const cl = req<typeof import('../case-ledger/index.js')>('../case-ledger/index.js');
+  const { OVERLAP_DOMAIN } = req<typeof import('./act.js')>('./act.js');
+  return {
+    cases: () => cl.readCases(o.stateRoot, OVERLAP_DOMAIN).map(c => ({ id: c.id, open: c.state !== 'resolved' })),
+    raise(i) {
+      const inc = req<typeof import('../incident/live.js')>('../incident/live.js');
+      const io = inc.liveIncidentIo(o.stateRoot, o.mail, { domain: OVERLAP_DOMAIN });
+      if (!io) return 'refused';
+      return req<typeof import('../incident/index.js')>('../incident/index.js').raise(io, { key: i.key, owner: i.owner, severity: i.severity, clockMin: i.clockMin, detail: i.detail, refs: i.refs, by: o.by }, now()).outcome;
+    },
+    openCase: (id, subject, slaMin) => !!cl.openCase(o.stateRoot, { domain: OVERLAP_DOMAIN, id, subject, owner: o.by, slaMin, by: o.by, why: subject }, now()),
+    resolveCase: (id, why) => !!cl.moveCase(o.stateRoot, OVERLAP_DOMAIN, id, 'resolved', { by: o.by, why }, now()),
+    releaseCell(cell, owner, why) {
+      if (!o.version) return { ok: false, error: 'no release in play' };
+      try {
+        const r = req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js').swapOwnerIf(o.version, cell, { expectedOwner: owner, to: null, actor: o.by, reason: why });
+        return r.outcome === 'swapped' ? { ok: true } : { ok: false, error: `${r.outcome}:owner=${r.owner ?? 'none'}` };
+      } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+    },
+  };
+}

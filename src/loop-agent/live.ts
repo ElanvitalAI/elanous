@@ -66,8 +66,19 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
       const h = hl.holdOverTarget(hl.readHolds(stateRoot, now), target, now);
       return h ? `${h.id} (${h.owner} · ${h.cells.join(',')} · ~${h.expiresAt.slice(11, 16)}Z)` : null;
     },
+    // INCIDENT-ONE-OWNER-CLOCK ⊕ LOOP-AGENT-V3-CLOSED-LOOP: the shared incident ledger (kit/incident) — ladder mails go out
+    // through this agent's deduped mail port, the 대표 rung is one decision card. A broken policy file → no port (v2 tick).
+    ...liveIncidentPort(stateRoot, (key, to, body) => post(key, to, body, 'request')),
     close() { try { (store as { close(): void } | null)?.close(); } catch { /* closed */ } },
   };
+}
+
+function liveIncidentPort(stateRoot: string, mail: (key: string, to: string, body: string) => unknown): { incidents?: import('../kit/incident/index.js').IncidentIo } {
+  try {
+    const k = require('../kit/incident/live.js') as typeof import('../kit/incident/live.js');
+    const io = k.liveIncidentIo(stateRoot, mail);
+    return io ? { incidents: io } : {};
+  } catch { return {}; }
 }
 
 /** SUPERVISOR-CORRECTION-JOURNAL rollup sink: one deduped mail SUPERVISOR-JOURNAL → OP (the 30-min machine digest folds it ·

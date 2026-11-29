@@ -2,6 +2,19 @@
 
 This walks through the plugin format and the publishing tool, using a real package: **`video-broll`**, the first plugin that carries a graph. Its source folder `packs/video-broll` lives in the elanous source tree and is not part of the public repository; what the publisher produces from it is in [`elanous-plugins/video-broll`](https://github.com/ElanvitalAI/elanous-plugins/tree/main/video-broll).
 
+## Loop-agent plugins
+
+A loop-agent plugin can point to an existing v3 agent definition instead of duplicating it. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` contains:
+
+```yaml
+apiVersion: elanous.dev/plugin/v2
+loopAgent: ../../graphs/loop-agents/supervisor-auditor/agent.yaml
+trust: builtin
+capabilities: [proc:elanous]
+```
+
+The referenced `agent.yaml` is the source of the plugin's name and version. Review the definition and requested capabilities, then see [Plugins](plugins.md#a-loop-agent-plugin-from-a-source-checkout) for installation and removal. The following example describes a different kind of package: a graph plugin for the marketplace.
+
 ## 1. The folder
 
 ```

@@ -102,7 +102,7 @@ test('TUI feed: self-wakes arm the scheduler (refused stays) · coach note once 
   expect(turnsLastHour('OP', now, root)).toBe(1);
 });
 
-test('RAIL30 ④ feed: a self-wake overdue > 2 h is dropped with one line, a fresh one is armed', () => {
+test('RAIL30 ④ feed: unclassified self-wakes, including overdue ones, remain armed', () => {
   const root = join(tmp(), 'd');
   const now = Date.parse('2026-11-25T16:55:00.000Z');
   const armed: string[] = [];
@@ -111,9 +111,9 @@ test('RAIL30 ④ feed: a self-wake overdue > 2 h is dropped with one line, a fre
   appendDiverted('self-wake', { seat: 'JUD', from: 'JUD', kind: 'notice', body: 'check 00:01', at: '2026-11-25T00:01:00.000Z' }, root);
   appendDiverted('self-wake', { seat: 'JUD', from: 'JUD', kind: 'notice', body: 'check 05:23', at: '2026-11-25T05:00:00.000Z', dueAt: '2026-11-25T05:23:00.000Z' }, root);
   appendDiverted('self-wake', { seat: 'JUD', from: 'JUD', kind: 'notice', body: 'check 16:40', at: '2026-11-25T16:40:00.000Z' }, root);
-  expect(feed.tick()).toEqual({ wakes: 1, coach: 0, folded: 0, retro: 0 });
-  expect(armed).toEqual(['check 16:40']);
-  expect(passive).toEqual(['[self-wake] dropped 2 stale wakes (overdue > 2 h)']);
+  expect(feed.tick()).toEqual({ wakes: 3, coach: 0, folded: 0, retro: 0 });
+  expect(armed).toEqual(['check 00:01', 'check 05:23', 'check 16:40']);
+  expect(passive).toEqual([]);
 });
 
 test('MsgPost tool: kind-less post is auto-tagged; self-mail is diverted (no row)', async () => {

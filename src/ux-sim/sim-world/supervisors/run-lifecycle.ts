@@ -12,6 +12,8 @@ import { createBody as createRunSupervisor, type KilledPregate, type OpenRun, ty
 import { createBody as createRunDoctor, type DiagnosisRow, type RedGate, type RetryRow, type RunDoctorDeps } from '../../../loop-agent/bodies/run-doctor.js';
 import { createBody as createAutopsy, type AutopsyDeps, type AutopsyRow, type CellRow, type Death } from '../../../loop-agent/bodies/autopsy.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 /** The simulated TA run's graph (a fixture name in the sim universe, not a product identity). */
 const SIM_TA_GRAPH = 'sim-ta-run';
@@ -135,14 +137,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'run-supervisor: a stalled TA run and a 95-minute pregate → stop line + exact-PID end · a record whose pid was reused is closed (no kill · no card · never retried) · an unkillable zombie cards TC once',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
-        const card = loadCard('run-supervisor');
+        const card = graphCard('run-supervisor-agent');
         const r = rig(join(ctx.universeRoot, `s${seed}`), 'run-supervisor', 'TC');
         const body = createRunSupervisor({ stateRoot: join(ctx.universeRoot, `s${seed}`), card }, supervisorWorld(seed, {}));
         const report = await tickAgent(card, body, r.ports, new Date(T0));
         const bad = check(r, report, { acted: ['close-zombie-run:run:run-ta-stalled-1', 'end-zombie-pregate:pregate:aaaabbbbcccc-full'], kpiText: 'zombie_runs 2 ', l0: 'TC' });
         ctx.recorder.event('sup:run-supervisor', { seed, path: 'in-policy', acted: report.acted, kpi: report.kpi, posts: r.posts.length });
         if (bad) return fail('in-policy', `seed ${seed}: ${bad}`);
-        const card2 = loadCard('run-supervisor');
+        const card2 = graphCard('run-supervisor-agent');
         const r2 = rig(join(ctx.universeRoot, `s${seed}-breach`), 'run-supervisor', 'TC');
         const body2 = createRunSupervisor({ stateRoot: join(ctx.universeRoot, `s${seed}-breach`), card: card2 }, supervisorWorld(seed, { unkillable: true, noRuns: true }));
         const bad2 = await breachPath(card2, body2, r2, 21, 5, 'TC');
@@ -197,7 +199,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'autopsy: a refused land, a PR closed unmerged and a dead run are classified · a death with no cause evidence is carded to OP',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
-        const card = loadCard('autopsy');
+        const card = graphCard('autopsy-agent');
         const root = join(ctx.universeRoot, `s${seed}`);
         const r = rig(root, 'autopsy', 'OP');
         const deps = autopsyWorld(seed, {});
@@ -212,7 +214,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const bad2 = check(r, second, { acted: [], kpiText: 'unclassified_deaths 0 ', l0: 'OP' });
         ctx.recorder.event('sup:autopsy', { seed, path: 'in-policy', acted: first.acted, classes, kpi: [first.kpi, second.kpi], posts: r.posts.length });
         if (bad2) return fail('in-policy', `seed ${seed} tick 2: ${bad2}`);
-        const card2 = loadCard('autopsy');
+        const card2 = graphCard('autopsy-agent');
         const root2 = join(ctx.universeRoot, `s${seed}-breach`);
         const r2 = rig(root2, 'autopsy', 'OP');
         const body2 = createAutopsy({ stateRoot: root2, card: card2 }, autopsyWorld(seed, { noEvidence: true }));

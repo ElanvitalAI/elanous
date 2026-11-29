@@ -1,0 +1,91 @@
+// HAND-POOL-LEDGER-SCALE — the live deps of the hand pool usage view and its standing scale (kit/hand-pool-scale/index.ts).
+// Reads: the fed-state ledger (work events ⊕ hand rows) · the hand pool view (src/seat/hand-pool-live.ts) · the policy
+// (graphs/policies/burst-actuators.yaml hand_pool ⊕ lanes.hands) · the lane cost (graphs/triggers/op-pulse.rhythm.yaml).
+// Doors (live stage only): the burst seat door (loops/op-pulse-live liveBurstActuators · up.hands) · its closer · its
+// first-turn readback (liveFirstTurn) · one incident mail per anomaly window (msg store). Every write is a fed-state row.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { readFacts, recordFact } from '../../fed-state/ledger.js';
+import { handUsageEvents } from '../../fed-state/work-event.js';
+import { carryOpenHands, HAND_POOL_SOURCE, parseHandPoolScalePolicy, poolKpiLine, tickFrom, type HandPoolScalePolicy, type PoolHand, type PoolTick } from './index.js';
+import type { HandPoolDoors } from './apply.js';
+import { factsWithCarryover } from './carryover.js';
+
+const repoRoot = (): string => resolve(import.meta.dir, '../../..');
+export const handPoolPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'burst-actuators.yaml');
+const rhythmPath = (root = repoRoot()): string => join(root, 'graphs', 'triggers', 'op-pulse.rhythm.yaml');
+export const handPoolSnapshotPath = (stateRoot = elanousStateRoot()): string => join(stateRoot, 'loop-agents', 'guardian', 'hand-pool.json');
+
+export function liveHandPoolScalePolicy(path = handPoolPolicyPath()): HandPoolScalePolicy {
+  return parseHandPoolScalePolicy(parse(readFileSync(path, 'utf8')));
+}
+
+/** The hands lane $/hand-hour (op-pulse.rhythm.yaml burst.lanes.hands — the one cost figure). */
+export async function liveHandCostPerHour(path = rhythmPath()): Promise<number> {
+  const { loadRhythmAndBurst } = await import('../../loops/op-pulse-run.js');
+  return loadRhythmAndBurst(path).burst.lanes.hands.costPerUnitHourUsd;
+}
+
+/** Measure (read only): usage ⊕ KPIs ⊕ anomalies ⊕ the scale plan. */
+export async function measureHandPool(opts: { now?: number; windowMin?: number; pool?: readonly PoolHand[]; ledger?: string } = {}): Promise<PoolTick> {
+  const now = opts.now ?? Date.now();
+  const policy = liveHandPoolScalePolicy();
+  // The ledger window = what the rules look back at: today (the day budget) · quarantine_h · the usage window.
+  const d = new Date(now);
+  const since = Math.min(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), now - policy.quarantineH * 3_600_000, now - (opts.windowMin ?? policy.lowUtilWindowMin) * 60_000);
+  // One read (readFacts parses every line anyway): the window's rows ⊕ the scale's rows of hands still open at its start
+  // (HAND-POOL-BUDGET-CARRYOVER — yesterday's still-running hand is charged today's hours).
+  const all = readFacts({ until: new Date(now + 1), ...(opts.ledger ? { path: opts.ledger } : {}) }).facts;
+  const facts = [...carryOpenHands(all, since), ...all.filter((f) => Date.parse(f.ts) >= since)];
+  const pool = opts.pool ?? await (await import('../../seat/hand-pool-live.js')).liveHandPool({ now });
+  return tickFrom({ now, ...(opts.windowMin !== undefined ? { windowMin: opts.windowMin } : {}), policy, costPerHandHourUsd: await liveHandCostPerHour(), facts, events: handUsageEvents(facts), pool });
+}
+
+/** The live doors: the burst seat door (registry row runtime · HND home · next HAND-<nn>) · its closer · its first-turn
+ *  readback · els for a pane id · the msg store (from the guardian's loop-agent seat) · the fed-state ledger. */
+export async function liveHandPoolDoors(opts: { ledger?: string } = {}): Promise<HandPoolDoors> {
+  const live = await import('../../loops/op-pulse-live.js');
+  const { liveBurstActuatorPolicy } = await import('../../loops/op-pulse-burst-actuate.js');
+  return {
+    firstTurn: (o) => live.liveFirstTurn({ lane: 'hands', id: o.pane, host: o.seat, at: new Date(o.at).toISOString() }),
+    async open(count, now) {
+      const door = live.liveBurstActuators(liveBurstActuatorPolicy()).up.hands;
+      if (!door) return { units: [], note: 'lanes.hands door 없음(burst-actuators.yaml) — 미배선' };
+      const at = now.toISOString();
+      const state = { id: `hand-pool-${at}`, status: 'active', goal: 'land', preset: null, scope: [], startedAt: at, until: at, by: 'loop:guardian', budgetUsd: 0, spentUsd: 0,
+        cloudApprovedUsd: 0, levels: {}, lastChangeAt: {}, launches: [], baseline: { landed: null, green: null }, trigger: HAND_POOL_SOURCE, allIn: false } as unknown as Parameters<typeof door>[0]['state'];
+      return door({ lane: 'hands', count, state, now });
+    },
+    close: (pane) => live.liveBurstCloser({ lane: 'hands', id: pane, at: new Date().toISOString() }),
+    async paneOf(seat) {
+      const { liveElsList } = await import('../../cli/seat-cli.js');
+      return (await liveElsList())?.panes.find((p) => p.seat.toUpperCase() === seat)?.address;
+    },
+    postIncident(to, body) {
+      const { LOOP_AGENT_SEATS, MsgStore, defaultMsgStorePath } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+      const store = new MsgStore(defaultMsgStorePath());
+      try { return store.post({ from: LOOP_AGENT_SEATS.guardian!, to, kind: 'incident', body }).id; } finally { store.close(); }
+    },
+    record: (f) => recordFact(f, opts.ledger),
+  };
+}
+
+/** The guardian's KPI source (agent.yaml kpis from: hand-pool.json). Atomic write; never throws. */
+export function writeHandPoolSnapshot(tick: PoolTick, extra: { stage: string; actions: readonly string[] }, path = handPoolSnapshotPath()): boolean {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    const body = { at: tick.usage.at, stage: extra.stage, line: poolKpiLine(tick.usage), kpi: tick.usage.kpi, waiting: tick.usage.waiting,
+      plan: { up: tick.plan.up, close: tick.plan.close, awaitingRelease: tick.plan.awaitingRelease, quarantined: tick.plan.quarantined, blocked: tick.plan.blocked ?? null, spentTodayUsd: tick.plan.spentTodayUsd, why: tick.plan.why },
+      anomalies: tick.usage.anomalies, actions: extra.actions };
+    writeFileSync(`${path}.tmp`, `${JSON.stringify(body, null, 2)}\n`);
+    renameSync(`${path}.tmp`, path);
+    return true;
+  } catch { return false; }
+}
+
+/** The hand steward's demand signal row (signal only — the guardian's scale decides). Fail-open. */
+export function recordDemandSignal(s: { ready: number; idle: number; hands: number }, path?: string): boolean {
+  return recordFact({ type: 'hand', state: 'demand', ready: s.ready, idle: s.idle, hands: s.hands, source: 'hand-steward' }, path);
+}

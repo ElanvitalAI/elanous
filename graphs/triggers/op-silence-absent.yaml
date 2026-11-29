@@ -1,0 +1,55 @@
+# TRIGGER-PRED-ABSENCE-MISMATCH (A · SCHEDULE-TIME-MAP 11-29 row 14) — replaces the Claude OP session cron «4,24,44 eln OP 활동
+# 감시» (3 Claude turns/h polling whether eln OP still speaks). One condition instead: no mail FROM OP for 20 min while OP's
+# inbox holds unread mail. The wake comes from `trigger-absent` (not OP), so it never counts as OP speaking.
+graph_id: op-silence-absent
+version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — eln OP 침묵 — 연방 맥박 (missing_heartbeats).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: eln OP silence — no mail from OP in 20 min while its inbox holds unread mail (absent)
+  root: 조율자
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: the newest mail from OP is older than 20 min AND OP has ≥ 1 unread mail. One silence (keyed by
+    OP's last mail) wakes OP once; a new silence after OP spoke is a new edge. Live from the first tick: the cutover
+    marker is written before it (no shadow stage · CEO 11-29) and the Claude OP cron is the ops retire step. Done-when = the absent/mismatch receipt ledger has this window's line.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: op-mail
+        source: { mail: { from: OP } }
+        within_min: 20
+        while: { quantity: { value: hands-up-count }, at_least: 1 }
+      cooldown_min: 20
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/op-silence-absent'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-absent
+      to: OP
+      kind: request
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '[부재 · OP 20분 무발화 ⊕ 미읽음 있음] 받은 편지함을 열어 가장 오래된 미읽음부터 처리하고 한 줄 답한다(why 의 마지막 발화 시각).'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

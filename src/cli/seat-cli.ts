@@ -9,6 +9,7 @@ import { redactSecretText } from '../debug/log.js';
 import { defaultMsgStorePath, readUnreadCount } from '../msg/msg-store.js';
 import { parseKnowhowItems, splitKnowhow } from '../seat-loop/seat-knowhow.js';
 import { scopeStopWarnings } from '../seat-scope/stop-expiry.js';
+import { auditSeatContracts, contractCardRows, contractLine, generalName, liveContractInputs, liveSeatContract, pruneCandidates, type SeatContract } from '../kit/seat-area/contract.js';
 
 export const SEAT_ROLES = ['OP', 'TC', 'MK', 'UX'] as const;
 export type SeatRole = typeof SEAT_ROLES[number];
@@ -152,14 +153,29 @@ export function scopeStopBootRows(home: string, seat: string, now: Date): { sour
   }
 }
 
+/** HAND-TAB-ONE-CONTRACT — the «자리 계약» section: the seat's registry row (seat-roles.yaml ⊕ seat-registry.json ⊕ ladder),
+ *  the same row `eln work next` resolves its scope from. One card for every hand instead of a hand-kept AGENTS.local.md copy. */
+export function seatContractSection(seat: string, contract: () => SeatContract): SeatBootSection {
+  try {
+    const c = contract();
+    return { title: '자리 계약', source: 'graphs/policies/seat-roles.yaml ⊕ seat-state/seat-registry.json', updated: new Date().toISOString(), rows: contractCardRows(c) };
+  } catch (error) {
+    return { title: '자리 계약', source: 'graphs/policies/seat-roles.yaml ⊕ seat-state/seat-registry.json', updated: '미상', rows: [], reason: `미관측: 계약 읽기 실패 (${clean(error instanceof Error ? error.message : String(error))})` };
+  }
+}
+
+/** `<home>/elanous-hq/seat-state` — the boot card's seat-state root (one place for the HQ path in this file's card code). */
+export function seatStateRootOf(home: string): string { return join(home, 'elanous-hq', 'seat-state'); }
+
 /** 자리 카드의 파일·우편 절(동기) — `eln seat boot` 와 TUI 세션 부트(`dashboard/seat-boot-preamble.ts`)가 같이 쓴다. */
-export function collectSeatBootSections(seat: string, options: { home: string; msgPath: string; now?: Date }): { sections: SeatBootSection[]; unread: number | null } {
-  const root = join(options.home, 'elanous-hq', 'seat-state');
+export function collectSeatBootSections(seat: string, options: { home: string; msgPath: string; now?: Date; contract?: () => SeatContract }): { sections: SeatBootSection[]; unread: number | null } {
+  const root = seatStateRootOf(options.home);
   const seatDir = join(root, seat);
   let unread: number | null = null;
   try { unread = readUnreadCount(seat, options.msgPath); }
   catch { /* unavailable is not a measured zero */ }
   const sections: SeatBootSection[] = [
+    seatContractSection(seat, options.contract ?? (() => liveSeatContract(seat, liveContractInputs({ seatStateRoot: root })))),
     { title: '자리 역할', ...seatRoleSection(options.home, seat) },
     { title: 'msg 원장', source: options.msgPath, updated: unread === null ? '미상' : new Date().toISOString(), rows: [`안 읽은 msg ${unread ?? '미관측'} (${seat})`] },
     { title: 'HANDOFF', ...metadata(options.home, root, join(seatDir, 'HANDOFF.md'), 'markdown') },
@@ -297,15 +313,42 @@ export function collectSeatLadderSections(seat: string, agent: SeatAgent, option
   ];
 }
 
-export function registerSeatBootCommands(command: Command, options: { home?: () => string; contextNow?: () => unknown; msgPath?: () => string; repoRoot?: () => string; now?: () => Date } = {}): void {
+/** The live els panes with a seat (local `els ls` · socket) · null = els unavailable (no live-pane anomalies). */
+/** The live els list (local socket): seat panes (not exited · with a PTY) ⊕ workspaces (name · coordinator) · null = els unavailable. */
+export async function liveElsList(): Promise<{ panes: Array<{ seat: string; address: string; kind?: string }>; workspaces: Array<{ name: string; id?: string; coordinatorSeat?: string | null }> } | null> {
+  try {
+    const { requestEls } = await import('../els/client.js');
+    const { elsSocketPath } = await import('../els/server.js');
+    const listed = await requestEls(elsSocketPath(), { op: 'ls' });
+    if (listed.exitCode !== 0) return null;
+    const list = JSON.parse(listed.message) as { panes?: Array<{ seat?: string | null; address?: string; state?: string; ptyId?: string; kind?: string }>; workspaces?: Array<{ id?: string; name?: string; coordinatorSeat?: string | null }> };
+    return {
+      panes: (list.panes ?? []).filter((p) => p.seat && p.address && p.state !== 'exited' && p.ptyId).map((p) => ({ seat: p.seat!, address: p.address!, ...(p.kind ? { kind: p.kind } : {}) })),
+      workspaces: (list.workspaces ?? []).filter((w) => typeof w.name === 'string' && w.name).map((w) => ({ name: w.name!, ...(w.id ? { id: w.id } : {}), ...(w.coordinatorSeat ? { coordinatorSeat: w.coordinatorSeat } : {}) })),
+    };
+  } catch { return null; }
+}
+
+/** The live els panes with a seat · null = els unavailable (no live-pane anomalies). */
+export async function liveElsPanes(): Promise<Array<{ seat: string; address: string; kind?: string }> | null> {
+  return (await liveElsList())?.panes ?? null;
+}
+
+export function registerSeatBootCommands(command: Command, options: { home?: () => string; contextNow?: () => unknown; msgPath?: () => string; repoRoot?: () => string; now?: () => Date; livePanes?: () => Promise<Array<{ seat: string; address: string; kind?: string }> | null>; herdrLive?: () => ReadonlySet<string> | null } = {}): void {
   command.command('boot <seat>').description('현재 자리 카드 — 허용된 메타데이터만 읽기 전용 표시')
     .option('--agent <agent>', '에이전트(codex|elanous|claude) — 주면 L1 빠른 길 ⊕ L3 암묵지를 붙인다')
     .action(async (rawSeat: string, flags: { agent?: string }) => {
       const seat = rawSeat.toUpperCase();
-      if (!(SEAT_ROLES as readonly string[]).includes(seat)) { console.error(`seat boot: unknown seat ${rawSeat} (OP|TC|MK|UX)`); process.exitCode = 2; return; }
+      // HAND-TAB-ONE-CONTRACT — every registered seat has a card (a seat-roles.yaml row or a seat-registry.json binding).
+      const home = options.home?.() ?? homedir();
+      let contract: SeatContract | null = null;
+      try { contract = liveSeatContract(seat, liveContractInputs({ seatStateRoot: seatStateRootOf(home) })); } catch { contract = null; }
+      if (!(SEAT_ROLES as readonly string[]).includes(seat) && !(contract && (contract.registered || contract.binding))) {
+        console.error(`seat boot: unknown seat ${rawSeat} — unregistered (no seat-roles.yaml row, no seat-registry.json binding · \`eln seat contract\` lists the registered seats)`);
+        process.exitCode = 2; return;
+      }
       const agent = flags.agent?.toLowerCase();
       if (agent !== undefined && !(SEAT_AGENTS as readonly string[]).includes(agent)) { console.error(`seat boot: unknown agent ${flags.agent} (codex|elanous|claude)`); process.exitCode = 2; return; }
-      const home = options.home?.() ?? homedir();
       let facts: string[] = [];
       let contextUpdated = '미상';
       try {
@@ -317,9 +360,85 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
         contextUpdated = typeof context.at === 'string' ? clean(context.at) : '시각 미관측';
         facts = contextFacts(snapshot);
       } catch { facts = []; contextUpdated = '미관측: contextNow 조회 실패'; }
-      const sections = collectSeatBootSections(seat, { home, msgPath: options.msgPath?.() ?? defaultMsgStorePath() }).sections;
+      const sections = collectSeatBootSections(seat, { home, msgPath: options.msgPath?.() ?? defaultMsgStorePath(), ...(contract ? { contract: () => contract! } : {}) }).sections;
       if (agent !== undefined) sections.push(...collectSeatLadderSections(seat, agent as SeatAgent, { home, repoRoot: options.repoRoot?.() ?? fileURLToPath(new URL('../../', import.meta.url)), now: options.now?.() ?? new Date() }));
       console.log(renderSeatBootCard(seat as SeatRole, sections, facts, contextUpdated));
+    });
+  // HAND-TAB-ONE-CONTRACT — every bound seat's contract row (seat-registry.json order) ⊕ anomalies (unregistered · no-runtime).
+  command.command('contract [seat]').description('Seat contracts: the registry row each hand tab runs on (scope · runtime · wake · ✋ · lease) ⊕ anomalies · exit 3 = anomalies found or seat-registry.json unreadable')
+    .option('--json', 'print as JSON')
+    .action(async (rawSeat: string | undefined, flags: { json?: boolean }) => {
+      const base = liveContractInputs({ seatStateRoot: seatStateRootOf(options.home?.() ?? homedir()) });
+      const live = await (options.livePanes ?? liveElsPanes)();
+      const inputs = live ? { ...base, live } : base;
+      const bindings = rawSeat ? inputs.bindings.filter((b) => b.address === rawSeat.trim().toUpperCase()) : inputs.bindings;
+      const { contracts, anomalies } = rawSeat && !bindings.length
+        ? (() => { const c = liveSeatContract(rawSeat, inputs); return { contracts: [c], anomalies: c.anomalies }; })()
+        : auditSeatContracts(bindings, inputs);
+      if (flags.json) console.log(JSON.stringify({ contracts, anomalies, ...(inputs.bindingError ? { bindingError: inputs.bindingError } : {}) }));
+      else {
+        for (const c of contracts) console.log(contractLine(c));
+        if (inputs.bindingError) console.log(`binding: ${inputs.bindingError}`);
+        const n = (k: string): number => anomalies.filter((a) => a.kind === k).length;
+        console.log(`contracts ${contracts.length} · unregistered ${n('unregistered')} · no-runtime ${n('no-runtime')} · stale-target ${n('stale-target')} · runtime-mismatch ${n('runtime-mismatch')} · legacy-name ${n('legacy-name')} · live els ${live ? `${live.length} panes` : 'unavailable'}`);
+      }
+      // An unreadable registry is not a clean audit: 0 contracts with a binding error exits 3 too.
+      if (anomalies.length || inputs.bindingError) process.exitCode = 3;
+    });
+  // HAND-TAB-ONE-CONTRACT 3/3 — drop dead unregistered rows (kit/seat-area/contract.ts pruneCandidates). Prints the plan;
+  // --yes removes them (the same lock as every registry writer). Exit 3 = rows to prune and not removed.
+  command.command('contract-prune').description('Seat registry: drop unregistered rows with no live els/herdr pane, no open board cell and no ROLE.md (prints the plan · --yes removes)')
+    .option('--yes', 'remove the planned rows')
+    .option('--json', 'print as JSON')
+    .action(async (flags: { yes?: boolean; json?: boolean }) => {
+      const stateRoot = seatStateRootOf(options.home?.() ?? homedir());
+      const inputs = liveContractInputs({ seatStateRoot: stateRoot });
+      const live = await (options.livePanes ?? liveElsPanes)();
+      if (!live) { console.error('seat contract-prune: els unavailable — no live pane list, nothing pruned'); process.exitCode = 2; return; }
+      const wake = await import('../loops/msg-wake.js');
+      const holders = new Set<string>();
+      try {
+        const { listChecklist } = await import('../release-loop/checklist.js');
+        const { liveWorkingVersion } = await import('../release-loop/working-version.js');
+        const { liveScheduledVersions } = await import('../kit/work-pull/board-walk-live.js');
+        for (const v of new Set([liveWorkingVersion().version, ...liveScheduledVersions()])) {
+          for (const c of listChecklist(v).items as Array<{ status: string; owner?: string; writer?: { seat?: string } }>) {
+            if (c.status !== 'yellow' && c.status !== 'red') continue;
+            for (const s of [c.owner, c.writer?.seat]) if (s) holders.add(s.split('/')[0]!.trim().toUpperCase());
+          }
+        }
+      } catch (error) { console.error(`seat contract-prune: boards unreadable (${error instanceof Error ? error.message : String(error)}) — nothing pruned`); process.exitCode = 2; return; }
+      const plan = pruneCandidates(inputs.bindings, { policy: inputs.policy, live, herdrLive: (options.herdrLive ?? (() => wake.liveHerdrPaneIds()))(), holders,
+        hasRole: (seat) => existsSync(join(stateRoot, seat, 'ROLE.md')), isLocalHost: (host) => wake.isLocalWakeHost(host) });
+      const removed = flags.yes && plan.prune.length ? wake.removeSeatRegistryRows(new Set(plan.prune), { seatStateRoot: stateRoot }).removed : [];
+      if (flags.json) console.log(JSON.stringify({ ...plan, removed }));
+      else {
+        for (const s of plan.prune) console.log(`${flags.yes ? 'removed' : 'prune'} ${s}`);
+        console.log(`prune ${plan.prune.length} · kept ${plan.kept.length} (${[...new Set(plan.kept.map((k) => k.why))].map((w) => `${w} ${plan.kept.filter((k) => k.why === w).length}`).join(' · ')})${flags.yes ? ` · removed ${removed.length}` : ' · run with --yes to remove'}`);
+      }
+      if (plan.prune.length && !flags.yes) process.exitCode = 3;
+    });
+  // HAND-NAME-GENERAL — rename a seat to a general name (seat-roles.yaml naming): the registry row keeps its binding and the
+  // old name as an alias (mail · cell owners · a tab still under the old name follow it); seats/<new> is made with the old
+  // AGENTS.local.md so `els seat <new>` opens the same seat. The old tab keeps running until it closes.
+  command.command('rename <from> <to>').description('Rename a seat to a general name (HAND-<nn> · JUD-<n>): registry row ⊕ alias ⊕ seats/<to> folder')
+    .action(async (fromRaw: string, toRaw: string) => {
+      const from = fromRaw.trim().toUpperCase(); const to = toRaw.trim().toUpperCase();
+      const stateRoot = seatStateRootOf(options.home?.() ?? homedir());
+      const inputs = liveContractInputs({ seatStateRoot: stateRoot });
+      const name = generalName(to, inputs.policy);
+      if (!name.ok) { console.error(`seat rename: ${to}: ${name.reason}`); process.exitCode = 2; return; }
+      let row;
+      try { row = (await import('../loops/msg-wake.js')).renameSeatRegistryRow(from, to, { seatStateRoot: stateRoot }).row; }
+      catch (error) { console.error(`seat rename: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 2; return; }
+      const seats = join(dirname(stateRoot), 'seats');
+      const { copyFileSync, mkdirSync } = await import('node:fs');
+      mkdirSync(join(seats, to), { recursive: true });
+      for (const f of ['AGENTS.local.md', 'CLAUDE.local.md']) {
+        const src = join(seats, from, f); const dst = join(seats, to, f);
+        if (existsSync(src) && !existsSync(dst)) copyFileSync(src, dst);
+      }
+      console.log(`renamed ${from} → ${to} · aliases ${(row.aliases ?? []).join(', ')} · folder seats/${to} · the ${from} tab retires when it closes (then \`els seat ${to}\`)`);
     });
   // AUTOPILOT-GOAL-CLEARING — another seat marks a seat's goal done: one structured mail (`goal-done:<ref>` ref + body
   // token). The receiving seat's autopilot clears the matching goal (`by:"mail"`). <goalRef> = goal id · `current` ·
@@ -344,13 +463,33 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
   // FEDERATION HAND POOL (대표 11-25 [B]) — the derived pool view: hands, home scope, idle | working(scope, cell), close candidates.
   command.command('pool').description('The federation hand pool: each hand\'s home scope and state (idle | working(scope, cell)) · idle > N h = close candidate · judge hands excluded')
     .option('--json', 'print the pool as JSON')
-    .action(async (flags: { json?: boolean }) => {
+    .option('--usage-json', 'print the usage ledger (per coordinator · per hand · waiting · KPI · anomalies · scale plan) as JSON')
+    .option('--window <min>', 'usage window in minutes (default hand_pool.low_util_window_min)')
+    .action(async (flags: { json?: boolean; usageJson?: boolean; window?: string }) => {
       const { liveHandPool } = await import('../seat/hand-pool-live.js');
       const { handPoolBoardLine, handPoolLines } = await import('../seat/hand-pool.js');
       const pool = await liveHandPool();
       const now = Date.now();
-      if (flags.json) console.log(JSON.stringify(pool));
-      else for (const line of [...handPoolLines(pool, now), handPoolBoardLine(pool, now)]) console.log(line);
+      if (flags.json) { console.log(JSON.stringify(pool)); return; }
+      // HAND-POOL-LEDGER-SCALE — the usage table from the fed-state work events (read only · the scale itself runs in the
+      // guardian's hand-pool graph). An unreadable ledger / policy says so on one line; the pool table above still prints.
+      let usage: string[] = [];
+      try {
+        const { measureHandPool } = await import('../kit/hand-pool-scale/live.js');
+        const { poolUsageLines } = await import('../kit/hand-pool-scale/index.js');
+        const windowMin = flags.window !== undefined ? Number(flags.window) : undefined;
+        const tick = await measureHandPool({ now, pool, ...(windowMin !== undefined && windowMin > 0 ? { windowMin } : {}) });
+        if (flags.usageJson) { console.log(JSON.stringify({ usage: tick.usage, plan: tick.plan })); return; }
+        usage = poolUsageLines(tick.usage, tick.plan);
+      } catch (e) { usage = [`사용 원장 읽기 실패: ${e instanceof Error ? e.message : String(e)}`]; }
+      for (const line of [...handPoolLines(pool, now), handPoolBoardLine(pool, now), ...usage]) console.log(line);
+    });
+  // HAND-POOL-LEDGER-SCALE — one hand-pool graph tick by hand (plan only unless --apply: the same doors as the live graph).
+  command.command('pool-tick').description('Hand pool scale tick (the guardian\'s hand-pool graph node): usage ⊕ KPI ⊕ plan · --apply = open/close through the burst seat door ⊕ incident mail')
+    .option('--apply', 'execute the plan (live) — without it the plan is only printed and the KPI snapshot written')
+    .action(async (flags: { apply?: boolean }) => {
+      const { handPoolTick } = await import('../kit/hand-pool-scale/node.js');
+      console.log(JSON.stringify(await handPoolTick(flags.apply ? 'live' : 'manual')));
     });
   // SPACE-LEAD-HUMAN (대표 11-25 [A②]) — which spaces a person leads (config federation.humanLead · default off).
   command.command('lead').description('Space leads: which spaces a person leads (✋ go to their Telegram/PWA card · 60 min escalation) · switch: eln config set federation.humanLead.enabled true')

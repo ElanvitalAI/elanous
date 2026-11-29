@@ -8,7 +8,7 @@ import { withPolicies } from '../policy-context.js';
 import { liveDeps } from './silence-watch.js';
 
 const policies = (): Record<string, number> =>
-  (parse(readFileSync(join(import.meta.dir, '../../../graphs/loop-agents/silence-watch/agent.yaml'), 'utf8')) as { policies: Record<string, number> }).policies;
+  (parse(readFileSync(join(import.meta.dir, '../../../graphs/triggers/silence-watch-agent.yaml'), 'utf8')) as { body: { policies: Record<string, number> } }).body.policies; // LOOP-AGENT-DEMOTE: the graph body numbers
 // created_at is the wall clock: read the ledger one hour after it (past the 30-min SLA · inside the 24 h window)
 const later = (): Date => new Date(Date.now() + 60 * 60_000);
 

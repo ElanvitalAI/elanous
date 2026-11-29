@@ -1,36 +1,42 @@
 // SIM-WORLD supervisors · LOOP-AGENT-V3-SMART-2 (대표 11-27 «v3 스마트 피처가 빨리 필요» · «회고도 되고, 영혼 있고, 더 발전할 수
 // 있는 형태») — the agent.yaml hook nodes on the real shell (supervisorTick — what `eln loop agent <id> tick` runs), one
-// shipped supervisor package copied into a temp tree and run against a fake world:
+// supervisor package copied into a temp tree and run against a fake world. LOOP-AGENT-DEMOTE (대표 11-29): run-supervisor is a
+// demoted graph body now (graphs/triggers/run-supervisor-agent.yaml) — the hook executor is proven on its pre-demotion package
+// kept as a sim fixture (./fixtures/run-supervisor · not shipped · not registered) over the same body kind run-supervisor.observe:
 //   SUP-V3-SMART-LEARN — a bad-policy world (stale_record_min 90 → 120 in the copy): end-zombie-pregate fails 3× on <defunct>
 //                        records with the same cause → ONE knowhow line with that cause → the next tick's plan reads it and
 //                        runs the agent.yaml fallback close-stale-record on a NEW record (no failure first · no kill) · a
 //                        human «기억해» knowhow row and a human lesson are cited in the plan output · no second knowhow line.
 //   SUP-V3-RETRO-SOUL  — 6 h later the retro hook writes one entry (what worked · what failed and why · one change to try) and
 //                        the voice quotes it with the soul block in its prompt · the soul's do_not (edited to name the
-//                        fallback) refuses the swap · all 11 shipped agent.yaml carry a soul and a package without one is refused.
+//                        fallback) refuses the swap · all 6 shipped v2-shell agent.yaml carry a soul and a package without one is refused.
 // Expectations are independent literals (rule 11).
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { cardsRoot, loadCard } from '../../../loop-agent/card.js';
 import { addLesson, fileAgentMemory } from '../../../loop-agent/memory.js';
 import { voiceAgent, type AgentPorts } from '../../../loop-agent/runtime.js';
 import { lintSupervisor, supervisorDef, supervisorTick } from '../../../loop-agent/v3/supervisor.js';
 import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
 import { createBody as createRunSupervisor, type PregateJob, type RunSupervisorDeps } from '../../../loop-agent/bodies/run-supervisor.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 const T0 = Date.parse('2026-11-27T12:00:00Z');
 const MIN = 60_000;
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 const seedsOf = (ctx: SimWorldScenarioContext): number[] => [ctx.seed, ctx.seed + 1, ctx.seed + 2];
 const REPO = resolve(import.meta.dir, '../../../..');
-const ELEVEN = ['autopsy', 'hand-steward', 'judge-butler', 'land-steward', 'macrophage', 'release-rocket', 'run-doctor', 'run-supervisor', 'silence-watch', 'train-manager', 'watchers-check'];
+// the v2-shell agents still shipped (autopsy · macrophage · run-supervisor · silence-watch · watchers-check were demoted 11-29)
+const SHIPPED = ['hand-steward', 'judge-butler', 'land-steward', 'release-rocket', 'run-doctor', 'train-manager'];
+/** The pre-demotion run-supervisor package (sim fixture · the hook executor's test subject). */
+const FIXTURE = join(import.meta.dir, 'fixtures', 'run-supervisor');
 
-/** graphs/loop-agents/run-supervisor ⊕ graphs/triggers copied into a temp tree, agent.yaml edited (the repo is never touched). */
+/** the run-supervisor fixture package ⊕ graphs/triggers copied into a temp tree, agent.yaml edited (the repo is never touched). */
 function pkg(base: string, edit: (y: string) => string): string {
   const root = mkdtempSync(join(base, 'v3s2-'));
   mkdirSync(join(root, 'loop-agents'), { recursive: true });
-  cpSync(join(cardsRoot(), 'run-supervisor'), join(root, 'loop-agents', 'run-supervisor'), { recursive: true });
+  cpSync(FIXTURE, join(root, 'loop-agents', 'run-supervisor'), { recursive: true });
   cpSync(join(REPO, 'graphs', 'triggers'), join(root, 'triggers'), { recursive: true });
   const p = join(root, 'loop-agents', 'run-supervisor', 'agent.yaml');
   writeFileSync(p, edit(readFileSync(p, 'utf8')));
@@ -68,7 +74,7 @@ const learnedLines = (home: string): string[] => { try { return readFileSync(joi
 
 /** The learn story on one seed: ticks 0..2 fail on record A · tick 3 = a new record B with the knowhow in force. */
 async function learnStory(ctx: SimWorldScenarioContext, seed: number, root: string, tag: string) {
-  const card = loadCard('run-supervisor');
+  const card = graphCard('run-supervisor-agent');
   const home = join(ctx.universeRoot, `${tag}-s${seed}`);
   const r = rig(home);
   const w = world(seed);
@@ -93,7 +99,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
         const root = pkg(ctx.universeRoot, badPolicy);
-        const def = supervisorDef(loadCard('run-supervisor'), root);
+        const def = supervisorDef(graphCard('run-supervisor-agent'), root);
         if (!def.smart || def.refused) return fail('no-smart', `seed ${seed}: agent.yaml hooks not compiled (${def.refused?.body.slice(0, 160) ?? 'smart null'})`);
         const s = await learnStory(ctx, seed, root, 'learn');
         const [t0, t1, t2, t3] = s.reps;
@@ -128,7 +134,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-V3-RETRO-SOUL',
-    title: 'retro every retro_every_h: one entry (worked · failed and why · one change to try) the voice quotes with the soul block · soul do_not refuses the fallback · all 11 agent.yaml carry a soul, a package without one is refused',
+    title: 'retro every retro_every_h: one entry (worked · failed and why · one change to try) the voice quotes with the soul block · soul do_not refuses the fallback · all 6 shipped v2-shell agent.yaml carry a soul, a package without one is refused',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
         const root = pkg(ctx.universeRoot, badPolicy);
@@ -153,8 +159,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (v.w.closed.length) return fail('soul-veto-acted', `seed ${seed}: closed ${JSON.stringify(v.w.closed)}`);
         ctx.recorder.event('sup:v3-retro-soul', { seed, retro: late.retro.slice(0, 160) });
       }
-      // all 11 shipped packages: lint clean with a soul · without the block → refused by name
-      for (const id of ELEVEN) {
+      // all 6 shipped v2-shell packages: lint clean with a soul · without the block → refused by name
+      for (const id of SHIPPED) {
         const r = lintSupervisor(id);
         if (!r.ok || !r.compiled?.soul.purpose || !r.compiled.soul.doNot.length || !r.compiled.soul.serves.length) return fail('soul-shipped', `${id}: ${r.errors.join(' · ').slice(0, 200)}`);
       }

@@ -1,0 +1,17 @@
+# JUD-LOOP-SIGN (대표 11-29 11:3x «JUD 루프 칸 땡기시죠») — the judge queue: who closes each «judge now» cell, and how a human
+# judge cell is woken when the judge seats sit idle. Read by src/kit/judge-queue (the judge butler body executes it ·
+# green-triage reads the butler's last queue so both lanes count the same cells).
+#
+# S: green-triage said «judge now 18» (merged PR + any receipt) while the butler, on its own rule, could sign none of them;
+#    the human ones (security-4 · HOLD) were mailed to JUD once and never read back — JUD·JUD-3·JUD-B·JUD-C·REVIEW-1 IDLE.
+# C: two lanes, two predicates; a human judge cell had no wake after the first mail (#40809: judge seats pull no maker work).
+# A: the butler writes its queue (lane per cell · structured reason) into last-tick.json; a human cell is woken seat by seat
+#    down `rota` (mail kind `wake_kind`) and read back after `readback_min`: no judgment started (the cell not updated by the
+#    woken seat) → the next seat · rota spent → one card to `escalate_to`. Wait age = KPI judge_queue_median_wait.
+version: 1
+readback_min: 15                 # a woken judge seat has this long to start (its own update on the cell) before the next seat
+rota: [JUD, JUD-3, JUD-B, JUD-C, REVIEW-1]   # judge seats in wake order (the first is the butler's L0)
+wake_for: [security-4, hold]     # human reasons that wake a judge seat · veto = JUD's own verdict stands (the owner moves)
+wake_kind: request               # mail kind of the wake (seat-inbox wakes an idle seat on unread mail)
+escalate_to: OP                  # rota spent without a start → one card here (L0 of the federation)
+triage_fresh_min: 30             # green-triage trusts the butler's queue only while last-tick.json is this fresh

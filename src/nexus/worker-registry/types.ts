@@ -3,17 +3,18 @@
 // 제어면 = nexus · 데이터면 = els 직접 · 저장소 = nexus 원장(sqlite WAL) 그대로,
 // 인터페이스만 추상화 (OP WORKER-MIGRATION-PHASE1-1119 10:1x).
 //
-// 작업자 상태 어휘(09:4x): working | idle | needs-approval | done | failed | stalled.
-// HAND-ELN-ELS 좌석의 WORKER-CONTRACT-SPEC sha가 수신되면 좌석이 이 어휘를 맞춤 —
-// draft 단계에서는 출처를 이 주석으로만 명시한다.
+// 생명주기 어휘의 정본은 중립 worker contract. Nexus 와이어는 아직 auto를 받지 않는다.
+import { WORKER_KINDS as CONTRACT_WORKER_KINDS } from '../../worker/contract';
+import type { WorkerKind as ContractWorkerKind } from '../../worker/contract';
+export { WORKER_STATES, isWorkerState } from '../../worker/contract';
+export type { WorkerState } from '../../worker/contract';
+import type { WorkerState } from '../../worker/contract';
 
-/** 명세 한 꼴 — OP 09:5x: { kind, goal|command, host?, budget, creds?, isolation, watch?, parent? } */
-export const WORKER_KINDS = ['shell', 'inline-agent', 'pane-agent', 'cli'] as const;
-export type WorkerKind = (typeof WORKER_KINDS)[number];
-
-/** OP 09:4x — 작업자 생명주기 상태 어휘. */
-export const WORKER_STATES = ['working', 'idle', 'needs-approval', 'done', 'failed', 'stalled'] as const;
-export type WorkerState = (typeof WORKER_STATES)[number];
+/** Nexus 등록 와이어의 기존 범위 — auto 선택은 아직 허용하지 않는다. */
+export type WorkerKind = Exclude<ContractWorkerKind, 'auto'>;
+export const WORKER_KINDS: readonly WorkerKind[] = CONTRACT_WORKER_KINDS.filter(
+  (kind): kind is WorkerKind => kind !== 'auto',
+);
 
 /** OP 10:0x — 바인딩(msg store · els control · ACP · MCP · CLI · HTTP · PTY) */
 export const BINDING_KINDS = ['msg-store', 'els-control', 'acp', 'mcp', 'cli', 'http', 'pty'] as const;
@@ -144,10 +145,6 @@ export interface WorkerRegistrySnapshot {
 
 export function isWorkerKind(value: string): value is WorkerKind {
   return (WORKER_KINDS as readonly string[]).includes(value);
-}
-
-export function isWorkerState(value: string): value is WorkerState {
-  return (WORKER_STATES as readonly string[]).includes(value);
 }
 
 export function isWorkerRole(value: string): value is WorkerRole {

@@ -94,7 +94,18 @@ export function liveBusPostConfig(id: string, root?: string): BusPostConfig | nu
     const { cardsRoot } = require('../../loop-agent/card.js') as typeof import('../../loop-agent/card.js');
     const { lintAgentDir } = require('../../loop-agent/v3/agent-yaml.js') as typeof import('../../loop-agent/v3/agent-yaml.js');
     const r = lintAgentDir(join(root ?? cardsRoot(), id));
-    return r.ok ? busPostConfigOf(r.compiled) : null;
+    if (r.present) return r.ok ? busPostConfigOf(r.compiled) : null;
+    // LOOP-AGENT-DEMOTE: a demoted graph body (graphs/triggers/<id>-agent.yaml) opts in with body.bus.notices — same numbers
+    const { existsSync, readFileSync } = require('node:fs') as typeof import('node:fs');
+    const gf = join(root ?? cardsRoot(), '..', 'triggers', `${id}-agent.yaml`);
+    if (!existsSync(gf)) return null;
+    const doc = (require('yaml') as typeof import('yaml')).parse(readFileSync(gf, 'utf8')) as { body?: { id?: string; bus?: { notices?: unknown }; policies?: Record<string, unknown> } } | null;
+    const b = doc?.body;
+    if (!b || b.id !== id || !b.bus || !Array.isArray(b.bus.notices)) return null;
+    const notices = (b.bus.notices as unknown[]).filter((k): k is string => typeof k === 'string');
+    const pol: Record<string, number> = {};
+    for (const [k, v] of Object.entries(b.policies ?? {})) if (typeof v === 'number') pol[k] = v;
+    return busPostConfigOf({ body: { nodes: [{ kind: BUS_POST_NODE_KIND }] }, policies: pol, bus: { notices } });
   } catch { return null; }
 }
 

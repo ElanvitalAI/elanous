@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -147,14 +147,39 @@ export async function handlePluginGraphApiRun(request: Request, rawId: string, d
 
 /** The existing webhook router authenticates and checks route collisions before this callback. */
 export async function handlePluginGraphWebhook(file: string,
-  request: { method: string; path: string; body: string }, tick: typeof graphTick = graphTick,
+  request: { method: string; path: string; body: string; deliveryId?: string }, _tick: typeof graphTick = graphTick,
+  deps: { stateRoot?: string; dispatch?: typeof dispatchGraphTriggerRun } = {},
 ): Promise<{ ok: boolean; runId?: string; error?: string }> {
   try {
     let body: unknown = request.body;
     try { body = JSON.parse(request.body); } catch { /* raw payload is still an input value */ }
-    const result = await tick(file, { startIfIdle: true,
-      input: { webhook: { method: request.method, path: request.path, body } } });
-    return result.action === 'started' && result.runId ? { ok: true, runId: result.runId }
-      : { ok: false, error: result.status === 'refused' ? result.reason : `no run (${result.action})` };
+    const payload = { webhook: { method: request.method, path: request.path, body } };
+    {
+      const key = request.deliveryId?.trim() ?? randomUUID();
+      if (!API_REQUEST_KEY.test(key)) return { ok: false, error: 'invalid idempotency key' };
+      const document = parseYaml(readFileSync(file, 'utf8')) as { graph_id?: unknown };
+      if (!validGraphId(document?.graph_id)) return { ok: false, error: 'invalid graph id' };
+      const graphId = document.graph_id;
+      const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+      const triggerId = `webhook:${hash(JSON.stringify([request.method, request.path]))}`;
+      const dedupeKey = hash(JSON.stringify([request.deliveryId === undefined ? 'unkeyed' : 'keyed', key]));
+      const expectedRunId = `webhook-${hash(JSON.stringify([graphId, triggerId, key, hash(request.body)]))}`;
+      const root = deps.stateRoot ?? effectiveInstanceRoot();
+      let registration: ReturnType<typeof registerGraphTriggerRun>;
+      try {
+        registration = registerGraphTriggerRun({ graphId, triggerId, dedupeKey }, {
+          registryRoot: root, stateRoot: root, createRunId: () => expectedRunId,
+        });
+      } catch (error) {
+        // Do not log exception text: database errors may contain request data or secrets.
+        debug.log('graph.entry', 'webhook-registry-failed', { graphId }, { level: 'error' });
+        throw error;
+      }
+      if (registration.runId !== expectedRunId) return { ok: false, error: 'idempotency conflict' };
+      void (deps.dispatch ?? dispatchGraphTriggerRun)({ graphId, graphPath: file, triggerId, dedupeKey, payload },
+        { registryRoot: root, stateRoot: root, runRoot: root, graphRunOptions: { quiet: true } })
+        .catch(error => debug.log('graph.entry', 'webhook-run-failed', { graphId, error: String(error) }, { level: 'warn' }));
+      return { ok: true, runId: registration.runId };
+    }
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
 }

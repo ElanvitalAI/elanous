@@ -69,6 +69,10 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan (LLM judgm
     - "JUD (L0 · veto)"
     - "HOLD 에 멈춘 손 자리"
     - "OP (초록 처리량)"
+# supervises (LOOP-AGENT-DEMOTE · D18) — the fleet audit is a judgment, owned outside the audited fleet's own roots
+supervises:
+  - { graph: supervisor-auditor-agent, kpis: [watch_only_agents] }
+  - { graph: dev-review-post-impl, kpis: [greens_per_hour] }   # KPI-OWNERS · 구현 후 검토 — 판정 줄
 wake:
   registered_as: judge-butler
   owner: JUD                        # the trigger's exception-card owner = the L0 (duty veto) — its «↻ loops» row sits in JUD's space

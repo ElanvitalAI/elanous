@@ -97,26 +97,23 @@ sites:
     threshold: 0.9
 
   # JEV-MEMORY-RECALL — the per-turn memory recall judge (src/memory.ts buildMemoryInjectionLLM ← src/session/chat.ts).
-  # Today luna picks 0–5 of ≤60 memory one-liners before EVERY turn's main model call (~6,900/day · p50 1.5 s · credits).
+  # Before EVERY turn's main model call one judge picks 0–5 of ≤60 memory one-liners (luna: p50 1.5 s · credits · Jev: ~0.2 s).
   # Jev asks ONE choice over the candidate keys (m1..mN ⊕ none); a candidate is picked at p ≥ threshold (top `maxSelect`).
   # The audience is the session's: an HQ seat process → hq-seat · anything else → member (loopback endpoint only).
   #
   # params.mode — THE SWITCH:
   #   luna    luna decides · Jev not asked
-  #   shadow  luna decides (no behaviour change) · Jev asked alongside · agreement per turn → <state>/jev/memory-recall-shadow.jsonl
-  #           read it: `eln jev-recall-agreement --since 24h`
-  #   jev     Jev decides · luna not called · Jev unavailable → the keyword fallback
-  # Flip shadow → jev only when `eln jev-recall-agreement --since 24h` says ready (agreement ≥ flipAgreement over ≥ flipMinTurns).
+  #   jev     Jev decides · Jev unavailable/failed → luna · luna failed → the keyword fallback
+  # Any other value (a legacy `shadow` included) reads as jev.
+  # CEO 11-29 21:0x no shadow stage — sim world scenes are the proof (src/ux-sim/sim-world/memory/recall-jev-live.ts).
   memory-recall:
     usageSite: jev-memory-recall
     audience: member
     timeoutSeconds: 3
     threshold: 0.2
     params:
-      mode: shadow
+      mode: jev
       maxSelect: 5
-      flipAgreement: 0.9
-      flipMinTurns: 500
     questions:
       useful:
         type: choice

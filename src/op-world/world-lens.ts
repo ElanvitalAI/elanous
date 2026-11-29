@@ -333,7 +333,7 @@ export function renderLensLines(f: LensFacts, now: Date, prev: { at: string; num
   }
   if (f.analyst !== undefined) L.push(f.analyst
     ? `- 연방 분석 (loop:fed-analyst · 창 끝 ${ago(f.analyst.windowEnd, now)} 전): 합격판 ${f.analyst.passed}/6 · 기준 밖 ${f.analyst.breaches}/6 · 병목 ${f.analyst.bottleneck.slice(0, 200)} [src: eln fed analyze · seat-state/OP/pulse/FED-ANALYST-NOW.md]`
-    : '- 연방 분석 (loop:fed-analyst): 아직 발행 없음 [src: eln fed analyze · eln loop agent fed-analyst status]');
+    : '- 연방 분석 (loop:fed-analyst): 아직 발행 없음 [src: eln fed analyze · eln loop body fed-analyst-agent show]');
   L.push(`- Resources: ${f.world ?? '?'} [src: eln world anomalies · eln loop guardian status]`);
   L.push(deltaLine(prev, f, now));
   if (f.unmeasured.length) L.push(`- unread (shown as ?, never 0): ${f.unmeasured.join(', ')}`);

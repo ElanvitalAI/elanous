@@ -28,6 +28,12 @@ export interface WorldFacts {
   coach: CoachDelta | null;
   /** OP-WORLD-LENS — the world card lines (world-lens.ts · cached) · absent = not collected. */
   lens?: string[] | null;
+  /** MAIL-DEAD-ADDRESS-GUARD ② — «X waits on a party that cannot answer» (fed snapshot latest.json) · absent = not read. */
+  waitingMissing?: string[] | null;
+  /** WORK-BLOCK-CLOCK ③ — «open blocks N: TC 143 · …» (fed snapshot latest.json openBlocks) · absent = not read. */
+  openBlocks?: string | null;
+  /** OP-TURN-STATE-FIRST — the saved snapshot's top-blocker line ⊕ KPI line (the same lines all five overview tools print). */
+  top?: string[] | null;
 }
 
 const UNKNOWN = 'unknown';
@@ -50,6 +56,17 @@ const one = (s: string, max: number) => { const t = s.replace(/\s+/gu, ' ').trim
 export function renderWorldBlock(f: WorldFacts, now: Date, tzOffsetMin: number = -now.getTimezoneOffset()): string {
   const t = (iso: string | null | undefined) => worldTime(iso, now, tzOffsetMin);
   const lines: string[] = [`## WORLD — computed from facts at ${t(now.toISOString())} (not hand-written · re-read sources before acting)`];
+  // OP-TURN-STATE-FIRST — first: the ONE ranked blocker (AUTO = a door already handles it · OP = this turn's first action).
+  if (f.top && f.top.length) lines.push(...f.top.map(l => `- ${l.trimStart()}`));
+  else if (f.top === null) lines.push('- 🎯 Top blocker: unknown (no saved fed snapshot — eln fed snapshot)');
+  // WORK-BLOCK-CLOCK ③ — first: cells an open `work block` keeps off the pool, by awaited seat (supply OP owns).
+  if (f.openBlocks) lines.push(`- ⛔ ${f.openBlocks} — an unanswered block opens a case (awaited coordinator), climbs to OP, then is released to the pool (graphs/policies/work-pull.yaml block.clock)`);
+  // MAIL-DEAD-ADDRESS-GUARD ② — first: seats waiting on a party nobody answers for (the traffic mismatch OP owns).
+  if (f.waitingMissing && f.waitingMissing.length) {
+    lines.push(`- ⚠ waiting-on-missing-party ${f.waitingMissing.length}: a seat waits on someone who cannot answer — route it to the answering party (case owner = its coordinator · 30m → OP)`);
+    for (const w of f.waitingMissing.slice(0, 3)) lines.push(`  ${one(w, 200)}`);
+    if (f.waitingMissing.length > 3) lines.push(`  … ${f.waitingMissing.length - 3} more — eln fed snapshot --anomalies`);
+  }
   // Release
   if (f.release) {
     const r = f.release;
@@ -245,6 +262,34 @@ export function readCoach(instanceRoot: string | null, seat: string, advance: bo
   } catch { return null; }
 }
 
+/** WORK-BLOCK-CLOCK ③ — the open-block line of the last saved fed snapshot (null = unreadable · none open = null). */
+function readOpenBlocks(): string | null {
+  try {
+    const { snapshotDir } = req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js');
+    const { openBlocksLine } = req<typeof import('../fed-state/block-clock.js')>('../fed-state/block-clock.js');
+    const snap = JSON.parse(readFileSync(join(snapshotDir(), 'latest.json'), 'utf8')) as { openBlocks?: import('../fed-state/block-clock.js').OpenBlockCounts | null };
+    return snap.openBlocks && snap.openBlocks.total > 0 ? openBlocksLine(snap.openBlocks) : null;
+  } catch { return null; }
+}
+
+/** The waiting-on-missing-party anomalies of the last saved fed snapshot (null = unreadable). */
+/** OP-TURN-STATE-FIRST — the saved snapshot's top-blocker lines (null = unreadable · [] = the snapshot carries none). */
+function readTop(now: Date): string[] | null {
+  try {
+    const { savedTopBlockerLines } = req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js');
+    const lines = savedTopBlockerLines({ now });
+    return lines.length ? lines : null;
+  } catch { return null; }
+}
+
+function readWaitingMissing(): string[] | null {
+  try {
+    const { snapshotDir } = req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js');
+    const snap = JSON.parse(readFileSync(join(snapshotDir(), 'latest.json'), 'utf8')) as { anomalies?: Array<{ rule?: string; why?: string }> };
+    return (snap.anomalies ?? []).filter(a => a.rule === 'waiting-on-missing-party' && typeof a.why === 'string').map(a => a.why as string);
+  } catch { return null; }
+}
+
 export function collectWorldFacts(deps: WorldDeps = {}): WorldFacts {
   const now = deps.now ?? new Date();
   const hqRoot = deps.hqRoot ?? defaultHqRoot();
@@ -264,6 +309,7 @@ export function collectWorldFacts(deps: WorldDeps = {}): WorldFacts {
     org: readOrg(hqRoot),
     rate: landed1h === null && green1h === null ? null : { landed1h, green1h },
     handsOpen: readHandsOpen(now),
+    ...(deps.instanceRoot === undefined && deps.hqRoot === undefined ? { waitingMissing: readWaitingMissing(), openBlocks: readOpenBlocks(), top: readTop(now) } : {}),
     coach: readCoach(instanceRoot, deps.seat ?? 'OP', deps.advanceCursor ?? false, deps.coachCap ?? 5),
     ...(lens !== undefined ? { lens } : {}),
   };

@@ -14,6 +14,8 @@ import { CHURN_REFUSALS, type LedgerRow, type PrInfo } from '../../land-graph/la
 import { lanes as stewardLanes, loadLandPolicy, trainOrderOf, type Lane, type LandPolicy } from '../../land-graph/lane-order.js';
 import { landOrder } from '../../land-graph/land-graph.js';
 import type { RuntimePin } from '../../kit/lane-pins/index.js';
+import { levelCounts, type OverlapMap, type OverlapPolicy } from '../../kit/feature-overlap/index.js';
+import { overlapPlan, runOverlapItem, OVERLAP_ACTIONS, type OverlapActPorts, type OverlapItem } from '../../kit/feature-overlap/act.js';
 import type { AgentCard } from '../card.js';
 import { livePostResult } from '../live.js';
 import type { BodyEnv } from '../registry.js';
@@ -34,6 +36,9 @@ export interface TrainManagerDeps {
   runtimePins?(nowMs: number): readonly RuntimePin[] | null;
   putPin?(pin: RuntimePin, nowMs: number): void;
   releasePin?(file: string, nowMs: number): boolean;
+  /** FEATURE-OVERLAP-MAP (대표 11-29 22:1x): the live feature overlap map (kit/feature-overlap · null = unreadable) ⊕ its policy ⊕ the act
+   *  ports (cases · incidents · the cell door). Absent = the card does pins only, as before. */
+  overlap?(nowMs: number): { map: OverlapMap; policy: OverlapPolicy; ports: Omit<OverlapActPorts, 'runtimePins' | 'putPin'>; unmeasured: readonly string[] } | null;
 }
 
 const isChurn = (r: LedgerRow): boolean => r.event === 'refused' && !!r.cls && CHURN_REFUSALS.includes(r.cls) && !r.synthetic;
@@ -47,6 +52,27 @@ export const pinSentKey = (l: Pick<Lane, 'file'> & { order: readonly number[] })
 export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.stateRoot, env.card)): AgentBody {
   let lastLanes: Array<Lane & { order: number[]; churn: number }> = [];
   let lastRuntime: readonly RuntimePin[] = [];
+  // FEATURE-OVERLAP-MAP: the map this tick observed and the items it planned (the act runs them on the same map · no shadow)
+  let lastOverlap: ReturnType<NonNullable<TrainManagerDeps['overlap']>> = null;
+  let overlapItems = new Map<string, OverlapItem>();
+  const overlapPorts = (o: NonNullable<typeof lastOverlap>, ctx: { now: Date; card: { address: string } }): OverlapActPorts => ({
+    ...o.ports,
+    runtimePins: () => deps.runtimePins?.(ctx.now.getTime()) ?? lastRuntime,
+    putPin: (pin) => {
+      if (!deps.putPin) throw new Error('no runtime pin door');
+      const nowMs = ctx.now.getTime();
+      deps.putPin({ file: pin.file, prs: [...pin.prs], by: ctx.card.address, at: ctx.now.toISOString(), until: new Date(nowMs + pn('pin_ttl_min') * 60_000).toISOString() }, nowMs);
+    },
+  });
+  const overlapAction = (id: string) => ({
+    describe: `기능 겹침 지도(kit/feature-overlap) 행동 ${id} — 직렬 착지 핀 · 의미 충돌 카드 · 이탈 처리(칸 반납 · PR 트리아지 c/d) · 정리`,
+    run(target: string, ctx: { now: Date; card: { address: string } }) {
+      const item = overlapItems.get(target);
+      if (!item || !lastOverlap) return { ok: false, line: `${target}: 이번 틱 지도에 없는 항목` };
+      try { return runOverlapItem(item, lastOverlap.map, overlapPorts(lastOverlap, ctx), lastOverlap.policy); }
+      catch (e) { return { ok: false, line: `${target}: ${e instanceof Error ? e.message : String(e)}` }; }
+    },
+  });
   return {
     async observe(ctx): Promise<Observation> {
       const rows = deps.readLedger(); const prs = await deps.listPrs();
@@ -70,24 +96,37 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
       const open = lastLanes.filter(l => l.churn > 0 && !pinned.has(l.file));
       // a runtime pin whose lane has fewer than two of its PRs still open has nothing left to order → release it (auto-release)
       const done = lastRuntime.filter(p => (lastLanes.find(l => l.file === p.file)?.prs.filter(n => p.prs.includes(n)).length ?? 0) < 2);
+      // FEATURE-OVERLAP-MAP: the map is computed here (the train manager owns it · D18) and acted on in the same tick
+      try { lastOverlap = deps.overlap?.(nowMs) ?? null; } catch { lastOverlap = null; }
+      const items = lastOverlap ? overlapPlan(lastOverlap.map, { cases: lastOverlap.ports.cases, runtimePins: () => lastRuntime }) : [];
+      overlapItems = new Map(items.map(i => [i.target, i]));
+      const lc = lastOverlap ? levelCounts(lastOverlap.map) : null;
       return {
         kpi: churn.length,
         subjects: [
           ...open.map(l => ({ id: laneKey(l), kind: 'hot-lane', summary: `${l.file} · ${l.prs.map(n => `#${n}`).join(',')} · churn ${l.churn} · train order ${l.order.map(n => `#${n}`).join('→')}` })),
           ...done.map(p => ({ id: laneKey(p), kind: 'pin-done', summary: `runtime pin ${p.file} (${p.prs.map(n => `#${n}`).join('→')}) · lane closed` })),
+          ...items.map(i => ({ id: i.target, kind: i.action, summary: i.why.slice(0, 160) })),
         ],
-        facts: [`lands ${recent.filter(r => r.event === 'landed' && !r.synthetic).length} in ${pn('churn_window_min')} min`, `lanes ${lastLanes.length} · pinned ${pinned.size}${deps.putPin ? ` (runtime ${lastRuntime.length}/${pn('pins_active_max')})` : ''}`, 'body = land-steward train manager ⊕ policies.yaml ⊕ runtime pins'],
+        facts: [`lands ${recent.filter(r => r.event === 'landed' && !r.synthetic).length} in ${pn('churn_window_min')} min`, `lanes ${lastLanes.length} · pinned ${pinned.size}${deps.putPin ? ` (runtime ${lastRuntime.length}/${pn('pins_active_max')})` : ''}`, 'body = land-steward train manager ⊕ policies.yaml ⊕ runtime pins',
+          ...(lastOverlap && lc ? [`feature overlap · nodes ${lastOverlap.map.nodes.length} · strong ${lc.strong} · medium ${lc.medium} · weak ${lc.weak} · abandon-suspect ${lastOverlap.map.suspects.length}${lastOverlap.unmeasured.length ? ` · unmeasured ${lastOverlap.unmeasured.join(',')}` : ''}`] : deps.overlap ? ['feature overlap map unreadable'] : [])],
       };
     },
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: a churning unpinned lane → apply-pin (within the free pin slots) · a closed lane → release-pin
     plan: (obs, ctx) => {
-      if (!deps.putPin) return obs.subjects.filter(s => { const l = lastLanes.find(x => laneKey(x) === s.id); return !l || !ctx.state.acted[pinSentKey(l)]; })
-        .map(s => ({ action: 'propose-pin', target: s.id, why: s.summary }));
+      if (!deps.putPin) return [...obs.subjects.filter(s => (s.kind === 'hot-lane' || s.kind === 'pin-done') && (() => { const l = lastLanes.find(x => laneKey(x) === s.id); return !l || !ctx.state.acted[pinSentKey(l)]; })())
+        .map(s => ({ action: 'propose-pin', target: s.id, why: s.summary })),
+        ...[...overlapItems.values()].filter(i => i.action !== 'serialize-pair').map(i => ({ action: i.action, target: i.target, why: i.why }))];
       const free = Math.max(0, pn('pins_active_max') - lastRuntime.length);
+      // serialize-pair pins take the same slots as hot-lane pins (pins_active_max)
+      const serial = [...overlapItems.values()].filter(i => i.action === 'serialize-pair').length;
+      const hot = obs.subjects.filter(s => s.kind === 'hot-lane').slice(0, Math.max(0, free - serial));
       return [...obs.subjects.filter(s => s.kind === 'pin-done').map(s => ({ action: 'release-pin', target: s.id, why: s.summary })),
-        ...obs.subjects.filter(s => s.kind === 'hot-lane').slice(0, free).map(s => ({ action: 'apply-pin', target: s.id, why: s.summary }))];
+        ...[...overlapItems.values()].filter(i => i.action !== 'serialize-pair' || free > 0).map(i => ({ action: i.action, target: i.target, why: i.why })),
+        ...hot.map(s => ({ action: 'apply-pin', target: s.id, why: s.summary }))];
     },
     actions: {
+      ...Object.fromEntries(OVERLAP_ACTIONS.map(id => [id, overlapAction(id)])),
       'apply-pin': {
         describe: '핫파일 차선 하나에 기차 순서 핀을 직접 건다(런타임 핀 · TTL pin_ttl_min · 동시 pins_active_max · land-graph 가 다음 틱에 이 순서로 착지 · TC 에 FYI 한 줄 · 되돌림 release-pin)',
         run(target, ctx) {
@@ -141,5 +180,14 @@ export function liveDeps(stateRoot: string, card?: AgentCard): TrainManagerDeps 
     runtimePins(nowMs) { try { return (require('../../kit/lane-pins/index.js') as typeof import('../../kit/lane-pins/index.js')).readRuntimePins(stateRoot, nowMs); } catch { return null; } },
     putPin(pin, nowMs) { (require('../../kit/lane-pins/index.js') as typeof import('../../kit/lane-pins/index.js')).putRuntimePin(stateRoot, pin, nowMs); },
     releasePin(file, nowMs) { return (require('../../kit/lane-pins/index.js') as typeof import('../../kit/lane-pins/index.js')).releaseRuntimePin(stateRoot, file, nowMs); },
+    overlap(nowMs) {
+      try {
+        const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');
+        const policy = (require('../../kit/feature-overlap/index.js') as typeof import('../../kit/feature-overlap/index.js')).loadOverlapPolicy();
+        const r = live.liveOverlapMap({ stateRoot, nowMs, policy });
+        const post = livePostResult(stateRoot, card, AGENT_ID);
+        return { map: r.map, policy, unmeasured: r.unmeasured, ports: live.liveOverlapActPorts({ stateRoot, version: r.version, by: card?.address ?? 'TRAIN-MANAGER', mail: (key, to, body) => post(key, to, body, 'request') }) };
+      } catch { return null; }
+    },
   };
 }

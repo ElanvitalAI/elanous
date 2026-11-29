@@ -80,8 +80,8 @@ export function consumerUsesMirror(git: GitRun, gitDir: string, s: Pick<MirrorSt
   return configValues(git, gitDir, insteadOfKey(s.mirror)).includes(s.upstream);
 }
 
-export const isFresh = (s: Pick<MirrorState, 'lastOkAt'>, policy: GhProxyPolicy, nowMs: number): boolean =>
-  s.lastOkAt !== null && nowMs - s.lastOkAt <= policy.mirror.staleFallbackMin * 60_000;
+export const isFresh = (s: Pick<MirrorState, 'lastOkAt' | 'lastError'>, policy: GhProxyPolicy, nowMs: number): boolean =>
+  s.lastError === '' && s.lastOkAt !== null && nowMs - s.lastOkAt <= policy.mirror.staleFallbackMin * 60_000;
 
 export interface Reconcile { readonly gitDir: string; readonly change: 'to-mirror' | 'to-github' | 'none'; readonly error?: string }
 
@@ -90,14 +90,30 @@ export function reconcileConsumers(d: MirrorDeps, s: MirrorState): Reconcile[] {
   const fresh = isFresh(s, d.policy, d.now());
   return s.consumers.map((gitDir): Reconcile => {
     const has = consumerUsesMirror(d.git, gitDir, s);
+    // Include inherited configuration: a rewrite in global or system config can
+    // also win Git's longest-prefix selection. Never remove someone else's rule.
+    const rules = d.git(['--git-dir', gitDir, 'config', '--get-regexp', '^url\\..*\\.insteadof$']);
+    if (rules.status !== 0 && rules.status !== 1) {
+      return { gitDir, change: 'none', error: `cannot inspect insteadOf rules: ${rules.stderr.trim()}` };
+    }
+    const conflicts = rules.stdout.split('\n').filter(Boolean).filter((line) => {
+      const match = line.match(/^(\S+)\s+(.*)$/);
+      return match !== null && s.upstream.startsWith(match[2]) &&
+        !(match[1].toLowerCase() === insteadOfKey(s.mirror).toLowerCase() && match[2] === s.upstream);
+    });
+    if (conflicts.length && fresh) return { gitDir, change: 'none', error: 'conflicting insteadOf rule; existing configuration preserved' };
     if (fresh && !has) {
       const r = d.git(['--git-dir', gitDir, 'config', '--add', insteadOfKey(s.mirror), s.upstream]);
       return r.status === 0 ? { gitDir, change: 'to-mirror' } : { gitDir, change: 'none', error: r.stderr.trim().slice(0, 200) };
     }
     if (!fresh && has) {
-      const r = d.git(['--git-dir', gitDir, 'config', '--unset-all', insteadOfKey(s.mirror)]);
-      return r.status === 0 ? { gitDir, change: 'to-github' } : { gitDir, change: 'none', error: r.stderr.trim().slice(0, 200) };
+      const r = d.git(['--git-dir', gitDir, 'config', '--fixed-value', '--unset-all', insteadOfKey(s.mirror), s.upstream]);
+      if (r.status !== 0) return { gitDir, change: 'none', error: r.stderr.trim().slice(0, 200) };
+      return conflicts.length
+        ? { gitDir, change: 'none', error: 'fallback blocked by existing insteadOf rule; configuration preserved' }
+        : { gitDir, change: 'to-github' };
     }
+    if (!fresh && conflicts.length) return { gitDir, change: 'none', error: 'fallback blocked by existing insteadOf rule; configuration preserved' };
     return { gitDir, change: 'none' };
   });
 }
@@ -129,6 +145,11 @@ export function refreshOnce(d: MirrorDeps, s: MirrorState): { result: RefreshOne
   if (s.lastTryAt !== null && now - s.lastTryAt < d.policy.mirror.refreshMinIntervalSec * 1000) return { result: { fetched: false, ok: true, skipped: 'interval' }, state: s };
   if (!takeLock(d.stateRoot, (d.policy.mirror.fetchTimeoutSec + 60) * 1000, now)) return { result: { fetched: false, ok: true, skipped: 'locked' }, state: s };
   try {
+    // Another tick may have completed between our initial read and acquiring the lock.
+    s = readMirrorState(d.stateRoot) ?? s;
+    if (s.lastTryAt !== null && now - s.lastTryAt < d.policy.mirror.refreshMinIntervalSec * 1000) {
+      return { result: { fetched: false, ok: true, skipped: 'interval' }, state: s };
+    }
     const t0 = d.now();
     const r = d.git(['--git-dir', s.mirror, 'fetch', '--prune', '--quiet', '--no-write-fetch-head', s.upstream, ...d.policy.mirror.refspecs],
       { timeoutMs: d.policy.mirror.fetchTimeoutSec * 1000 });
@@ -166,6 +187,8 @@ export function mirrorTick(d: MirrorDeps): TickResult {
       if (i > 0) d.sleep(d.policy.mirror.refreshMinIntervalSec * 1000);
       const one = refreshOnce(d, s);
       refreshes.push(one.result); s = one.state;
+      // Do not wait for the next scheduled refresh before routing around a failure.
+      if (one.result.fetched && !one.result.ok) break;
     }
     const fresh = isFresh(s, d.policy, d.now());
     const reconcile = reconcileConsumers(d, s);
@@ -217,8 +240,9 @@ export function setupMirror(d: MirrorDeps, mirror: string, upstream: string, con
   for (const c of state.consumers) {
     if (!configValues(d.git, c, pushInsteadOfKey(upstream)).includes(upstream)) d.git(['--git-dir', c, 'config', '--add', pushInsteadOfKey(upstream), upstream]);
   }
-  for (const r of reconcileConsumers(d, state)) lines.push(`consumer ${r.gitDir}: ${r.change}${r.error ? ` (${r.error})` : ''}`);
-  return { ok: true, lines };
+  const reconciled = reconcileConsumers(d, state);
+  for (const r of reconciled) lines.push(`consumer ${r.gitDir}: ${r.change}${r.error ? ` (${r.error})` : ''}`);
+  return { ok: !reconciled.some(r => r.error), lines };
 }
 
 /** Undo setup: every consumer fetches and pushes GitHub again; the registration is removed (the mirror directory is kept). */

@@ -27,6 +27,8 @@ export interface Fact {
   kind?: string;
   /** hand idle: is READY work waiting for this hand? */
   workReady?: boolean;
+  /** IDLE-WITH-WORK-CLAIM-FOR — hand idle: background tasks (capsules · agents) still running in its session (> 0 = not idle-with-work). */
+  background?: number;
   ref?: string;
   source?: string;       // writer id (msg-store · checklist · work-next · steward · cli · backfill:<src>)
   /** FED-FACT-ATTRIBUTION — who decided this state change (the judge, the HOLD writer) · who did the work it closes
@@ -34,6 +36,17 @@ export interface Fact {
   decidedBy?: string;
   doneBy?: string;
   supervisedBy?: string;
+  /** HAND-POOL-LEDGER-SCALE — the usage fields of a hand's work event (work: claimed … done) and of the pool's own rows
+   *  (hand: opened · first-turn-failed · closed · demand · incident): who lent the hand (the cell's coordinator), what ran it,
+   *  what it cost, how the cell ended, and the demand the hand steward measured (ready cells · idle hands · live hands). */
+  coordinator?: string;
+  runtime?: string;
+  model?: string;
+  costUsd?: number;
+  result?: string;
+  ready?: number;
+  idle?: number;
+  hands?: number;
 }
 
 export function fedStatePath(root: string = elanousStateRoot()): string { return join(root, 'fed-state', 'facts.jsonl'); }

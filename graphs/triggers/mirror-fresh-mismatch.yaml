@@ -1,0 +1,56 @@
+# TRIGGER-PRED-ABSENCE-MISMATCH (B · SCHEDULE-TIME-MAP 11-29 row 12) — replaces the HQ cron mirror-freshness-watch (2-59/5 ·
+# ssh per host · its own state file). One condition instead: the gh mirror's main ≠ GitHub main on 8 consecutive registry
+# evaluations (≈ 16 min at the 2-min tick). No mirror registered (no mirror.json) = unmeasured = never fires.
+graph_id: mirror-fresh-mismatch
+version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 미러 신선도 어긋남 — 수호자 연료(fuel) (subs_kpi_breached).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: gh mirror freshness — mirror main ≠ GitHub main for 8 consecutive evaluations (mismatch)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `mismatch`: a = refs/heads/main in the gh mirror (mirror.json `mirror`), b = refs/heads/main advertised by
+    the upstream (mirror.json `upstream`, one ls-remote of one ref per evaluation). Fires once per episode and pair of
+    shas; a mirror that catches up resets the streak. Live from the first tick: the cutover marker is written before it
+    (no shadow stage · CEO 11-29) and the HQ cron is the ops retire step. Done-when = the absent/mismatch receipt ledger has this window's line.
+  owner: OP # infrastructure in front of GitHub (gh-mirror owner)
+  trigger:
+    condition:
+      predicate:
+        kind: mismatch
+        name: gh-mirror-main
+        a: { git: { dir: { path: '{stateRoot}/gh-proxy/mirror.json', field: mirror }, ref: refs/heads/main } }
+        b: { git: { dir: { path: '{stateRoot}/gh-proxy/mirror.json', field: mirror }, remote: { path: '{stateRoot}/gh-proxy/mirror.json', field: upstream }, ref: refs/heads/main } }
+        for: 8
+      cooldown_min: 30
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/mirror-fresh-mismatch'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-mismatch
+      to: RES
+      kind: alert
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '🚨 [불일치 · gh 미러 main ≠ GitHub main ≥ 8회] 미러 갱신이 멎었다 — eln loop trigger list 의 gh-mirror 줄과 상태 루트 gh-proxy/mirror.json 의 lastError 확인(why 의 두 sha).'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

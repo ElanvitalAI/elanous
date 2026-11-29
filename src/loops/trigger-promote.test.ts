@@ -70,7 +70,30 @@ describe('cutoverAfter override', () => {
     expect(log).toEqual(['run:live']);
   });
 
-  test('no override keeps shadow on the first tick', async () => {
+  test('declared cutoverAfter 0 (the default) cuts over on the first tick without any override', async () => {
+    registerTrigger(db, decl({ cutoverAfter: 0 }));
+    const log: string[] = [];
+    const events = await tickTriggers(db, deps(log));
+    expect(events[0]!.event).toBe('cutover');
+    expect(existsSync(marker())).toBe(true);
+    expect(log).toEqual(['run:live']);
+  });
+
+  test('a rollback at threshold 0 is not undone by the next tick (count restarts at -1 · one goal-verified window)', async () => {
+    registerTrigger(db, decl({ cutoverAfter: 0 }));
+    const log: string[] = [];
+    await tickTriggers(db, deps(log));
+    expect(log).toEqual(['run:live']);
+    const rolled = await rollbackTrigger(db, 'g-promo', deps(log));
+    expect([rolled.stage, rolled.shadowSuccesses]).toEqual(['shadow', -1]);
+    expect(existsSync(marker())).toBe(false);
+    const later: string[] = [];
+    await tickTriggers(db, deps(later, { now: () => new Date('2026-11-25T13:11:00Z') }));
+    expect(later).toEqual(['run:shadow']);
+    expect(listTriggers(db)[0]!.stage).toBe('shadow');
+  });
+
+  test('no override keeps shadow on the first tick when the declaration asks for 2', async () => {
     registerTrigger(db, decl());
     const log: string[] = [];
     await tickTriggers(db, deps(log));

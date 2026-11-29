@@ -11,17 +11,13 @@ import { scanSecretExposures } from './secret-exposure-scan.js';
 const now = new Date('2026-10-03T12:00:00.000Z');
 const version = { released: '0.1.0', dev: '0.1.1', codename: 'test' };
 
-test('daily graph is connected to a single shadow scan command', () => {
-  const graph = parse(readFileSync('graphs/ops/secret-exposure.yaml', 'utf8'));
+// KPI-OWNERS (대표 11-29): graphs/ops/secret-exposure.yaml is deleted — its job lives in the guardian 열쇠지기(keys) sub
+// (graphs/loop-agents/guardian/agent.yaml absorbs: secret-exposure). The scan command stays runnable by its recipe.
+test('the scan recipe stays one shadow command (the daily graph was absorbed by guardian/keys)', () => {
   const recipes = parse(readFileSync('graphs/ops/recipes.yaml', 'utf8'));
-  expect(graph.loop.trigger.cron).toBe('0 4 * * *');
-  expect(graph.nodes.filter((node: { recipe?: string }) => node.recipe === 'cmd:secret-exposure-scan')).toHaveLength(1);
-  expect(graph.edges[0].map.ok).toBe('done');
   expect(recipes['secret-exposure-scan'].command).toContain('src/guardian/secret-exposure-scan.ts');
   expect(recipes['secret-exposure-scan'].command).not.toContain('--publish');
-  const listed = listLoops({ root: process.cwd(), stateRoot: process.cwd() + '/.elanous-test', schedules: [] }).find(e => e.id === 'secret-exposure');
-  expect(listed?.trigger.cron).toBe('0 4 * * *');
-  expect(listed?.enabled).toBe(false);
+  expect(listLoops({ root: process.cwd(), stateRoot: process.cwd() + '/.elanous-test', schedules: [] }).find(e => e.id === 'secret-exposure')).toBeUndefined();
 });
 
 function fixture() {

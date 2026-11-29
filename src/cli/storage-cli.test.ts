@@ -12,6 +12,7 @@ import {
 } from './storage-cli.js';
 import { createObjectStore, type RunFn, type StorageConfig } from '../storage/object-store.js';
 import type { StorageProviderDetect } from '../storage/storage-detect.js';
+import type { CliBinName } from '../storage/cli-bin.js';
 
 const FAKE_TOKEN = 'ya29.fake-token-should-never-appear';
 
@@ -189,7 +190,7 @@ describe('storage put', () => {
       return { stdout: '', stderr: '' };
     };
     const cliBin = {
-      candidates: (name: 'gcloud' | 'aws' | 'az' | 'wrangler') => (name === 'gcloud' ? ['/tmp/elanous-fake-gcloud'] : []),
+      candidates: (name: CliBinName) => (name === 'gcloud' ? ['/tmp/elanous-fake-gcloud'] : []),
       exists: (path: string) => path === '/tmp/elanous-fake-gcloud',
     };
     const cfg: StorageConfig = {

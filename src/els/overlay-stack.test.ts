@@ -9,6 +9,21 @@ const VIEW = { cols: 100, rows: 40 };
 const ids = (stack: OverlayStack): string[] => stack.layers.map((layer) => layer.id);
 const open = (stack: OverlayStack, spec: Parameters<typeof openLayer>[1]) => openLayer(stack, spec);
 
+describe('viewer ownership', () => {
+  test('JSON parseStack round trip preserves viewer owners and reopens only the matching viewer', () => {
+    const first = openLayer(emptyStack('pane:p1'), { kind: 'obsidian', key: 'vault', band: 'popup', ownerViewerId: 'device-a' });
+    const second = openLayer(first.stack, { kind: 'obsidian', key: 'vault', band: 'popup', ownerViewerId: 'device-b' });
+    expect(second.id).not.toBe(first.id);
+    const parsed = parseStack(JSON.parse(JSON.stringify(second.stack)));
+    expect(parsed).toBeDefined();
+    expect(parsed!.layers.map(layer => layer.ownerViewerId).sort()).toEqual(['device-a', 'device-b']);
+    const reopened = openLayer(parsed!, { kind: 'obsidian', key: 'vault', band: 'popup', ownerViewerId: 'device-a' });
+    expect(reopened.raised).toBe(true);
+    expect(reopened.id).toBe(first.id);
+    expect(reopened.stack.layers).toHaveLength(2);
+  });
+});
+
 describe('z order: bands and in-band seq', () => {
   test('six tiers bottom → top: float < popup < modal < toast < system, whatever the open order', () => {
     let s = emptyStack('pane:p1');

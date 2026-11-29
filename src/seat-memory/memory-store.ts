@@ -43,6 +43,8 @@ export interface GitRepoIdentity {
 
 export interface MemoryStoreDeps {
   env?: NodeJS.ProcessEnv;
+  /** Select the private seat × repository store instead of the default seat-wide store. */
+  scope?: 'seat' | 'project-personal';
   /** 기억 뿌리(시험) — 기본 `memoryStoreBaseRoot()`. */
   baseRoot?: string;
   /** 전역 사용자 저장소(시험) — 기본 `memoryRoot()`. */
@@ -131,6 +133,15 @@ export function resolveMemoryStore(cwd: string, deps: MemoryStoreDeps = {}): Mem
   const base = () => deps.baseRoot ?? memoryStoreBaseRoot();
   const track = seatFromTrack(env);
   const seat = track ?? seatFromCwd(cwd);
+  // Explicit opt-in: never silently write to a broader scope when context is missing.
+  const scope = deps.scope ?? env.ELANOUS_MEMORY_STORE_SCOPE ?? 'seat';
+  if (scope !== 'seat' && scope !== 'project-personal') throw new Error(`Unknown memory store scope: ${scope}`);
+  if (scope === 'project-personal') {
+    if (!seat) throw new Error('project-personal memory requires a seat');
+    const repo = findGitRepoIdentity(cwd);
+    if (!repo) throw new Error('project-personal memory requires a git project');
+    return { kind: 'seat', seat, label: seat, dir: join(projectMemoryDir(repo, base()), 'personal', seat), why: 'project-personal', commonDir: commonMemoryDir(base()) };
+  }
   if (seat) return { kind: 'seat', seat, label: seat, dir: join(base(), 'seats', seat), why: track ? 'ELANOUS_TRACK' : 'cwd seats/<SEAT>', commonDir: commonMemoryDir(base()) };
   const repo = findGitRepoIdentity(cwd);
   if (repo) return { kind: 'project', label: projectLabel(repo), dir: projectMemoryDir(repo, base()), why: `git common dir ${repo.commonDir}`, repo };

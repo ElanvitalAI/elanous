@@ -274,9 +274,9 @@ export function syncDecisionBus(deps: DecisionBusSyncDeps): DecisionBusReport {
     const found = docRowsSince(deps.git, policy, since);
     doc.commits = found.commits; doc.skipped = found.skipped; doc.rows = found.hits.length;
     for (const hit of found.hits) {
-      const p = docRowPointer(hit.row, hit.commit, policy.reader); post(p, doc);
-      // a doc row has no seats/cells: a memory-only card (the words reach eln OP's memory · no action check)
-      if (!deps.dryRun) noteDirective(stateRoot, { source: p.key!, quote: p.body, scope: `${hit.row.doc} §${hit.row.heading}` }, deps.now);
+      // a doc change-log row is a bus pointer only — never a memory card (MEMORY-INDEX-HYGIENE FU 11-29: 16 `ceo-decision-…-doc-…`
+      // cards with no seat and no action check took 23% of the turn recall slots · the trusted source is the doc ⊕ the bus)
+      post(docRowPointer(hit.row, hit.commit, policy.reader), doc);
     }
   } else doc.skipped = 1;
   if (!deps.dryRun) { try { const seat = loadCrownDirectivePolicy().memorySeat; forgetExpired(readDirectiveCards(stateRoot), seatDirFor(stateRoot, seat), seat, nowMs); } catch { /* next sweep */ } }

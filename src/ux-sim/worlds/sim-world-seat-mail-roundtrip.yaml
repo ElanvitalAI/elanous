@@ -17,3 +17,7 @@ scenarios:
     module: src/ux-sim/sim-world/seat-mail-roundtrip/scenarios.ts
   - id: R8-list-cut
     module: src/ux-sim/sim-world/seat-mail-roundtrip/scenarios.ts
+  - id: R9-cause-events
+    module: src/ux-sim/sim-world/seat-mail-roundtrip/scenarios.ts
+  - id: R10-cause-boundaries
+    module: src/ux-sim/sim-world/seat-mail-roundtrip/scenarios.ts

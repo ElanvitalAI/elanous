@@ -48,7 +48,7 @@ export const FEATURE_MATURITY = {
     relay: 'beta', 'telegram-test': 'beta', telegram: 'beta', 'discord-test': 'beta', bootstrap: 'stable',
     sync: 'beta', status: 'beta', git: 'beta', gh: 'beta', repro: 'system',
     theme: 'beta', history: 'beta', inspect: 'beta', memory: 'beta',
-    decide: 'beta', 'ax-screen': 'beta', 'decide-recipe': 'beta', 'jev-recall-agreement': 'beta', signals: 'beta',
+    decide: 'beta', 'ax-screen': 'beta', 'decide-recipe': 'beta', signals: 'beta',
     loops: 'beta', buzz: 'beta', harness: 'stable', self: 'beta', factcheck: 'beta',
     provider: 'stable', 'provider:set': 'beta', 'provider:restore': 'beta',
     'provider:rotate': 'beta', 'provider:use': 'beta', 'status-bar': 'beta', statusline: 'beta',

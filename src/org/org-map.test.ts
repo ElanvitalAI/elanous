@@ -95,7 +95,7 @@ describe('sim: org changes mid-run', () => {
 
   test('kingdom duties (release · resource · landing) move under the CTO; kingdom leaders stay; mail re-pointed', async () => {
     const root = scratch();
-    const c = cli(root, { 'REL/release-supervision': [{ id: 7, body: 'release card' }], 'RES/resource-supervision': [{ id: 8, body: '✋ host' }] });
+    const c = cli(root, { 'RELEASE-ROCKET/release-supervision': [{ id: 7, body: 'release card' }], 'GUARDIAN/resource-supervision': [{ id: 8, body: '✋ host' }] });
     expect(await c.run('org', 'move', 'release-supervision', '--to', 'TC')).toBe(0);
     expect(await c.run('org', 'move', 'resource-supervision', '--to', 'TC')).toBe(0);
     expect(await c.run('org', 'move', 'landing', '--to', 'TC')).toBe(0);
@@ -104,7 +104,7 @@ describe('sim: org changes mid-run', () => {
     expect(m.duties.veto).toBe('JUD');
     expect(orgParentOf(m, 'JUD')).toBe('OP');
     expect(c.posted.filter(p => p.to === 'TC' && p.refs.some(r => r === 'forwarded:7' || r === 'forwarded:8')).length).toBe(2);
-    expect(c.posted.filter(p => p.body.startsWith('[org · 정보')).map(p => p.to).sort()).toEqual(['JUD', 'REL', 'RES', 'TC', 'TC', 'TC']);
+    expect(c.posted.filter(p => p.body.startsWith('[org · 정보')).map(p => p.to).sort()).toEqual(['GUARDIAN', 'JUD', 'RELEASE-ROCKET', 'TC', 'TC', 'TC']);   // KPI-OWNERS: the kingdom leaders are the loop agents
     expect(validateOrg(m)).toEqual([]);
   });
 

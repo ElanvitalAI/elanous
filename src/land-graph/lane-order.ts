@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { churnVictims, landOrder, type LedgerRow, type PrInfo } from './land-graph.js';
+import { loadIncidentPolicy as loadIncidentPolicyAt, type IncidentPolicy } from './refusal-incident.js';
 
 export type OrderKey = 'churn' | 'priority' | 'age' | 'number';
 const ORDER_KEYS: readonly OrderKey[] = ['churn', 'priority', 'age', 'number'];
@@ -108,4 +109,9 @@ export interface SlotAdvice { slots: number; advise: number; why: string }
 export function slotAdvice(slots: number, waitingForSlot: number, landsLastHour: number, kpi: number): SlotAdvice {
   if (waitingForSlot > 0 && landsLastHour < kpi) return { slots, advise: slots + 1, why: `${waitingForSlot} ready PR(s) waited for a slot while the last hour landed ${landsLastHour} < ${kpi} — land.graph.slots ${slots} → ${slots + 1} (TC)` };
   return { slots, advise: slots, why: waitingForSlot ? `${waitingForSlot} wait for a slot · lands/h ${landsLastHour} ≥ ${kpi}` : 'no PR waits for a slot' };
+}
+
+/** INCIDENT-ONE-OWNER-CLOCK: the pack's `incident:` section (one refusal = one case · owner · clock · ladder) · null = off. */
+export function loadIncidentPolicy(path = landPolicyPath()): IncidentPolicy | null {
+  return loadIncidentPolicyAt(path);
 }

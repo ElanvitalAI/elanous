@@ -15,3 +15,37 @@ lane_order:
     keys: [churn, priority, age, number]
     priority: '\u{1F451}|\bP0\b|crown'
   pins: []
+
+# incident — INCIDENT-ONE-OWNER-CLOCK (대표 11-29 15:5x «랜딩이 왜 4개밖에 안 되나» · 16:0x «착지 매니저 담당인데 왜 스스로 분석이
+# 안 되고 전파도 안 됐나»). Read by src/land-graph/refusal-incident.ts on every live land-graph tick (missing section = off).
+#   one refusal (PR · class) = one case in the shared case ledger (<stateRoot>/cases/land-refusal.jsonl · kit/case-ledger)
+#   owner          = the PR's writer seat: PR body «작성: <SEAT>» line → branch_owners (first match · $N = capture group) →
+#                    coordinator_default — never «someone»
+#   clock_min      = the owner's clock; expired → the coordinator (seat family «X-H-…» → X · else coordinator_default) →
+#                    eln_op — one request mail per step, deadlineAt = the next expiry
+#   per_tick_max   = flood guard: new cases (mails) per tick · the rest open on the next tick
+#   skip           = classes that never open a case (the graph's own retries)
+#   fix            = the prescription for the top 5 classes ({pr} {head} {extra}) · any other class = refusal text + fixFor
+#   supervisor     = the loop agent that owns the KPI owner_action_ratio (train-manager supervises land-graph · #40808)
+incident:
+  supervisor: train-manager
+  clock_min: 120
+  per_tick_max: 8
+  kpi_window_h: 24
+  eln_op: OP
+  coordinator_default: TC
+  skip: [main-moved-overlap, head-moved, gh-error, tsc-timeout]
+  branch_owners:
+    - { match: '^(tc|op|ux|mk|jud|res|rel)-h-(cx|cc|pool)-(\d+)/', seat: '$1-H-$2-$3' }
+    - { match: '^res-infra/', seat: RES-INFRA }
+    - { match: '^hand-tui', seat: OPC }
+    - { match: '^ux/', seat: UX }
+    - { match: '^mk/', seat: MK }
+    - { match: '^(tc|tc-sub|cc\d)/', seat: TC }
+    - { match: '^op/', seat: OP }
+  fix:   # the top 5 refusal classes of 11-29 15:5x (pregate-red 22 · test-interference 17 · baseline-failing-focused 9 · base-not-main 8 · review-required 7); every other class = the refusal text + the land graph's default fixFor
+    pregate-red: 'pregate RED: {extra} — run the red step on a test host (`bun run test:deterministic test/rules-contract.test.ts scripts/ratchets/*.test.ts` for rules-and-ratchets), fix, push, re-run pregate {pr} --light'
+    test-interference: 'ratchet preflight (always-ratchets suite) failed on the merge result: {extra} — fix the named ratchet rows (host / seat / threshold literals → resource-facts kit or the policy YAML), merge origin/main, push, re-run pregate {pr} --light'
+    baseline-failing-focused: 'focused tests fail ({extra}) — if they already fail on main, re-scope focused to the changed files'' tests; else fix them, push, re-run pregate {pr} --light'
+    base-not-main: 'base is not main ({extra}) — land the base PR first or retarget: gh pr edit {pr} --base main'
+    review-required: 'security-4 path ({extra}) — needs a Terra PASS/WARN on head {head}: elanous self review {pr} --save pr with the Terra model (2 overload failures → grok fallback · never GLM)'

@@ -114,7 +114,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const out = await wake(ctx, `sim-e4-${engine}-s${seed}`, engine, [withCriterion(yellow(without, `#${pr}`), crit), withCriterion(yellow(withE4, `#${pr + 1}\n${e4}`), crit)],
           [declared(pr, without), declared(pr + 1, withE4)], [], undefined, side([]));
         if (!same(out.signed, [withE4])) return fail('e4-signed-set', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)} refused ${JSON.stringify(out.refused)} (want [${withE4}])`);
-        const want = '완료조건이 시뮬/합성 사건 꼴(«시험 우주») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음';
+        const want = '완료조건이 시뮬/합성 사건 꼴(«시험 우주») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음 · PR diff 에 등록 장면 없음 · 같은 head 영수 focused 에 PR 의 시뮬 시험 파일 없음';
         if (out.refused[without] !== want) return fail('refusal-line', `seed ${seed} ${engine}: ${out.refused[without] ?? 'no refusal'} (want ${want})`);
         if (!out.evidence[withE4]!.includes(`E4 합성 사건 영수 (r-synth-${seed} rc 0)`)) return fail('sign-line', `seed ${seed} ${engine}: ${out.evidence[withE4]}`);
         ctx.recorder.event('judge-sim:e4', { seed, engine, signed: out.signed });

@@ -11,7 +11,7 @@
  *    REFRESH             merge-conflict / stale-base-revert refusal on a same-repo branch → merge origin/main into the
  *                        branch (clean only, never force) → new head → the line above. Conflict → «needs-finisher» card.
  *    STACK-AUTO-RETARGET base-not-main whose base PR already merged → `gh pr edit --base main`, then REBUILD.
- *    SMART-MERGE         REFRESH / REBUILD run src/git-smart/smart-refresh.ts: a squash-landed head inside the branch →
+ *    SMART-MERGE         REFRESH / REBUILD run src/kit/smart-merge/smart-refresh.ts: a squash-landed head inside the branch →
  *                        rebuild (only the PR's own commits onto main, published as a fast-forward merge commit · never
  *                        force) · else merge main · conflicts → rerere → structural → (hunks left) a detached LLM capsule
  *                        (`eln land smart-merge <pr> --llm`, state «resolving») → pregate decides · revert guard before
@@ -98,7 +98,7 @@ export interface FinishDeps {
   alive(pid: number): boolean;
   /** Same-head receipt on file now (the job's PASS evidence) · `baseline` = it carries pregate's focused-vs-main name diff. */
   hasReceipt(pr: number, head: string): { baseline: boolean; tscTimeout?: boolean } | null;
-  /** SMART-MERGE (src/git-smart): rebuild after a squash or merge main · rerere + structural ladder · revert guard · plain push. */
+  /** SMART-MERGE (src/kit/smart-merge): rebuild after a squash or merge main · rerere + structural ladder · revert guard · plain push. */
   refresh(pr: PrInfo, ctx?: { parentHeads?: readonly string[] }): { result: RefreshResult; newHead?: string; why?: string };
   /** Detached LLM capsule for the hunks rerere / structural left (`eln land smart-merge <pr> --llm`). */
   launchResolve?(pr: PrInfo, ctx?: { parentHeads?: readonly string[] }): { ok: boolean; pid?: number; log?: string; why?: string };
@@ -108,7 +108,7 @@ export interface FinishDeps {
 /** fixed = a fix commit pushed · semantic = not mechanical (the author's card) · author-active = the hand is still on it ·
  *  the rest are transient (retried next tick). */
 export type AutofixOutcome = 'fixed' | 'semantic' | 'author-active' | 'head-moved' | 'closed' | 'busy' | 'error';
-export type RefreshResult = 'merged' | 'rebuilt' | 'up-to-date' | 'conflict' | 'guard' | 'needs-llm' | 'head-moved' | 'closed' | 'busy' | 'error';
+export type RefreshResult = 'merged' | 'rebuilt' | 'up-to-date' | 'conflict' | 'guard' | 'needs-llm' | 'head-moved' | 'closed' | 'busy' | 'error' | 'hand-busy' | 'needs-force';
 
 export interface FinishOutcome { pr: number; head: string; kind: FinishKind; state: FinishState | 'queued' | 'would-run' | 'busy' | 'author-active'; why: string }
 
@@ -188,7 +188,8 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
       const ctx = parentHeads?.length ? { parentHeads } : undefined;
       const r = d.refresh(pr, ctx);
       // transient: retried next tick (a moved / closed head is a new decision next tick anyway)
-      if (r.result === 'error' || r.result === 'busy' || r.result === 'head-moved' || r.result === 'closed') { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `smart-merge ${r.result}: ${r.why ?? '?'}` }); continue; }
+      // hand-busy (a hand's uncommitted / unpushed work on the branch · kit/smart-merge handBusy) waits like author-active.
+      if (r.result === 'error' || r.result === 'busy' || r.result === 'head-moved' || r.result === 'closed' || r.result === 'hand-busy') { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `smart-merge ${r.result}: ${r.why ?? '?'}` }); continue; }
       if (r.result === 'needs-llm' && d.launchResolve && running < FINISH_CONCURRENCY) {
         const l = d.launchResolve(pr, ctx);
         if (l.ok) {
@@ -200,12 +201,13 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
         }
       }
       if (r.result === 'needs-llm' && d.launchResolve && running >= FINISH_CONCURRENCY) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `finisher ${running}/${FINISH_CONCURRENCY} running` }); continue; }
-      const state: FinishState = r.result === 'conflict' || r.result === 'guard' || r.result === 'needs-llm' ? 'conflict'
+      const state: FinishState = r.result === 'conflict' || r.result === 'guard' || r.result === 'needs-llm' || r.result === 'needs-force' ? 'conflict'
         : r.result === 'merged' || r.result === 'rebuilt' ? 'refreshed' : kind === 'rebuild' ? 'pass' : 'failed';
       const why = r.result === 'merged' ? `merged origin/main → ${r.newHead?.slice(0, 12)}`
         : r.result === 'rebuilt' ? `rebuilt own commits onto main → ${r.newHead?.slice(0, 12)}`
           : r.result === 'conflict' || r.result === 'needs-llm' ? `merge with main conflicts${r.why ? `: ${r.why}` : ''}`
             : r.result === 'guard' ? `revert guard refused the result${r.why ? `: ${r.why}` : ''}`
+              : r.result === 'needs-force' ? `the push would need a force — never forced${r.why ? `: ${r.why}` : ''}`
               : kind === 'rebuild' ? 'already on main' : 'branch already contains main — the refusal is not stale base';
       book.jobs[key] = { pr: pr.number, head: pr.head, kind, state, at, why, smart: true, ...(r.newHead ? { newHead: r.newHead } : {}) };
       out.push({ pr: pr.number, head: pr.head, kind, state, why });

@@ -1,15 +1,16 @@
-# STEWARD-HQ (0.3.39 P1 · FEDERATION-STEWARDS §5a) — 교통 행정관 `steward:hq` = the HQ instance of the ONE space steward
-# graph (graphs/steward/space.yaml · R0–R6·X · `steward:<scope>`). This file holds only its cross-scope pairing numbers.
-# Read by src/steward/space/hq-shadow.ts; change a value here, not in TS.
+# STEWARD-HQ (FEDERATION-STEWARDS §5a) — 교통 행정관 `steward:hq` = the HQ instance of the ONE space steward graph
+# (graphs/steward/space.yaml · R0–R6·X · `steward:<scope>`). This file holds only its cross-scope pairing numbers.
+# Read by src/kit/steward-hq/index.ts; change a value here, not in TS.
 #
-# mode: shadow = each HQ R1 tick records «would have paired idle hand X (home A) → backlog cell Y (scope B)» rows to
-#       <state>/steward/space/<HQ>/hq-shadow.jsonl and nothing else (no mail · no owner change · no pregate).
-#       off    = no rows. (live is §5a's next step after «shadow 1 h agreement ≥ 90 %» — not implemented here.)
-# Compare with what OP did: `eln steward hq shadow-report --since 1h` (fed-state cell:assign / work:claimed).
+# mode: live = each HQ R1 tick pairs the free hands the scope R1 did not use with any scope's backlog and calls the ONE
+#       claim-for door hand-steward calls (src/kit/work-pull/claim-for.ts: the shared wake ledger, then `eln work next` — the
+#       door picks the cell and applies every door rule) ⊕ one assignment mail ⊕ wake (STEWARDS-LIVE · 대표 11-29 21:0x «쉐도우
+#       하지 말고 충분한 시뮬 월드 테스트 통과 뒤 바로 실전» — the shadow ledger and its «agreement ≥ 90 %» gate are gone).
+#       off  = no HQ pairs (the scope R1 · wake · reclaim still run).
 version: 1
-mode: shadow
-# §5a 상한 모드 caps (per tick). assign = maker pairs · judge = judge-side pairs (maker ≠ judge) · pregate = R2 slots
-# (recorded for the live step; the shadow pairs hands only).
+mode: live
+# §5a 상한 모드 caps (per tick). assign = maker pairs (minus the HQ scope R1's own assigns that tick) · judge = judge-side
+# pairs (maker ≠ judge) · pregate = R2 slots (the R2 node's · not HQ pairs).
 caps:
   assign: 4
   pregate: 3
@@ -23,16 +24,10 @@ idle_min: 2
 # class ⊕ rank) — ONE rule with `eln work next` and OP's assignment table (OP's table handed out P2 while this paired only
 # P0/P1). This list is the pre-policy fallback only: stored R0 snapshots without `pull` (replays) and an unreadable pack.
 priorities: [P0, P1]
-# Also (STEWARD-READY-LANES 11-28): a shadow pair keeps its cell for that hand this long (as a live owner change would), and a
-# green-triage lane-b cell («merged, no receipt → produce evidence») given to a hand stays with it this long instead of the
-# 45-min lease — `eln work next` · live R1 reclaim (CAPSULE-A1-POLICY drew 3 hands in 40 min). Lane a («merged ⊕ receipt»)
-# is never a hand's: JUD signs it (src/steward/space/cell-wait.ts 'awaiting-judge').
+# Also (STEWARD-READY-LANES 11-28): a green-triage lane-b cell («merged, no receipt → produce evidence») given to a hand
+# stays with it this long instead of the 45-min lease — `eln work next` · live R1 reclaim (src/steward/space/sources.ts).
+# Lane a («merged ⊕ receipt») is never a hand's: JUD signs it (src/steward/space/cell-wait.ts 'awaiting-judge').
 stall_min: 120
-# shadow-report: an OP assignment / hand claim counts for a shadow pair when it happens from this many minutes before
-# the pair to the end of the window.
-match_lead_min: 10
-# §5a gate: shadow agreement over one hour before the capped live mode.
-agreement_target: 0.9
 # STEWARD-HQ-LIVE-ALIGN (0.3.39 P0 · Claude OP 11-28 07:3x «라이브 R1 을 shadow 기준에 맞춘다»). The space steward's LIVE
 # R1 (every scope · src/steward/space/model.ts planMatch) reads this block; the TS defaults are the same values.
 # 11-28 22:25Z: shadow paired 3 idle TC hands while live R1 wrote 3 × defer «no-idle-hand-anywhere».

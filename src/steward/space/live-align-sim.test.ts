@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { activeBoardVersion } from '../../ops-dashboard/current-version.js';
-import { hqShadowPath, loadLiveR1Policy } from './hq-shadow.js';
+import { loadLiveR1Policy } from '../../kit/steward-hq/index.js';
 import { resolveScope } from './config.js';
 import { DEFAULT_LIVE_R1, emptyScopeState, LEGACY_R1, planMatch } from './model.js';
 import { buildSnapshot, type SnapshotSources } from './sources.js';
@@ -143,16 +143,17 @@ describe('SIM STEWARD-HQ-LIVE-ALIGN — seeds 1 · 7 · 42 · 1127 · 2026', () 
       if (w.free.length > 4 && w.nRoster > 4) expect(rows.filter((r) => r.reason === 'tick-cap').length).toBe(w.nRoster - 4);
       // S1/S4/S6: never the 1-min hand, a holder, the judge hand or the no-pane hand.
       expect(assigns.some((a) => /->(TC-S0|TC-O\d|JUD-B|HAND-ELN-TA)@/.test(a))).toBe(false);
-      const shadow = readFileSync(hqShadowPath(root, 'OP'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-      expect(shadow.at(-1).noPane).toEqual(['HAND-ELN-TA']);
     });
 
-    test(`seed ${seed} · S2b without the live block (legacy numbers) the same world assigns 0 — the 22:25Z shape`, () => {
+    test(`seed ${seed} · S2b without the live block (legacy numbers) the scope R1 assigns 0 — the 22:25Z shape — and steward:hq pairs the same hands`, () => {
       const w = world(seed);
       const { effects, assigns } = effectsFor(w);
       const rows = r1Of(tick(w, `legacy-${seed}`, effects, { liveR1: () => ({ policy: LEGACY_R1, source: 'default' }) }));
       expect(assigns).toEqual([]);
-      expect(rows.filter((r) => r.action === 'assign')).toEqual([]);
+      // STEWARDS-LIVE: the HQ pairs (its own idle_min 2 · the claim-for door — absent in this world, so rows only).
+      const hq = rows.filter((r) => r.action === 'assign');
+      expect(hq.every((r) => r.reason.startsWith('hq-pair:'))).toBe(true);
+      expect(hq.length).toBe(Math.min(4, w.nRoster, w.free.length));
     });
 
     test(`seed ${seed} · S3 OP's tab assigns first in the same tick → no collision (one owner per cell · ≤ 1 cell per hand)`, () => {
@@ -196,7 +197,7 @@ describe('SIM STEWARD-HQ-LIVE-ALIGN — seeds 1 · 7 · 42 · 1127 · 2026', () 
 
     test(`seed ${seed} · S8 a broken policy file → the defaults (same pairs as S1)`, () => {
       const broken = join(root, 'steward-hq.yaml');
-      writeFileSync(broken, 'mode: shadow\nlive: [this is not a mapping\n');
+      writeFileSync(broken, 'mode: live\nlive: [this is not a mapping\n');
       const read = loadLiveR1Policy(broken);
       expect([read.source, read.policy.idleMin, read.policy.rosterStallExempt, read.policy.directLend]).toEqual(['default', 2, true, true]);
       const w = world(seed);

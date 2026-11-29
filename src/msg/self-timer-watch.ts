@@ -188,6 +188,8 @@ export interface WakerRecord {
   autoClose?: true;
   /** COND-WATCH — the evidence line the probe returned when the condition held. */
   evidence?: string;
+  /** Explicit causal ref carried from the originating request, never inferred from the observed outcome. */
+  causeRef?: string;
 }
 
 export class WakerBindingError extends Error {
@@ -228,7 +230,7 @@ export interface SelfTimerDeps {
   emit?: SelfTimerEmit;
   probes?: WaitProbes;
   /** 자리 주소로 notice 우편 — 돌려준 값은 우편 id. */
-  postNotice?: (seat: string, body: string) => Promise<number | null>;
+  postNotice?: (seat: string, body: string, refs?: string[]) => Promise<number | null>;
   pid?: number;
   isPidAlive?: (pid: number) => boolean;
   /**
@@ -276,7 +278,7 @@ interface Resolved {
   newId: () => string;
   emit: SelfTimerEmit;
   probes: WaitProbes;
-  postNotice: (seat: string, body: string) => Promise<number | null>;
+  postNotice: (seat: string, body: string, refs?: string[]) => Promise<number | null>;
   pid: number;
   isPidAlive: (pid: number) => boolean;
   waitContract: WaitContractPort | null;
@@ -349,6 +351,8 @@ export interface ArmWakerInput {
   cwd?: string;
   /** COND-WATCH — close the bound commitment (done ⊕ evidence) when the condition holds. */
   autoClose?: boolean;
+  /** An explicit causeRef from the originating request. */
+  causeRef?: string;
 }
 
 export interface ArmWakerResult {
@@ -390,6 +394,7 @@ export function armWaker(input: ArmWakerInput, deps: SelfTimerDeps = {}): ArmWak
     ...(parsed.kind === 'time' ? { fireAt: new Date(armed.getTime() + parsed.ms).toISOString() } : {}),
     status: 'armed', checks: 0,
     ...(input.autoClose ? { autoClose: true as const } : {}),
+    ...(input.causeRef && /^causeRef:\S+$/.test(input.causeRef) ? { causeRef: input.causeRef } : {}),
   };
   writeWakers(r.root, seat, [...wakers, waker]);
   const bound = r.ledger.attachWaker(seat, commitment.id, { wakerId: waker.id, condition });
@@ -553,7 +558,11 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
       catch (error) { r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.probeError, { seat: s, wakerId: id, condition: current.condition, error: `auto-close: ${String(error).slice(0, 180)}` }); }
     }
     if (closed) cancelCommitmentWakers(s, current.commitmentId, 'commitment done (watch satisfied)', shared(deps, r));
-    const messageId = await r.postNotice(s, formatSatisfiedNotice(current, commitment, evidence, closed));
+    const condition = parseWaitCondition(current.condition);
+    const signal = condition.kind === 'pr-merged' || condition.kind === 'pregate-receipt' ||
+      (condition.kind === 'cell-status' && condition.status === 'green');
+    const refs = signal && current.causeRef ? [current.causeRef] : undefined;
+    const messageId = await r.postNotice(s, formatSatisfiedNotice(current, commitment, evidence, closed), refs);
     const waker = updateWaker(r, s, id, messageId === null ? {} : { noticeMessageId: messageId });
     r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.fired, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, noticeMessageId: messageId });
     r.emit(COMMITMENT_WATCH_CATEGORY, COMMITMENT_WATCH_EVENTS.satisfied, { kind: parseWaitCondition(current.condition).kind, seat: s, wakerId: id, commitmentId: current.commitmentId, closed, evidence: evidence.slice(0, 200) });
@@ -894,19 +903,19 @@ const defaultWaitContract: WaitContractPort = {
 };
 
 /** 기본 notice — `msg post` 와 같은 길(영속 우편 ⊕ 받는 자리 깨움 · 깨움 실패는 우편 성패를 바꾸지 않는다). */
-async function defaultPostNotice(seat: string, body: string): Promise<number | null> {
+async function defaultPostNotice(seat: string, body: string, refs?: string[]): Promise<number | null> {
   // MAIL-ANTI-FLOOD F — a seat's own waker notice is a scheduled wake, not a mailbox row (11-25: 228 of OP's 1068 mails
   // were these). The seat's TUI drains the self-wake ledger into its ScheduleWakeup door. A failed append falls back to
   // the old mail row (nothing is dropped).
   try {
     const { appendDiverted } = await import('./diverted-mail.js');
-    appendDiverted('self-wake', { seat, from: seat, kind: SELF_TIMER_NOTICE_KIND, body, at: new Date().toISOString() });
+    appendDiverted('self-wake', { seat, from: seat, kind: SELF_TIMER_NOTICE_KIND, body, at: new Date().toISOString(), ...(refs ? { refs } : {}) });
     return null;
   } catch { /* fall back to the mail row below */ }
   const { openMsgStore } = await import('./msg-store.js');
   const store = openMsgStore();
   let id: number;
-  try { id = store.post({ from: seat, to: seat, kind: SELF_TIMER_NOTICE_KIND, body }).id; } finally { store.close(); }
+  try { id = store.post({ from: seat, to: seat, kind: SELF_TIMER_NOTICE_KIND, body, ...(refs ? { refs } : {}) }).id; } finally { store.close(); }
   try {
     const { wakeRecipient } = await import('../loops/msg-wake.js');
     await wakeRecipient(seat, id, { from: seat, kind: SELF_TIMER_NOTICE_KIND });

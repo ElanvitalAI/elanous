@@ -20,8 +20,24 @@ cooldown:
   escalate_factor: 2          # a new hit within escalate_window_sec of the last cooldown's end multiplies the last duration
   escalate_window_sec: 600
 
-# Per-seat GraphQL budget (<stateRoot>/gh-governor/ledger/<yyyymmdd>.jsonl): calls per rolling hour. Reads over it are refused
-# (writes are counted, never refused: a land / pr ready must not die on a counter · an unattributed caller is metered only).
+# GraphQL budget (<stateRoot>/gh-governor/ledger/<yyyymmdd>.jsonl · row s = seat · a = actor · ln = lane): calls per rolling hour.
+# Reads over it are refused (writes are counted, never refused: a land / pr ready must not die on a counter · an unattributed
+# caller is metered only).
+# GH-BUDGET-PER-ACTOR (0.3.40 P1 · 11-28 night): one pregate pump started from seats/OP spent OP's whole 300/h and starved the
+# land graph and eln OP (one seat by cwd). The budget key is the ACTOR (src/kit/gh-governor governorActor: ELANOUS_ACTOR → the
+# innermost non-seat identity link → els pane → the seat); the seat number stays as the outer ceiling over all its actors.
 budget:
-  graphql_per_seat_per_hour: 300
-  overrides: {}               # seat → per-hour number (e.g. { OP: 600 })
+  graphql_per_seat_per_hour: 300   # outer ceiling: every non-lane actor of one seat together
+  overrides: {}                    # seat → per-hour number (e.g. { OP: 600 })
+  graphql_per_actor_per_hour: 120  # inner cap: one actor — a runaway actor leaves the seat's other actors ≥ 180/h
+  actor_overrides: {}              # actor key → per-hour number (e.g. { 'pane:w1:p2': 200 })
+
+# Reserved lanes: an actor listed here (or a run of a listed graph — the graph runner stamps ELANOUS_ACTOR=graph:<id>/<runId> on
+# its cmd children) is metered against its lane only: no seat ceiling, no actor cap, no other actor can spend it.
+lanes:
+  land-graph:                      # land steward tick · train manager · landing heal (graphs/triggers/land-graph.yaml …)
+    actors: [graph:land-graph, graph:train-manager-agent, graph:landing-heal]
+    graphql_per_hour: 600
+  release-graph:                   # release loop · rocket · rehearsal (graphs/release · graphs/release-rocket · graphs/release-rehearsal)
+    actors: [graph:release-loop, graph:release-rocket, graph:release-rocket-agent, graph:release-rehearsal]
+    graphql_per_hour: 300

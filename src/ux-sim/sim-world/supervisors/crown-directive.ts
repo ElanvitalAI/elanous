@@ -13,7 +13,8 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import { crownRecordInput, pointDecisionToBus } from '../../../kit/decision-bus/index.js';
-import { CROWN_CARD_PREFIX, liveDirectiveRefusal, loadCrownDirectivePolicy, readDirectiveCards } from '../../../kit/crown-directive/index.js';
+import { CROWN_CARD_PREFIX, crownCardName, liveDirectiveRefusal, loadCrownDirectivePolicy, readDirectiveCards } from '../../../kit/crown-directive/index.js';
+import { readBus } from '../../../op-context-bus/bus.js';
 import { decisionBusSync } from '../../../loops/trigger-nodes.js';
 import { findSeatMemory, readSeatMemoryIndex, seatMemoryDir } from '../../../seat-memory/seat-memory.js';
 import { crownTurnTail } from '../../../seat-memory/seat-memory-layers.js';
@@ -77,9 +78,11 @@ async function guard(ctx: SimWorldScenarioContext, seed: number, engine: SimWorl
   // S2 — the card rides the tail of a turn whose words name neither MK nor a cell (a self-decided assign turn) · S1 — a long
   // session whose start snapshot predates the card gets the new index line too (here: only the card · S2 already carries it)
   const p = loadCrownDirectivePolicy();
-  const caps = { prefix: CROWN_CARD_PREFIX, turnMaxCards: p.turnMaxCards, turnMaxChars: p.turnMaxChars, updateMaxChars: p.updateMaxChars };
+  const caps = { prefix: CROWN_CARD_PREFIX, turnMaxCards: p.turnMaxCards, turnMaxChars: p.turnMaxChars, turnCardChars: p.turnCardChars, updateMaxChars: p.updateMaxChars };
   const tail = crownTurnTail({ seat: 'OP', dir: seatDir, nowMs: NOW.getTime(), snapshot: '- [older](older.md) — before the card' }, caps);
-  if (!tail || JSON.stringify(tail.cards) !== JSON.stringify([name]) || !tail.text.includes(`원문: «${quote}»`) || tail.updates !== 0)
+  // one line per card (name ⊕ description · the body stays behind memory_search · MEMORY-CORE-BLOCK FU 11-29)
+  const wantTailLine = `- ${name} — MK = 문서 P0 전담 s${seed} · 대상 MK · 만료 ${until}`;
+  if (!tail || JSON.stringify(tail.cards) !== JSON.stringify([name]) || !tail.text.split('\n').includes(wantTailLine) || tail.text.includes(`원문: «${quote}»`) || tail.updates !== 0)
     return fail('turn-tail', `${tag}: ${JSON.stringify(tail)}`);
 
   let clock = NOW;
@@ -105,12 +108,45 @@ async function guard(ctx: SimWorldScenarioContext, seed: number, engine: SimWorl
   return null;
 }
 
+/** No structured directive is a memory-only decision, not an absent card or an assignment restriction. */
+async function emptyDirective(ctx: SimWorldScenarioContext, seed: number, engine: SimWorldEngine, structured: boolean): Promise<SimWorldScenarioOutcome | null> {
+  const tag = `crown-empty-${structured ? 'structured' : 'absent'}-${engine}-s${seed}`;
+  const stateRoot = join(ctx.universeRoot, tag, 'state');
+  const seatState = join(ctx.universeRoot, tag, 'seats');
+  const relay = crownRecordInput({ summary: `일반 결정 s${seed}`, quote: `문서를 먼저 살펴보세요 s${seed}`, at: NOW.toISOString(), seat: 'CLAUDE-OP', ...(structured ? { directive: { seats: [], only: [], never: [] } } : {}) });
+  if (structured ? relay.input.scqa.q !== '지시 seats=' : relay.input.scqa.q !== undefined)
+    return fail('empty-directive-input', `${tag}: q=${JSON.stringify(relay.input.scqa.q)}`);
+  if (readDirectiveCards(stateRoot).length !== 0 || readBus(stateRoot, 'HQ').length !== 0)
+    return fail('empty-directive-initial-state', `${tag}: expected no cards or bus pointers`);
+  const ledger = new DecisionLedger({ stateDir: stateRoot, now: () => NOW, resolveVersion: versions, pointToBus: () => {} });
+  const entry = ledger.importRecorded(relay.input, undefined, { kind: 'imported', source: relay.source }, relay.note);
+  if (engine === 'legacy') pointDecisionToBus(stateRoot, entry, 'HQ', 'OP', NOW.getTime());
+  else await decisionBusSync({ runId: 'sim-empty', input: { stage: 'live', window: NOW.toISOString(), vars: { stateRoot, seatState } } as never, nodeInput: nodeInput() }, { now: NOW, git: null });
+  const cards = readDirectiveCards(stateRoot);
+  if (cards.length !== 1 || cards[0]!.source !== `decision:${entry.id}` || cards[0]!.seats.length || cards[0]!.only.length || cards[0]!.never.length)
+    return fail('empty-directive-card', `${engine} s${seed}: ${JSON.stringify(cards)}`);
+  const card = cards[0]!;
+  const memory = findSeatMemory(seatMemoryDir('OP', join(stateRoot, 'elanous', 'memory')), crownCardName(card));
+  if (!memory || !memory.body.includes(relay.note)) return fail('empty-directive-memory', `${engine} s${seed}: missing decision memory`);
+  const refusal = liveDirectiveRefusal({ seat: 'MK', cellId: 'INFRA-1', action: 'assign' }, { stateRoot, seatState, now: NOW });
+  const bus = readBus(stateRoot, 'HQ');
+  if (refusal !== null || bus.length !== 1) return fail('empty-directive-edge', `${engine} s${seed}: refusal=${refusal} bus=${bus.length}`);
+  ctx.recorder.seam('decision→empty-directive', { engine, seed, directive: relay.input.scqa.q ?? null }, { cards: cards.length, memoryOnly: card.seats.length === 0, busPointers: bus.length, refusal });
+  ctx.recorder.event('crown-directive:empty', { engine, seed, structured, cardId: card.id, memoryOnly: card.seats.length === 0 });
+  return null;
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'CROWN-DIRECTIVE-ASSIGN-GUARD',
     title: 'CEO directive «MK = docs P0 only» → memory card (pinned) · MK ← infra cell refused 1 (card · words · role) · docs cell / other seat assigned · after expiry assigned · memory card removed',
     async run(ctx) {
-      for (const seed of [0, 1, 2, 3, 4].map((i) => ctx.seed + i)) { const out = await guard(ctx, seed, ctx.engine); if (out) return out; }
+      for (const seed of [0, 1, 2, 3, 4].map((i) => ctx.seed + i)) {
+        const out = await guard(ctx, seed, ctx.engine); if (out) return out;
+        for (const structured of [false, true]) {
+          const empty = await emptyDirective(ctx, seed, ctx.engine, structured); if (empty) return empty;
+        }
+      }
       ctx.recorder.event('crown-directive:scene', { scenario: ctx.scenarioId, engine: ctx.engine, seeds: 5 });
       return { ok: true };
     },

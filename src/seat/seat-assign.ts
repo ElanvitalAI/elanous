@@ -34,6 +34,7 @@ import { preapprovalLine, type PreapprovedPool } from './resource-preapproval.js
 import { isJudgeHand, pickPoolHand, POOL_SEAT, type HandPoolEntry } from './hand-pool.js';
 import { freeHands, noIdleHandLine, wip1Decide, type CellActivity, type HeldCell, type Wip1Decision, type Wip1Policy } from './seat-assign-wip1.js';
 import type { AreaFit } from '../kit/seat-area/index.js';
+import type { WriterHold } from '../kit/work-pull/index.js';
 
 export const ASSIGN_DUE_MS = 30 * 60_000;
 export const LIVE_WRITER_MS = 2 * 60 * 60_000;
@@ -178,6 +179,12 @@ export interface SeatAssignDeps {
   readonly seatFit?: (seat: string, item: ChecklistItem) => AreaFit;
   /** ELN-OP-CROWN-MEMORY: the active CEO directive card this assignment contradicts → the refusal line (kit/crown-directive). Absent or a throw = no check. */
   readonly directiveRefusal?: (q: { readonly seat: string; readonly cellId: string; readonly action: 'assign' }) => string | null;
+  /**
+   * ASSIGN-SINGLE-WRITER-AT-DOOR (kit/work-pull writerHold): who already writes this cell, if anyone but `seat` — the writer
+   * event's lease · an open `work block` the awaited seat has not answered · an open PR naming the cell from another seat.
+   * A hold refuses (`single-writer` · a human's --force passes, logged). Absent or a throw = no check.
+   */
+  readonly writerHold?: (cellId: string, seat: string, version: string) => WriterHold | null | undefined;
 }
 
 /** The idle-hands pressure that opens HQ's direct assignment past a live scope steward. */
@@ -202,7 +209,7 @@ export type SeatAssignResult =
     readonly opDirect?: { readonly steward: string; readonly pressure: IdlePressure; readonly by: 'op-direct' | 'coord-direct' };
     /** WIP1-ASSIGN-GUARD: cells of the hand put back on the board (lower priority preempted · stale). */
     readonly returned?: readonly string[] }
-  | { readonly ok: false; readonly code: 'not-coordinator' | 'unknown-seat' | 'unknown-cell' | 'live-writer' | 'pool-empty' | 'judge-hand' | 'steward-owns' | 'off-target' | 'off-area' | 'rate-folded' | 'wip-1' | 'crown-directive'; readonly reason: string; readonly writers?: readonly AttributedWriter[]; readonly suggest?: string };
+  | { readonly ok: false; readonly code: 'not-coordinator' | 'unknown-seat' | 'unknown-cell' | 'live-writer' | 'pool-empty' | 'judge-hand' | 'steward-owns' | 'off-target' | 'off-area' | 'rate-folded' | 'wip-1' | 'crown-directive' | 'single-writer'; readonly reason: string; readonly writers?: readonly AttributedWriter[]; readonly suggest?: string };
 
 const PATH_TOKEN = /(?:^|[\s`'"(])((?:src|scripts|docs|bin|tests?|packages|apps|\.rules)\/[A-Za-z0-9_.\/-]+)/g;
 
@@ -359,6 +366,18 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
     return { ok: false, code: 'crown-directive', reason: `seat assign: ${directive}` };
   }
   if (directive) log('seat.assign.directive-forced', { seat, cellId: cell.item.id, actor });
+  // ASSIGN-SINGLE-WRITER-AT-DOOR — a cell another seat already writes is not handed to a second hand (every caller · the
+  // steward's own R1 too): the caller picks the next READY cell. A human's --force passes it (logged).
+  let hold: WriterHold | null | undefined = null;
+  try { hold = deps.writerHold?.(cell.item.id, seat, cell.version); } catch (error) { log('seat.assign.single-writer-unavailable', { seat, cellId: cell.item.id, actor, error: String(error).slice(0, 160) }); }
+  // The awaited seat assigning the cell itself IS its answer (OP decides, then assigns) — never the steward on its behalf
+  // (11-28: «blocked-on:TC» → «[행정관 · TC] stalled-from:TC» → the next hand blocked again).
+  if (hold && hold.signal === 'block' && hold.holder === actor && !input.steward) { log('seat.assign.block-answered', { seat, cellId: cell.item.id, actor, ref: hold.ref }); hold = null; }
+  if (hold && !input.force) {
+    log('seat.assign.refused', { seat, cellId: cell.item.id, actor, code: 'single-writer', holder: hold.holder, signal: hold.signal, ref: hold.ref });
+    return { ok: false, code: 'single-writer', reason: `seat assign: ${cell.item.id} already has a writer — ${hold.holder} (${hold.signal} ${hold.ref}); assign another READY cell (eln work next picks one), or a human passes --force` };
+  }
+  if (hold) log('seat.assign.force-past-single-writer', { seat, cellId: cell.item.id, actor, holder: hold.holder, signal: hold.signal });
   // WIP1-ASSIGN-GUARD — a hand holds ONE active cell (every caller: OP · coordinators · stewards; --force/--p0 do not lift it).
   // Only hands are bound: the seat must be in the federation hand pool view. Refusal here; returns run after the writer check.
   let wip1: Wip1Decision | null = null;

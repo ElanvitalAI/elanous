@@ -10,6 +10,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { loadOpsPolicyPack } from '../../definitions/ops-policy.js';
 
 export interface MailRoutePolicy {
   /** The digest window every seat-turn fold shares (bus wake · coach note · OP machine digest). */
@@ -21,12 +22,12 @@ export interface MailRoutePolicy {
 export const MAIL_ROUTE_POLICY_DEFAULTS: MailRoutePolicy = { windowMs: 30 * 60_000, foldedWindowMs: 10 * 60_000 };
 
 /** Parse a policy object — any missing or invalid field keeps the code default. Pure. */
-export function mailRoutePolicyFrom(raw: unknown): MailRoutePolicy {
+export function mailRoutePolicyFrom(raw: unknown, defaults: MailRoutePolicy = MAIL_ROUTE_POLICY_DEFAULTS): MailRoutePolicy {
   const o = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   const minutes = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 24 * 60 ? v * 60_000 : d);
   return {
-    windowMs: minutes(o.windowMinutes, MAIL_ROUTE_POLICY_DEFAULTS.windowMs),
-    foldedWindowMs: minutes(o.foldedWindowMinutes, MAIL_ROUTE_POLICY_DEFAULTS.foldedWindowMs),
+    windowMs: minutes(o.windowMinutes, defaults.windowMs),
+    foldedWindowMs: minutes(o.foldedWindowMinutes, defaults.foldedWindowMs),
   };
 }
 
@@ -34,17 +35,20 @@ export function mailRoutePolicyFile(root: string = join(elanousStateRoot(), 'msg
   return join(root, 'mail-route-policy.json');
 }
 
-const cache = new Map<string, { mtimeMs: number; policy: MailRoutePolicy }>();
+const cache = new Map<string, { mtimeMs: number; packKey: string; policy: MailRoutePolicy }>();
 
 /** The policy in force (re-read only when the file changes). Fail-open to the defaults. */
 export function readMailRoutePolicy(file: string = mailRoutePolicyFile()): MailRoutePolicy {
+  let packDefault = MAIL_ROUTE_POLICY_DEFAULTS;
+  try { packDefault = mailRoutePolicyFrom(loadOpsPolicyPack().mailRoute); } catch { /* preserve legacy fallback */ }
   let mtimeMs: number;
-  try { mtimeMs = statSync(file).mtimeMs; } catch { cache.delete(file); return MAIL_ROUTE_POLICY_DEFAULTS; }
+  try { mtimeMs = statSync(file).mtimeMs; } catch { cache.delete(file); return packDefault; }
+  const packKey = JSON.stringify(packDefault);
   const hit = cache.get(file);
-  if (hit && hit.mtimeMs === mtimeMs) return hit.policy;
-  let policy = MAIL_ROUTE_POLICY_DEFAULTS;
-  try { policy = mailRoutePolicyFrom(JSON.parse(readFileSync(file, 'utf8'))); } catch { /* invalid JSON = defaults */ }
-  cache.set(file, { mtimeMs, policy });
+  if (hit && hit.mtimeMs === mtimeMs && hit.packKey === packKey) return hit.policy;
+  let policy = packDefault;
+  try { policy = mailRoutePolicyFrom(JSON.parse(readFileSync(file, 'utf8')), packDefault); } catch { /* invalid JSON = defaults */ }
+  cache.set(file, { mtimeMs, packKey, policy });
   return policy;
 }
 

@@ -12,7 +12,7 @@ import { applyLayout, feedWriter, parseLayoutCommand } from './layout.js';
 import { describePlan, planFromGoal, type LlmText, type PlanResult } from './planner.js';
 import { elevenLabsTts, goalLanguage, runVoice } from './voice.js';
 import { runOrchestration, type ControlCommand, type RunReport, type WorkerBackend } from './runner.js';
-import { normalizePattern, parseSpecYaml, specToYaml, type OrchestrationSpec, type WorkerKind } from './spec.js';
+import { normalizePattern, parseSpecYaml, specToYaml, type OrchestrationSpec, type OrchestrationWorkerRuntime } from './spec.js';
 
 /** Runs live under the universe's state root (the isolation resolver; an explicit env — tests, the TUI tool — may name one). */
 export const orchestrationsRoot = (env: NodeJS.ProcessEnv = process.env): string =>
@@ -34,7 +34,7 @@ export function parseControlText(text: string): ControlCommand | undefined {
   const t = text.trim().toLowerCase();
   if (/^(stop|cancel|abort|halt)\b|멈춰|중지|그만/u.test(t)) return { op: 'stop' };
   const add = /\badd\s+(\d+)\s*(?:more\s+)?(eln|codex|claude)?\s*(?:workers?|agents?|tabs?)?|(\d+)\s*(?:명|개)\s*(?:더|추가)/u.exec(t);
-  if (add) { const kind = add[2] as WorkerKind | undefined; return { op: 'add-workers', count: Math.max(1, Number(add[1] ?? add[3])), ...(kind ? { kind } : {}) }; }
+  if (add) { const kind = add[2] as OrchestrationWorkerRuntime | undefined; return { op: 'add-workers', count: Math.max(1, Number(add[1] ?? add[3])), ...(kind ? { kind } : {}) }; }
   const spot = /^(?:spotlight|focus(?:\s+on)?)\s+(.+)$/u.exec(t);
   if (spot?.[1]) return { op: 'spotlight', target: spot[1].trim() };
   return undefined;

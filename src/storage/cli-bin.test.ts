@@ -38,6 +38,10 @@ describe('resolveCliBin', () => {
     expect(found).toBe(fake);
   });
 
+  test('cron PATH에 없어도 알려진 Homebrew gh 경로를 찾는다', () => {
+    expect(resolveCliBin('gh', { pathEnv: '/usr/bin:/bin', home: '/home/test', exists: path => path === '/opt/homebrew/bin/gh' })).toBe('/opt/homebrew/bin/gh');
+  });
+
   test('없으면 null', () => {
     _setCliBinSearchForTesting(() => ['/no/such/az']);
     expect(resolveCliBin('az', { exists: () => false })).toBeNull();

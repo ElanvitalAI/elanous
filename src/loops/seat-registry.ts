@@ -1,4 +1,4 @@
-import { readFileSync as readFileSyncFs } from 'node:fs';
+import { readFileSync as readFileSyncFs, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const registryFileRead: { read: (path: string) => string } = {
@@ -25,6 +25,8 @@ export interface SeatRegistryEntry {
   readonly optIn: boolean;
   /** Optional: the agent body in the pane. Absent = not declared (old files stay valid). */
   readonly runtime?: SeatAgentRuntime;
+  /** HAND-NAME-GENERAL — the seat's old names (renamed rows). Mail · cell owners · live panes under an old name resolve here. */
+  readonly aliases?: readonly string[];
 }
 
 export interface SeatRegistry { readonly version: 1; readonly seats: readonly SeatRegistryEntry[] }
@@ -62,10 +64,41 @@ function parseRegistry(raw: unknown): SeatRegistry {
     if (entry.wake === 'none' && target !== undefined && !TARGET.test(target) && !ELS_TARGET.test(target)) throw new Error(`seats[${index}].target is invalid`);
     if (host === 'unknown' && (entry.wake !== 'none' || target !== undefined || entry.optIn !== false)) throw new Error('unknown host cannot bind a wake target');
     if (entry.runtime !== undefined && !SEAT_AGENT_RUNTIMES.includes(entry.runtime as SeatAgentRuntime)) throw new Error(`seats[${index}].runtime must be eln, claude-code or codex`);
+    let aliases: string[] | undefined;
+    if (entry.aliases !== undefined) {
+      if (!Array.isArray(entry.aliases) || entry.aliases.some((a) => typeof a !== 'string' || !ADDRESS.test(a.trim().toUpperCase()) || a.trim().toUpperCase() === address)) throw new Error(`seats[${index}].aliases must be other seat ids`);
+      aliases = (entry.aliases as string[]).map((a) => a.trim().toUpperCase());
+    }
     return { address, host, ...(target ? { target } : {}), wake: entry.wake, replyBody: entry.replyBody, optIn: entry.optIn,
-      ...(entry.runtime === undefined ? {} : { runtime: entry.runtime as SeatAgentRuntime }) };
+      ...(entry.runtime === undefined ? {} : { runtime: entry.runtime as SeatAgentRuntime }), ...(aliases?.length ? { aliases } : {}) };
   });
+  // One name, one seat: an alias is never another row's address nor another row's alias.
+  const owner = new Map<string, string>();
+  for (const row of seats) for (const a of row.aliases ?? []) {
+    if (seen.has(a)) throw new Error(`alias ${a} of ${row.address} is a seat address`);
+    if (owner.has(a)) throw new Error(`alias ${a} belongs to ${owner.get(a)} and ${row.address}`);
+    owner.set(a, row.address);
+  }
   return { version: 1, seats };
+}
+
+/** HAND-NAME-GENERAL — old name → current seat, from the registry rows' `aliases`. Pure. */
+export function aliasMapOf(rows: readonly SeatRegistryEntry[]): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const row of rows) for (const a of row.aliases ?? []) out.set(a, row.address);
+  return out;
+}
+
+let aliasMemo: { path: string; mtimeMs: number; map: ReadonlyMap<string, string> } | undefined;
+/** The registry's alias map, re-read when the file changes · absent / invalid / unreadable = no aliases. */
+export function registryAliasMap(path: string): ReadonlyMap<string, string> {
+  let mtimeMs: number;
+  try { mtimeMs = statSync(path).mtimeMs; } catch { return new Map(); }
+  if (aliasMemo && aliasMemo.path === path && aliasMemo.mtimeMs === mtimeMs) return aliasMemo.map;
+  const read = readSeatRegistry(path);
+  const map = read.status === 'ready' ? aliasMapOf(read.registry.seats) : new Map<string, string>();
+  aliasMemo = { path, mtimeMs, map };
+  return map;
 }
 
 export function readSeatRegistry(path: string, contents?: string): SeatRegistryRead {
@@ -199,4 +232,76 @@ export function readSeatRegistryV2(path: string, contents?: string):
 export function seatRegistryV2Entry(registry: SeatRegistryV2, address: string): SeatRegistryEntryV2 | undefined {
   const key = address.trim().toUpperCase();
   return registry.seats.find(entry => entry.address === key);
+}
+
+// ── HAND-TAB-ONE-CONTRACT 3/3 ⓑ — the registry follows the live els panes ─────────────────────────────
+// S (11-29 measured): 0 of 30 els rows pointed at a live pane, 8 rows said runtime eln while the pane ran codex, ADMIN had
+//    no row — nothing wrote seat-registry.json when a tab opened or closed (only the manual `eln msg address register`).
+// A: one pure rule — the live els list (seat ⊕ address ⊕ kind) is the truth for local els / none rows, and for local herdr
+//    rows of a seat that now has an els pane. Remote (tmux · remote host) rows are never touched.
+//    · a live pane, row absent → added (wake els · opt-in only when `els seat` just opened it)
+//    · a live pane, row elsewhere → rebound to the live pane (els → els keeps the seat's opt-in · other → off unless opened)
+//    · a live pane whose kind names a runtime (eln · codex · claude) the row disagrees with → runtime follows the pane
+//    · no live pane, local els row → unbound (wake none — an eln body still reads its own queue)
+//    · a seat with two live panes → left as is (ambiguous)
+
+export interface LiveSeatPane { readonly seat: string; readonly address: string; readonly kind?: string }
+export interface SeatBindingChange {
+  readonly seat: string;
+  readonly change: 'added' | 'rebound' | 'unbound' | 'runtime' | 'ambiguous';
+  readonly from?: string;
+  readonly to?: string;
+}
+
+const LOCAL_ELS_ADDRESS = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const RUNTIME_OF_KIND: Readonly<Record<string, SeatAgentRuntime>> = { eln: 'eln', codex: 'codex', claude: 'claude-code', 'claude-code': 'claude-code' };
+
+/** Pure: the registry rows after the live els panes are applied, and what changed. `opened` = seats `els seat`/`els up` just opened. */
+export function reconcileElsBindings(rows: readonly SeatRegistryEntry[], live: readonly LiveSeatPane[], opened: ReadonlySet<string> = new Set()): { readonly seats: SeatRegistryEntry[]; readonly changes: SeatBindingChange[] } {
+  const panes = new Map<string, LiveSeatPane[]>();
+  // Only a local els address (ws/tab/pane) binds — a host-prefixed (federated) address is another host's pane.
+  // HAND-NAME-GENERAL: a live tab still under its old name binds to the renamed row (the old name retires when that tab closes).
+  const aliases = aliasMapOf(rows);
+  for (const p of live) { const raw = p.seat.trim().toUpperCase(); const s = aliases.get(raw) ?? raw; if (s && LOCAL_ELS_ADDRESS.test(p.address)) panes.set(s, [...(panes.get(s) ?? []), p]); }
+  const changes: SeatBindingChange[] = [];
+  const out: SeatRegistryEntry[] = [];
+  const seen = new Set<string>();
+  const runtimeOf = (p: LiveSeatPane): SeatAgentRuntime | undefined => (p.kind ? RUNTIME_OF_KIND[p.kind] : undefined);
+  for (const row of rows) {
+    seen.add(row.address);
+    const mine = panes.get(row.address) ?? [];
+    const localEls = row.host === 'local' && (row.wake === 'els' || row.wake === 'none');
+    const localHerdr = row.host === 'local' && row.wake === 'herdr';
+    if (mine.length > 1) { changes.push({ seat: row.address, change: 'ambiguous' }); out.push(row); continue; }
+    if (mine.length === 1 && (localEls || localHerdr || (row.host === 'unknown' && row.wake === 'none'))) {
+      const pane = mine[0]!;
+      const target = `els:${pane.address}`;
+      let next: SeatRegistryEntry = row;
+      if (row.wake !== 'els' || row.target !== target || row.host !== 'local') {
+        const optIn = opened.has(row.address) ? true : row.wake === 'els' ? row.optIn : false;
+        next = { ...row, host: 'local', target, wake: 'els', optIn };
+        changes.push({ seat: row.address, change: 'rebound', ...(row.target ? { from: row.target } : {}), to: target });
+      } else if (opened.has(row.address) && !row.optIn) next = { ...row, optIn: true };
+      const runtime = runtimeOf(pane);
+      if (runtime && runtime !== next.runtime) { changes.push({ seat: row.address, change: 'runtime', ...(next.runtime ? { from: next.runtime } : {}), to: runtime }); next = { ...next, runtime }; }
+      out.push(next);
+      continue;
+    }
+    if (mine.length === 0 && row.host === 'local' && row.wake === 'els') {
+      const { target: _t, ...rest } = row;
+      out.push({ ...rest, wake: 'none', optIn: false });
+      changes.push({ seat: row.address, change: 'unbound', ...(row.target ? { from: row.target } : {}) });
+      continue;
+    }
+    out.push(row);
+  }
+  for (const [seat, mine] of panes) {
+    if (seen.has(seat) || !ADDRESS.test(seat)) continue;
+    if (mine.length > 1) { changes.push({ seat, change: 'ambiguous' }); continue; }
+    const pane = mine[0]!;
+    const runtime = runtimeOf(pane);
+    out.push({ address: seat, host: 'local', target: `els:${pane.address}`, wake: 'els', replyBody: 'agent', optIn: opened.has(seat), ...(runtime ? { runtime } : {}) });
+    changes.push({ seat, change: 'added', to: `els:${pane.address}` });
+  }
+  return { seats: out.sort((a, b) => a.address.localeCompare(b.address)), changes };
 }

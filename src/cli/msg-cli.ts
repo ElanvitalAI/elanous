@@ -717,8 +717,18 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
           // G — an order from above on the ladder is never folded (same ladder relation the receiver's router reads).
           let senderAbove: boolean | undefined;
           try { senderAbove = senderAboveOnLadder(loadFederationLadder(), envelope.from, envelope.to); } catch { senderAbove = undefined; }
-          // OUTBOUND-COALESCE (H6) — an ordinary order from above joins the sender's still-unread mail to the same receiver (≤10 min).
-          if (opts.coalesce !== false && opts.originKey === undefined && coalesceEligible({ senderAbove: senderAbove === true, kind: envelope.kind ?? null, intent: envelope.intent ?? null, priority: envelope.priority ?? null,
+          // This legacy sender/receiver coalescer does not know the cause and
+          // runs before the durable post path. Signals and protected traffic
+          // must reach that path rather than being merged into unrelated mail.
+          const preserveSignal = (envelope.refs ?? []).some(ref => /^(?:causeRef|dedupKey|security|urgent)(?::|$)/i.test(ref))
+            || /^(?:status|receipt|alert|urgent|security|decision|request|question)$/i.test(envelope.kind ?? '')
+            || /^(?:human|ceo|대표)$/i.test(envelope.from)
+            || Boolean(envelope.crownDirective?.trim())
+            || (envelope.priority ?? 0) >= 1
+            || envelope.intent === 'alert'
+            || /(?:🚨|\b(?:urgent|security)\b|긴급|보안)/i.test(envelope.body);
+          // OUTBOUND-COALESCE (H6) — ordinary orders only.
+          if (!preserveSignal && opts.coalesce !== false && opts.originKey === undefined && coalesceEligible({ senderAbove: senderAbove === true, kind: envelope.kind ?? null, intent: envelope.intent ?? null, priority: envelope.priority ?? null,
             crownDirective: envelope.crownDirective ?? null, goal: envelope.goal ?? null, supersedes: envelope.supersedes ?? null, to: envelope.to, ...(replyToOpt === undefined ? {} : { replyTo: 1 }),
             ...(opts.needsReply === undefined ? {} : { needsReply: opts.needsReply }) })) {
             const joined = store.coalesceInto(envelope.from, envelope.to, envelope.body, COALESCE_WINDOW_MS, (deps.now ?? (() => new Date()))());
@@ -773,6 +783,8 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       if (decided?.action === 'post' && decided.warning) out.error(decided.warning);
       if (stored === null) throw new Error('msg post: nothing stored');
       const posted: Message = stored;
+      // MAIL-DEAD-ADDRESS-GUARD — the address book moved it (an old address → its answering party): say so once.
+      if (posted.to !== canonicalMessageAddress(envelope.to) && (posted.refs ?? []).some(r => r.startsWith('forwarded-from:'))) out.error(`msg post: ${envelope.to} → forwarded to ${posted.to} (address book)`);
       // OUTBOUND-COALESCE (H6) — the sender's outbound rate (metric · soft budget read by its own inbox snapshot).
       try { debug.log('msg.outbound', 'rate', { seat: from, per30m: withStore(store => store.countSentSince(from, new Date(Date.now() - OUTBOUND_WINDOW_MS))) }); } catch { /* metric only */ }
       if (coalescedInto !== null) {
@@ -869,7 +881,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       // 재시작도 관측도 post 의 성패를 바꾸지 않는다.
       try { await supervisePostOffice(); } catch { /* post office is fail-open */ }
       try {
-        const woke = await (deps.wake ?? wakeRecipient)(to, posted.id, { from, ...(opts.kind === undefined ? {} : { kind: opts.kind }) },
+        const woke = await (deps.wake ?? wakeRecipient)(posted.to, posted.id, { from, ...(opts.kind === undefined ? {} : { kind: opts.kind }) },
           { ...deps.wakeDeps, warn: noBody ? () => {} : line => out.error(line) });
         if (woke?.wake === 'els' && woke.result !== 'injected')
           out.error(`msg wake: ${to} ${woke.result === 'busy' ? 'deferred' : 'not confirmed; check before retry'} (${woke.result}${woke.reason ? `: ${woke.reason}` : ''}); message #${posted.id} remains stored`);

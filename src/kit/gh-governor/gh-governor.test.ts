@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  activeCooldown, classifyGhCall, cooldownPath, detectRateLimit, ghGovernorPolicyPath, governGhRun, governorSeat, graphqlUsedLastHour,
-  isGovernorRefusal, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
+  activeCooldown, classifyGhCall, cooldownPath, detectRateLimit, ghGovernorPolicyPath, governGhRun, governorActor, governorSeat, graphqlUsedLastHour,
+  graphRunActor, isActorKey, isGovernorRefusal, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
 } from './index.js';
 import { invalidateOpenPrSnapshot, readOpenPrSnapshot, snapshotPath, type SnapshotDeps, type SnapshotRun } from './open-pr-snapshot.js';
 
@@ -23,6 +23,16 @@ describe('policy (graphs/policies/gh-governor.yaml)', () => {
     expect([p.snapshot.ttlSec, p.snapshot.staleMaxSec, p.snapshot.waitForRefresherSec, p.snapshot.listLimit, p.snapshot.filesBatch]).toEqual([60, 900, 20, 1000, 25]);
     expect([p.cooldown.defaultSec, p.cooldown.maxSec, p.cooldown.escalateFactor, p.cooldown.escalateWindowSec]).toEqual([120, 900, 2, 600]);
     expect(p.budget.graphqlPerSeatPerHour).toBe(300);
+    expect(p.budget.graphqlPerActorPerHour).toBe(120);
+    expect(p.lanes.map(l => [l.name, l.graphqlPerHour])).toEqual([['land-graph', 600], ['release-graph', 300]]);
+    expect(p.lanes[0]!.actors).toContain('graph:land-graph');
+    expect(p.lanes[1]!.actors).toContain('graph:release-loop');
+  });
+  test('a lane with a malformed actor or a missing number is refused', () => {
+    const base = readFileSync(ghGovernorPolicyPath(), 'utf8');
+    expect(() => parseGhGovernorPolicy(base.replace('actors: [graph:land-graph,', 'actors: [land graph,'))).toThrow('gh-governor policy: invalid lanes.land-graph.actors');
+    expect(() => parseGhGovernorPolicy(base.replace('graphql_per_hour: 600', 'graphql_per_hour: lots'))).toThrow('gh-governor policy: invalid lanes.land-graph.graphql_per_hour');
+    expect(() => parseGhGovernorPolicy(base.replace(/\n  graphql_per_actor_per_hour: \d+[^\n]*/, ''))).toThrow('gh-governor policy: invalid budget.graphql_per_actor_per_hour');
   });
   test('a missing number is refused, not defaulted', () => {
     expect(() => parseGhGovernorPolicy('open_pr_snapshot: { ttl_sec: 60 }\n')).toThrow('gh-governor policy: invalid open_pr_snapshot.stale_max_sec');
@@ -107,6 +117,73 @@ describe('per-seat GraphQL budget', () => {
     const daemon = gov(root, 'unattributed', now, p); // metered, never refused
     for (let i = 0; i < 5; i++) expect(governGhRun(daemon, ['pr', 'view', String(i)], () => ok('{}')).status).toBe(0);
     expect(graphqlUsedLastHour(daemon, 'unattributed')).toBe(5);
+  });
+  test('the seat ceiling still caps all actors of a seat together', () => {
+    const root = tmp(); const now = () => T0;
+    const p = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8').replace('graphql_per_seat_per_hour: 300', 'graphql_per_seat_per_hour: 5').replace('graphql_per_actor_per_hour: 120', 'graphql_per_actor_per_hour: 3'));
+    const a = { ...gov(root, 'OP', now, p), actor: 'pane:w1:p1' };
+    const b = { ...gov(root, 'OP', now, p), actor: 'pane:w1:p2' };
+    const statuses = [a, a, a, a, b, b, b].map((d, i) => governGhRun(d, ['pr', 'view', String(i)], () => ok('{}')).status);
+    expect(statuses).toEqual([0, 0, 0, 75, 0, 0, 75]);
+    const last = governGhRun(b, ['pr', 'view', '9'], () => ok('{}'));
+    expect(last.stderr.toString()).toContain('[gh-governor] REFUSED pr view · seat OP GraphQL budget 5/5 per hour');
+  });
+});
+
+describe('per-actor GraphQL budget (GH-BUDGET-PER-ACTOR)', () => {
+  const small = () => parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8')
+    .replace('graphql_per_seat_per_hour: 300', 'graphql_per_seat_per_hour: 6').replace('graphql_per_actor_per_hour: 120', 'graphql_per_actor_per_hour: 4')
+    .replace('graphql_per_hour: 600', 'graphql_per_hour: 3'));
+  test('one actor over its cap is refused; another actor of the same seat and the land-graph lane still pass', () => {
+    const root = tmp(); const now = () => T0; const p = small();
+    const pump = { ...gov(root, 'OP', now, p), actor: 'seat:OP' };
+    const elnOp = { ...gov(root, 'OP', now, p), actor: 'pane:wK:p1' };
+    const land = { ...gov(root, 'OP', now, p), actor: 'graph:land-graph/run-7' };
+    for (let i = 0; i < 4; i++) expect(governGhRun(pump, ['pr', 'view', String(i)], () => ok('{}')).status).toBe(0);
+    const refused = governGhRun(pump, ['pr', 'diff', '9'], () => ok('{}'));
+    expect([refused.status, refused.refused]).toEqual([75, 'budget']);
+    expect(refused.stderr.toString()).toContain('[gh-governor] REFUSED pr diff · actor seat:OP GraphQL budget 4/4 (seat OP 4/6) per hour');
+    expect(governGhRun(elnOp, ['pr', 'view', '9'], () => ok('{}')).status).toBe(0);
+    // the lane is billed apart: its 3 pass even though the seat has spent 5 of 6
+    expect([0, 1, 2].map(i => governGhRun(land, ['pr', 'view', String(i)], () => ok('{}')).status)).toEqual([0, 0, 0]);
+    const laneOver = governGhRun(land, ['pr', 'view', '3'], () => ok('{}'));
+    expect(laneOver.stderr.toString()).toContain('[gh-governor] REFUSED pr view · lane land-graph (graph:land-graph/run-7) GraphQL budget 3/3 per hour');
+    expect(graphqlUsedLastHour(pump, 'OP')).toBe(5);
+    const rows = readFileSync(ledgerPath(root, T0), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { s: string; a: string; ln?: string; o: string });
+    expect(rows.filter(r => r.o === 'budget').map(r => [r.s, r.a, r.ln ?? null])).toEqual([['OP', 'seat:OP', null], ['OP', 'graph:land-graph/run-7', 'land-graph']]);
+    expect(rows.filter(r => r.ln === 'land-graph' && r.o === 'ok')).toHaveLength(3);
+  });
+  test('an unattributed daemon stays metered only; an unattributed lane actor has its lane number', () => {
+    const root = tmp(); const now = () => T0; const p = small();
+    const daemon = gov(root, 'unattributed', now, p);
+    for (let i = 0; i < 8; i++) expect(governGhRun(daemon, ['pr', 'view', String(i)], () => ok('{}')).status).toBe(0);
+    const release = { ...gov(root, 'unattributed', now, p), actor: 'graph:release-loop/r1' };
+    expect(laneOf(p, release.actor)?.name).toBe('release-graph');
+    expect(governGhRun(release, ['pr', 'view', '1'], () => ok('{}')).status).toBe(0);
+  });
+  test('rows written before actors (no `a`) bill the seat actor', () => {
+    const root = tmp(); const now = () => T0; const p = small();
+    mkdirSync(join(ledgerPath(root, T0), '..'), { recursive: true });
+    writeFileSync(ledgerPath(root, T0), Array.from({ length: 4 }, (_, i) => JSON.stringify({ t: T0 - 1000 - i, s: 'OP', k: 'graphql', w: 0, l: 'pr view', o: 'ok' })).join('\n') + '\n');
+    expect(governGhRun({ ...gov(root, 'OP', now, p), actor: 'seat:OP' }, ['pr', 'view', '1'], () => ok('{}')).refused).toBe('budget');
+    expect(governGhRun({ ...gov(root, 'OP', now, p), actor: 'pane:p9' }, ['pr', 'view', '1'], () => ok('{}')).status).toBe(0);
+  });
+  test('the actor of a process: ELANOUS_ACTOR → non-seat identity link → els pane → seat', () => {
+    expect(governorActor({ ELANOUS_ACTOR: graphRunActor('land-graph', 'run-1'), ELANOUS_TRACK: 'OP' }, '/x')).toBe('graph:land-graph/run-1');
+    expect(governorActor({ ELANOUS_ACTOR: 'pregate-pump' }, '/h/hq/seats/OP')).toBe('actor:pregate-pump');
+    expect(governorActor({ ELANOUS_ACTOR: 'bad actor', ELANOUS_TASK_CARD_ID: 'GH-1' }, '/h/hq/seats/OP')).toBe('ta-card:GH-1');
+    expect(governorActor({ ELANOUS_LOOP_NAME: 'land-steward', ELANOUS_ELS_PANE: 'w1:p2' }, '/h/hq/seats/OP')).toBe('loop-agent:land-steward');
+    expect(governorActor({ ELANOUS_ELS_PANE: 'w1:p2' }, '/h/hq/seats/OP')).toBe('pane:w1:p2');
+    expect(governorActor({}, '/h/hq/seats/OP/.claude/wt/a')).toBe('seat:OP');
+    expect(governorActor({}, '/tmp')).toBe('unattributed');
+    expect([isActorKey('graph:land-graph/r1'), isActorKey('Graph:x'), isActorKey('pane:'), isActorKey('nokind')]).toEqual([true, false, false, false]);
+  });
+  test('a lane matches its graph and the runs of it, never a longer graph id', () => {
+    const p = policy();
+    expect(laneOf(p, 'graph:land-graph')?.name).toBe('land-graph');
+    expect(laneOf(p, 'graph:land-graph/2026-11-29-abc')?.name).toBe('land-graph');
+    expect(laneOf(p, 'graph:land-graph-shadow/x')).toBeNull();
+    expect(laneOf(p, 'seat:OP')).toBeNull();
   });
   test('the budget key is the seat of the process', () => {
     expect(governorSeat({ ELANOUS_TRACK: 'op' }, '/x')).toBe('OP');

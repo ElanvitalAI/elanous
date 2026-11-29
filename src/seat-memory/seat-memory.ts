@@ -62,6 +62,9 @@ export interface SeatMemoryEntry {
   triage?: MemoryTriageRecord;
   /** SEAT-MEMORY-SYNC — who wrote it when not the seat itself (front matter `source:` · e.g. CLAUDE-OP). */
   source?: string;
+  /** ELN-OP-CROWN-MEMORY FU — `pinSeatMemory` marks the card (front matter `pinned: true` · the global store's word). A pinned
+   *  `crown-` card rides the turn tail before newer unpinned ones; an update by name keeps the mark. */
+  pinned?: boolean;
 }
 
 export interface SeatMemoryInput {
@@ -127,7 +130,8 @@ export function parseSeatMemoryText(text: string, file: string): SeatMemoryEntry
   const body = normalized.slice(close + 4).replace(/^[^\n]*\n/, '').replace(/^\n+/, '').trimEnd();
   const triage = parseTriageRecord(top.triage);
   const source = (top.source ?? '').trim();
-  return { name, description: (top.description ?? '').trim(), type: type as SeatMemoryType, body, links: extractLinks(body), file, ...(triage ? { triage } : {}), ...(source ? { source } : {}) };
+  const pinned = (top.pinned ?? '').trim() === 'true';
+  return { name, description: (top.description ?? '').trim(), type: type as SeatMemoryType, body, links: extractLinks(body), file, ...(triage ? { triage } : {}), ...(source ? { source } : {}), ...(pinned ? { pinned } : {}) };
 }
 
 function unquote(v: string): string {
@@ -150,7 +154,8 @@ function renderSeatMemoryFile(entry: Omit<SeatMemoryEntry, 'file'>): string {
   const body = missing.length > 0 ? `${entry.body.trimEnd()}\n\n관련: ${missing.map(l => `[[${l}]]`).join(' ')}` : entry.body.trimEnd();
   const triage = entry.triage ? [`triage: ${renderTriageRecord(entry.triage)}`] : [];
   const source = entry.source ? [`source: ${oneLine(entry.source)}`] : [];
-  return ['---', `name: ${oneLine(entry.name)}`, `description: ${oneLine(entry.description)}`, `type: ${entry.type}`, ...source, ...triage, '---', '', body, ''].join('\n');
+  const pinned = entry.pinned ? ['pinned: true'] : [];
+  return ['---', `name: ${oneLine(entry.name)}`, `description: ${oneLine(entry.description)}`, `type: ${entry.type}`, ...source, ...pinned, ...triage, '---', '', body, ''].join('\n');
 }
 
 // ── 목록·찾기 ─────────────────────────────────────────────────────────
@@ -173,6 +178,12 @@ export function listSeatMemories(dir: string): SeatMemoryEntry[] {
     } catch { /* 읽기 실패 = 건너뜀 */ }
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The entry file's last write (ms · 0 when unreadable) — «newest first» for the turn tail and the index fill. A same-name
+ *  update and a pin rewrite the file, so this is the card's updatedAt. */
+export function seatMemoryUpdatedAtMs(dir: string, file: string): number {
+  try { return lstatSync(join(dir, file)).mtimeMs; } catch { return 0; }
 }
 
 export function findSeatMemory(dir: string, name: string): SeatMemoryEntry | null {
@@ -258,6 +269,8 @@ function writeEntryAndIndexLine(dir: string, entry: SeatMemoryEntry, text: strin
 export function pinSeatMemory(name: string, dir: string): { ok: boolean; file?: string } {
   const entry = findSeatMemory(dir, name);
   if (!entry) return { ok: false };
+  // ELN-OP-CROWN-MEMORY FU — the mark lives in the card (the index order alone cannot tell a pin from an old line).
+  if (!entry.pinned) writeFileDurable(join(dir, entry.file), renderSeatMemoryFile({ ...entry, pinned: true }));
   const path = join(dir, SEAT_MEMORY_INDEX_FILE);
   const lines = isRegularFile(path) ? readFileSync(path, 'utf8').replace(/\n+$/, '').split('\n').filter(l => l !== '' && !linksFile(l, entry.file)) : [];
   writeFileDurable(path, `${[seatMemoryIndexLine(entry), ...lines].join('\n')}\n`);
@@ -318,6 +331,7 @@ export function saveSeatMemory(input: SeatMemoryInput, dir: string, seat?: strin
   const existing = findSeatMemory(dir, name);
   const source = input.source ?? existing?.source;
   const withSource = source ? { source } : {};
+  const keepPin = existing?.pinned ? { pinned: true } : {};
   const origin = gate.origin ?? 'unlabelled';
   // 같은 name ⊕ 같은 문장 ⊕ 같은 설명·종류·링크를 다시 저장하면 «고침»이 아니라 «한 번 더 확인됨»이다 — 쓰기 문이 횟수로 접게 둔다.
   // 설명·종류·링크 중 하나라도 바뀌면 고침(update)이다 — 횟수로 접으면 그 변경이 사라진다.
@@ -373,7 +387,7 @@ export function saveSeatMemory(input: SeatMemoryInput, dir: string, seat?: strin
   }
   const triage = (outcome.action === 'create' || outcome.action === 'supersede' ? outcome.triage : undefined)
     ?? (existing?.triage ? { ...existing.triage, hash: memoryTextHash(body) } : undefined);
-  const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, ...(triage ? { triage } : {}), ...withSource };
+  const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, ...(triage ? { triage } : {}), ...withSource, ...keepPin };
   const text = renderSeatMemoryFile(entry);
   const path = join(dir, file);
   let action: 'created' | 'updated' | 'unchanged' = existing ? 'updated' : 'created';
@@ -454,9 +468,26 @@ function liveCrownLineIndexes(all: readonly string[], dir: string, nowMs: number
   return out;
 }
 
+/** MEMORY-INDEX-HYGIENE FU (11-29) — the charter bundle: every line from the index's first heading on. The leading live list
+ *  (above the first heading) is where new lines go (`upsertIndexLine`); the headed sections below it are hand-made — the
+ *  common charter · character · first principle · «무효로 한 것» — and must reach every session start. */
+function charterLineIndexes(all: readonly string[]): number[] {
+  const first = all.findIndex(isHeadingLine);
+  if (first < 0) return [];
+  let from = first; // the blank separator above the first heading belongs to the bundle
+  while (from > 0 && all[from - 1]!.trim() === '') from -= 1;
+  return all.map((_, i) => i).filter(i => i >= from);
+}
+
+/** The entry file a line points at (`](<file>)`), or null. */
+const linkedFile = (line: string): string | null => /\]\(([^()\s]+\.md)\)/.exec(line)?.[1] ?? null;
+
 /** 세션 시작 색인 블록 — 앞 `SEAT_MEMORY_INDEX_MAX_LINES` 줄 ⊕ `SEAT_MEMORY_INDEX_MAX_BYTES` 바이트(줄 경계). 넘치면 잘림 알림.
- *  MEMORY-INDEX-HYGIENE ① — 넘칠 때 살아 있는 지시 카드(`crown-` · 만료 전) 줄이 먼저 자리를 잡고, 나머지 줄이 앞에서부터 남은
- *  자리를 채운다(순서는 색인 그대로). 새 카드는 색인 아래쪽에 붙으므로 앞에서 자르기만 하면 가장 새 지시가 가장 먼저 잘렸다. */
+ *  넘칠 때 자리를 잡는 순서: ① 헌장 묶음(첫 머리글부터 끝까지 · 손으로 묶은 구역 · MEMORY-INDEX-HYGIENE FU 11-29) ② 살아 있는
+ *  지시 카드(`crown-` · 만료 전 · MEMORY-INDEX-HYGIENE ①) ③ 나머지는 양 끝에서 한 줄씩 번갈아 — 색인 맨 위(핀 구역 · 손으로 올린
+ *  헌장 줄)와 가리키는 파일의 최신 쓰기(만료된 지시 카드 줄이 꼴찌) · 가운데(오래되고 핀 없는 줄)가 먼저 잘린다. 실리는 줄의 순서는
+ *  색인 그대로다. 새 카드는 살아 있는 목록 끝에 붙으므로 앞에서 자르기만 하면 가장 새 기억과 맨 아래
+ *  헌장이 가장 먼저 잘렸다(11-29 실측 214줄·37KB → 헌장·캐릭터·제1원칙 0). */
 export function buildSeatMemoryIndexBlock(seat: string, dir: string, caps: { maxLines?: number; maxBytes?: number; nowMs?: number } = {}): SeatMemoryIndexBlock | null {
   const raw = readSeatMemoryIndex(dir).replace(/\n+$/, '');
   if (!raw.trim()) return null;
@@ -467,22 +498,33 @@ export function buildSeatMemoryIndexBlock(seat: string, dir: string, caps: { max
   const totalBytes = Buffer.byteLength(raw, 'utf8') + 1;
   const keptAt = new Set<number>();
   let bytes = 0;
-  if (all.length > maxLines || totalBytes > maxBytes) {
-    for (const i of liveCrownLineIndexes(all, dir, caps.nowMs ?? Date.now())) {
-      if (keptAt.size >= maxLines) break;
-      if (bytes + size(all[i]!) > maxBytes) continue;
-      keptAt.add(i); bytes += size(all[i]!);
-    }
-  }
-  for (let i = 0; i < all.length; i += 1) {
-    if (keptAt.has(i)) continue;
-    if (keptAt.size >= maxLines || bytes + size(all[i]!) > maxBytes) break;
+  const take = (i: number): void => {
+    if (keptAt.has(i) || keptAt.size >= maxLines || bytes + size(all[i]!) > maxBytes) return;
     keptAt.add(i); bytes += size(all[i]!);
-  }
+  };
+  if (all.length > maxLines || totalBytes > maxBytes) {
+    for (const i of charterLineIndexes(all)) take(i);
+    const live = liveCrownLineIndexes(all, dir, caps.nowMs ?? Date.now());
+    for (const i of live) take(i);
+    const mtime = new Map<string, number>();
+    // an expired `crown-` line (the sweep has not removed it yet) ranks below every other line
+    const at = (i: number): number => {
+      const f = linkedFile(all[i]!);
+      if (!f) return 0;
+      if (f.startsWith(CROWN_CARD_PREFIX) && !live.has(i)) return -1;
+      if (!mtime.has(f)) mtime.set(f, seatMemoryUpdatedAtMs(dir, f));
+      return mtime.get(f)!;
+    };
+    // the rest from both ends of the live list: the index top is the pin zone (`pinSeatMemory` moves a line there and promises it
+    // is never cut — hand-arranged charter lines sit there too) and the newest write is the other end. One from each in turn.
+    const rest = all.map((_, i) => i).filter(i => !keptAt.has(i) && all[i]!.trim() !== '');
+    const newest = [...rest].sort((a, b) => at(b) - at(a) || a - b);
+    for (let k = 0; k < rest.length; k += 1) { take(rest[k]!); take(newest[k]!); }
+  } else for (let i = 0; i < all.length; i += 1) take(i);
   const kept = all.filter((_, i) => keptAt.has(i));
   const truncated = kept.length < all.length;
   const notice = truncated
-    ? `\n\n⚠️ 색인 ${all.length}줄(${totalBytes}바이트) 중 ${kept.length}줄만 실었다(살아 있는 지시 카드 먼저 · 나머지는 앞에서부터 · 상한 ${maxLines}줄·${maxBytes}바이트). 나머지는 memory_search 로 찾는다.`
+    ? `\n\n⚠️ 색인 ${all.length}줄(${totalBytes}바이트) 중 ${kept.length}줄만 실었다(헌장 묶음 · 살아 있는 지시 카드 먼저 · 나머지는 색인 맨 위와 최신 쓰기를 번갈아 · 상한 ${maxLines}줄·${maxBytes}바이트). 나머지는 memory_search 로 찾는다.`
     : '';
   const block = `## 자리 기억 색인 — ${seat} (${SEAT_MEMORY_BACKGROUND_NOTE})\n` +
     '한 줄 = 기억 하나. 본문은 memory_search 로 연다 · 새 지도·정정·확인된 방법은 memory_save 로 남긴다(같은 name 은 고쳐 쓴다).\n\n' +
@@ -594,7 +636,21 @@ export function recallSeatMemoriesForTurn(opts: {
   const seen = opts.sessionKey ? recalledBySession.get(opts.sessionKey) ?? new Map<string, string>() : new Map<string, string>();
   // 낱말 1개 이하 글은 의도 판정이 어렵다 — 회상하지 않는다(전역 주입의 low-context 가드와 같은 규칙).
   const tokenCount = extractKeywords(opts.text).length;
-  const candidates = tokenCount < 2 ? [] : searchSeatMemories(opts.text, opts.dir, Number.MAX_SAFE_INTEGER);
+  const now = Date.now();
+  const entries = listSeatMemories(opts.dir);
+  // Legacy crown cards carry their expiry in the description and explicit replacements in the body.
+  // Leave the files intact for inspection; only current turn recall is filtered here.
+  const active = entries.filter(e => {
+    const expiry = e.file.startsWith(CROWN_CARD_PREFIX) ? expiryOfDescription(e.description) : null;
+    return expiry === null || expiry > now;
+  });
+  const replaced = new Set<string>();
+  for (const entry of active) {
+    if (!entry.file.startsWith(CROWN_CARD_PREFIX)) continue;
+    for (const match of entry.body.matchAll(/(?:대체|supersedes)\s*:\s*(crown-[\w-]+)/giu)) replaced.add(match[1]!);
+  }
+  const candidates = tokenCount < 2 ? [] : searchSeatMemories(opts.text, opts.dir, Number.MAX_SAFE_INTEGER)
+    .filter(hit => active.some(e => e.file === hit.entry.file) && !replaced.has(hit.entry.name) && !hit.entry.triage?.supersededBy);
   const minScore = opts.minScore ?? SEAT_MEMORY_RECALL_MIN_SCORE;
   const maxHits = opts.maxHits ?? SEAT_MEMORY_RECALL_MAX_HITS;
   const maxTokens = opts.maxTokens ?? SEAT_MEMORY_RECALL_MAX_TOKENS;

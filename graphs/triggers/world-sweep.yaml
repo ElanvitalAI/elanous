@@ -1,5 +1,9 @@
 graph_id: world-sweep
 version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 세계 원장 스윕 — 수호자 (unnormalized_cases).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: 수호자 · 세계 원장 스윕 (WORLD-REGISTRY) — every actor on every host into the lease ledger
   root: 수호자

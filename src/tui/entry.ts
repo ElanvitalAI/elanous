@@ -83,7 +83,7 @@ import { createNeedsHumanDeps } from './needs-human-wiring.js';
 import { createSeatMailArrivalWatcher } from './seat-mail-arrival.js'; // #38031 자리 우편 도착 감시
 import { createIdleEventWake, graphNodeEndNotice, graphRunIdleNotice, idleChildLabel } from './idle-event-wake.js';
 import { createIdleWakeDoor } from './idle-wake-door.js';
-import { createQueueFinishFirst, heldChip, midTurnMailAction, orderReleased, P1_PAUSE_NOTE, personQueuedCount, RESUME_PAUSED_WORK_PROMPT } from './queue-finish-first.js';
+import { createQueueFinishFirst, heldChip, midTurnMailAction, openContinuationTurn, orderReleased, P1_PAUSE_NOTE, personQueuedCount, RESUME_PAUSED_WORK_PROMPT } from './queue-finish-first.js';
 import { modelWakeDelayMs } from '../session-autopilot/goal-drive.js';
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../chat/internal-turn-contract.js';
 import { QUEUE_IDLE_STALL_MS, QUEUE_IDLE_TICK_MS, createQueueIdleWatchdog } from './core/queue-idle-watchdog.js';
@@ -566,11 +566,15 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   let seatIdleSignal: (() => boolean) | null = null;
   // PULL-KNOCK-HAND-GATE: any turn (mail · notice · internal) that ended since boot opens the pull/boot-wake gate.
   let turnCompletedSinceBoot = false;
+  // backgroundJobs is built later in boot — read lazily; before it exists (or unreadable) = 0.
+  const backgroundRunning = (): number => { try { return backgroundJobs.snapshot()?.running ?? 0; } catch { return 0; } };
+  let lastBackgroundRunning = 0;
   const setBusy = (next: boolean): void => {
     if (busy === next) return;
     busy = next;
     if (!next) turnCompletedSinceBoot = true;
-    try { recordHandActivity(next); } catch { /* fed-state fail-open */ }
+    // IDLE-WITH-WORK-CLAIM-FOR — an idle fact carries the running background tasks (the KPI skips a hand whose capsule runs).
+    try { recordHandActivity(next, undefined, next ? 0 : backgroundRunning()); } catch { /* fed-state fail-open */ }
     // PASSIVE-HOLD-WHILE-BUSY — a seat holds passive mail only while busy; idle = the held digest is due now.
     if (seatPassiveFlush) { try { queue.setSeatIdle(!next); } catch { /* queue not built yet (boot) */ } }
     if (!next && seatIdleSignal) { try { seatIdleSignal(); } catch { /* fail-open */ } }
@@ -1420,7 +1424,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // a tool) once it has waited 60 s — a decision at once. P0 and related mail keep the steer path unchanged.
         if (event.kind === 'seat-mail' && finishFirst.holding()) {
           const msgId = Number(event.id);
-          const item = queue.items.find((one) => one.kind === 'notice' && one.source === 'seat-mail' && one.msgId === msgId);
+          const item = queue.logicalItems.find((one) => one.kind === 'notice' && one.source === 'seat-mail' && one.msgId === msgId);
           const cls = item ? finishFirst.classify(item) : null;
           if (item && cls) {
             const action = midTurnMailAction(item, cls, true, Date.now());
@@ -1431,7 +1435,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             if (action.kind === 'steer-at') {
               debug.log('tui.queue', 'held', { class: cls, waitedMs: 0, reason: 'p1-gate', msgId, midTurn: true, joinInMs: action.inMs });
               const timer = setTimeout(() => {
-                const still = queue.items.find((one) => one.id === item.id && one.status === 'queued');
+                const still = queue.logicalItems.find((one) => one.id === item.id && one.status === 'queued');
                 if (!still) return;
                 if (busy && offerSteer()) { finishFirst.noteP1Steered(still); return; }
                 injectKey(queueWake);
@@ -1726,6 +1730,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     backgroundSubscription.stop = onBackground(sessionId, (frame) => {
       if (frame === null) backgroundJobs.clear();
       else if (backgroundJobs.accept(frame) && id === sessionId) {
+        // IDLE-WITH-WORK-CLAIM-FOR — an idle hand whose background starts / ends gets a fresh idle fact (KPI in or out).
+        const running = backgroundRunning();
+        if (!busy && (running > 0) !== (lastBackgroundRunning > 0)) { try { recordHandActivity(false, undefined, running); } catch { /* fed-state fail-open */ } }
+        lastBackgroundRunning = running;
         try {
           agents = reconcileNestedAgentSnapshot(agents, (JSON.parse(frame) as { nestedAgents?: unknown }).nestedAgents);
         } catch { /* background status has its own validator */ }
@@ -2940,20 +2948,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
    * (B) related mail (a reply to what the work waits on · the seat's own child result) in full, taken off the queue.
    */
   const startContinuationTurn = (text: string, opts: StartTurnIfIdleOptions): StartTurnIfIdleResult => {
-    const extras = finishFirst.continuationExtras(queuedForFinishFirst());
-    const result = wakeup!.gate.startTurnIfIdle(`${text}${extras.suffix}`, opts);
-    if (result.opened) {
-      finishFirst.noteContinuationOpened();
-      if (extras.relatedIds.length > 0) {
-        const joined = queue.takeNotices(extras.relatedIds);
-        debug.log('tui.queue', 'joined', { count: joined.length, msgIds: joined.flatMap((one) => (one.msgId === undefined ? [] : [one.msgId])), turnId: result.turnId });
-      }
-      if (extras.peeked > 0) {
-        finishFirst.notePeeked(extras.heldIds);
-        debug.log('tui.queue', 'peeked', { count: extras.peeked, turnId: result.turnId });
-      }
-    }
-    return result;
+    const opened = openContinuationTurn({
+      text, opts, queued: queuedForFinishFirst(), finishFirst,
+      startTurnIfIdle: (turnText, turnOpts) => wakeup!.gate.startTurnIfIdle(turnText, turnOpts),
+      takeNotices: (ids) => queue.takeNotices(ids),
+      log: (event, data) => { debug.log('tui.queue', event, data); },
+    });
+    return opened.opened ? { opened: true, turnId: opened.turnId } : opened;
   };
   /** QUEUE-FINISH-FIRST — `mail-reply:<id>` waits this seat armed (msg wait-for) — a reply to one joins the work. Fail-soft. */
   const armedMailReplyWaits = async (): Promise<number[]> => {

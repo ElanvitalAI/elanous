@@ -1,5 +1,9 @@
 graph_id: decision-bus
 version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 결정 → HQ 버스 포인터 · 미읽음 카드 — 배달은 수호자 우체국(post) (unanswered_mail_past_sla).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: 결정 버스 — CEO 결정(원장 ⊕ 문서 변경 이력) → HQ 맥락 버스 포인터 ⊕ 미읽음 카드
   root: 조율자

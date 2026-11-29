@@ -353,7 +353,13 @@ export const pulsePaths = (seatState: string, stateRoot: string, date: string) =
 });
 
 /** Beat mails for a window: OP → leader posts whose body carries `[pulse <window>]`. */
-export function beatsForWindow(mails: ReadonlyArray<{ id: number; from: string; to: string; body: string; createdAt?: string }>, window: string): Array<{ id: number; to: string }> {
+export function beatsForWindow(mails: ReadonlyArray<{ id: number; from: string; to: string; body: string; kind?: string | null; createdAt?: string }>, window: string): Array<{ id: number; to: string }> {
   const tag = `[pulse ${window}]`;
-  return mails.filter(m => m.from.toUpperCase() === 'OP' && m.to.toUpperCase() !== 'OP' && m.body.includes(tag)).map(m => ({ id: m.id, to: m.to.toUpperCase() }));
+  const seen = new Set<string>();
+  return mails.filter(m => {
+    const to = m.to.toUpperCase();
+    if (m.from.toUpperCase() !== 'OP' || !m.body.includes(tag) || (to === 'OP' && m.kind !== 'beat') || seen.has(to)) return false;
+    seen.add(to);
+    return true;
+  }).map(m => ({ id: m.id, to: m.to.toUpperCase() }));
 }

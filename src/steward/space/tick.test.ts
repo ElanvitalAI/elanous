@@ -1,11 +1,12 @@
-// STEWARD-SPACE node runner — fixture ledgers through r0…x. Shadow writes rows/ledger only (no effect call, no dispatch
-// marker); live calls the effects; two unfinished ticks raise one degrade mail. Expected values are literals.
+// STEWARD-SPACE node runner — fixture ledgers through r0…x. A scope is off or live (no shadow stage · CEO 11-29 21:0x): a
+// live scope calls the effects, a legacy `shadow` config value runs live, one state file per scope (`state.live.json`);
+// two unfinished ticks raise one degrade mail. Expected values are literals.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFederationLadder } from '../../msg/hand-raise-ladder.js';
-import type { StewardSpaceConfig } from './config.js';
+import { parseStewardSpaceConfig, type StewardSpaceConfig } from './config.js';
 import type { SnapshotSources } from './sources.js';
 import { inputFromGraphContext, ledgerPath, readScopeState, runStewardSpaceNode, STEWARD_SPACE_NODES, type StewardEffects, type StewardMail, type TickDeps } from './tick.js';
 
@@ -56,40 +57,46 @@ beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'steward-space-')); });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
 const deps = (effects: Spy, config: StewardSpaceConfig): TickDeps => ({ root, now: () => new Date(NOW), config, sources: () => sources(), effects });
-function runAll(d: TickDeps, input: { runId: string; scope?: string; shadow?: boolean }): Array<{ outcome: string }> {
+function runAll(d: TickDeps, input: { runId: string; scope?: string }): Array<{ outcome: string }> {
   return STEWARD_SPACE_NODES.map((node) => runStewardSpaceNode(node, input, d));
 }
 
 describe('steward space tick', () => {
-  test('shadow: every node ok, «would do» rows recorded, zero effects, no dispatch marker', () => {
+  test('legacy shadow config = live: every node ok, effects called, rows done, one state file (state.live.json) per scope', () => {
     const effects = spy();
-    const results = runAll(deps(effects, { pregateHosts: ['minim5', 'node-c'] }), { runId: 'run-shadow', shadow: true });
+    const HAND = 'TC-H-CX-1', JUDGE = 'JUD-B'; const PREGATE = ['minim5', 'node-c']; const POD = PREGATE[1]; // the fixture's seats and pregate hosts (deps above)
+    // An operator config written before the shadow stage was deleted: TC and JUD say `shadow` — they run live.
+    const config = parseStewardSpaceConfig({ scopes: { TC: { mode: 'shadow' }, JUD: { mode: 'shadow' } }, pregateHosts: PREGATE });
+    expect(config?.scopes).toEqual({ TC: { mode: 'live' }, JUD: { mode: 'live' } });
+    const results = runAll(deps(effects, config!), { runId: 'run-legacy' });
     expect(results.map((r) => r.outcome)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
-    expect(effects.mails).toEqual([]);
-    expect(effects.assigns).toEqual([]);
-    expect(effects.dispatches).toEqual([]);
-    expect(existsSync(join(root, 'steward', 'space', 'dispatch'))).toBe(false);
+    expect(effects.assigns).toEqual([`CELL-T1->${HAND} by TC`]);
+    expect(effects.dispatches).toEqual([`#301@333333333333 ${POD}`]);
+    expect(existsSync(join(root, 'steward', 'space', 'dispatch', '301-333333333333.json'))).toBe(true);
+    expect(effects.mails.map((m) => [m.to, m.kind]).sort()).toEqual([['JUD', 'info'], [JUDGE, 'assign'], ['TC', 'info'], [HAND, 'info']]);
     const tc = readFileSync(ledgerPath(root, 'TC'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    expect(tc.map((r) => [r.instance, r.node, r.action, r.target, r.seat ?? null, r.host ?? null, r.mode])).toEqual([
-      ['steward:TC', 'r1', 'assign', 'CELL-T1', 'TC-H-CX-1', null, 'shadow'],
+    expect(tc.map((r) => [r.instance, r.node, r.action, r.target, r.seat ?? null, r.host ?? null, r.done ?? null])).toEqual([
+      ['steward:TC', 'r1', 'assign', 'CELL-T1', HAND, null, true],
       // CELL-T2 is P1: PULL default — it stays on the board for `eln work next`, no push and no defer row.
-      ['steward:TC', 'r2', 'dispatch', '#301', 'TC-H-CX-1', 'node-c', 'shadow'],
-      ['steward:TC', 'r6', 'digest', 'TC', null, null, 'shadow'],
+      ['steward:TC', 'r2', 'dispatch', '#301', HAND, POD, true],
+      ['steward:TC', 'r6', 'digest', 'TC', null, null, true],
     ]);
+    // Rows carry no mode field (no «would do» rows exist).
+    expect(tc.map((r) => 'mode' in r)).toEqual([false, false, false]);
     const jud = readFileSync(ledgerPath(root, 'JUD'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    expect(jud.map((r) => [r.node, r.action, r.target, r.seat ?? null])).toEqual([
-      ['r3', 'judge-assign', '#302', 'JUD-B'],
-      ['r6', 'digest', 'JUD', null],
+    expect(jud.map((r) => [r.node, r.action, r.target, r.seat ?? null, r.done ?? null])).toEqual([
+      ['r3', 'judge-assign', '#302', JUDGE, true],
+      ['r6', 'digest', 'JUD', null, true],
     ]);
-    // Nothing pushable is left for HQ (the P1 cell waits on the board for a pull): no defer row, no OP card.
-    const hq = readFileSync(ledgerPath(root, 'OP'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    expect(hq.map((r) => [r.node, r.action, r.target, r.reason])).toEqual([
-      ['r6', 'digest', 'OP', 'OP · landed/h 0 · idle 0 · blocked 0 · ✋ 0'],
-    ]);
-    expect(readScopeState(root, 'TC', 'shadow').lastTick?.counts).toEqual({ assign: 1, dispatch: 1, digest: 1 });
-    expect(readScopeState(root, 'TC', 'shadow').lastTick?.wanting).toEqual([]);
-    expect(readScopeState(root, 'OP', 'shadow').lastTick?.escalations).toEqual([]);
-    expect(existsSync(join(root, 'steward', 'space', 'TC', 'state.live.json'))).toBe(false);
+    // OP has no entry and no defaultMode: off — no ledger.
+    expect(existsSync(ledgerPath(root, 'OP'))).toBe(false);
+    expect(readScopeState(root, 'TC').lastTick?.counts).toEqual({ assign: 1, dispatch: 1, digest: 1 });
+    expect(readScopeState(root, 'TC').lastTick?.wanting).toEqual([]);
+    expect(Object.keys(readScopeState(root, 'JUD').judgeAssigned)).toEqual(['302-444444444444']);
+    for (const scope of ['TC', 'JUD']) {
+      expect(existsSync(join(root, 'steward', 'space', scope, 'state.live.json'))).toBe(true);
+      expect(existsSync(join(root, 'steward', 'space', scope, 'state.shadow.json'))).toBe(false);
+    }
   });
 
   test('JUD live (JUD-HAND-DISCOVERY): the idle judge gets ONE mail with its whole batch — butler cell first, then the PR', () => {
@@ -107,7 +114,7 @@ describe('steward space tick', () => {
     expect(lines[0]!.startsWith('[행정관 · JUD] 판정 묶음 2건 — ')).toBe(true);
     expect(lines[1]!.startsWith('- 칸 CELL-T1 — 보안 4종 — Terra')).toBe(true);
     expect(lines[2]!.startsWith('- PR #302@444444444444 — ')).toBe(true);
-    expect(Object.keys(readScopeState(root, 'JUD', 'live').judgeAssigned).sort()).toEqual(['302-444444444444', 'cell:CELL-T1']);
+    expect(Object.keys(readScopeState(root, 'JUD').judgeAssigned).sort()).toEqual(['302-444444444444', 'cell:CELL-T1']);
   });
 
   test('live for TC only: TC effects run, JUD/OP (off) are untouched, one TC digest and no TC card', () => {
@@ -144,7 +151,7 @@ describe('steward space tick', () => {
     // The owner is woken on CELL-W1 — it is not handed CELL-T1, which stays deferred for a free hand.
     expect(effects.assigns).toEqual(['CELL-W1->TC-H-CX-1 by TC']);
     expect(whys).toEqual(['wake: idle 30m on own cell']);
-    const state = readScopeState(root, 'TC', 'live');
+    const state = readScopeState(root, 'TC');
     expect(state.woken).toEqual({ 'TC-H-CX-1': { at: '2026-11-25T06:00:00.000Z', cell: 'CELL-W1', count: 1 } });
     expect(state.lastTick?.counts).toEqual({ wake: 1, defer: 1, dispatch: 1, digest: 1 });
     expect(state.lastTick?.rollup).toBe('TC · landed/h 1 · idle 1 · wake 1 · blocked 0 · ✋ 0');
@@ -172,7 +179,7 @@ describe('steward space tick', () => {
     // els says idle 2 min; the session says 70 min → lease (max(90, 70) ago + 45) ran out 25 min ago.
     expect(effects.releases).toEqual(['CELL-OLD<-TC-H-CX-1 by TC']);
     expect(effects.assigns).toEqual([]);
-    const state = readScopeState(root, 'TC', 'live');
+    const state = readScopeState(root, 'TC');
     expect(state.lastTick?.rollup).toBe('TC · landed/h 1 · idle 1 · wake 1 · reclaimed 1 · blocked 0 · ✋ 0');
     expect(effects.mails.filter((m) => m.to === 'TC-H-CX-1').map((m) => m.body.split(' ').slice(0, 5).join(' '))).toEqual([
       '[행정관 · TC] CELL-OLD 임대',
@@ -189,7 +196,7 @@ describe('steward space tick', () => {
     expect(cards.map((m) => [m.to, m.body.split('\n').slice(0, 2)])).toEqual([
       ['TC', ['[행정관 · TC] 예외 카드 1건', '- reject CELL-T1 · TC-H-CX-1 — assign-failed:live-writer:#301 writes src/a.ts']],
     ]);
-    expect(readScopeState(root, 'TC', 'live').lastTick?.escalations.map((r) => [r.action, r.target])).toEqual([['reject', 'CELL-T1']]);
+    expect(readScopeState(root, 'TC').lastTick?.escalations.map((r) => [r.action, r.target])).toEqual([['reject', 'CELL-T1']]);
   });
 
   test('ADMIN-RESOLVE-NOT-NAG: a cell that left the release (unknown-cell / off-target) is a defer row, never an exception card', () => {
@@ -200,17 +207,19 @@ describe('steward space tick', () => {
       runAll(deps(effects, { scopes: { TC: { mode: 'live' } }, pregateHosts: ['minim5', 'node-c'] }), { runId: `run-moved-${error.slice(0, 7)}` });
       expect(effects.assigns).toEqual(['CELL-T1->TC-H-CX-1 refused']);
       expect(effects.mails.filter((m) => m.kind === 'steward-exception')).toEqual([]);
-      expect(readScopeState(root, 'TC', 'live').lastTick?.escalations).toEqual([]);
+      expect(readScopeState(root, 'TC').lastTick?.escalations).toEqual([]);
     }
   });
 
   test('scope input limits the run; an event seat resolves to its scope; unknown input is dropped', () => {
-    expect(inputFromGraphContext({ runId: 'r', input: { scope: 'tc', shadow: true } })).toEqual({ runId: 'r', scope: 'TC', shadow: true });
+    // A `shadow` key in an old event payload is ignored (no shadow stage).
+    expect(inputFromGraphContext({ runId: 'r', input: { scope: 'tc', shadow: true } })).toEqual({ runId: 'r', scope: 'TC' });
     expect(inputFromGraphContext({ runId: 'r', input: { seat: 'JUD-B', shadow: 'yes' } })).toEqual({ runId: 'r', seat: 'JUD-B' });
     expect(inputFromGraphContext({ runId: 'r', input: { scope: '../etc' } })).toEqual({ runId: 'r' });
     const effects = spy();
-    const r0 = runStewardSpaceNode('r0', { runId: 'run-seat', seat: 'JUD-B', shadow: true }, deps(effects, {}));
-    expect(r0.scopes).toEqual(['steward:JUD:shadow:judge']);
+    const r0 = runStewardSpaceNode('r0', { runId: 'run-seat', seat: 'JUD-B' }, deps(effects, { scopes: { JUD: { mode: 'live' } } }));
+    expect(r0.scopes).toEqual(['steward:JUD:live:judge']);
+    expect(runStewardSpaceNode('r0', { runId: 'run-seat-off', seat: 'JUD-B' }, deps(effects, {})).scopes).toEqual([]);
   });
 
   test('degrade: two unfinished ticks with a live scope → one mail to HQ, then silence until a tick completes', () => {
@@ -223,10 +232,11 @@ describe('steward space tick', () => {
     expect(effects.mails.map((m) => [m.to, m.kind, m.body.split(' — ')[0]])).toEqual([['OP', 'alert', '[행정관] steward L1 stopped']]);
     runStewardSpaceNode('r0', { runId: 'd' }, deps(effects, config));
     expect(effects.mails.length).toBe(1);
-    const shadowOnly = spy();
+    // No live scope (every scope off): unfinished ticks never mail.
+    const offOnly = spy();
     rmSync(join(root, 'steward'), { recursive: true, force: true });
-    for (const id of ['e', 'f', 'g']) runStewardSpaceNode('r0', { runId: id, shadow: true }, deps(shadowOnly, {}));
-    expect(shadowOnly.mails).toEqual([]);
+    for (const id of ['e', 'f', 'g']) runStewardSpaceNode('r0', { runId: id }, deps(offOnly, {}));
+    expect(offOnly.mails).toEqual([]);
   });
 
   test('r1 skips reclaim when the injected pool limit is unknown or throws', () => {

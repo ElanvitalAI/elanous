@@ -1,0 +1,209 @@
+// SIM-WORLD supervisors · KPI-OWNERS (대표 11-29 16:2x «관측만 하고 책임은 없던 현상, 지금 다 개선되었나요?» · D-20261129-04 감독
+//구조 변경 = 시뮬 필수). Every scene drives the REAL doors on a temp universe: the real `eln loop trigger register` action
+// (commander · src/loops/trigger-cli.ts), the real trigger registry (temp sqlite), the real run-doctor body with its real loop
+// lane reader (liveLoopDeps — only retry/rail/post are ports), the real kit/case-ledger and kit/supervisor-index/owners over the
+// shipped graphs/ tree. Expectations are independent literals (rule 11).
+//   KPI-OWN-REFUSE   — a detector with no owner supervisor, and one naming an agent the tree does not have, are refused at the
+//                      register door (exit 1 · refusal line) · the owned shipped detector next to them registers (rows = 1).
+//   KPI-OWN-FIRE     — the owned detector's last fire ends in exception → ONE loop-exception case owned by `loop:<owner>` and
+//                      ONE card to its seat naming the owner · a second tick on the same exception writes nothing more (no
+//                      double fire).
+//   KPI-OWN-BURST    — 유료 버스트 호스트 준비 상태 (OP 11-29 16:4x): the shipped res-burst-lease nodes on the real res-nodes code ⊕ the
+//                      real kit/incident ledger — a failed ready run raises ONE incident (owner GUARDIAN · coordinator OP · P1),
+//                      a second failure merges · a ready run resolves it · the mark node writes the snapshot the guardian KPI
+//                      burst_hosts_ready reads (guardian agent.yaml · listed KPI reading 0 → breach · 1 → ok).
+//   KPI-OWN-SHIPPED  — the shipped tree: 0 KPIs without an owner · 0 KPIs with two owners · 0 detectors nobody owns · each
+//                      detector in exactly one supervises row · top = the six supervisors · the deleted detectors are gone and
+//                      their job is named by the guardian sub that absorbed it.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { Command } from 'commander';
+import { parse } from 'yaml';
+import { registerTriggerCommands } from '../../../loops/trigger-cli.js';
+import { listTriggers, openTriggerRegistry } from '../../../loops/trigger-registry.js';
+import { loadCard } from '../../../loop-agent/card.js';
+import { fileAgentMemory } from '../../../loop-agent/memory.js';
+import { tickAgent, type AgentPorts } from '../../../loop-agent/runtime.js';
+import { createBody, type RunDoctorDeps } from '../../../loop-agent/bodies/run-doctor.js';
+import { liveLoopDeps, type LoopExceptionDeps } from '../../../loop-agent/bodies/loop-exceptions.js';
+import { readCases } from '../../../kit/case-ledger/index.js';
+import { accountability } from '../../../kit/supervisor-index/owners.js';
+import { loadIncidentPolicy, raise as incidentRaise, readIncidents, resolve as incidentResolve, type IncidentIo } from '../../../kit/incident/index.js';
+import { runNode, type NodeContext, type NodeDeps } from '../../../res-graphs/res-nodes.js';
+import { BURST_HOSTS } from '../../../res-graphs/burst.js';
+import { lintSupervisor } from '../../../loop-agent/v3/supervisor.js';
+import { kpiReadings } from '../../../loop-agent/v3/listed.js';
+import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
+
+const REPO = resolve(import.meta.dir, '../../../..');
+const MIN = 60_000; // not-policy: unit conversion (1 minute in ms · the scenario clock unit)
+/** Detectors this change deletes (absorbed by a guardian sub) → the sub id whose absorbs: names it. */
+const DELETED: ReadonlyArray<readonly [string, string]> = [['machine-sanitize', 'macrophage'], ['secret-exposure', 'keys'], ['resource-heartbeat-collect', 'pulse'], ['host-reservation-watch', 'lease']];
+const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
+/** Shipped owned detectors the seeds rotate through (graph id → its owner supervisor · literal, rule 11). */
+const SHIPPED: ReadonlyArray<readonly [string, string]> = [['world-sweep', 'guardian'], ['board-steward', 'hand-steward'], ['dev-review-post-impl', 'judge-butler'], ['gh-mirror', 'guardian'], ['op-pulse', 'guardian']];
+
+/** A temp tree: the shipped detector verbatim ⊕ an unowned copy ⊕ one naming a demoted agent · the owner's agent.yaml only. */
+function tree(root: string, graph: string, owner: string): void {
+  const t = join(root, 'graphs', 'triggers');
+  mkdirSync(t, { recursive: true });
+  const text = readFileSync(join(REPO, 'graphs', 'triggers', `${graph}.yaml`), 'utf8');
+  writeFileSync(join(t, `${graph}.yaml`), text);
+  const stripped = text.replace(/\nsupervisors:\n(?: {2}- .*\n)+/u, '\n').replace(`graph_id: ${graph}`, 'graph_id: orphan-watch');
+  writeFileSync(join(t, 'orphan-watch.yaml'), stripped);
+  writeFileSync(join(t, 'ghost-watch.yaml'), text.replace(`graph_id: ${graph}`, 'graph_id: ghost-watch').replace(`loop:${owner}@1`, 'loop:macrophage@1'));
+  mkdirSync(join(root, 'graphs', 'loop-agents', owner), { recursive: true });
+  copyFileSync(join(REPO, 'graphs', 'loop-agents', owner, 'agent.yaml'), join(root, 'graphs', 'loop-agents', owner, 'agent.yaml'));
+}
+
+async function register(root: string, state: string): Promise<{ exit: number; rows: string[]; refused: string[] }> {
+  const prevExit = process.exitCode; const errs: string[] = [];
+  const origErr = console.error; const origLog = console.log;
+  console.error = (...a: unknown[]) => { errs.push(a.map(String).join(' ')); };
+  console.log = () => {};
+  let exit = 0;
+  try {
+    process.exitCode = 0;
+    const program = new Command().exitOverride();
+    registerTriggerCommands(program.command('loop'), { root, stateRoot: state, reconcileTabs: async () => {} });
+    await program.parseAsync(['node', 'eln', 'loop', 'trigger', 'register', '--update', '--state-root', state]);
+    exit = Number(process.exitCode ?? 0);
+  } finally { process.exitCode = prevExit ?? 0; console.error = origErr; console.log = origLog; }
+  const db = openTriggerRegistry(state);
+  try { return { exit, rows: listTriggers(db).map(r => `${r.graphId}:${r.supervisor ?? '-'}`), refused: errs.filter(e => e.startsWith('refused ')) }; } finally { db.close(); }
+}
+
+function exceptionFire(state: string, graphId: string, window: string, runId: string, at: string): void {
+  const db = openTriggerRegistry(state);
+  try {
+    db.query(`INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, run_id, dispatched_at, error, updated_at)
+      VALUES (?, ?, 'live', 'exception', 2, ?, ?, ?, ?)`).run(graphId, window, runId, window, 'goal not met after 2 attempts', at);
+  } finally { db.close(); }
+}
+
+async function doctorTick(state: string, now: Date, posts: Array<{ key: string; to: string; body: string }>, retries: string[]) {
+  const live = liveLoopDeps(state, (key, to, body) => { if (posts.some(p => p.key === key)) return null; posts.push({ key, to, body }); return 204_000 + posts.length; });
+  const loops: LoopExceptionDeps = { ...live, railAt: () => null, retry: (g, w) => { retries.push(`${g}@${w}`); return { ok: true, line: 're-armed' }; } };
+  const deps: RunDoctorDeps = { redGates: () => [], greens: () => new Map(), failedRuns: () => [], hosts: () => [], inflight: () => false,
+    diagnoses: () => [], writeDiagnosis: () => {}, recordRunVisit: () => {}, retries: () => [], retry: () => ({ ok: false, line: '' }), recordRetry: () => {}, loops };
+  const card = loadCard('run-doctor');
+  const ports: AgentPorts = { memory: fileAgentMemory(state, card.id, card.supervisor), post: () => null, beat: () => {}, speak: () => {}, llm: null };
+  return tickAgent(card, createBody({ stateRoot: state, card }, deps), ports, now);
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'KPI-OWN-REFUSE',
+    title: 'register door: a detector with no owner supervisor (and one naming a demoted agent) is refused · the owned shipped detector beside it registers',
+    async run(ctx) {
+      for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
+        const [graph, owner] = SHIPPED[seed % SHIPPED.length]!;
+        const root = join(ctx.universeRoot, `refuse-${seed}`); tree(root, graph, owner);
+        const r = await register(root, join(root, 'state'));
+        ctx.recorder.event('sup:kpi-owners-refuse', { seed, graph, ...r });
+        if (r.exit !== 1) return fail('exit', `seed ${seed}: exit ${r.exit}`);
+        if (JSON.stringify(r.rows) !== JSON.stringify([`${graph}:${owner}`])) return fail('rows', `seed ${seed}: ${JSON.stringify(r.rows)}`);
+        if (r.refused.length !== 2 || !r.refused.some(l => l.includes('orphan-watch: no owner supervisor')) || !r.refused.some(l => l.includes('owner supervisor macrophage has no')))
+          return fail('refused', `seed ${seed}: ${JSON.stringify(r.refused)}`);
+      }
+      return { ok: true };
+    },
+  },
+  {
+    id: 'KPI-OWN-FIRE',
+    title: 'an owned detector fires an exception → one case owned by loop:<owner> · one card to its seat naming the owner · a second tick adds nothing (no double fire)',
+    async run(ctx) {
+      for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
+        const [graph, owner] = SHIPPED[seed % SHIPPED.length]!;
+        const root = join(ctx.universeRoot, `fire-${seed}`); tree(root, graph, owner);
+        const state = join(root, 'state');
+        await register(root, state);
+        const T = Date.parse('2026-11-29T08:00:00Z');
+        const window = new Date(T).toISOString();
+        exceptionFire(state, graph, window, `run-${seed}`, new Date(T + 2 * MIN).toISOString());
+        const posts: Array<{ key: string; to: string; body: string }> = []; const retries: string[] = [];
+        // tick 1 opens the case (first failure → ① retry · acting) · tick 2 past the 60-min case SLA → the ONE card (escalated)
+        // · tick 3 on the same exception → nothing more
+        const t1 = T + (10 + seed) * MIN;
+        for (const at of [t1, t1 + 61 * MIN, t1 + 66 * MIN]) await doctorTick(state, new Date(at), posts, retries);
+        const cases = readCases(state, 'loop-exception');
+        ctx.recorder.event('sup:kpi-owners-fire', { seed, graph, cases: cases.map(c => `${c.id}:${c.owner}:${c.history.map(h => h.state).join('>')}`), posts: posts.map(p => `${p.to}:${p.key}`), retries });
+        if (cases.length !== 1) return fail('one-case', `seed ${seed}: ${cases.length}`);
+        if (cases[0]!.owner !== `loop:${owner}`) return fail('case-owner', `seed ${seed}: ${cases[0]!.owner}`);
+        if (cases[0]!.history.map(h => h.state).join('>') !== 'detected>acting>escalated') return fail('ladder', `seed ${seed}: ${cases[0]!.history.map(h => h.state).join('>')}`);
+        if (JSON.stringify(retries) !== JSON.stringify([`${graph}@${window}`])) return fail('one-retry', `seed ${seed}: ${JSON.stringify(retries)}`);
+        if (posts.length !== 1) return fail('one-card', `seed ${seed}: ${JSON.stringify(posts.map(p => p.key))}`);
+        const seat = String((parse(readFileSync(join(REPO, 'graphs', 'triggers', `${graph}.yaml`), 'utf8')) as { loop: { owner: string } }).loop.owner).toUpperCase();
+        if (posts[0]!.to !== seat) return fail('card-seat', `seed ${seed}: ${posts[0]!.to} ≠ ${seat}`);
+        if (!posts[0]!.body.includes(`책임 감독 loop:${owner}`)) return fail('card-names-owner', `seed ${seed}: ${posts[0]!.body.slice(0, 160)}`);
+      }
+      return { ok: true };
+    },
+  },
+  {
+    id: 'KPI-OWN-BURST',
+    title: 'paid burst host readiness is the guardian KPI: a failed ready run = one incident (merges) · a ready run resolves it · the snapshot drives burst_hosts_ready',
+    async run(ctx) {
+      const graph = parse(readFileSync(join(REPO, 'graphs', 'triggers', 'res-burst-lease.yaml'), 'utf8')) as { graph_id: string; nodes: Array<{ node_id: string; input?: Record<string, unknown> }> };
+      const input = (id: string) => graph.nodes.find(n => n.node_id === id)?.input ?? {};
+      const guardian = lintSupervisor('guardian', join(REPO, 'graphs', 'loop-agents')).compiled!;
+      const policy = loadIncidentPolicy().policy!;
+      for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
+        const host = BURST_HOSTS[seed % BURST_HOSTS.length]!;   // the condition's burst list (the seed only picks one)
+        const base = join(ctx.universeRoot, `burst-${seed}`); const seats = join(base, 'seat-state'); const state = join(base, 'state');
+        const res = join(seats, 'RES', 'graph-state'); mkdirSync(join(res, 'runs'), { recursive: true });
+        const T = Date.parse('2026-11-29T09:00:00Z'); let clock = T;
+        const mails: string[] = [];
+        const io: IncidentIo = { stateRoot: state, policy, notify: n => { mails.push(`${n.to}:${n.key}`); } };
+        const deps: NodeDeps = { now: () => new Date(clock), actuate: () => ({ status: 0, stdout: 'ok', stderr: '' }),
+          incident: { raise: (i, now) => incidentRaise(io, i, now).outcome, resolve: (k, why, now) => (incidentResolve(io, k, { by: `graph:${graph.graph_id}`, why }, now) ? 'resolved' : 'none') } };
+        const node = (id: string, cmd: string, runId: string): Record<string, unknown> => {
+          writeFileSync(join(res, 'runs', `${runId}.json`), JSON.stringify({ host, leaseId: `lease-${runId}`, purpose: 'ready-pool' }));
+          const c: NodeContext = { graphId: graph.graph_id, runId, input: { stage: 'live', vars: { stateRoot: state, seatState: seats } }, nodeInput: input(id) };
+          return runNode(cmd, c, deps);
+        };
+        const kpi = () => { const f = join(state, 'loop-agents', 'guardian', 'burst-ready.json'); return kpiReadings(guardian, name => name === 'burst-ready.json' && existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null).find(k => k.name === 'burst_hosts_ready'); };
+        const f1 = node('fail', 'run-fail', 'r1'); clock += 5 * MIN;
+        const f2 = node('fail', 'run-fail', 'r2'); node('mark', 'window-done', 'r2'); const k0 = kpi(); clock += 30 * MIN;
+        const open = readIncidents(io).filter(i => i.state !== 'resolved').map(i => `${i.key}:${i.owner}`);
+        const ok = node('pool_ready', 'ready-mark', 'r3'); node('mark', 'window-done', 'r3'); const k1 = kpi();
+        const after = readIncidents(io).filter(i => i.state !== 'resolved').length;
+        ctx.recorder.event('sup:kpi-owners-burst', { seed, host, f1: f1.incident, f2: f2.incident, ok: ok.incident, open, after, k0: k0?.value, k1: k1?.value, mails });
+        if (f1.incident !== 'opened' || f2.incident !== 'merged') return fail('raise-merge', `seed ${seed}: ${String(f1.incident)} ${String(f2.incident)}`);
+        if (JSON.stringify(open) !== JSON.stringify([`burst-not-ready:${host}:GUARDIAN`])) return fail('one-incident-owner', `seed ${seed}: ${JSON.stringify(open)}`);
+        if (JSON.stringify(mails) !== JSON.stringify([`GUARDIAN:burst-not-ready:${host}`])) return fail('one-mail', `seed ${seed}: ${JSON.stringify(mails)}`);
+        if (ok.incident !== 'resolved' || after !== 0) return fail('resolve', `seed ${seed}: ${String(ok.incident)} open ${after}`);
+        if (k0?.value !== 0 || k0.ok !== false) return fail('kpi-breach', `seed ${seed}: ${JSON.stringify(k0)}`);
+        if (k1?.value !== 1 || k1.ok !== true) return fail('kpi-ok', `seed ${seed}: ${JSON.stringify(k1)}`);
+      }
+      return { ok: true };
+    },
+  },
+  {
+    id: 'KPI-OWN-SHIPPED',
+    title: 'shipped tree: 0 unowned KPIs · 0 KPIs with two owners · 0 detectors nobody owns · one supervises row per detector · deleted detectors gone and named by the guardian sub that absorbed them',
+    async run(ctx) {
+      for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4]) {
+        const a = accountability(REPO);
+        const rows = new Map<string, number>();
+        for (const id of a.agents) {
+          const j = parse(readFileSync(join(REPO, 'graphs', 'loop-agents', id, 'agent.yaml'), 'utf8')) as { supervises?: Array<{ graph: string }> };
+          for (const s of j.supervises ?? []) rows.set(s.graph, (rows.get(s.graph) ?? 0) + 1);
+        }
+        const twice = [...rows].filter(([, n]) => n > 1).map(([g]) => g);
+        const guardian = readFileSync(join(REPO, 'graphs', 'loop-agents', 'guardian', 'agent.yaml'), 'utf8');
+        const [gone, sub] = DELETED[seed % DELETED.length]!;
+        ctx.recorder.event('sup:kpi-owners-shipped', { seed, top: a.top, unownedKpis: a.unownedKpis, dup: a.duplicateOwnerKpis, unownedDetectors: a.unownedDetectors, twice, gone });
+        if (a.unownedKpis.length) return fail('unowned-kpis', JSON.stringify(a.unownedKpis));
+        if (a.duplicateOwnerKpis.length) return fail('two-owners', JSON.stringify(a.duplicateOwnerKpis));
+        if (a.unownedDetectors.length) return fail('unowned-detectors', JSON.stringify(a.detectors.filter(d => !d.ok)));
+        if (twice.length) return fail('supervised-twice', JSON.stringify(twice));
+        if (JSON.stringify(a.top) !== '["guardian","hand-steward","judge-butler","release-rocket","run-doctor","train-manager"]') return fail('top-six', JSON.stringify(a.top));
+        if (existsSync(join(REPO, 'graphs', 'ops', `${gone}.yaml`))) return fail('deleted', `${gone}.yaml still ships`);
+        const subBlock = guardian.slice(guardian.indexOf(`id: ${sub}`));
+        if (guardian.indexOf(`id: ${sub}`) < 0 || !/absorbs: \[[^\]]*\]/u.exec(subBlock)?.[0].includes(gone)) return fail('absorbed-by', `${gone} not in guardian/${sub} absorbs`);
+      }
+      return { ok: true };
+    },
+  },
+];

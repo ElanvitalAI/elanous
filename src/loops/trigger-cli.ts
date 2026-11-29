@@ -11,7 +11,7 @@
  */
 import type { Command } from 'commander';
 import { readdirSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -19,7 +19,8 @@ import { appendLoopLog } from './registry.js';
 import { beatSafe } from '../kit/heartbeat/index.js';
 import { defaultConditionProbes, type ConditionProbes } from './trigger-conditions.js';
 import { liveOutcomeProbes } from './outcome-alarms.js';
-import { listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger,
+import { enterMailDoor } from '../kit/mail-door/index.js';
+import { listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
   tickTriggers, triggerDeclSha, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
 
 /** Marker on the one crontab line that drives every registered trigger. */
@@ -70,6 +71,8 @@ export interface TriggerCliDeps {
   cutoverAfterOverride?: () => number | undefined;
   /** Seam: the loop-tabs reconcile after register/promote/rollback. Default = reconcileLoopTabs, skipped under `bun test` (NODE_ENV=test). */
   reconcileTabs?: (root: string, stateRoot: string) => Promise<void>;
+  /** Seam: the `els` child of `loop trigger tabs` (ls · tab close · new). Default = spawnElanousSync(['side', …]). */
+  els?: LoopTabsEls;
   /** OUTCOME-DONE-ALARMS seam. Default = the live probes (land ledger · release schedules · BULLETIN-NOW.md), skipped under `bun test`. */
   outcomes?: TriggerTickDeps['outcomes'];
 }
@@ -113,6 +116,8 @@ export function triggerRegistrationAnomalies(root: string, rows: readonly Pick<T
   return files.flatMap<{ file: string; graphId?: string; error?: string }>(file => {
     try {
       const decl = readTriggerDecl(file, root);
+      const unowned = detectorOwnerRefusal(decl, join(dirname(resolve(root, file)), '..', 'loop-agents'));
+      if (unowned) return [{ file, graphId: decl.graphId, error: unowned }];
       if (!registered.has(decl.graphId)) return [{ file, graphId: decl.graphId }];
       return registered.get(decl.graphId) === triggerDeclSha(decl) ? [] : [{ file, graphId: decl.graphId, error: 'registered declaration differs from source' }];
     } catch (error) {
@@ -151,7 +156,8 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
   };
 }
 
-export interface LoopTabsResult { open: { ws: string; count: number }[]; close: { tab: string; id: string }[]; done: string[] }
+export interface LoopTabsResult { open: { ws: string; count: number; space: string }[]; close: { tab: string; id: string }[]; done: string[] }
+export type LoopTabsEls = (args: string[]) => { status: number | null; stdout: string; stderr: string };
 
 /**
  * SIDETAB-LOOP-AGENTS-UNDER-SPACE · FU: the loop-tabs reconciler. Reads the registry and the org map, lists els tabs, and keeps
@@ -159,26 +165,33 @@ export interface LoopTabsResult { open: { ws: string; count: number }[]; close: 
  * the same tab · 대표 11-26 11:1x). Per-loop «↻ <id>» tabs it opened before and stale list tabs are closed. Children carry this universe's
  * stamp (spawnElanousSync), so a test universe never reaches the production els server. Idempotent.
  */
-export async function reconcileLoopTabs(root: string, stateRoot: string, opts: { dryRun?: boolean } = {}): Promise<LoopTabsResult> {
+export async function reconcileLoopTabs(root: string, stateRoot: string, opts: { dryRun?: boolean; els?: LoopTabsEls; policyPath?: string } = {}): Promise<LoopTabsResult> {
   const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
   const { loadOrgMap } = await import('../org/org-map.js');
-  const { loopsBySeat, loopsListTitle, planLoopTabs } = await import('../els/loop-agents.js');
+  const { loadLoopTabsPolicy, loopTabsPolicyPath, loopTabsTarget, loopsBySeat, loopsListTitle, planLoopTabs } = await import('../els/loop-agents.js');
+  // LOOP-TABS-IN-SUP — the space comes from graphs/policies/loop-tabs.yaml (read before any els change: a bad pack changes nothing).
+  const policy = loadLoopTabsPolicy(opts.policyPath ?? loopTabsPolicyPath(root));
   const db = openTriggerRegistry(stateRoot);
   const agents = (() => { try { return listTriggers(db).map((row) => ({ id: row.graphId, owner: row.owner, stage: row.stage, lastStatus: row.lastStatus, lastAt: row.lastAt })); } finally { db.close(); } })();
   const bySeat = loopsBySeat(agents, loadOrgMap().org.duties);
   const bin = join(root, 'bin', 'elanous.mjs');
-  const els = (args: string[]) => spawnElanousSync(['side', ...args], { bin, stateDir: stateRoot, encoding: 'utf8', timeout: 20_000 }) as { status: number | null; stdout: string; stderr: string };
+  const els: LoopTabsEls = opts.els ?? ((args: string[]) => spawnElanousSync(['side', ...args], { bin, stateDir: stateRoot, encoding: 'utf8', timeout: 20_000 }) as { status: number | null; stdout: string; stderr: string });
   const listed = els(['ls']);
-  let panes: { tab: string; title: string; workspace: string }[] = [];
-  try { panes = ((JSON.parse(listed.stdout) as { panes?: { tab?: string; title?: string; workspace?: string }[] }).panes ?? []).filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace! })); }
-  catch { throw new Error(`els ls unreadable (is the els server running?): ${listed.stderr?.trim() ?? ''}`); }
-  const plan = planLoopTabs(bySeat, panes);
+  let panes: { tab: string; title: string; workspace: string; address?: string }[] = [];
+  let workspaces: { id?: string; name?: string }[] = [];
+  try {
+    const view = JSON.parse(listed.stdout) as { panes?: { tab?: string; title?: string; workspace?: string; address?: string }[]; workspaces?: { id?: string; name?: string }[] };
+    panes = (view.panes ?? []).filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace!, ...(one.address ? { address: one.address } : {}) }));
+    workspaces = view.workspaces ?? [];
+  } catch { throw new Error(`els ls unreadable (is the els server running?): ${listed.stderr?.trim() ?? ''}`); }
+  // The declared space must exist before anything closes — a missing space throws (named) and no tab changes.
+  const plan = planLoopTabs(bySeat, panes, loopTabsTarget(policy.space, workspaces));
   const done: string[] = [];
   if (!opts.dryRun) {
     for (const one of plan.close) { const r = els(['tab', 'close', '--yes', one.tab]); done.push(`close ${one.id} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
     for (const one of plan.open) {
-      const r = els(['new', '--ws', one.ws, '--cwd', root, '--title', loopsListTitle(one.count), '--', process.execPath, bin, 'loop', 'trigger', 'loops', one.ws, '--state-root', stateRoot]);
-      done.push(`open loops (${one.count}) in ${one.ws} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
+      const r = els(['new', '--ws', one.ws, '--cwd', root, '--title', loopsListTitle(one.count), '--', process.execPath, bin, 'loop', 'trigger', 'loops', one.space, '--state-root', stateRoot]);
+      done.push(`open loops (${one.count}) in ${one.space} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
     }
   }
   return { ...plan, done };
@@ -207,11 +220,17 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const shipped = files.length ? [] : triggerGraphFiles(root);
         const pluginShims = files.length ? [] : (require('../plugins/install/loop-agents.js') as typeof import('../plugins/install/loop-agents.js')).installedLoopAgentShims(stateRoot)
           .filter(f => !shipped.some(s => basename(s) === basename(f)));
-        const results = (files.length ? files : [...shipped, ...pluginShims]).map(file => {
-          const { created, updated, row, retired } = registerTrigger(db, readTriggerDecl(file, root), { update: !!opts.update });
-          return { graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, ...(retired.length ? { retired } : {}) };
+        // KPI-OWNERS: a detector without an owner supervisor is refused — the rest still register (one bad file never blocks a rail)
+        const refused: Array<{ file: string; refused: string }> = [];
+        const results = (files.length ? files : [...shipped, ...pluginShims]).flatMap(file => {
+          const decl = readTriggerDecl(file, root);
+          const why = detectorOwnerRefusal(decl, join(dirname(resolve(root, file)), '..', 'loop-agents'));
+          if (why) { refused.push({ file, refused: why }); return []; }
+          const { created, updated, row, retired } = registerTrigger(db, decl, { update: !!opts.update });
+          return [{ graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
         });
-        await output(results, !!opts.json);
+        await output([...results, ...refused], !!opts.json);
+        if (refused.length) { for (const r of refused) console.error(`refused ${r.file}: ${r.refused}`); process.exitCode = 1; }
       } finally { db.close(); }
       await (deps.reconcileTabs ?? reconcileLoopTabsQuietly)(root, stateRoot);
     }));
@@ -278,11 +297,15 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .action((space: string, opts: { once?: boolean; stateRoot?: string }) => handle(async () => {
       const { statSync } = await import('node:fs');
       const { loadOrgMap } = await import('../org/org-map.js');
-      const { loopsBySeat, loopsListLines } = await import('../els/loop-agents.js');
+      const { isDeclaredLoopTabSpace, loadLoopTabsPolicy, loopTabsPolicyPath, loopsBySeat, loopsListLines } = await import('../els/loop-agents.js');
       const { spawnElanous } = await import('../instance/spawn-elanous.js');
       const { root, stateRoot } = roots(opts);
       const path = join(stateRoot, 'graph-trigger-registry.db');
       const seat = space.trim().toUpperCase();
+      // LOOP-TABS-IN-SUP — the declared loop-tab space lists every live loop; any other space = the loops homed there.
+      let declared: string | undefined;
+      try { declared = loadLoopTabsPolicy(loopTabsPolicyPath(root)).space; } catch { declared = undefined; }
+      const everyLoop = isDeclaredLoopTabSpace(space, declared);
       let ids: string[] = [];
       let selected = 0;
       const screen = (colour: boolean): string => {
@@ -292,7 +315,8 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           const outcomes = listOutcomes(db);
           const agents = rows.map((row) => { const outcome = outcomes.get(row.graphId); return { id: row.graphId, owner: row.owner, stage: row.stage, lastStatus: row.lastStatus, lastAt: row.lastAt, ...(row.cron ? { cron: row.cron } : {}), ...(row.timeZone ? { timeZone: row.timeZone } : {}),
             ...(outcome ? { outcome: { summary: outcome.summary, bad: outcome.bad } } : {}) }; });
-          const mine = loopsBySeat(agents, loadOrgMap().org.duties).get(seat) ?? [];
+          const grouped = loopsBySeat(agents, loadOrgMap().org.duties);
+          const mine = everyLoop ? [...grouped.values()].flat() : grouped.get(seat) ?? [];
           ids = mine.map((agent) => agent.id);
           selected = Math.max(0, Math.min(selected, ids.length - 1));
           const entries = mine.map((agent) => ({ agent, fireAtMs: listFires(db, agent.id, 50).map((fire) => Date.parse(fire.dispatchedAt ?? fire.window)).filter(Number.isFinite) }));
@@ -346,13 +370,13 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
   // The loop-tabs reconciler: ONE «↻ loops (N)» tab per space with registered triggers (REL/RES → OP when their supervision
   // duty moved); per-loop tabs it opened before and stale list tabs closed. Idempotent; also runs after register/promote/
   // rollback and at els start.
-  trigger.command('tabs').description('Reconcile loop-agent els tabs with the registry (one read-only «↻ loops (N)» tab per space)')
+  trigger.command('tabs').description('Reconcile loop-agent els tabs with the registry (one read-only «↻ loops (N)» tab in the declared space · graphs/policies/loop-tabs.yaml)')
     .option('--dry-run').option('--state-root <dir>').option('--json')
     .action((opts: { dryRun?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
-      const result = await reconcileLoopTabs(root, stateRoot, { dryRun: !!opts.dryRun });
+      const result = await reconcileLoopTabs(root, stateRoot, { dryRun: !!opts.dryRun, ...(deps.els ? { els: deps.els } : {}) });
       if (opts.json) { await output(result, true); return; }
-      for (const one of result.open) console.log(`open\t${one.ws}\t↻ loops (${one.count})`);
+      for (const one of result.open) console.log(`open\t${one.space}\t↻ loops (${one.count})`);
       for (const one of result.close) console.log(`close\t${one.tab}\t↻ ${one.id}`);
       for (const line of result.done) console.log(line);
       if (!result.open.length && !result.close.length) console.log('loop tabs in sync');
@@ -360,6 +384,8 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
   trigger.command('tick').description('One pass over every registered trigger (crontab entry point)')
     .option('--only <id>').option('--state-root <dir>').option('--json')
     .action((opts: { only?: string; stateRoot?: string; json?: boolean }) => handle(async () => {
+      // OP-SILENCE-TURN-MAIL — everything this tick posts (in-process nodes · cmd children) is an automatic door, never a turn.
+      enterMailDoor('trigger-tick');
       const { root, stateRoot } = roots(opts);
       const db = openTriggerRegistry(stateRoot);
       const at = (deps.now?.() ?? new Date()).toISOString();

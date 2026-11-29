@@ -20,7 +20,9 @@ function fixture(approval = false) {
   const root = mkdtempSync(join(tmpdir(), 'tui-declared-registry-'));
   dirs.push(root);
   process.env.ELANOUS_STATE_DIR = join(root, 'state');
-  const plugin = join(root, 'plugin');
+  const plugin = join(root, 'state', 'plugins', 'local', 'fixture-provider', '1.0.0');
+  mkdirSync(join(root, 'state', 'plugins'), { recursive: true });
+  writeFileSync(join(root, 'state', 'plugins', 'installed.json'), JSON.stringify([{ name: 'fixture-provider', version: '1.0.0', market: 'local' }]));
   mkdirSync(join(plugin, 'graph'), { recursive: true });
   const graph = join(plugin, 'graph', 'read.yaml');
   let source = readFileSync(resolve(import.meta.dir, '../../plugins/absorb/graph/absorb-suggest-list.yaml'), 'utf8');
@@ -28,7 +30,9 @@ function fixture(approval = false) {
     .replace('nodes:\n', 'nodes:\n  - id: approval\n    type: hitl\n    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }\n')
     .replace('edges:\n', 'edges:\n  - { from: approval, on: outcome, map: { approved: list, rejected: failed } }\n');
   writeFileSync(graph, source);
+  writeFileSync(join(plugin, 'plugin.ts'), 'export default {}');
   writeFileSync(join(plugin, 'plugin.json'), JSON.stringify({
+    id: 'fixture-provider', name: 'fixture-provider', version: '1.0.0', main: './plugin.ts',
     extensions: { 'ai.elanous': { graphs: ['graph/read.yaml'], graphProviders: {
       'graph/read.yaml': { module: modulePath, factory: 'createAbsorbReadMemberRegistry' },
     } } },
@@ -72,6 +76,7 @@ test('declared build factory receives the graph root and module confinement rema
   const box = fixture();
   const graphRoot = join(box.root, 'graph-root');
   writeFileSync(join(box.plugin, 'plugin.json'), JSON.stringify({
+    id: 'fixture-provider', name: 'fixture-provider', version: '1.0.0', main: './plugin.ts',
     extensions: { 'ai.elanous': { graphs: ['graph/read.yaml'], graphProviders: {
       'graph/read.yaml': { module: modulePath, factory: 'createAbsorbBuildGraphRootRegistry', withGraphRoot: true },
     } } },
@@ -81,6 +86,7 @@ test('declared build factory receives the graph root and module confinement rema
   expect(registry.contracts['app-publish.source@1']).toBeDefined();
   expect(existsSync(join(graphRoot, 'nexus', 'member-events'))).toBe(true);
   writeFileSync(join(box.plugin, 'plugin.json'), JSON.stringify({
+    id: 'fixture-provider', name: 'fixture-provider', version: '1.0.0', main: './plugin.ts',
     extensions: { 'ai.elanous': { graphs: ['graph/read.yaml'], graphProviders: {
       'graph/read.yaml': { module: 'src/nexus/paths.ts', factory: 'nexusRootDir' },
     } } },

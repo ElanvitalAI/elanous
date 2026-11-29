@@ -26,7 +26,7 @@ Both are recognized automatically.
 
 ## Subscription first
 
-The primary path for LLM access is a **subscription**, not an API key:
+Start with an eligible **subscription** before adding a usage-billed API key. Sign in, check the available quota, and try a small task first. Subscription access and limits depend on your plan; a subscription does not make every provider or operation free. Check a provider's pricing and your budget before enabling a paid fallback.
 
 ```bash
 elanous login openai-codex             # ChatGPT device-code flow — no API key needed

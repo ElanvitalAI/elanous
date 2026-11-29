@@ -4,6 +4,10 @@
 # tick. Do not add loop.trigger here.
 graph_id: rail-canary-agent
 version: 1
+# KPI-OWNERS (대표 11-29 · D18): the canary is an agent supervised by release-rocket — its KPIs (canary_fail_to_rollback_minutes ·
+# false_rollbacks) are kept on release-rocket's supervises: row (one owner for «a bad rail is rolled back»).
+supervisors:
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   from_agent: rail-canary
 entry_node: tick

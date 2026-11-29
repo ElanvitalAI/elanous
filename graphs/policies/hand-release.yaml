@@ -1,0 +1,42 @@
+# HAND-RELEASE-SANITIZE (0.3.40 P0 · 대표 11-29 12:0x «다 쓰고 나면 태그 등 메타데이터만 새로 붙여서 사용 · 새너타이징 더 할 게
+# 있을지») — the return ritual of a shared pool hand. ONE reader: src/kit/hand-release/index.ts (parseHandReleasePolicy).
+# Change a value here, not in TS. An unreadable file = no ritual (named in the reader's error — never a stop of work).
+#
+# S: a hand that finished a cell kept its worktree, child processes, borrowed coordinator tag, unread cell mail and session
+#    context — the next coordinator's cell started on top of the previous cell's leftovers.
+# A: on a completion event of a seat matching `seats`, kit releaseHand runs:
+#    ① claim release (writer cleared · owner → the cell's coordinator) ⊕ borrowed tags dropped (when the registry carries them)
+#    ② every worktree under the hand's seat folder: unpushed work kept on an archive branch, then the worktree removed
+#       (path ledger <state>/hand-release/rituals.jsonl)
+#    ③ session reset requested (fact · the runtime's own reset word below)
+#    ④ processes whose cwd is inside a removed worktree: exact PID SIGTERM (never pkill · never self or an ancestor)
+#    ⑤ per-cell env / temp secret files listed (secret values live in `eln secret` only)
+#    ⑥ the hand's unread mail naming the cell → forwarded to the cell's coordinator, then acked on the hand
+#    ⑦ the next first turn is checked by the #40819 readback (loops/op-pulse-live firstTurnIn) — none = the hand is quarantined
+version: 1
+
+# Which completion events run the ritual (work-event kinds · `released` = `eln work release <cell>`).
+# `done` joins when the green fact reaches the hand's own host (next step — a judge process never removes a hand's tree).
+on: [blocked, released]
+
+# Which seats are shared pool hands (globs over the seat id). Coordinators, judges and named seats never match.
+seats: ['*-H-*', 'HAND-*']
+
+# The folder (next to <seat-state>) that holds one working folder per seat — a hand's worktrees live under <seats_dir>/<SEAT>.
+seats_dir: seats
+
+# How many folder levels under <seats_dir>/<SEAT> are searched for linked worktrees (a `.git` FILE marks one).
+# Source: hand trees sit at <SEAT>/<tree> or <SEAT>/.claude/wt/<tree> (3 levels) — one spare level.
+worktree_depth: 4
+
+# Unpushed work is kept at <archive_prefix>/<seat>/<cell>-<UTC stamp> (a local branch · never pushed by the ritual).
+archive_prefix: archive/hand-release
+
+# The session reset word per runtime (③ request only — the runtime acts on it).
+reset:
+  eln: /new
+  codex: new-session
+  claude-code: new-session
+
+# ⑤ per-cell secret / env files looked for at the top of the hand's seat folder (listed today · removal = next step).
+secret_globs: ['.env', '.env.*', '*.secret', '*.token', '.cell-env*']

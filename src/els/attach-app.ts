@@ -38,6 +38,25 @@ export const STALE_CLIENT_HINT = '새 빌드 있음 · q 로 나갔다 다시 el
 /** REMOTE-PANE-SIZE: a terminal drag fires many SIGWINCHes; the remote holder gets the size once it settles. */
 export const REMOTE_RESIZE_DEBOUNCE_MS = 150;
 
+/** Keep shared legacy layers and this attach's layers; never route input to another viewer's popup. */
+export function overlaysForViewer(stack: OverlayStack, viewerId?: string): OverlayStack {
+  if (!viewerId) return stack;
+  const layers = stack.layers.filter((layer) => {
+    const owner = (layer as OverlayLayer & { ownerViewerId?: string }).ownerViewerId;
+    return !owner || owner === viewerId;
+  });
+  const ids = new Set(layers.map((layer) => layer.id));
+  return { ...stack, layers, focus: stack.focus.filter((id) => ids.has(id)) };
+}
+
+export function otherViewerOverlayHint(stack: OverlayStack, viewerId: string | undefined, workspace: string | undefined): string {
+  if (!viewerId || !workspace) return '';
+  return stack.layers.some((layer) => {
+    const owner = (layer as OverlayLayer & { ownerViewerId?: string }).ownerViewerId;
+    return !!owner && owner !== viewerId && shownIn(layer, workspace);
+  }) ? '다른 기기에서 열림' : '';
+}
+
 /** True when the server's `ls` answer reports a different, NEWER build than this client's own (unknown = not stale). */
 export function clientIsStale(own: { readonly sha: string; readonly builtAt?: number }, lsMessage: string): boolean {
   let server: { sha?: unknown; builtAt?: unknown } | undefined;
@@ -97,6 +116,7 @@ export interface AttachAppDeps {
 
 /** ELS-ZAXIS S2: what the app needs from the overlay owner (the els server). */
 export interface OverlayDeps {
+  readonly viewerId?: string;
   /** Calls `onStack` with the current stack at once and with every newer stack after; `close` ends the stream. */
   readonly watch: (onStack: (stack: OverlayStack) => void) => { readonly close: () => void };
   /** Ask the server to change the stack (raise/focus on a click, close on Esc). The answer comes back through `watch`. */
@@ -365,7 +385,13 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (scroll > 0) return ` ↑ scrollback ${scroll} lines up · wheel or ctrl+b [ ] to move · type to return `;
     // 출처: seat-state/OP/orders/ELS-FIRST-RUN-UX-1119.md ③ 하단 항상 · UX #38884 — 조용할 때는 FIRST_RUN_HINT 리터럴 한 줄
     if (selectedEmpty) return `${remoteStatus ? `${remoteStatus} · ` : ''}${note || 'Empty workspace — no pane'}`;
-    if (!remoteStatus && !note && !readError && !current()?.remote) return deps.buildLabel ? ` ${deps.buildLabel} · ${FIRST_RUN_HINT.trimStart()}` : FIRST_RUN_HINT;
+    if (!remoteStatus && !note && !readError && !current()?.remote) {
+      const cols = deps.size().cols;
+      const full = deps.buildLabel ? ` ${deps.buildLabel} · ${FIRST_RUN_HINT.trimStart()}` : FIRST_RUN_HINT;
+      if (cols > 100 || Bun.stringWidth(full) + Bun.stringWidth(buttonsLayout(cols).text) <= cols) return full;
+      // Keep quit and help visible before less essential commands on narrow terminals.
+      return 'ctrl+b q quit · ? help · c new shell · a chat · s list · j/k move · x close';
+    }
     if (!remoteStatus && !readError && !current()?.remote) return `${note} · ${FIRST_RUN_HINT}`;
     const row = current();
     // ELS-FIRST-RUN-FU3 ①: the status line is cut to the width — the pane name without its badge, and the read error right
@@ -382,6 +408,11 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let tileMode = false;
   // ELS-ZAXIS S2: the last pushed overlay stack (the server is its only author) and its painter (render cache by layer).
   let overlay: OverlayStack = emptyStack();
+  let allViewerOverlays: OverlayStack = emptyStack();
+  const statusWithViewerHint = (): string => {
+    const hint = otherViewerOverlayHint(allViewerOverlays, deps.overlays?.viewerId, overlayWs());
+    return hint ? `${hint} · ${statusText()}` : statusText();
+  };
   let overlayWatch: { close: () => void } | undefined;
   let overlayServerRev = -1;
   let baseFocus = false;                                          // A2: ctrl+b Tab gave this view's keys to the pane under the layers
@@ -658,12 +689,10 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
 
   // ELS-ZAXIS S2: the workspace whose pin:'space' layers show — the tile grid's space, else the selected tab's (or empty space's).
   const overlayWs = (): string | undefined => tileMode ? tileRows()[0]?.wsId : current()?.wsId ?? selectedEmpty;
-  /** ELS-OBSIDIAN-KEY (대표 11-26): ctrl+b o toggles the Obsidian popup of this view's workspace — close the one shown here,
-   *  else open one owned by this workspace. Both go to the server as acts (the stack's only author). */
+  /** Recalling Obsidian opens or raises it in this workspace. */
   const toggleObsidian = (): void => {
     const ws = overlayWs();
-    const shown = visibleLayers(overlay, ws).filter((layer) => layer.kind === 'obsidian').at(-1);
-    void deps.request(shown ? { op: 'overlay', action: 'close', id: shown.id } : { op: 'overlay', action: 'open', kind: 'obsidian', props: {}, ...(ws ? { ws } : {}) }).catch(() => undefined);
+    void deps.request({ op: 'overlay', action: 'open', kind: 'obsidian', props: {}, ...(ws ? { ws } : {}) }).catch(() => undefined);
   };
   /** ELS-SHORTCUTS-POPUP (대표 11-28): ctrl+b ? toggles the shortcuts popup of this view's workspace — close the one shown here,
    *  else open one (one per workspace) that puts the keys of where you are first (tile grid · popup terminal · a popup). */
@@ -706,7 +735,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const shown = overlay.layers.find((one) => one.kind === 'term' && shownIn(one, overlayWs()));
     if (shown) { hideTerm(); return; }
     const live = popupRows.find((row) => row.state !== 'exited');
-    void deps.request({ op: 'overlay', action: 'open', kind: 'term', props: live ? { pane: live.pane } : {} }).then((answer) => {
+    const ws = overlayWs();
+    void deps.request({ op: 'overlay', action: 'open', kind: 'term', props: live ? { pane: live.pane } : {}, ...(ws ? { ws } : {}) }).then((answer) => {
       if (answer.exitCode !== 0 && !finished) { note = answer.message; render(); }
     }, () => undefined);
   };
@@ -870,7 +900,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   const openFromElement = async (open: FilesOpen): Promise<void> => {
     if (finished) return;
     const row = current();
-    if (open.how === 'sidechat') { await deps.request({ op: 'overlay', action: 'open', kind: 'sidechat', props: { input: '', ...(open.context ? { edit: { kind: 'type', text: open.context } } : {}) } }).catch(() => undefined); return; }
+    if (open.how === 'sidechat') { const ws = overlayWs(); await deps.request({ op: 'overlay', action: 'open', kind: 'sidechat', props: { input: '', ...(open.context ? { edit: { kind: 'type', text: open.context } } : {}) }, ...(ws ? { ws } : {}) }).catch(() => undefined); return; }
     if (open.how === 'attach') {
       if (!row || row.remote || !attached) { note = 'No local pane to attach the file to'; render(); return; }
       // ELS-FILES-SSH: a remote file goes in as a «host:path» reference (nothing is downloaded behind the person's back).
@@ -890,7 +920,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (frameOnly && chrome && chrome.cols === cols && chrome.height === height && !newTab.isOpen() && !movePicker) {
       const kept = chrome;
       const layers = layerBoxes(cols, height);
-      deps.write(composeView({ cols, rows: height, sidebar: kept.sidebar, frame, status: statusText(), buttons: buttonsLayout(cols).text,
+      deps.write(composeView({ cols, rows: height, sidebar: kept.sidebar, frame, status: statusWithViewerHint(), buttons: buttonsLayout(cols).text,
         ...(kept.tabs.line !== undefined ? { tabRow: kept.tabs.line } : {}), ...(kept.overlay ? { overlay: kept.overlay } : {}), ...(layers.length ? { layers } : {}), ...cursorProps(cols, height) }));
       return;
     }
@@ -920,7 +950,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       ...(list?.scroll ? { sidebarScroll: list.scroll } : {}), ...(list?.spacesScroll ? { spacesScroll: list.spacesScroll } : {}), ...(list?.agentsTop !== undefined ? { agentsTop: list.agentsTop } : {}), ...(tabs.prev ? { tabPrev: tabs.prev } : {}), ...(tabs.next ? { tabNext: tabs.next } : {}) };
     chrome = { cols, height, width, tabs, ...(overlay ? { overlay } : {}), sidebar: list ? list.lines : null };
     const layers = layerBoxes(cols, height);
-    const screen = composeView({ cols, rows: height, sidebar: list ? list.lines : null, frame, status: statusText(), buttons: buttonsLayout(cols).text,
+    const screen = composeView({ cols, rows: height, sidebar: list ? list.lines : null, frame, status: statusWithViewerHint(), buttons: buttonsLayout(cols).text,
       ...(tabs.line !== undefined ? { tabRow: tabs.line } : {}), ...(overlay ? { overlay } : {}), ...(layers.length ? { layers } : {}), ...cursorProps(cols, height),
       // ELS-APP-RENDER-SINGLE-FRAME: the dialog is spliced into the same frame — one write, never a second overlay pass.
       ...(newTab.isOpen() ? { dialog: newTab.box(cols, height, width ? width + 1 : 0) } : movePicker ? { dialog: movePicker.picker.box(cols, height, width ? width + 1 : 0) } : {}) });
@@ -1347,10 +1377,10 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     switch (action) {
       case 'help': toggleShortcuts(); return true;               // ELS-SHORTCUTS-POPUP: every key at a glance
       case 'voice': voice.open(); return true;                   // ELS-VOICE-CONTROL-POPUP: say it to els
-      case 'sidechat': { const over = current(); void deps.request({ op: 'overlay', action: 'open', kind: 'sidechat', props: over && !over.remote ? { pane: over.pane } : {} }).catch(() => undefined); return true; }   // ELS-SIDECHAT · A1: the pane under it, for ctrl+o context
+      case 'sidechat': { const over = current(); const ws = overlayWs(); void deps.request({ op: 'overlay', action: 'open', kind: 'sidechat', props: over && !over.remote ? { pane: over.pane } : {}, ...(ws ? { ws } : {}) }).catch(() => undefined); return true; }   // ELS-SIDECHAT · A1: the pane under it, for ctrl+o context
       case 'obsidian': toggleObsidian(); return true;            // ELS-OBSIDIAN-KEY: open/close this workspace's Obsidian popup
       case 'cycle-focus': cycleFocus(); return true;             // ELS-SIDECHAT-EDGE A2: focus ring over the layers and the pane
-      case 'memo': void deps.request({ op: 'overlay', action: 'open', kind: 'memo', props: {} }).catch(() => undefined); return true;   // ELS-MEMO: the memo pad
+      case 'memo': { const ws = overlayWs(); void deps.request({ op: 'overlay', action: 'open', kind: 'memo', props: {}, ...(ws ? { ws } : {}) }).catch(() => undefined); return true; }   // ELS-MEMO: the memo pad
       case 'files': openFiles(); return true;                    // ELS-FILES: the file browser popup
       case 'popup-term': toggleTerm(); return true;              // ELS-POPUP-TERM: show / hide the popup terminal
       case 'escape': return true;                                // ctrl+b Esc: only the popup terminal reads it (termAction)
@@ -1583,7 +1613,15 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         // ELS-ZAXIS S2: the overlay stack arrives by push; a stack is applied only when its rev differs (replays are no-ops).
         // The last applied SERVER rev is kept apart from the local copy: optimistic local edits (Esc, key updates) bump the
         // local rev too, and must never make a newer server push look like a replay.
-        overlayWatch = deps.overlays?.watch((stack) => { if (finished || stack.rev === overlayServerRev) return; overlayServerRev = stack.rev; if (stack.focus.at(-1) !== overlay.focus.at(-1)) baseFocus = false; overlay = stack; render(); });   // A2: a newly focused layer takes the keys back
+        overlayWatch = deps.overlays?.watch((stack) => {
+          if (finished || stack.rev === overlayServerRev) return;
+          overlayServerRev = stack.rev;
+          allViewerOverlays = stack;
+          const visible = overlaysForViewer(stack, deps.overlays?.viewerId);
+          if (visible.focus.at(-1) !== overlay.focus.at(-1)) baseFocus = false;
+          overlay = visible;
+          render();
+        });   // A2: only this viewer's newly focused layer takes the keys back
         await refresh(false, pane);
         // A run already active when this window opened is not «new»: remember it once the workspaces are listed.
         if (deps.stageWatch) { try { stageWatchKey = deps.stageWatch(myWorkspaces())?.key; } catch { /* no runs dir */ } }

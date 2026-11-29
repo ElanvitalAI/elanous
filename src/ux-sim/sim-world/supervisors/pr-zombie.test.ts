@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './pr-zombie.js';
 
-setDefaultTimeout(120_000); // Source: R-TST17 — five seeds × two live land ticks over ~150 PRs each (temp ledgers).
+setDefaultTimeout(120_000); // Source: R-TST17 — five seeds × three live land ticks over ~150 PRs each (temp ledgers).
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
@@ -27,6 +27,9 @@ test('PR-ZOMBIE-SUPPLY-TRUE · seeds 1–5 green · supply before ≫ after', as
   for (const r of rows) {
     expect(r.before).toBe(1 + r.zombies! + r.stale! + r.fresh!);
     expect(r.after).toBe(1 + r.fresh!);
-    expect(r.drafted! + r.closeProposals!).toBe(r.zombies!);
+    expect(r.emptyPipeline).toBe(0);
+    // draft first (every zombie on tick 1) · the ≥ 14 d ones get a close proposal on tick 2 (#40844)
+    expect(r.drafted).toBe(r.zombies!);
+    expect(r.closeProposals).toBe(r.zombiesOld!);
   }
 });

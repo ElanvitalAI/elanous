@@ -60,6 +60,22 @@ test('check-based clear: done_check «file:plans/X.md» — the next tick after 
   expect(readAutopilotState(file)?.life).toBeUndefined();
 });
 
+test('replayed goal-done current does not clear the next goal, including after restart', () => {
+  const h = harness();
+  goal(h, 'first goal');
+  const mail = { msgId: 9001, sender: 'OPC', refs: ['goal-done:current'] };
+  expect(h.pilot.observeMail([mail])).toBe(true);
+  expect(h.pilot.state().goal).toBeUndefined();
+  h.advance(31 * MIN);
+  goal(h, 'second goal');
+  expect(h.pilot.observeMail([mail])).toBe(false);
+  expect(h.pilot.state().goal).toBe('second goal');
+  const restarted = createAutopilot({ file, now: h.now });
+  restarted.refresh();
+  expect(restarted.observeMail([mail])).toBe(false);
+  expect(restarted.state().goal).toBe('second goal');
+});
+
 test('slow check (pr merged) runs async and clears on the next tick', async () => {
   const h = harness({ slowCheck: async () => true });
   goal(h, 'PR 40100 착지', { doneCheck: 'pr:40100' });

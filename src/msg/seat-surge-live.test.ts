@@ -74,8 +74,8 @@ describe('live seat surge', () => {
   test('folds looping passive mail, but does not block urgent mail', () => {
     const folded: string[] = [];
     const deps = { pendingPassive: () => 0, turnsLastHour: () => 0, pairLoop: () => true, append: (ledger: string) => { folded.push(ledger); } };
-    expect(gatePost({ envelope: { from: 'TC-H-A', to: 'TC-H-B', kind: 'info', body: 'status' }, entrance: 'tool' }, deps).action).toBe('divert');
+    expect(gatePost({ entrance: 'tool', envelope: { from: 'TC-H-A', to: 'TC-H-B', kind: 'info', body: 'status' } }, deps).action).toBe('divert');
     expect(folded).toEqual(['folded']);
-    expect(gatePost({ envelope: { from: 'TC-H-A', to: 'TC-H-B', kind: 'alert', body: 'urgent' }, entrance: 'tool' }, deps).action).toBe('post');
+    expect(gatePost({ entrance: 'tool', envelope: { from: 'TC-H-A', to: 'TC-H-B', kind: 'alert', body: 'urgent' } }, deps).action).toBe('post');
   });
 });

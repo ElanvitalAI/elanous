@@ -25,11 +25,25 @@ pressure_targets:
 # Doors per lane. door: none = not wired (the beat says «미배선», never a fake +k). Only existing commands are doors.
 lanes:
   hands:
-    door: els-new              # els new --ws <hand home> --cwd <seats folder>/<SEAT> --title <SEAT> -- <command…>
+    # HAND-NAME-GENERAL (11-29): the same door as `els seat <SEAT>` (src/els/seat-open.ts openSeat) — the runtime, launch
+    # command and permissions come from the seat's registry row, not from this file (03:2x: 8 hands launched here as
+    # `codex -p seat` into the OP space, no such profile, Permission denied on the first turn, 7 h stalled).
+    # Which hands: free general-named pool hands (HAND-<nn> · no live pane) first, then fresh names (the next free
+    # HAND-<nn>). The space = seat-roles.yaml hands.home_workspace (the TC space) for every hand — hands are one shared pool.
+    door: seat-open
     seats_dir: seats           # the seats folder beside the seat-state root (resolveSeatStateRoot) — no HQ path literal
-    # A hand seat declared in the federation registry with no live pane (hand pool state «no-pane») gets a pane.
-    command: [codex, -p, seat, 'eln work next 로 일감을 당겨 바로 시작한다 (버스트 손)']
+    # A launched hand must pull (`eln work next` row for that seat in steward/work-next.jsonl) within this many minutes,
+    # or the next pulse closes it and the beat says «no first turn».
+    readback_min: 20
     timeout_sec: 30
+    # REMOTE-HAND-TABS (대표 11-29 16:3x «mshq 부하가 커질 수 있으니 원격 탭으로 · 증설분은 전부 원격»): at local_max hands on
+    # this host (the HQ els server) every new hand opens as a remote els tab on the first remote host under remote_max
+    # (src/kit/remote-hand: seats/<SEAT>/.hq-bin wrapper → mail · board · work stay on HQ via ssh to the HQ host). The registry
+    # row is bound to that host; msg-wake types into it. Which hosts: the world registry (kit/resource-facts hostsFor
+    # 'hand-placement', HQ excluded, in its priority order) that els/hosts.json also registers — no host list here.
+    # Source: 16 = the HQ hands on 11-29 16:3x (the CEO's cap) · 8 per remote host = half the HQ count on each, re-measure.
+    local_max: 16
+    remote_max: 8
   vm:
     door: hosts-start          # eln hosts start <host> — only after planScale cleared it (local/LAN full · forecast misses · budget/card)
     # hosts = the world registry's paid burst hosts in priority order (kit/resource-facts paidHostsFor('burst')) — no list here
@@ -40,3 +54,40 @@ lanes:
   pregate: { door: none }      # pregate slots are RES caps — TODO
   land: { door: none }         # train width — TODO
   judge: { door: none }        # JUD-RELAX: veto only
+
+# HAND-POOL-LEDGER-SCALE (0.3.40 P0 · 대표 11-29 «원장을 관리하여 누가 손 탭을 어떻게 쓰는지 지속 관리 · 부족하면 더 늘리기 ·
+# 스케일 관리자 = 수호자»): the standing hand pool scale (not only during a burst). ONE reader: src/kit/hand-pool-scale/index.ts.
+# Usage ledger = the fed-state work events (src/fed-state/work-event.ts handUsageEvents) ⊕ the pool rows (hand: opened ·
+# first-turn-failed · closed · demand · incident) — no store of its own. Doors = lanes.hands above (seat-open · the same
+# mint · the same first-turn readback_min). Pressure = pressure_targets.ready_per_hand_default (ready cells per idle hand).
+# Supervisor = the guardian (graphs/triggers/hand-pool.yaml supervisors primary) · demand = the hand steward's signal rows.
+hand_pool:
+  # Up: every demand sample of the last sustain_up_min says ready ÷ max(1, idle hands) > ready_per_hand_default.
+  # Source: 15 = the burst lane cooldown (op-pulse.rhythm.yaml hands.cooldown_min) — one step per measured quarter hour.
+  # 11-29 16:2x (대표 «손 모두 늘려»): 12 — one step per measured window (was 15 = the burst cooldown).
+  sustain_up_min: 12
+  # A demand sample older than this is not «now». Source: the hand steward's wake (graphs/loop-agents/hand-steward/agent.yaml
+  # wake.trigger.condition) fires at most every max_wait_min 10 on a quiet board — 10 here broke every run on a quiet board
+  # (11-29 16:2x «no-demand-signal» after one step); 12 = max_wait 10 + one tick.
+  sample_max_age_min: 12
+  # Hands opened per step (one step per sustain window · the next step re-measures). 11-29: 4 (대표 «손 모두 늘려»).
+  step: 4
+  # Down: a live hand busy under low_util_max of the last low_util_window_min, idle now, with the ready pressure at or
+  # under the target → only after its return ritual (kit/hand-release · a `released` row after its last session — every
+  # hand, used or not), then the pane closes.
+  low_util_window_min: 60
+  low_util_max: 0.1
+  # Never under this many live hands (the pool keeps a floor) · never over max_hands (opened by this scale).
+  min_hands: 2
+  max_hands: 30
+  # Money: hand-hours opened by this scale today × hands.cost_per_unit_hour_usd (op-pulse.rhythm.yaml burst.lanes), plus the
+  # rest of the day reserved for every hand it keeps open and for each new one — an up that would pass the day budget
+  # stops (blocked budget) and the guardian's line says so.
+  # Source: 600 = 대표 11-29 16:2x «손 모두 늘려» (spend approved) — ≈ 16 extra hands all day at the 1.5 $/h lane cost.
+  budget_usd_per_day: 600
+  # A hand that never took its first turn (readback_min) is closed and quarantined: not reopened for this many hours.
+  quarantine_h: 6
+  # Anomalies on the usage table and the KPI line (incident mail → the cell's coordinator, once per incident_every_min):
+  #   working-without-cell = pane WORKING with no claimed cell for this long · cell-multi-writer = two hands on one cell.
+  working_without_cell_min: 15
+  incident_every_min: 60

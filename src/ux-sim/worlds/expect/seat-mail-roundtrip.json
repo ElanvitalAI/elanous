@@ -40,6 +40,16 @@
       "expect": "green",
       "reason": "#29 «+N 더 · --after <id>» 꼬리·남은 안 읽은 수 표시는 main msg-list-cli에 착지 — 시험 리터럴(140 → 100행 + «+40 더»)",
       "greenSince": "main: src/cli/msg-list-cli.ts (+N 더 · --after 줄 · unreadCountAfter)"
+    },
+    "seat-mail-roundtrip/R9-cause-events": {
+      "expect": "green",
+      "reason": "같은 cause의 착지·영수·초록 사건 3개 보존 및 메일 1개 접기",
+      "greenSince": "SIGNAL-STATE-NOT-MAIL working tree (uncommitted)"
+    },
+    "seat-mail-roundtrip/R10-cause-boundaries": {
+      "expect": "green",
+      "reason": "다른 cause·불명 status·보호 alert는 접지 않음",
+      "greenSince": "SIGNAL-STATE-NOT-MAIL working tree (uncommitted)"
     }
   }
 }

@@ -50,7 +50,7 @@ import { updateAllElsTabs, updateAllReasonText, updateResultsTable, updatePrevie
 import { runRemoteUpdate } from '../els/remote-update.js';
 import { runSeatControl } from './seat-control-cli.js';
 import { detectSeatTui } from '../seat/seat-boot-preamble.js';
-import { resolveSeatStateRoot } from '../loops/msg-wake.js';
+import { resolveSeatStateRoot, syncSeatRegistryFromEls } from '../loops/msg-wake.js';
 import { openSeat } from '../els/seat-open.js';
 import { listPtyManifestRowsStrict } from '../pty-shell/pty-manifest.js';
 import { requestRemotePtyControl } from '../pty-shell/pty-control-ipc.js';
@@ -332,6 +332,20 @@ export function worktreeRemoveGuard(cwds: readonly string[], worktree: string): 
 type CoordinatorRequest = { readonly op: 'coordinator'; readonly ws: string; readonly seat?: string };
 
 /** Register coordinator assignment; the client does not write the journal. */
+
+/** HAND-TAB-ONE-CONTRACT 3/3 ⓑ — after a tab opens or closes, seat-registry.json follows the live els panes (msg-wake
+ *  syncSeatRegistryFromEls · seat-registry.ts reconcileElsBindings). `opened` = seats `els seat` / `els up` just opened
+ *  (their pane is an agent pane → wake opt-in). Fail-open: a refused sync is one stderr line, never a failed command. */
+async function syncSeatRegistry(opened: ReadonlySet<string> = new Set()): Promise<void> {
+  try {
+    const { liveElsPanes } = await import('./seat-cli.js');
+    const live = await liveElsPanes();
+    if (!live) return; // els unreadable: the registry stays as it is (never unbinds on a failed read)
+    const r = syncSeatRegistryFromEls(live, opened, { seatStateRoot: resolveSeatStateRoot() });
+    if (r.written) process.stderr.write(`els: seat registry ${r.changes.filter((c) => c.change !== 'ambiguous').map((c) => `${c.seat} ${c.change}`).join(' · ')}\n`);
+  } catch (error) { process.stderr.write(`els: seat registry not synced: ${error instanceof Error ? error.message : String(error)}\n`); }
+}
+
 export function registerCoordinatorCommands(workspace: Command, send: (request: CoordinatorRequest) => Promise<void>): void {
   workspace.command('coordinator <workspace> [seat]')
     .description('Assign the host coordinator workspace, or the coordinator seat in a workspace')
@@ -409,6 +423,7 @@ export function registerElsCommands(program: Command): void {
     adoptOwnerCredential();
     const answer = await openSeat(seat, resolveSeatStateRoot(), request => requestEls(elsSocketPath(), request));
     if (answer.exitCode !== 0) { process.stderr.write(`${answer.message}\n`); process.exitCode = answer.exitCode; return; }
+    await syncSeatRegistry(new Set([seat.toUpperCase()]));
     const result = JSON.parse(answer.message) as { pane: string; address?: string; existing: boolean };
     if (process.stdin.isTTY && process.stdout.isTTY && !insideElsPane(process.env, elsSocketPath())) {
       process.exitCode = await runAppView(undefined, result.pane);
@@ -526,15 +541,19 @@ export function registerElsCommands(program: Command): void {
         else process.stdout.write(`workspace.yaml: ${declaration.path} (sha ${createHash('sha256').update(declaration.text).digest('hex').slice(0, 8)})\n`);
         adoptOwnerCredential();
         const config: WorkspaceConfig = declaration.config;
+        const opened = new Set<string>();
         const result = await workspaceUp(config, {
           request: request => requestEls(elsSocketPath(), request),
           confirm: askHitlOnTerminal(HITL_TIMEOUT_MS),
           print: text => process.stdout.write(text),
-          open: (id, space) => {
+          open: async (id, space) => {
             const seat = config.seats[id]!;
-            return openSeat(id, resolveSeatStateRoot(), request => requestEls(elsSocketPath(), request), { ws: space, expectedRuntime: seat.runtime, expectedCwd: seat.cwd });
+            const r = await openSeat(id, resolveSeatStateRoot(), request => requestEls(elsSocketPath(), request), { ws: space, expectedRuntime: seat.runtime, expectedCwd: seat.cwd });
+            if (r.exitCode === 0) opened.add(id.toUpperCase());
+            return r;
           },
         });
+        await syncSeatRegistry(opened);
         if (result.exitCode === 0) process.stdout.write(`${result.message}\n`);
         else process.stderr.write(`${result.message}\n`);
         process.exitCode = result.exitCode;
@@ -1050,7 +1069,8 @@ export function registerElsCommands(program: Command): void {
   workspace.command('rename <workspace> <name>').description('Rename a workspace')
     .action((id: string, name: string) => ask({ op: 'rename', kind: 'workspace', id, name }));
   workspace.command('close <workspace>').description('Close a workspace: stop its panes and forget it')
-    .action((ws: string) => ask({ op: 'close-workspace', ws }));
+    .action((ws: string) => ask({ op: 'close-workspace', ws }))
+    .hook('postAction', () => syncSeatRegistry());
   workspace.command('move <workspace>').description('Put a workspace before another one (default: last) — the order every els screen and the eln side tab show')
     .option('--before <workspace>', 'the workspace it goes in front of')
     .action((ws: string, opts: { before?: string }) => ask({ op: 'reorder', kind: 'workspace', id: ws, ...(opts.before ? { before: opts.before } : {}) }));
@@ -1061,6 +1081,7 @@ export function registerElsCommands(program: Command): void {
     const { failed, listed } = await listJson(); if (failed) emit(failed); else printJson(herdrTabs(listed!, opts.workspace));
   });
   tab.command('close <tab>').description('Close a tab and all its panes (a person at a terminal confirms; the OP coordinator closes seat tabs without asking)')
+    .hook('postAction', () => syncSeatRegistry())
     .option('-y, --yes', 'close without the prompt: the caller has already decided (a script, a duplicate OP tab)')
     .action(async (id: string, opts: { yes?: boolean }) => {
       // DEMO-PANE-EXIT-VISIBLE (demo audit 11-25): a duplicate OP tab blocked `els seat OP` and the close needed a terminal.
@@ -1182,7 +1203,8 @@ export function registerElsCommands(program: Command): void {
     });
   // Stage 5: a ref that names a remote host (`host:ws/tab/pane` or `host/pane`) is closed by the owner that has it.
   pane.command('close <pane>').description('Stop the pane and remove it')
-    .action(async (ref: string) => { emit(await federation().close(ref, process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT || 'unknown')); });
+    .action(async (ref: string) => { emit(await federation().close(ref, process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT || 'unknown')); })
+    .hook('postAction', () => syncSeatRegistry());
   // ELS-HERDR-IMPORT: herdr is read once; the plan is shown and a person says yes; els panes come from the owner's `new`.
   side.command('import').description('Bring another layout into els').command('herdr')
     .description('Read this machine\'s herdr workspaces/tabs/panes (cwd), show the plan, ask, then open the missing ones in els (same workspace · tab label · cwd; existing ones skipped; herdr is not changed). Prints a receipt: created · skipped · failed')
@@ -1407,6 +1429,8 @@ export function orchestrationStageWatch(workspaces: readonly string[]): { key: s
 /** The terminal side of bare `els`: raw keys → the app, window size → the app, the app's drawing → stdout. */
 function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: AttachAppDeps['tile']): Promise<number> {
   const decodeKeys = createKeyDecoder();
+  // One identity per attach session; watch reconnects retain it, separate clients never share it.
+  const overlayViewerId = crypto.randomUUID();
   const hosts = federation();                                    // the other hosts' panes (registered els hosts + herdr), read-only
   let overlayActs: Promise<void> = Promise.resolve();            // ELS-ZAXIS: overlay acts, serialized
   const popupStyle = configPopupStyleSource();                   // ELS-POPUP-STYLE: config els.popupStyle, live (next poll repaint)
@@ -1417,14 +1441,15 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
     voiceModel: async (prompt) => (await import('../domains/signal-dedup.js')).llmOnce(prompt),
     remote: { list: () => hosts.list(), read: (address) => hosts.read(address),
       resize: (address, cols, rows) => hosts.resize(address, cols, rows, process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT || 'unknown') },
-    request: (request) => requestEls(elsSocketPath(), request),
+    request: (request) => requestEls(elsSocketPath(), request.op === 'overlay' ? { ...request, viewerId: overlayViewerId } : request),
     attach: (pane, size, handlers) => attachEls(elsSocketPath(), pane, size, handlers),
     // ELS-ZAXIS: the server's overlay stack by push; clicks/Esc/keys go back as overlay acts; elements render here.
     overlays: {
-      watch: (onStack) => watchOverlays(elsSocketPath(), onStack),
+      viewerId: overlayViewerId,
+      watch: (onStack) => watchOverlays(elsSocketPath(), onStack, overlayViewerId),
       // Acts go out ONE at a time, in key order: separate connections could land out of order («jjj» ending on row 2).
       act: (act) => {
-        const sent = overlayActs.then(() => requestEls(elsSocketPath(), { op: 'overlay', action: act.action, id: act.id, ...(act.props !== undefined ? { props: act.props } : {}), ...(act.frame ? { frame: act.frame } : {}),
+        const sent = overlayActs.then(() => requestEls(elsSocketPath(), { op: 'overlay', action: act.action, viewerId: overlayViewerId, id: act.id, ...(act.props !== undefined ? { props: act.props } : {}), ...(act.frame ? { frame: act.frame } : {}),
           ...(act.dx !== undefined ? { dx: act.dx } : {}), ...(act.dy !== undefined ? { dy: act.dy } : {}), ...(act.view ? { view: act.view } : {}) }));
         overlayActs = sent.then(() => undefined, () => undefined);
         return sent.catch(() => undefined);                       // ELS-ELEMENT-HOST-FU ①: the frame answer names the new tab

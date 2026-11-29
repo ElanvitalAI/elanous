@@ -8,12 +8,12 @@
 //   budget        budget/unified-usage collectUnifiedUsage() — codex/openrouter rows
 //   crown mails   msg store listCreatedBetween(since, now)
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { elanousCliArgv, installedBin } from '../instance/cli-bin.js';
 import { median, type PulseMeasure, type SpaceMeasure } from './op-pulse.js';
 import type { PulseExtra, PulseProbes } from './op-pulse-run.js';
-import type { BurstLaunch, BurstState } from './op-pulse-burst.js';
+import type { BurstLaunch } from './op-pulse-burst.js';
 import type { BurstActuatorPolicy, BurstActuators, BurstUnit } from './op-pulse-burst-actuate.js';
 
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 80);
@@ -41,19 +41,81 @@ export function livePulseProbesWithPlanner(roots: { stateRoot: string; seatState
   };
 }
 
-const inScope = (state: Pick<BurstState, 'scope'>, home: string, seat: string) =>
-  state.scope.length === 0 || state.scope.some(s => { const u = s.toUpperCase(); return u === 'ALL' || u === home.toUpperCase() || u === seat.toUpperCase(); });
+/** HAND-NAME-GENERAL — first-turn readback: a `work next` row for the launched seat at or after the launch (the tail of
+ *  <instance>/steward/work-next.jsonl). undefined = the ledger is unreadable (never closes on unknown). */
+export function liveFirstTurn(l: BurstLaunch): boolean | undefined {
+  if (!l.host) return undefined;
+  try {
+    const { pullLedgerPath } = require('../steward/space/sources.js') as typeof import('../steward/space/sources.js');
+    const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    return firstTurnIn(readTail(pullLedgerPath(effectiveInstanceRoot())), l);
+  } catch { return undefined; }
+}
+
+/** Pure: does the work-next ledger text carry a row of `l.host` at or after `l.at`? */
+export function firstTurnIn(ledgerText: string, l: Pick<BurstLaunch, 'host' | 'at'>): boolean {
+  const since = Date.parse(l.at); const seat = (l.host ?? '').toUpperCase();
+  return ledgerText.split('\n').some((line) => {
+    if (!line.includes(seat)) return false;
+    try { const row = JSON.parse(line) as { seat?: string; at?: string }; return (row.seat ?? '').toUpperCase() === seat && Date.parse(row.at ?? '') >= since; } catch { return false; }
+  });
+}
+
+function readTail(path: string): string {
+  const size = statSync(path).size;
+  const want = Math.min(size, TAIL_BYTES);
+  const fd = openSync(path, 'r');
+  try { const buf = Buffer.alloc(want); readSync(fd, buf, 0, want, size - want); return buf.toString('utf8'); } finally { closeSync(fd); }
+}
+// Source: work-next.jsonl grows ~7 MB/day (11-29: 23,020 rows); the last 4 MB cover the readback window many times over.
+const TAIL_BYTES = 4 * 1024 * 1024;
 
 /** Close one burst launch by its exact id — existing commands only; a lane without one throws (kept as closeFailed). */
 export async function liveBurstCloser(l: BurstLaunch): Promise<void> {
   if (l.lane === 'hands' || l.lane === 'remote') {
-    const r = spawnSync(installedBin('els'), ['close', l.id], { encoding: 'utf8', timeout: 30_000 }); // Source: one exact pane close per launch · absolute els (cron PATH)
+    // `els pane close` — there is no top-level `els close` (11-29: every hand-pool close failed «too many arguments for 'side'»).
+    const r = spawnSync(installedBin('els'), ['pane', 'close', l.id], { encoding: 'utf8', timeout: 30_000 }); // Source: one exact pane close per launch · absolute els (cron PATH)
     if (r.status !== 0) throw new Error(`els close ${l.id} exit ${r.status}: ${String(r.stderr).trim().slice(0, 120)}`);
     return;
   }
   if (l.lane === 'ta' || l.lane === 'review') return; // A harness/review child ends on its own; nothing to kill (in-flight work finishes).
   // TODO(OP-PULSE-BURST-VM-STOP): no `eln hosts stop` yet — the receipt lists the VM so OP stops it by hand.
   throw new Error(`${l.lane} ${l.id}: no stop command wired — stop it by hand`);
+}
+
+/** The placement with its hosts from the ledgers: remote = world registry hosts for hand placement (HQ excluded, registry
+ *  order) that els/hosts.json registers · HQ ssh name = the registry's HQ host. No host is named in code or YAML. */
+async function handPlacement(p: { localMax: number; remoteMax: number }): Promise<{ localMax: number; remoteMax: number; remoteHosts: string[]; hqSsh: string }> {
+  try {
+    const { hostsFor, hqHosts } = await import('../kit/resource-facts/route.js');
+    const { loadHostRegistry, elsHostsPath } = await import('../els/hosts.js');
+    const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+    const hq = hqHosts();
+    const els = new Set(loadHostRegistry(elsHostsPath(elanousStateRoot())).hosts.map((h) => h.name));
+    const remoteHosts = hostsFor('hand-placement', { exclude: hq }).filter((h) => els.has(h));
+    // No HQ host in the registry = no way back for a remote hand's mail: local only (local_max still caps it).
+    return hq[0] ? { ...p, remoteHosts, hqSsh: hq[0] } : { ...p, remoteHosts: [], hqSsh: '' };
+  } catch { return { ...p, remoteHosts: [], hqSsh: '' }; } // unread ledgers: local_max still holds, no remote tab
+}
+
+/** Live seats on every els host (federated `els ls`: seat or seats/<SEAT> cwd) ⊕ the hand pool's quarantined seats. */
+async function remotePlaces(now: Date): Promise<{ remoteLive?: ReadonlySet<string>; quarantined?: ReadonlySet<string> }> {
+  const out: { remoteLive?: ReadonlySet<string>; quarantined?: ReadonlySet<string> } = {};
+  try {
+    const panes = await (await import('../cli/els-cli.js')).federationPanesForPool();
+    if (panes) {
+      const { paneSeatOf } = await import('../seat/hand-pool-live.js');
+      out.remoteLive = new Set(panes.filter((p) => (p as { state?: unknown }).state !== 'exited').map((p) => paneSeatOf(p as { seat?: unknown; cwd?: unknown })).filter((s): s is string => !!s));
+    }
+  } catch { /* unknown liveness */ }
+  try {
+    const scale = await import('../kit/hand-pool-scale/index.js');
+    const { liveHandPoolScalePolicy } = await import('../kit/hand-pool-scale/live.js');
+    const { readFacts } = await import('../fed-state/ledger.js');
+    const policy = liveHandPoolScalePolicy();
+    out.quarantined = scale.quarantinedSeats(readFacts({ since: new Date(now.getTime() - policy.quarantineH * 3_600_000) }).facts, now.getTime(), policy);
+  } catch { /* no quarantine read */ }
+  return out;
 }
 
 /**
@@ -66,25 +128,54 @@ export async function liveBurstCloser(l: BurstLaunch): Promise<void> {
 export function liveBurstActuators(policy: BurstActuatorPolicy): BurstActuators {
   const up: BurstActuators['up'] = {};
   const hands = policy.lanes.hands;
-  if (hands.door === 'els-new' && hands.command?.length && hands.seatsDir) {
-    up.hands = async ({ count, state }) => {
-      const { resolveSeatStateRoot } = await import('./msg-wake.js');
-      const seatsRoot = join(dirname(resolveSeatStateRoot()), hands.seatsDir!);
-      const pool = await (await import('../seat/hand-pool-live.js')).liveHandPool({});
-      const free = pool.filter(h => h.state === 'no-pane' && inScope(state, h.home, h.seat)).sort((a, b) => a.seat.localeCompare(b.seat));
-      const units: BurstUnit[] = []; const skipped: string[] = [];
-      for (const h of free) {
-        if (units.length >= count) break;
-        const cwd = join(seatsRoot, h.seat);
-        if (!existsSync(cwd)) { skipped.push(`${h.seat} (no folder)`); continue; }
-        const r = spawnSync(installedBin('els'), ['new', '--ws', h.home, '--cwd', cwd, '--title', h.seat, '--', ...hands.command!],
-          { encoding: 'utf8', timeout: hands.timeoutSec! * 1000 }); // Source: one pane per hand seat through the els new door · timeout from the policy
+  if (hands.door === 'seat-open' && hands.seatsDir) {
+    up.hands = async ({ count, now }) => {
+      const { resolveSeatStateRoot, syncSeatRegistryFromEls } = await import('./msg-wake.js');
+      const stateRoot = resolveSeatStateRoot();
+      const seatsRoot = join(dirname(stateRoot), hands.seatsDir!);
+      const { liveElsList } = await import('../cli/seat-cli.js');
+      const els = await liveElsList();
+      if (!els) return { units: [], note: 'els unavailable — no live pane list, nothing launched' };
+      const contract = await import('../kit/seat-area/contract.js');
+      const inputs = contract.liveContractInputs({ seatStateRoot: stateRoot });
+      const taken = new Set<string>([...inputs.bindings.flatMap((b) => [b.address, ...((b as { aliases?: string[] }).aliases ?? [])]), ...els.panes.map((p) => p.seat.toUpperCase())]);
+      // Hands are one shared pool living in the home workspace (seat-roles.yaml hands.home_workspace) — the burst scope only
+      // decides that the burst runs, not where a hand sits or which boards it pulls from.
+      // REMOTE-HAND-TABS — remote places: the federated pane list (every host) ⊕ the hand pool's quarantine (fail-soft: unread =
+      // unknown, every remote row keeps its place).
+      const remote = hands.placement ? await remotePlaces(now) : {};
+      const place = hands.placement ? await handPlacement(hands.placement) : undefined;
+      const { picks, skipped, homeCreated } = contract.pickBurstHands({ bindings: inputs.bindings, policy: inputs.policy, live: els.panes, taken, workspaces: els.workspaces, count,
+        ...(place ? { placement: place } : {}), ...remote });
+      const { openSeat } = await import('../els/seat-open.js');
+      const { requestEls } = await import('../els/client.js');
+      const { elsSocketPath } = await import('../els/server.js');
+      const units: BurstUnit[] = []; const failed: string[] = [...skipped]; const opened = new Set<string>();
+      for (const p of picks) {
+        if (p.mint || p.host) mkdirSync(join(seatsRoot, p.seat), { recursive: true });
+        // REMOTE-HAND-TABS — over local_max the hand is a remote els tab: wrapper ⊕ `els new --host` ⊕ the registry row bound there.
+        if (p.host && place) {
+          try {
+            const { openRemoteHand, remoteTargetOf } = await import('../kit/remote-hand/index.js');
+            const made = openRemoteHand({ seat: p.seat, host: p.host, ws: inputs.policy.hands?.homeWorkspace ?? p.ws, seatsRoot, hqSsh: place.hqSsh, elsBin: installedBin('els'), timeoutSec: hands.timeoutSec! });
+            const { bindRemoteSeatRow } = await import('./msg-wake.js');
+            bindRemoteSeatRow(p.seat, p.host, remoteTargetOf(made.address, p.host), { seatStateRoot: stateRoot });
+            units.push({ id: made.address.startsWith(`${p.host}:`) ? made.address : `${p.host}:${made.address}`, host: p.seat });
+          } catch (e) { failed.push(`${p.seat}@${p.host} (${short(e)})`); }
+          continue;
+        }
+        // The `els seat` door: runtime / launch command from the seat's registry row (default eln), the canonical seat folder.
+        const r = await openSeat(p.seat, stateRoot, (request) => requestEls(elsSocketPath(), request, hands.timeoutSec! * 1000), { ws: p.ws });
         let pane: string | undefined;
-        try { pane = (JSON.parse(String(r.stdout)) as { pane?: string }).pane; } catch { pane = undefined; }
-        if (r.status !== 0 || !pane) { skipped.push(`${h.seat} (els new exit ${r.status}: ${String(r.stderr || r.stdout).trim().slice(0, 80)})`); continue; }
-        units.push({ id: pane, host: h.seat });
+        try { pane = r.exitCode === 0 ? (JSON.parse(r.message) as { pane?: string }).pane : undefined; } catch { pane = undefined; }
+        if (!pane) { failed.push(`${p.seat} (${r.message.slice(0, 80)})`); continue; }
+        units.push({ id: pane, host: p.seat }); opened.add(p.seat);
       }
-      const note = units.length < count ? `free hand seats ${free.length}${skipped.length ? ` · skipped ${skipped.join(', ')}` : ''}` : undefined;
+      // PR 3/3 — the registry follows the panes just opened (opt-in for the seats this door opened).
+      if (opened.size) { const after = await liveElsList(); if (after) { try { syncSeatRegistryFromEls(after.panes, opened, { seatStateRoot: stateRoot }); } catch (e) { failed.push(`registry sync: ${short(e)}`); } } }
+      // The home workspace did not exist: els made it on the first open (its id is now in the els journal).
+      const made = homeCreated && units.length ? `home workspace ${inputs.policy.hands?.homeWorkspace} created` : '';
+      const note = units.length < count || failed.length || made ? [made, units.length < count || failed.length ? `picked ${picks.length}/${count}${failed.length ? ` · skipped ${failed.join(', ')}` : ''}` : ''].filter(Boolean).join(' · ') : undefined;
       return { units, ...(note ? { note } : {}) };
     };
   }
@@ -103,7 +194,7 @@ export function liveBurstActuators(policy: BurstActuatorPolicy): BurstActuators 
       return { units, ...(failed.length ? { note: `hosts start failed: ${failed.join(', ')}` } : {}) };
     };
   }
-  return { up, close: liveBurstCloser };
+  return { up, close: liveBurstCloser, ...(hands.door === 'seat-open' ? { firstTurn: liveFirstTurn } : {}) };
 }
 
 export function livePulseProbes(): PulseProbes {

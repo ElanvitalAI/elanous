@@ -129,7 +129,7 @@ export function registerMemoryCommands(program: Command): void {
   // 3번째 recall 레버(2026-07-19) — pin(항상주입) / priority(매칭 시 순위 부스트).
   memCmd
   .command('pin <idPrefix>')
-  .description('Pin a memory so it is ALWAYS injected (bypass keyword gate). Optionally set priority.')
+  .description('Seat/project store: move memory to the top of the index for the next session. User store: pin for injection and optionally set priority.')
   .option('-p, --priority <n>', 'priority boost (higher = ranked/kept first)', '5')
   .action((prefix: string, opts: { priority: string }) => {
     const fileStore = cliFileStore();

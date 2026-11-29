@@ -320,6 +320,17 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
     blocks = readLiveBlocks(stateRoot, version, sinceMs, nowMs);
   } catch (e) { unmeasured.push(`blocks(${short(e)})`); }
 
+  // WORK-BLOCK-CLOCK ③ — every board's open blocks by awaited seat (any age: the 60-min block window above misses old walls)
+  let openBlocks: FedSources['openBlocks'] = null;
+  try {
+    if (stateRoot) {
+      const { cellBlocksPath, readCellBlockRows } = req<typeof import('../steward/space/cell-block.js')>('../steward/space/cell-block.js');
+      const bc = req<typeof import('../fed-state/block-clock.js')>('../fed-state/block-clock.js');
+      const { livePullPolicy } = req<typeof import('../kit/work-pull/index.js')>('../kit/work-pull/index.js');
+      openBlocks = bc.countOpenBlocks(bc.openBlocksAllBoards(readCellBlockRows(cellBlocksPath(stateRoot))), nowMs, livePullPolicy().policy.blockClock);
+    }
+  } catch (e) { unmeasured.push(`openBlocks(${short(e)})`); }
+
   // HOLD ledger (HOLD-AS-LEDGER-OBJECT) — the hold-freeze rule reads registered HOLDs; null = unreadable (words fallback)
   let holdLedger: FedSources['holdLedger'] = null;
   try { holdLedger = req<typeof import('../hold-ledger/hold-ledger.js')>('../hold-ledger/hold-ledger.js').readHolds(stateRoot, now); }
@@ -395,10 +406,17 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
     if (d) world = { line: d.line, stale: d.stale, zombie: d.summary.zombie, unregistered: d.summary.unregistered, noOwner: d.summary.noOwner };
     else unmeasured.push('world(lease ledger)');
   } catch (e) { unmeasured.push(`world(${short(e)})`); }
+  // FEATURE-OVERLAP-MAP: the train manager's open feature-overlap cases (no git here — the map is computed by its owner)
+  let overlap: FedSources['overlap'] = null;
+  if (stateRoot) try {
+    const cases = req<typeof import('../kit/case-ledger/index.js')>('../kit/case-ledger/index.js').readCases(stateRoot, 'feature-overlap').filter(c => c.state !== 'resolved');
+    overlap = { strong: cases.filter(c => c.id.startsWith('strong:')).length, abandon: cases.filter(c => c.id.startsWith('abandon:')).length };
+  } catch (e) { unmeasured.push(`overlap(${short(e)})`); }
 
   // KPIs · hand pool
   let kpi: FedSources['kpi'] = null;
-  try { const k = req<typeof import('../fed-state/kpi.js')>('../fed-state/kpi.js').fedKpi({ window: '1h', now }); kpi = { landedPerHour: k.landedPerHour, opInboundPerHour: k.opInboundPerHour, idleWithWork: k.idleWithWorkSeats }; }
+  // WORK-NEXT-CURRENT-BOARD-FIRST — idleWithWork = the same judgment as `eln work next` (board walk · peek · kpi.ts liveHasWork).
+  try { const kp = req<typeof import('../fed-state/kpi.js')>('../fed-state/kpi.js'); const k = kp.fedKpi({ window: '1h', now, hasWork: kp.liveHasWork(now) }); kpi = { landedPerHour: k.landedPerHour, opInboundPerHour: k.opInboundPerHour, idleWithWork: k.idleWithWorkSeats }; }
   catch (e) { unmeasured.push(`kpi(${short(e)})`); }
   let pool: PoolIn[] | null = null;
   try {
@@ -417,7 +435,21 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
     budget = f.allocSummaryLine(f.foldAllocations(events, now), p.effectivePolicy(events), a.liveUsageSnapshot(), now);
   } catch (e) { unmeasured.push(`budget(${short(e)})`); }
 
-  return { panes: panes ?? [], sources: { now, installedSha, panes, pool, turns, errors, queues, mail, hands, blocks, holdLedger, landingFreeze, landHolds, commitments, land, judge, loops, release, kpi, world, budget, unmeasured } };
+  // MAIL-DEAD-ADDRESS-GUARD ② — the address book ⊕ unanswered requests to addresses nobody answers
+  let addressBook: FedSources['addressBook'] = null; let waits: FedSources['waits'] = null;
+  try {
+    const ab = req<typeof import('../kit/mail-door/addresses.js')>('../kit/mail-door/addresses.js');
+    const wm = req<typeof import('../fed-state/waiting-missing.js')>('../fed-state/waiting-missing.js');
+    const book = ab.readMailAddressBook();
+    addressBook = book;
+    const dead = [...book.rows.values()].filter(r => r.answer === 'none').map(r => r.address);
+    const { openMsgStoreReadOnly } = req<typeof import('../msg/msg-store.js')>('../msg/msg-store.js');
+    const store = openMsgStoreReadOnly();
+    try { waits = wm.unansweredRequestsTo(store.db, dead, new Date(nowMs - wm.readWaitingPolicy().requestWindowMinutes * 60_000).toISOString()); }
+    finally { store.close(); }
+  } catch (e) { unmeasured.push(`waits(${short(e)})`); }
+
+  return { panes: panes ?? [], sources: { now, installedSha, panes, pool, turns, errors, queues, mail, hands, blocks, holdLedger, landingFreeze, landHolds, commitments, land, judge, loops, release, kpi, world, overlap, budget, waits, addressBook, openBlocks, unmeasured } };
 }
 
 // TRANSCRIPT-WINDOW (11-27 · «OP ran only 2 turns in the 00:18 window»): OP's transcript rows are large (mail bundles · tool

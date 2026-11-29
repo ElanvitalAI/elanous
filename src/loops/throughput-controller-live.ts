@@ -11,9 +11,11 @@ import { liveStewardCaps } from '../steward/live-caps.js';
 //                    whose head moved within supply.fresh_head_max_days (head commit time, local git · else updatedAt)
 //   receipts         seat-state/RES/evidence/PREGATE-GREEN/*/receipt.json written in the last 2 h (tsc step exit)
 //   hands · frozen   hand pool (free = idle without a cell) · hand-raise ladder open ✋ ≥ FROZEN_MIN
-// Actuators: one msg-store card per action (from OP, kind info) · dedupe ledger {stateRoot}/loops/throughput-controller.jsonl
+//   judgesIdle       judge seats whose els panes are all idle (IDLE-WITH-WORK-WAKE-ELS: the green batch becomes a request)
+// Actuators: one msg-store card per action (from OP, kind info · kind request ⊕ a door knock when the action asks) · dedupe ledger {stateRoot}/loops/throughput-controller.jsonl
 // · the board line seat-state/OP/pulse/THROUGHPUT-NOW.md.
 import { spawnSync } from 'node:child_process';
+import { resolveCliBin } from '../storage/cli-bin.js';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -195,7 +197,9 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   let openPrs: TpOpenPr[] | null = null;
   try {
     if (!repo) throw new Error('no repo');
-    const r = spawnSync('gh', ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); // Source: one list per controller run.
+    const gh = resolveCliBin('gh');
+    if (!gh) throw new Error('gh not found');
+    const r = spawnSync(gh, ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefOid,author,files,isDraft,updatedAt'], { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }); // Source: one list per controller run.
     if (r.status !== 0) throw new Error(`gh exit ${r.status}: ${String(r.stderr).trim().slice(0, 80)}`);
     openPrs = (JSON.parse(r.stdout) as Array<{ number: number; headRefOid: string; author?: { login?: string }; files?: Array<{ path: string }>; isDraft: boolean; updatedAt?: string }>)
       .map(p => ({ pr: p.number, head: p.headRefOid, author: cfg.authors[p.author?.login ?? ''] ?? p.author?.login ?? '', files: (p.files ?? []).map(f => f.path), draft: p.isDraft,
@@ -240,6 +244,11 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
     hands = { free: pool.filter(h => h.state === 'idle' && !h.cell && !isJudgeHand(h.seat)).map(h => h.seat),
       holdingIdle: pool.filter(h => h.state === 'idle' && !!h.cell).map(h => h.seat), working: pool.filter(h => h.state === 'working').length };
   } catch (e) { unmeasured.push(`hands(${short(e)})`); }
+  let judgesIdle: ThroughputSnapshot['judgesIdle'] = null;
+  try {
+    const [{ isJudgeHand }, { defaultConditionProbes }] = await Promise.all([import('../seat/hand-pool.js'), import('./trigger-conditions.js')]);
+    judgesIdle = (await defaultConditionProbes().idleSeats()).map(x => x.seat.toUpperCase()).filter(isJudgeHand).sort();
+  } catch (e) { unmeasured.push(`judges-idle(${short(e)})`); }
   let frozen: ThroughputSnapshot['frozen'] = null;
   try {
     const { openMsgStoreReadOnly } = await import('../msg/msg-store.js');
@@ -253,12 +262,26 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
         .map(h => ({ seat: h.blockedSeat, to: h.receiver, ageMin: Math.round(h.waitedMs / 60_000), msgId: h.id }));
     } finally { store.close(); }
   } catch (e) { unmeasured.push(`frozen(${short(e)})`); }
+  // WORK-NEXT-AFTER-CUT — supply = the board hands work on: after the current board's cut, the next scheduled one (greens
+  // and lands above stay on the current board).
   let readyCells: number | null = null;
-  if (items) {
+  let supplyVersion: { version: string; reason: string; line: string } | null = null;
+  let supplyItems = items;
+  if (version) {
+    try {
+      const { liveWorkingVersion } = await import('../release-loop/working-version.js');
+      const { releaseLedgerRoot } = await import('../instance/resolve.js');
+      const w = liveWorkingVersion({ board: version, ledgerRoot: releaseLedgerRoot() });
+      supplyVersion = { version: w.version, reason: w.reason, line: w.line };
+      if (w.version !== version.replace(/-.*$/u, '')) supplyItems = (await import('../release-loop/checklist.js')).listChecklist(w.version, releaseLedgerRoot()).items;
+    } catch (e) { unmeasured.push(`supply-version(${short(e)})`); }
+  }
+  if (supplyItems) {
     const { readyCells: ready } = await import('./op-next-action.js');
-    readyCells = ready(items.map(i => ({ id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), ...(i.priority ? { priority: i.priority } : {}),
+    const rows = supplyItems;
+    readyCells = ready(rows.map(i => ({ id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), ...(i.priority ? { priority: i.priority } : {}),
       ...(i.predecessors ? { predecessors: i.predecessors } : {}), ...(i.dispatchKind ? { dispatchKind: i.dispatchKind } : {}), updatedAt: i.updatedAt })))
-      .filter(c => !!items!.find(i => i.id === c.id)?.doneCriterion).length;
+      .filter(c => !!rows.find(i => i.id === c.id)?.doneCriterion).length;
   }
   return {
     throughputCards: (await liveStewardCaps())?.throughputCards ?? null,
@@ -266,18 +289,22 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
     landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.graphLands, greensLastHour, judgeReady, landsWithoutCell,
     land: { readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: cfg.slots, mode: tick?.mode ?? null,
       lastTickAgeMin: tick?.at ? Math.max(0, Math.round((nowMs - Date.parse(tick.at)) / 60_000)) : null, avgTickMin: ledger.avgTickMin },
-    churn, openPrs, awaitingPregate: ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, frozen, readyCells, unmeasured,
+    churn, openPrs, awaitingPregate: ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, judgesIdle, frozen, readyCells, ...(supplyVersion ? { supplyVersion } : {}), unmeasured,
   };
 }
 
-/** Live actuators: one msg-store card per recipient (from OP · kind info) · the dedupe ledger. */
+/** Live actuators: one msg-store card per recipient (from OP · kind info, or request ⊕ wakeRecipient) · the dedupe ledger. */
 export function liveThroughputActuators(roots: TpRoots, nowMs = Date.now()): ThroughputActuators {
   const ledger = throughputLedgerPath(roots.stateRoot);
   return {
-    async card(to, body) {
+    async card(to, body, kind) {
       const { openMsgStore } = await import('../msg/msg-store.js');
       const store = openMsgStore();
-      try { return String(store.post({ from: 'OP', to, kind: 'info', body } as Parameters<typeof store.post>[0]).id); } finally { store.close(); }
+      let id: number;
+      try { id = store.post({ from: 'OP', to, kind: kind ?? 'info', body } as Parameters<typeof store.post>[0]).id; } finally { store.close(); }
+      // A request opens the receiver's turn: knock its door too (els input · eln mail queue). Info rides the digest.
+      if (kind === 'request') { const { wakeRecipient } = await import('./msg-wake.js'); await wakeRecipient(to, id, { from: 'OP', kind }); }
+      return String(id);
     },
     sentKeys() {
       return new Set(readJsonl<{ at?: string; key?: string; mail?: unknown }>(ledger).filter(r => typeof r.key === 'string' && Array.isArray(r.mail) && nowMs - Date.parse(r.at ?? '') <= SENT_WINDOW_MS).map(r => r.key!));
@@ -305,7 +332,11 @@ export async function runThroughputLive(roots: TpRoots, now: Date, stage: string
     const p = throughputNowPath(roots.seatState); mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, `${line}\n\n${renderThroughputBlock(verdict, did)}\n`);
     mkdirSync(dirname(throughputLedgerPath(roots.stateRoot)), { recursive: true });
-    appendFileSync(throughputLedgerPath(roots.stateRoot), `${JSON.stringify({ at: verdict.at, verdict: verdict.binding.kind, lever: verdict.lever.id, lands: verdict.measured.lands, greens: verdict.measured.greens, active: verdict.active.map(a => a.kind) })}\n`);
+    // OP-TURN-STATE-FIRST: the verdict row carries the signal, the actor and what the machine actions did — the top-blocker
+    // rank (kit/top-blocker) reads AUTO only from cards actually sent or still in flight (never from «would»).
+    const n = (st: string, ev?: string) => did.filter(d => d.status === st && (ev === undefined || d.evidence === ev)).length;
+    appendFileSync(throughputLedgerPath(roots.stateRoot), `${JSON.stringify({ at: verdict.at, verdict: verdict.binding.kind, lever: verdict.lever.id, lands: verdict.measured.lands, greens: verdict.measured.greens, active: verdict.active.map(a => a.kind),
+      signal: verdict.binding.signal.slice(0, 240), actor: verdict.lever.actor, owner: verdict.lever.owner, sent: n('did'), inflight: n('skip', 'sent in the last 6 h'), failed: n('failed') })}\n`);
   }
   return { block: renderThroughputBlock(verdict, did), line };
 }

@@ -21,6 +21,7 @@ import { pathTouches, SEAT_ASSIGN_MAIL_KIND, type AssignRatePolicy, type SeatAss
 import { seatVeto, type SeatVetoDeps } from './seat-veto.js';
 import { loadSeatAssignPolicy } from './seat-assign-wip1.js';
 import { boardVersion } from '../release-loop/board-version.js';
+import { workingBoardVersion } from '../release-loop/working-version.js';
 
 const WRITER_TIMEOUT_MS = 20_000;
 
@@ -36,10 +37,13 @@ export function priorAttempts(cellId: string, nowMs = Date.now()): number {
 }
 
 /** STEWARD-RX-CURRENT-PLAN — default = the current release (PLAN `status: current` → schedule → package), not the
- *  package dev version: after a roster move (0.3.36 → 0.3.37) before the bump PR lands, the package still says 0.3.36. */
+ *  package dev version: after a roster move (0.3.36 → 0.3.37) before the bump PR lands, the package still says 0.3.36.
+ *  WORK-NEXT-AFTER-CUT — then the working version: once that board's cut is done, the next scheduled board. */
 function currentChecklistVersion(version?: string): string {
   if (version) return version;
-  try { return resolveCurrentVersion({ hqRoot: join(homedir(), 'elanous-hq') }).version; } catch { return boardVersion(); }
+  let current: string;
+  try { current = resolveCurrentVersion({ hqRoot: join(homedir(), 'elanous-hq') }).version; } catch { current = boardVersion(); }
+  return workingBoardVersion(current);
 }
 
 function liveFindCell(cellId: string, version?: string) {
@@ -73,6 +77,22 @@ export function liveWriters(paths: readonly string[], cwd: string = process.cwd(
     }
   }
   return rows;
+}
+
+/** ASSIGN-SINGLE-WRITER-AT-DOOR — kit/work-pull writerHold over the local ledgers: the checklist writer event (its lease from
+ *  the claim ⊕ the writer's own cell changes) ⊕ the open `work block` of the cell with its answer. */
+export function liveWriterHold(cellId: string, seat: string, version: string, nowMs = Date.now()) {
+  const wp = require('../kit/work-pull/index.js') as typeof import('../kit/work-pull/index.js');
+  const { liveBlockView } = require('../kit/work-pull/block-view.js') as typeof import('../kit/work-pull/block-view.js');
+  const item = listChecklist(version).items.find(row => row.id === cellId);
+  if (!item) return undefined;
+  const policy = wp.livePullPolicy().policy;
+  const lw = wp.liveWriter(item, { nowMs }, policy);
+  const ladder = loadFederationLadder();
+  const view = liveBlockView(version, { parentOf: s => ladder.parentOf(s) }, policy.blockResolve);
+  const state = view.stateOf(item, seat, nowMs);
+  const row = view.open.get(cellId);
+  return wp.writerHold(item, seat, { nowMs, ...(lw ? { liveWriter: lw } : {}), ...(row && state ? { block: { on: row.on, by: row.by, state } } : {}) }, policy);
 }
 
 /** ASSIGN-CAP-POLICY — `seat.assign.*` of a raw config object (numbers only; anything else = the default). */
@@ -174,7 +194,8 @@ export function liveSeatAssignDeps(): SeatAssignDeps {
     // ASSIGN-CAP-POLICY — `seat.assign.{rateMax,rateWindowMs,handRateMax}` straight from config.json on every call.
     ratePolicy: () => readAssignRatePolicy(readRawConfig()),
     // GRAPH-VERSION-FRESH: from config.json on every call — the typed/scoped getUserConfig() has no `release` section.
-    targetVersion: () => readBoardPointer(),
+    // WORK-NEXT-AFTER-CUT — the working version of that pointer (after its cut: the next scheduled board) · no pointer = no guard.
+    targetVersion: () => { const p = readBoardPointer(); return p ? workingBoardVersion(p) : null; },
     hint: (cellId, seat, by) => {
       const { addPullHints } = require('../steward/space/work-next-cli.js') as typeof import('../steward/space/work-next-cli.js');
       const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
@@ -205,6 +226,9 @@ export function liveSeatAssignDeps(): SeatAssignDeps {
       const r = seatVeto({ cellId, actor: loadFederationLadder().hq || 'OP', reason }, liveSeatVetoDeps());
       return { ok: r.ok, line: r.ok ? r.lines.join(' · ') : r.reason };
     },
+    // ASSIGN-SINGLE-WRITER-AT-DOOR — local ledgers only (no GitHub call): the cell's writer event ⊕ the open `work block`
+    // rows with their answers (the same view `eln work next` and the steward snapshot read).
+    writerHold: (cellId, seat, version) => liveWriterHold(cellId, seat, version),
     // SEAT-AREA-GUARD — graphs/policies/seat-roles.yaml through the one reader (kit/seat-area).
     seatFit: (seat, item) => (require('../kit/seat-area/index.js') as typeof import('../kit/seat-area/index.js')).liveSeatFit()(seat, item),
     // RAIL30 ⑤ — the seat's last turn stamp (eln TUI seats) lets the ledger stop a 3rd wake nobody answered; no stamp = unknown.

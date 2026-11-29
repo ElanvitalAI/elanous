@@ -1,4 +1,5 @@
 # PR-ZOMBIE-AGING (0.3.40 P1 · CEO 11-29 02:3x «당장 바로 시작»): when an open PR stops being supply.
+# ⊕ PR-TRIAGE (`triage:` at the end · 대표 11-29 21:4x): one classification of every open PR — the one PR policy (draft-cleanup retired).
 # Incident 11-28: `eln pulse throughput` read «141 waiting» — most were #36xxx–#38xxx PRs whose head had not moved for over a
 # week and which no longer merged onto main. They counted as pipeline, so the controller chased a supply it did not have.
 # Read by src/kit/pr-aging/index.ts (the land steward's tick · land-graph.tick · and the throughput controller). Code holds none
@@ -31,3 +32,39 @@ close_proposal:
   head_age_days: 14
   require_conflict: true
   card_to: [author, landing-owner]      # landing-owner = the org duty «landing» (land-authority) · author = the PR's seat
+
+# PR-TRIAGE (대표 11-29 21:4x · merges the retired graphs/drafts/draft-cleanup.yaml): one classification of every open PR per run,
+# owner = loop:train-manager (graphs/triggers/pr-triage.yaml · kit src/kit/pr-aging triageRows · `eln land triage count|run`).
+# 11-29: 225 of 267 open PRs were drafts and 68 of those had a same-head pregate GREEN receipt — the land line starved.
+# Every PR gets exactly ONE class per run (never two actions on one PR). Order = the first class that holds:
+#   keep     a keep label · a land hold (never touched)
+#   close    head unchanged ≥ inactive_days ⊕ no same-head GREEN ⊕ the PR's cell (current board) is in close_cell_statuses or there is
+#            no cell → `gh pr close --comment` (an in-progress cell → keep · an unreadable board → keep: never closed blind)
+#   land     a non-draft PR — the land graph's (receipt · finisher · refusal incidents) · triage only counts it
+#   incident a draft whose head carries a conflict signal (incident_signals) · a GREEN off base main · an older-head receipt only and
+#            the head older than pregate_fresh_hours → one case to the writer seat (kit/incident · domain pr-triage)
+#   ready    a draft ⊕ a same-head receipt whose status is in green_statuses ⊕ base main → `gh pr ready`
+#   pregate  a draft with no same-head receipt ⊕ head updated within pregate_fresh_hours → `pregate <PR> --light` (one job per head)
+#   candidate no cell ⊕ (same head as another open PR · or head unchanged ≥ candidate_idle_hours) → close-candidate list only
+#   wait     everything else (counted)
+triage:
+  green_statuses: [LIGHT_PASS_NOT_FULL_GATE, GATES_PASS_REVIEW_REQUIRED]   # SUMMARY.json status of a PREGATE-GREEN receipt
+  ready_base: main
+  pregate_fresh_hours: 24
+  inactive_days: 7
+  candidate_idle_hours: 72
+  close_cell_statuses: [green, done]
+  keep_labels: [elanous:keep]
+  incident_signals:
+    pregate_red_stages: [merge-main]                               # same-head PREGATE-RED step → class merge-conflict
+    land_refusals: [merge-conflict, stale-base-revert]             # same-head land ledger refusal → that class (main-moved-overlap is transient: the land incident policy skips it)
+  per_run:                                                         # gh writes / launches per run (the rest wait for the next run) · pregate also = running at once
+    ready: 30
+    close: 10
+    pregate: 3
+  pregate_job_max_min: 75                                          # a launched pregate older than this counts as finished
+  # KPI (kept by loop:train-manager · its agent.yaml supervises: pr-triage) — the count node fires the run node when one breaches
+  kpi:
+    green_draft_prs_max: 0
+    inactive_prs_max: 0
+    open_prs_max: 150

@@ -4,8 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { stablePatchId } from '../git-smart/delta.js';
-import { mergeTree } from '../git-smart/merge-tree.js';
+import { stablePatchId } from '../kit/smart-merge/delta.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 
 const SHA = /^[0-9a-f]{40}$/i;
 const MAX = 32 * 1024 * 1024;

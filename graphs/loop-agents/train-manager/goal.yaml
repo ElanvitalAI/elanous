@@ -26,6 +26,10 @@ rights:
     - apply-pin
     - release-pin
     - propose-pin
+    - serialize-pair
+    - clash-card
+    - abandon-feature
+    - overlap-settle
   never_auto:
     - gh pr merge
     - hold 만들기·풀기(JUD 몫)
@@ -69,8 +73,10 @@ policies:
 authority:
   executes:
     - apply-pin
+    - serialize-pair
   undo:
     apply-pin: release-pin
+    serialize-pair: release-pin
   limits:
     - pin_ttl_min
     - pins_active_max

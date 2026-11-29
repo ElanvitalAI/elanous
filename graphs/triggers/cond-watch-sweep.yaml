@@ -1,5 +1,9 @@
 graph_id: cond-watch-sweep
 version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 우편 조건 감시 R5 — 수호자 우체국(post) (unanswered_mail_past_sla).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: Condition watch sweep (steward:mail R5)
   root: 조율자
@@ -9,8 +13,8 @@ loop:
     cell green · seat idle · file · time), not a «please reply» mail. Every 5 min this measures (the backstop behind each post's own watcher) each seat's armed
     condition once: met → the commitment closes with the evidence line and its owner is woken once; past its horizon →
     one expired wake; 30 min+ past its horizon with no live watcher (stale) → retired silently (a local-ledger watch that
-    holds now closes done) — facts are recorded and wake no one. At most 20 wakes a tick. Shadow stage judges only
-    (dry-run: no write, no wake). Done-when = commitments/watch-sweep.json rewritten.
+    holds now closes done) — facts are recorded and wake no one. At most 20 wakes a tick. Live from the first tick
+    (no shadow stage · CEO 11-29). Done-when = commitments/watch-sweep.json rewritten.
   owner: OP
   trigger:
     cron: '*/5 * * * *'
@@ -22,10 +26,9 @@ loop:
     max_attempts: 2
     backoff_sec: [60]
   legacy:
-    # No legacy path ever ran this sweep (`msg wait-tick` was never scheduled) — the marker only holds the shadow stage.
+    # No legacy path ever ran this sweep (`msg wait-tick` was never scheduled) — the marker only records the cutover.
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/cond-watch-sweep'
-  cutover_after: 2
 entry_node: sweep
 terminal_nodes: [done, failed]
 nodes:

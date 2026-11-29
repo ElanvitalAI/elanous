@@ -28,7 +28,7 @@ interface Binding {
   onEmit: TriggerEmit;
 }
 
-export type GraphWebhookFire = (request: { method: string; path: string; body: string }) => Promise<TriggerEmitResult>;
+export type GraphWebhookFire = (request: { method: string; path: string; body: string; deliveryId?: string }) => Promise<TriggerEmitResult>;
 
 interface GraphBinding {
   file: string;
@@ -114,10 +114,16 @@ export function createWebhookSource(sourceOpts: WebhookSourceOpts = {}): Webhook
           status: res.status,
           authType: webhookEntry.trigger.auth?.type,
         }),
-        runWorkflow: async (webhookEntry, body) => {
+        runWorkflow: async (webhookEntry, body, headers) => {
           const graphBinding = graphBindings.find(b => b.webhookEntry === webhookEntry);
           if (graphBinding) {
-            const result = await graphBinding.onFire({ method: webhookEntry.trigger.method, path: webhookEntry.trigger.path, body });
+            const deliveryId = Object.entries(headers).find(([name]) => name.toLowerCase() === 'idempotency-key')?.[1];
+            // Body-only HMAC does not authenticate the delivery ID; an observed request could be
+            // replayed with an arbitrary key. Likewise open routes have no authenticated sender.
+            if (deliveryId !== undefined && (!webhookEntry.trigger.auth || webhookEntry.trigger.auth.type === 'hmac'))
+              return { ok: false, error: 'idempotency key requires bearer or basic authentication' };
+            const result = await graphBinding.onFire({ method: webhookEntry.trigger.method, path: webhookEntry.trigger.path, body,
+              ...(deliveryId !== undefined ? { deliveryId } : {}) });
             return result.ok && result.runId
               ? { ok: true as const, runId: result.runId }
               : { ok: false as const, error: result.error ?? 'graph dispatch failed' };

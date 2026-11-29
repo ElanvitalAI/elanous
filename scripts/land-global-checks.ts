@@ -38,6 +38,8 @@ export const LAND_GLOBAL_CHECKS: readonly LandGlobalCheck[] = [
   // src/cli/ 밖의 명령 등록 모듈(`*-cli.ts` · `*-cli-command.ts`)도 하위 명령을 더한다 — 10-11 #26232 가
   //   src/harness/harness-cli-command.ts 에 `harness progress` 를 더해 index.test 목록 스냅샷을 깨고 main 을 붉혔다.
   { pattern: /^src\/(?:[^/]+\/)+[^/]+-cli(?:-command)?(?<!\.test)\.ts$/, test: 'src/index.test.ts', why: 'src/cli 밖 명령 등록 모듈의 하위 명령 목록(10-11 #26232)' },
+  // 그래프·플러그인·키트 YAML 이 내장 그림자 단계(stage/mode shadow · cutover_after > 0 · 합의율 관문)를 들이면 착지가 거부한다.
+  { pattern: /^(?:graphs|plugins|src\/kit)\/.+\.ya?ml$/, test: 'scripts/ratchets/no-shadow-stage.test.ts', why: '내장 그림자 단계 금지(CEO 11-29 21:0x NO-SHADOW-STAGE)' },
 ];
 
 /** 바뀐 파일 → 끌려오는 전역 시험(표 순서 · 중복 없음). */

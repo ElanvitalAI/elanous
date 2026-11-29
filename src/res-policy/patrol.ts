@@ -6,7 +6,7 @@
 // 세 얼굴: 관측 = `res.patrol finding|cleared|tick` ⊕ `res.policy allowed {rule}` for every in-policy action /
 // 판단 근거 = ResPolicy thresholds; a finding fires ONCE when it enters and re-arms only after it clears /
 // 수복과 인계 = in-policy: reap chains that have no terminal or a frozen root, VM start/stop within budget;
-// out-of-policy: one batched «[수호자 · RES]» card per tick to RES (OP when RES is dormant).
+// out-of-policy: one batched «[수호자 · RES]» card per tick to OP (KPI-OWNERS 11-29: RES has no reader).
 import type { ChainPlan } from '../tui/restart-chain.js';
 import { decideResAction, loadCeiling, pregateSlotCap, type ResAction, type ResDecision, type ResPolicy } from './policy.js';
 
@@ -231,7 +231,7 @@ export function evaluatePatrol(snapshot: PatrolSnapshot, policy: ResPolicy, prev
   }
   for (const machine of running) {
     if (machine.protected || policy.cloudHosts.includes(machine.host)) continue;
-    // Unknown VM: no stop rule applies, so the patrol never stops it — RES (OP when dormant) decides.
+    // Unknown VM: no stop rule applies, so the patrol never stops it — OP decides (RES has no reader).
     findings.push({ key: `unknown-vm-running:${machine.host}`, rule: 'unknown-vm', subject: machine.host, severity: 'warn',
       detail: 'running cloud VM not in the RES policy — exception (no auto-stop)' });
   }
@@ -265,5 +265,5 @@ export function patrolCard(fresh: readonly PatrolFinding[], dormant: boolean): {
   if (fresh.length === 0) return null;
   const lines = fresh.map((finding) => `- ${finding.severity === 'critical' ? '🚨' : '❓'} ${finding.rule} · ${finding.subject} — ${finding.detail}`);
   const tail = dormant ? '\n(RES dormant — 판단이 필요하면 `eln res capsule "<질문>"`)' : '';
-  return { to: dormant ? 'OP' : 'RES', body: `[수호자 · RES] 정책 밖 ${fresh.length}건\n${lines.join('\n')}${tail}` };
+  return { to: 'OP', body: `[수호자 · RES] 정책 밖 ${fresh.length}건\n${lines.join('\n')}${tail}` };
 }

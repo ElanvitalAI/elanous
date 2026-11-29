@@ -126,7 +126,7 @@ export type ElsRequest =
   /** ELS-ZAXIS: the overlay registry (open · close · raise · lower · focus · update · list) — act-view tier (#40244 §2-3). */
   | ({ readonly op: 'overlay' } & OverlayRequest)
   /** ELS-ZAXIS: read-only push of the overlay stack on this connection (the attach app's z axis). */
-  | { readonly op: 'overlay-watch' }
+  | { readonly op: 'overlay-watch'; readonly viewerId?: string }
   /** ELS-CHANNEL P0: the channel log (post · read · list · ack · wait · hold · resume · open). The sender is the server-authenticated caller. */
   | ({ readonly op: 'channel' } & ChannelRequest)
   | { readonly op: 'grep'; readonly pattern: string }
@@ -1284,7 +1284,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     // ELS-ZAXIS: the overlay stack, pushed on this connection (never reaches dispatch). Not on the tool socket.
     if (request.op === 'overlay-watch') {
       if (effectiveToolDoor) { answer({ exitCode: 1, message: 'els: overlay-watch is unavailable to tool callers' }); return; }
-      void ready.then((core) => { const registry = core ? overlaysOf.get(core) : undefined; if (registry) serveOverlayWatch(registry, socket); else answer({ exitCode: 1, message: 'els: the server is stopping' }); });
+      void ready.then((core) => { const registry = core ? overlaysOf.get(core) : undefined; if (registry) serveOverlayWatch(registry, socket, request.viewerId); else answer({ exitCode: 1, message: 'els: the server is stopping' }); });
       return;
     }
     if (request.op === 'attach') {

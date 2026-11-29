@@ -176,6 +176,7 @@ export interface MemberStore {
   issueMemberConnectSession?(memberId: string, appId: string, now?: string): { sessionToken: string; expiresAt: string };
   memberForConnectSession?(token: string, now?: string): { memberId: string; appId: string } | null;
   memberForSession(token: string, now?: string): MemberProfile | null;
+  activeSessionDigest(memberId: string, tokenDigest: string, now?: string): boolean;
   reserveEventTry(memberId: string, eventCode: string, maxAttempts: number, now?: string): string | null;
   completeEventTry(reservationId: string, now?: string): boolean;
   releaseEventTry(reservationId: string): boolean;
@@ -1263,6 +1264,12 @@ export function createMemberStore(options: { readonly path?: string; readonly no
           AND NOT EXISTS (SELECT 1 FROM member_deletion_requests d
             WHERE d.member_id = m.id AND d.status IN ('pending', 'completed'))`).get(hash(token), at) as Record<string, unknown> | null;
       return row ? profile(row) : null;
+    },
+    activeSessionDigest(memberId, tokenDigest, at = iso(nowMs())) {
+      assertOpen();
+      if (!/^[a-f0-9]{64}$/.test(tokenDigest) || !activeForAuth(memberId)) return false;
+      return !!db.query(`SELECT 1 FROM member_sessions
+        WHERE token_hash = ? AND member_id = ? AND revoked_at IS NULL AND expires_at > ?`).get(tokenDigest, memberId, at);
     },
     reserveEventTry(memberId, eventCode, maxAttempts, at = iso(nowMs())) {
       assertOpen();

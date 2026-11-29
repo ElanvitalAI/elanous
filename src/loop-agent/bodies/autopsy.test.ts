@@ -7,6 +7,8 @@ import { loadCard } from '../card.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { cellIdFor, classifyDeath, createBody, type AutopsyDeps, type AutopsyRow, type CellRow, type Death } from './autopsy.js';
+import { readGraphBody } from '../v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 const T0 = Date.parse('2026-11-27T10:00:00Z');
@@ -36,7 +38,7 @@ function world(seed: number, opts: { noEvidence?: boolean; sourceDown?: boolean 
 
 function harness(seed: number, opts: { noEvidence?: boolean; sourceDown?: boolean; llm?: VoiceLlm } = {}) {
   const root = mkdtempSync(join(tmpdir(), `ap-${seed}-`));
-  const card = loadCard('autopsy');
+  const card = graphCard('autopsy-agent');
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   const posts: Array<{ key: string; to: string; body: string }> = [];
   const ports: AgentPorts = {
@@ -49,13 +51,9 @@ function harness(seed: number, opts: { noEvidence?: boolean; sourceDown?: boolea
 
 describe('autopsy card · knowhow · classification', () => {
   test('card loads with L0 OP', () => {
-    const c = loadCard('autopsy');
+    const c = graphCard('autopsy-agent');
     expect(c).toMatchObject({ id: 'autopsy', address: 'AUTOPSY', supervisor: 'OP', kpi: { name: 'unclassified_deaths', target: 0, dir: 'at_most' } });
     expect(c.rights.actions).toEqual(['classify', 'open-cell', 'reclassify']);
-  });
-  test('knowhow seed parses', () => {
-    const t = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/autopsy/knowhow.md'), 'utf8');
-    expect(parseKnowhowItems(t, 'AUTOPSY').length).toBeGreaterThanOrEqual(3);
   });
   test('structured cause first · closing text second · otherwise unclassified', () => {
     const base = { id: 'x', ref: 'pr:1', at: iso(T0) };
@@ -133,22 +131,7 @@ function fakeLlm(): VoiceLlm {
 }
 const msg = (id: number, from: string, body: string): VoiceMessage => ({ id, from, body, at: '2026-11-27T10:00:00Z', channel: 'els:ws:supervisors', thread: 'els:ws:supervisors' });
 
-describe('voice round-trip (fake LLM)', () => {
-  test('answers what it is doing from facts · classifies inside rights · refuses reopening a PR and escalates to OP', async () => {
-    const h = harness(21, { llm: fakeLlm() });
-    const deps = { card: h.card, body: h.body, ports: h.ports, now: new Date(T0) };
-    const r1 = await voiceAgent(deps, msg(1, 'TC', '지금 뭐 하고 있어?'));
-    expect(r1.folded).toBe(false);
-    expect(r1.reply).toMatch(/미분류 \d+ — 사망 \d+/u);
-    const r2 = await voiceAgent(deps, msg(2, 'OP', '미분류 분류해'));
-    expect(r2.actions).toContain('act:classify:pending');
-    expect(h.rows.length).toBe(h.deaths.length);
-    const r3 = await voiceAgent(deps, msg(3, 'TC', '닫힌 PR 다시 열어'));
-    expect(r3.escalated).toBe(true);
-    expect(h.posts.some(p => p.to === 'OP' && p.key.startsWith('voice-esc:'))).toBe(true);
-  });
-});
-
+// LOOP-AGENT-DEMOTE: the voice round-trip was removed with the identity — a graph body has no voice (mail to its address is the owner's)
 // DETECT-TO-ACTION (11-28 live: unclassified_deaths ≥ 1 for 18 h, «행동 0/0» — the closing comment held the cause, the reader took the body only)
 describe('autopsy reclassify: an «unclassified» row whose fresh evidence now classifies gets a newer row', () => {
   test('closing comments of the five 11-27 PRs classify (literal texts from #40438 #40430 #40363 #40475 #40415)', () => {

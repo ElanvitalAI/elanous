@@ -23,8 +23,8 @@
     },
     "supervisors/SUP-PLUGIN-ALL": {
       "expect": "green",
-      "greenSince": "2026-11-28 LOOP-AGENTS-AS-PLUGINS P3 (this PR)",
-      "reason": "15 loop agents (⊕ supervisor-auditor · SUPERVISOR-AUDITOR-LOOP ⊕ rail-canary · RAIL-CANARY-AUTO-ROLLBACK) · each plugins/<id> compiles to <id>@<agent.yaml version> · committed plugin.json fresh (5 seeds · legacy+graph)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "8 loop agents after LOOP-AGENT-DEMOTE (guardian · hand-steward · judge-butler · land-steward · rail-canary · release-rocket · run-doctor · train-manager) · each plugins/<id> compiles to <id>@<agent.yaml version> · committed plugin.json fresh (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-RUN-SUPERVISOR": {
       "expect": "green",
@@ -43,8 +43,8 @@
     },
     "supervisors/SUP-MACROPHAGE": {
       "expect": "green",
-      "greenSince": "2026-11-27 delegated bodies (decision 11-27)",
-      "reason": "macrophage card reaps through the guardian reaper (real planReap): the 3 h test-universe orphan once by exact PID · young orphan and seat untouched · unkillable → one RES card (5 seeds)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "macrophage graph body reaps through the guardian reaper (real planReap): the 3 h test-universe orphan once by exact PID · young orphan and seat untouched · unkillable → one OP card (the graph escalation seat) (5 seeds)"
     },
     "supervisors/SUP-WATCHERS-CHECK": {
       "expect": "green",
@@ -79,17 +79,32 @@
     "supervisors/PR-ZOMBIE-SUPPLY-TRUE": {
       "expect": "green",
       "greenSince": "2026-11-29 PR-ZOMBIE-AGING (this PR)",
-      "reason": "seeds s..s+4 · 60–110 week-old zombies (RED merge-main or land merge-conflict) ⊕ 5–20 stale ⊕ 4–12 fresh, all awaiting a receipt: throughput pipeline = ready + fresh only (without pr-aging.yaml = every non-draft · the 11-28 «141»), staleExcluded = zombies + stale · land tick live drafts every zombie under 14 d with one author card · ≥ 14 d one close proposal · nothing closed by code · tick 2 sends nothing new"
+      "reason": "seeds s..s+4 · 60–110 week-old zombies (RED merge-main or land merge-conflict) ⊕ 5–20 stale ⊕ 4–12 fresh, all awaiting a receipt: throughput pipeline = ready + fresh only (without pr-aging.yaml = every non-draft · the 11-28 «141»), staleExcluded = zombies + stale · land tick live: tick 1 drafts every zombie with one author card · tick 2 one close proposal per drafted zombie ≥ 14 d (draft first · #40844) · nothing closed by code · tick 3 sends nothing new"
+    },
+    "supervisors/WORK-NEXT-AFTER-CUT": {
+      "expect": "green",
+      "greenSince": "2026-11-29 WORK-NEXT-AFTER-CUT (this PR)",
+      "reason": "seeds s..s+4 · schedule older/board/next/later (numeric order) · board record on the cut board: before the cut and a late cut (cutAt passed, no cut.json) → working = board, hands claim its ready cells · cut done (cutAt passed ⊕ cut.json) → working = next scheduled · SeatAssign target ⊕ hand steward board = next · twelve hands claim exactly the next board's ready cells (none of the cut-board leftover or the later board) on the real ledger · publish flip → same next, reason board"
+    },
+    "supervisors/ASSIGN-ONE-WRITER": {
+      "expect": "green",
+      "greenSince": "2026-11-29 ASSIGN-SINGLE-WRITER-AT-DOOR (this PR)",
+      "reason": "seeds s..s+4 · 9 idle hands ⊕ 1 working writer · 10 coordinator-held P0 cells, the oldest held by the seed's kind (unanswered work block · live writer event · open draft PR naming it): steward R1 assigns the 9 free cells to 9 distinct hands and records one single-writer row (held→writer) · work next gives each hand a different free cell (all exit 0) · seat assign refuses the held cell (single-writer, no write) and assigns a free one · control without the hold hands the held cell out in R1 and work next"
     },
     "supervisors/SUP-SEAT-AREA-GUARD": {
       "expect": "green",
       "greenSince": "2026-11-28 SEAT-AREA-GUARD (this PR)",
       "reason": "seeds s..s+4 · MK longest idle: infra P0 (no area) → a TC hand never MK · docs P0 → MK (area match: cell DOCS-* ) · surface cell → UX (path src/els/** or id PWA-*) across planner · matching table · seat assign door (off-area refusal, no write · --force passes) · work next · hand steward (legacy+graph) · pre-policy control hands the infra P0 to MK"
     },
+    "supervisors/SUP-SEAT-AREA-ALL-PATHS": {
+      "expect": "green",
+      "greenSince": "2026-11-29 SEAT-AREA-GUARD-ALL-PATHS (this PR)",
+      "reason": "seeds s..s+4 · MK longest idle: the RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337 shape (one release/public/docs path beside integrations/… code) and a labelled release/next.md ⊕ src/release-loop code cell are refused for MK (off-area · every path must fit · no write) · src/els ⊕ src/land-graph refused for UX · an all-docs cell (website/ ⊕ release/next.md · no MK id) goes to MK at the door (area match: all 2 paths …) · planner · matching table · work next · hand steward (legacy+graph) · control: the incident names a path inside MK's areas"
+    },
     "supervisors/SUP-SUBJECT-LOST": {
       "expect": "green",
-      "greenSince": "2026-11-27 supervisors sim (this PR)",
-      "reason": "all nine: subject unreadable 3 ticks → one reattach proposal to the literal L0 · one channel line · KPI stays unknown"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "all nine bodies (five demoted run under their graph body card): subject unreadable 3 ticks → one reattach proposal to the literal L0 (macrophage → OP) · one channel line · KPI stays unknown"
     },
     "supervisors/SUP-GUARDIAN-PULSE": {
       "expect": "green",
@@ -133,8 +148,8 @@
     },
     "supervisors/SUP-V3-EQUIV": {
       "expect": "green",
-      "greenSince": "2026-11-27 YAML-SUPERVISORS-DEF",
-      "reason": "nine agent.yaml lint clean · v2 numbers and L0 (literal table) · v2 step order · same world ⇒ same reports and case kinds with v2 card vs agent.yaml (5 seeds)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "four v2-shell agent.yaml (run-doctor · train-manager · release-rocket · hand-steward) lint clean · v2 numbers and L0 (literal table) · v2 step order · same world ⇒ same reports and case kinds with v2 card vs agent.yaml (5 seeds)"
     },
     "supervisors/SUP-V3-POLICY-CHANGE": {
       "expect": "green",
@@ -143,18 +158,18 @@
     },
     "supervisors/SUP-V3-LINT-REFUSES": {
       "expect": "green",
-      "greenSince": "2026-11-27 YAML-SUPERVISORS-DEF",
-      "reason": "lint refuses missing body policy · unknown node kind · non-portable path · a wake with both cron and condition; refused ⇒ v2 card + one L0 card (5 seeds)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "lint refuses missing body policy (run-doctor settle_min) · unknown node kind (hand-steward) · non-portable path (release-rocket) · a wake with both cron and condition (run-doctor); refused ⇒ v2 card + one L0 card (5 seeds)"
     },
     "supervisors/SUP-V3-PORTABLE": {
       "expect": "green",
-      "greenSince": "2026-11-27 YAML-SUPERVISORS-DEF deeper verification",
-      "reason": "10 packages copied to a fresh universe lint clean · the 9 shell agents tick once from the copy (5 seeds)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "5 packages copied to a fresh universe lint clean · the 4 shell agents tick once from the copy (5 seeds)"
     },
     "supervisors/SUP-V3-SOAK": {
       "expect": "green",
-      "greenSince": "2026-11-27 YAML-SUPERVISORS-DEF deeper verification",
-      "reason": "24 h synthetic clock × 9 agents with storms · outages · sub-agent down · host down: no double action in cooldown · one beat per tick · L0 cards ≤ episodes (5 seeds)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "24 h synthetic clock × 4 agents with storms · outages · sub-agent down · host down: no double action in cooldown · one beat per tick · L0 cards ≤ episodes (5 seeds)"
     },
     "supervisors/SUP-V3-POLICY-FAULT": {
       "expect": "green",
@@ -203,18 +218,18 @@
     },
     "supervisors/SUP-YAML-SHIPPED": {
       "expect": "green",
-      "greenSince": "2026-11-27 YAML-SUPERVISORS-RUNTIME (this PR)",
-      "reason": "the nine shims are pure from_agent shims · decls come from agent.yaml · goal.yaml generated and parity-clean"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "the four v2-shell shims are pure from_agent shims · decls come from agent.yaml · goal.yaml generated and parity-clean · the demoted seven are graphs (own trigger · literal primary owner loop:<owner>@1 · no agent package)"
     },
     "supervisors/SUP-V3-SMART-LEARN": {
       "expect": "green",
-      "greenSince": "2026-11-27 LOOP-AGENT-V3-SMART-2 (this PR)",
-      "reason": "run-supervisor on the real shell with agent.yaml hooks: end-zombie-pregate fails 3× with one cause → one knowhow line with the cause → next tick the plan cites it and runs the fallback close-stale-record on a new record (no kill) · human knowhow ⊕ lesson cited in the plan · no duplicate line (3 seeds)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "run-supervisor body on the real shell with the fixture agent.yaml hooks (sim only · the shipped run-supervisor is a demoted graph): end-zombie-pregate fails 3× with one cause → one knowhow line with the cause → next tick the plan cites it and runs the fallback close-stale-record on a new record (no kill) · human knowhow ⊕ lesson cited in the plan · no duplicate line (3 seeds)"
     },
     "supervisors/SUP-V3-RETRO-SOUL": {
       "expect": "green",
-      "greenSince": "2026-11-27 LOOP-AGENT-V3-SMART-2 (this PR)",
-      "reason": "retro after retro_every_h: worked · failed and why · one change to try (case ⊕ retros.jsonl) · the voice prompt carries the soul block and quotes the retro · soul do_not vetoes the fallback · all 11 agent.yaml carry a soul and one without is refused (3 seeds)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "retro after retro_every_h on the run-supervisor fixture package (pre-demotion definition · sim only): worked · failed and why · one change to try (case ⊕ retros.jsonl) · the voice prompt carries the soul block and quotes the retro · soul do_not vetoes the fallback · all 6 shipped v2-shell agent.yaml carry a soul and one without is refused (3 seeds)"
     },
     "supervisors/SUP-LOOP-EXCEPTION": {
       "expect": "green",
@@ -228,8 +243,8 @@
     },
     "supervisors/SUP-RETIRE-ABSORB": {
       "expect": "green",
-      "greenSince": "2026-11-28 LOOP-AGENTS-AS-PLUGINS wave-1 (this PR)",
-      "reason": "agent shim wake.absorbs retires the old watchers-check graph in the registration transaction · no second retire · no fire at the old cron window · one shipped trigger"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "the demoted watchers-check graph loop.absorbs retires the old watchers-check graph in the registration transaction · no second retire · no fire at the old cron window · one shipped trigger"
     },
     "supervisors/SUP-RETIRE-BEAT": {
       "expect": "green",
@@ -238,13 +253,13 @@
     },
     "supervisors/SUP-RETIRE-FAULTS": {
       "expect": "green",
-      "greenSince": "2026-11-28 LOOP-AGENTS-AS-PLUGINS wave-1 (this PR)",
-      "reason": "garbled wake.absorbs → registration refused with the registry's own message · unknown absorb → live, 0 retired · executor loop-agent@4 → lint refusal"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "garbled loop.absorbs on the demoted watchers-check graph → registration refused with the registry's own message · unknown absorb → live, 0 retired · executor loop-agent@4 (hand-steward) → lint refusal"
     },
     "supervisors/SUP-ROLE-KEPT": {
       "expect": "green",
-      "greenSince": "2026-11-28 LOOP-AGENTS-AS-PLUGINS wave-1 r2 (this PR)",
-      "reason": "FEDERATION-ORG §4 역할 은퇴 0: absorbs rows (KPI · L0) on silence-watch · hand-steward · an unjudged OP request is rung (OP:9001 · KPI 1) · a stalled seat next to an unowned P0 is assigned (assign:ELS-SIM-12@UX-H7)"
+      "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
+      "reason": "FEDERATION-ORG §4 역할 은퇴 0: the silence-watch SLA KPI is kept by guardian supervises (silence-watch-agent:unanswered_mail_past_sla) · hand-steward absorbs row (KPI · L0) · an unjudged OP request is rung (OP:9001 · KPI 1) · a stalled seat next to an unowned P0 is assigned (assign:ELS-SIM-12@UX-H7)"
     },
     "supervisors/SUP-HB-REGISTRY-OWNS": {
       "expect": "green",
@@ -476,6 +491,26 @@
       "greenSince": "2026-11-28 SIM-RETRY-PER-BUILD (this PR)",
       "reason": "self-run failed on build A → the next tick on A waits (0 runs) · on build B the same cell runs at once (1 run) and signs — retry window per build (5 seeds · legacy+graph)"
     },
+    "supervisors/JB-SCENE-FROM-PR-DIFF": {
+      "expect": "green",
+      "greenSince": "2026-11-30 JUDGE-SCENE-FROM-PR-DIFF (this PR)",
+      "reason": "sim criterion naming no scene + PR-own diff registering one scene under src/ux-sim/worlds/ (a doc mention does not bind) → the butler runs that scene once and signs on its 5-seed x 2-engine receipt (5 seeds · legacy+graph)"
+    },
+    "supervisors/JB-SCENE-NONE-ONE-MAIL": {
+      "expect": "green",
+      "greenSince": "2026-11-30 JUDGE-SCENE-FROM-PR-DIFF (this PR)",
+      "reason": "sim criterion whose PR-own diff registers no scene → refused «PR diff 에 등록 장면 없음» and exactly one request to the cell owner over two ticks (5 seeds · legacy+graph)"
+    },
+    "supervisors/JB-SIM-TEST-IN-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-11-30 JUDGE-SIM-TEST-IN-RECEIPT (this PR)",
+      "reason": "sim criterion naming no scene + the PR's own sim test file run and passed in the same-head receipt's focused stage → signed on that run · the receipt that did not run it → refused (5 seeds · legacy+graph)"
+    },
+    "supervisors/JB-SCENE-RERUN-ON-BUILD": {
+      "expect": "green",
+      "greenSince": "2026-11-30 JUDGE-SCENE-RERUN-ON-BUILD (this PR)",
+      "reason": "self-run: a failed seed summary with no build mark is set aside and run again on this build · passed seeds and a seed failed on this build are kept (5 seeds · legacy+graph)"
+    },
     "supervisors/JB-SIM-SCENES-OWN-DIFF": {
       "expect": "green",
       "greenSince": "2026-11-28 SIM-SCENES-OWN-DIFF (this PR)",
@@ -595,6 +630,221 @@
       "expect": "green",
       "greenSince": "2026-11-28 ELN-OP-CROWN-MEMORY (this PR)",
       "reason": "real ledger relay record with a directive (MK only DOCS-*) → the decision→pointer door (legacy) / the decision-bus sweep (graph) writes 1 card ⊕ 1 pinned memory card · real seatAssign: MK ← infra refused 1 (crown-directive · card · words · ROLE.md line) · docs cell and TC allowed · after expiry MK ← infra allowed · memory card removed (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABSENT-LOOP-VOICE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "absent · ws:supervisors voice silent 60 min while the agent ticks → fires at [60,200] · other channels never count · agent stopped (guard false) holds it (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABSENT-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "absent · no landing 30 min while readyPrs ≥ 1 → fires at [30,120] · refusals never count · readyPrs 0 holds it (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-MISMATCH-SEAT-COUNT": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "mismatch · fed handsWithPane 0 vs els seats-with-pane 24 for 3 consecutive → fires at [32,74] · broken streak restarts · recurrence = new episode (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-MISMATCH-SUPPLY": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "mismatch · supply 141 vs 3 fresh non-draft PRs · tolerance 10 · bucket 50 · for 2 → fires at [12,42] · drift inside a bucket = one edge (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-NOFIRE-FLAP-COOLDOWN": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "flap with new values every other tick → one run at 2 · 7 cooldown-held (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-NOFIRE-EQUAL": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "equal values · steady beats inside the window · an unmeasured side · an unreadable probe (condition-error) → 0 runs (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-SHIPPED-OP-SILENCE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "graphs/triggers/op-silence-absent.yaml · declared cutover_after 0 · cutover marker on the first tick, before any fire · nothing waiting = no fire · live fires at [30,60] (5 seeds · legacy+graph · NO-BUILTIN-SHADOW 11-29)"
+    },
+    "supervisors/TRIG-SHIPPED-MIRROR-FRESH": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "graphs/triggers/mirror-fresh-mismatch.yaml · no mirror = unmeasured · mirror stuck 8 evaluations → one live fire at [24] · caught up resets the streak (5 seeds · legacy+graph · NO-BUILTIN-SHADOW 11-29)"
+    },
+    "supervisors/TRIG-ABS-NEVER-GRACE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "never-seen source fires after grace_min from its first watch: grace 45 → [46] · default = within 30 → [30] · registered at 50 → [80] · a restart mid-grace keeps the watch start (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-RESTART": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "boundary crossed while the registry was down (gap ≤ within) → one fire at restart 36 · reopen → none · down 80→150 (> within) → window restarts at 150 → [36,180] (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-REARM": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "occurrences 0 · 40 · 75 → three silences, three keys → [30,70,106] · non-matching rows never re-arm (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-BOUNDARY": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "occurrence exactly on a tick fires at exactly within (inclusive) · off-tick occurrence fires with latency in [30, 32) min (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-UNKNOWN": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "unreadable ledger · unparsable JSON · zone-less newest row → 0 runs · unknown cards per graph [2,1,1] (one per 3-in-a-row episode) (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-TIME-MIX": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "mail ISO Z · file mtime · ledger +09:00 · ledger epoch seconds → all fire at 30 with one evidence line (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-GUARD-FLICKER": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "guard flicker inside the window does not reset it → 30 · boundary 70 crossed while the guard is false → first true tick 76, once (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-CLOCK-JUMP": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "sleep +3 h → no fire on wake, window restarts at 190 → 220 · NTP −40 min → the newer row counts as just seen → 260 · no false fire (5 seeds · legacy+graph)"
+    },
+    "supervisors/SEAT-IDLE-WITH-WORK-WAKE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 IDLE-WITH-WORK-WAKE-ELS (this PR)",
+      "reason": "shipped idle-with-work-wake.yaml · declared cutover_after 0 (no override) · live (cutover on the first tick) edge at 16: READY-work seat + cell-holding seat → 2 OP request wakes · busy · person · OP main tab → 0 · same idle episode for the rest of the hour → no run · new episode at 80 → 1 more at 96 (cell holder not again) (5 seeds · legacy+graph)"
+    },
+    "supervisors/OP-ROUTES-WAKE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 IDLE-WITH-WORK-WAKE-ELS (this PR)",
+      "reason": "request to OP (crown) → OP turn · OP door → 1 request to the hand → its turn (order from above) · idle trigger fires live at 16 but the hand was woken by OP inside the window → 0 more mails · skip «already woken by OP» (5 seeds · legacy+graph)"
+    },
+    "supervisors/IDLE-DEFER-CLAIM-FOR": {
+      "expect": "green",
+      "greenSince": "2026-11-30 IDLE-WITH-WORK-CLAIM-FOR (this PR)",
+      "reason": "hand without WIP: OP wakes at 16 and 46 (two idle episodes · no claim) → next edge = HAND-STEWARD claim-for READY-1 (real claimForHand · real wake ledger) · no third OP wake (5 seeds · legacy+graph)"
+    },
+    "supervisors/IDLE-MISSING-PARTY-RETURN": {
+      "expect": "green",
+      "greenSince": "2026-11-30 IDLE-WITH-WORK-CLAIM-FOR (this PR)",
+      "reason": "WIP waits on REL (no seat) → CELL-E alone to the pool (no park · ritual 0) + claim READY-2 at 16 · live party with a 20–28 min wake → the plain OP wake, WIP kept (5 seeds · legacy+graph)"
+    },
+    "supervisors/IDLE-WAIT-PARK-REACTIVATE": {
+      "expect": "green",
+      "greenSince": "2026-11-30 IDLE-WITH-WORK-CLAIM-FOR (this PR)",
+      "reason": "far wake (ask TC #21) → park CELL-F on TC #21 + READY-3 · steward silent 15–16 min (#11) → park CELL-H on HAND-STEWARD #11 + READY-4 · cells stay the hands' · answered ask → plain wake · 2 parks already → refused, plain wake · steward reply to #11 at 40–46 → CELL-H active again · ritual 0 · pool return 0 (5 seeds · legacy+graph)"
+    },
+    "supervisors/JQ-QUEUE-18": {
+      "expect": "green",
+      "greenSince": "2026-11-29 JUD-LOOP-SIGN (this PR)",
+      "reason": "judge now 18 · judge seats IDLE → butler signs the 12 that meet done-when · 2 security-4 + 2 HOLD → lane jud, first judge seat woken (security card = wake #0) · 2 E4 cells → lane evidence, never woken (5 seeds · legacy+graph)"
+    },
+    "supervisors/JQ-READBACK-NEXT-JUD": {
+      "expect": "green",
+      "greenSince": "2026-11-29 JUD-LOOP-SIGN (this PR)",
+      "reason": "no start within readback 15 → next judge seat · the seat that updates the cell = started, no more wakes · rota spent → one L0 card · human wait age in the KPI (5 seeds · legacy+graph)"
+    },
+    "supervisors/JQ-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-11-29 JUD-LOOP-SIGN (this PR)",
+      "reason": "receipt on another head → not signed (evidence) · security-4 test file → signed, the security-4 file never · JUD greens mid-sign → one green, no butler double sign · butler restart → no duplicate wake, readback continues (5 seeds · legacy+graph)"
+    },
+    "supervisors/HAND-POOL-SCALE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 HAND-POOL-LEDGER-SCALE (this PR)",
+      "reason": "shipped hand_pool policy ⊕ hand-pool graph (guardian primary · registry graph validation passes · live from register): ready 100–139 · hands 10 → +4 at 15 and 30 min (sustain 12 · one step per window) → 18 · cells gone → nothing closes before the ritual (HAND-01…04 await released, used or not) · released HAND-01,02 → those two close through applyHandPoolPlan (closed rows low-use) · floor 2 · 20 hands open since 00:00 ($607.50 > $600) → blocked budget · HAND-12 no first turn → first-turn-failed ⊕ closed rows through applyHandPoolPlan, quarantined · edges through applyHandPoolPlan: door fails → no opened row, retried next tick · close fails → retried · one incident per window to TC · 26 hands open 09:00 ($585 reserved) → budget · 30 hands → max (5 seeds · legacy+graph)"
+    },
+    "supervisors/DEV-REVIEW-FU-ONE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 SUPPLY-UNBLOCK (this PR)",
+      "reason": "shipped dev-review.yaml on the real review handlers: an FU cell opens 0 FUs · a parent with 3 edges opens exactly 1 FU with predecessors [parent] · a parent that already has an FU opens 0 more (pre-impl and post-impl, skip on the ledger) · work next: parent first, FU not offered until the parent is green (5 seeds)"
+    },
+    "supervisors/SUP-WORK-BLOCK-CLOCK": {
+      "expect": "green",
+      "greenSince": "2026-11-29 SUPPLY-UNBLOCK (this PR)",
+      "reason": "shipped block.clock 45/65/90 → OP: unanswered 50m → case owned by the awaited coordinator (one notice) · +21m → climbs to OP once · 100m/96m → released (resume · one evidence line · case resolved) · answered → nothing · door: fresh block named on the pull row «blocked-on X since», released block claimed, no-clock control holds both · wip-return/not-mine/assign-check refused with eln work release (no write) · default kind question · snapshot line literal (5 seeds)"
+    },
+    "supervisors/SUP-BLOCK-CHURN-AT-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-11-29 BLOCK-CHURN-AT-DOOR (this PR)",
+      "reason": "shipped work-pull.yaml ⊕ land-steward writer rule: an open PR signed by the hand (or its old name) → work next exit 4 «your open PR #N», no claim · a verdict-waiting PR frees the hand · control: another signer → claim · a hand holding another active cell blocks with kind question/decision/approval → exit 2 «eln work release», no write · own PR cell → exit 2 · cap-1 unanswered blocks stand, cap refused (released and other hands not counted) · re-blocked cell answered → ready for all (no re-offer, no grace) and another hand claims it · control: first block → reoffer/reserved · OP-front block climbs to the second rung, TC-owned to OP · alias hand counted once under its current name (5 seeds)"
+    },
+    "supervisors/SUP-BLOCK-AUTO-ANSWER": {
+      "expect": "green",
+      "greenSince": "2026-11-29 BLOCK-AUTO-ANSWER (this PR)",
+      "reason": "shipped steward-mail.yaml live: blocks on OP answered by the table — A other WIP → release (block closed · pool) · A own PR → proceed · B receipt → proceed (door re-offers to the hand) · C live writer → release · C stale → proceed · D launch-path → proceed · crown (money) → no row, one OP decision mail that wakes · no rule / block on TC → waits · one hand mail per block (idempotent) · OP cell-touch persisted as an answer row and still answered after the hand changes the cell · system senders derived from declarations trusted, unknown / human-origin / off-ledger untrusted · 12 notices + 2 climbs → one 15-min digest (literal head) · urgent first: P0 alert on the case, decision / P0-priority / ✋ / crown about an answered cell wake, its plain news is a record · 209 mails/h → ≤ 20 OP turns while crown/question/✋ wake, old router > 100 (5 seeds)"
+    },
+    "supervisors/SUP-STEWARDS-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 STEWARDS-LIVE (this PR)",
+      "reason": "real node runner r0→x (legacy list · graph = space.yaml edges) · 14 idle hands × 30 ready cells × 3 scopes → steward:hq pairs across scopes through the one claim-for door (shared wake ledger → work next) · WIP 1 · one cell one hand · open-PR author gets no cell · hand-steward claim between R0 and R1 → hq does not pair the same hand · GREEN no-verdict → JUD R3 · PASS → R4 row · broken door → one OP incident (kit/incident) · OP ≤ 20 mails/h · restart mid-hour keeps WIP 1, no degrade alert (5 seeds)"
+    },
+    "supervisors/SUP-FEATURE-OVERLAP": {
+      "expect": "green",
+      "greenSince": "2026-11-29 FEATURE-OVERLAP-MAP (this PR)",
+      "reason": "real git repo per seed · kit/feature-overlap ⊕ kit/pin-liveness (legacy = kit calls · graph = the train-manager agent tick) · A×B weight rises pr-opened → ready → both ready (real merge-tree conflict → strong) → landing queue · predicted-only P×Q (weak) gone once Q's worktree diff is real · one runtime pin A→B · A lands → strong case settles, B conflicts with main · medium pairs (A×B at pr-opened · C×D) recorded only — no overlap mail · one clash card (same decision, shared symbol, clean merge) · P tab closed → gone at once · C/D/Q quiet 20 h → abandon (Q cell door · C/D PR triage cases, no mail) · C pushes → live, its case settles · expired worktree → return-ritual plan (archive first) · closed branch → delete plan · special ref with own commits → archive-ref plan · nothing removed (5 seeds)"
+    },
+    "supervisors/INCIDENT-MERGE-CLOCK": {
+      "expect": "green",
+      "greenSince": "2026-11-29 INCIDENT-ONE-OWNER-CLOCK (this PR)",
+      "reason": "shipped kit/incident policy · WATCHERS-CHECK and SILENCE-WATCH see the same fault → 1 incident (both detectors · count 2 · sharper P0 cuts the clock) · owner silent → TC → OP → CEO card at the exact clock minutes · an owner who resolves at +13 (inside every clock) → no climb (5 seeds · legacy+graph)"
+    },
+    "supervisors/INCIDENT-READBACK": {
+      "expect": "green",
+      "greenSince": "2026-11-29 LOOP-AGENT-V3-CLOSED-LOOP (this PR)",
+      "reason": "hand-steward agent.yaml through the runtime incidents port: assign → claimed inside 15 → met · never claimed → assign re-run once at 15 → readback incident owned by HAND-STEWARD at 30 · unknown probe (even seeds) = not met at deadline (5 seeds · legacy+graph)"
+    },
+    "supervisors/INCIDENT-FLOOD-OWNERLESS": {
+      "expect": "green",
+      "greenSince": "2026-11-29 INCIDENT-ONE-OWNER-CLOCK (this PR)",
+      "reason": "30 owner-less faults from TC-H-SIM → 12 incidents to TC + 1 roll-up (14 mails at 0 with the named-coordinator one, not 31) · demotion candidate n=12 · clock: 10 mails then 4 · CEO cards: one per first detector per hour, 12 folded (5 seeds · legacy+graph)"
+    },
+    "supervisors/KPI-OWN-REFUSE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 KPI-OWNERS (this PR)",
+      "reason": "real `eln loop trigger register` door: unowned detector and one naming a demoted agent refused (exit 1) · owned shipped detector registers with its supervisor (5 seeds · legacy+graph)"
+    },
+    "supervisors/KPI-OWN-FIRE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 KPI-OWNERS (this PR)",
+      "reason": "owned detector exception → one loop-exception case owned by loop:<owner> · ① retry · SLA → one card to the seat naming the owner · third tick adds nothing (5 seeds · legacy+graph)"
+    },
+    "supervisors/KPI-OWN-SHIPPED": {
+      "expect": "green",
+      "greenSince": "2026-11-29 KPI-OWNERS (this PR)",
+      "reason": "shipped tree: unowned KPIs 0 · two-owner KPIs 0 · unowned detectors 0 · each detector in one supervises row · top = 6 supervisors · deleted detectors absorbed by guardian subs (5 seeds · legacy+graph)"
+    },
+    "supervisors/KPI-OWN-BURST": {
+      "expect": "green",
+      "greenSince": "2026-11-29 KPI-OWNERS BURST-READY (this PR)",
+      "reason": "real res-nodes run-fail ×2 → one incident (GUARDIAN · merged · one ladder mail) · ready-mark resolves it · window-done snapshot → guardian burst_hosts_ready 0 (breach) → 1 (ok) (5 seeds · legacy+graph)"
+    },
+    "supervisors/RETRO-DAILY-LIVE-DEFAULT": {
+      "expect": "green",
+      "greenSince": "2026-11-29 NO-BUILTIN-SHADOW (this PR)",
+      "reason": "real retro-daily graph, no mode input (the cron shape), RFC §0 10-07 facts in seeded shuffled order → day file mode live · briefing true · 08:30 briefing carries the three literal lines (draft 적체 5건 · 초록 뒤 재발 first) · 3 draft actions · wroteChecklist false · universe holds only graph-runs ⊕ retro (5 seeds · legacy+graph)"
+    },
+    "supervisors/RETRO-DAILY-NO-FACTS": {
+      "expect": "green",
+      "greenSince": "2026-11-29 NO-BUILTIN-SHADOW (this PR)",
+      "reason": "real retro-daily graph, no mode input: healthy empty facts file → done · «사실 0 · 반복 주제 0(없음)» · facts file without a facts list → done · «사실 측정 불가 · 반복 주제 측정 불가(판정 불가)» · both live with briefing true · 0 actions · no checklist write (5 seeds · legacy+graph)"
+    },
+    "supervisors/OP-TURN-STATE-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-11-29 OP-TURN-STATE-FIRST (this PR)",
+      "reason": "seeds s..s+2 · mail 20–40 unacked ⊕ 10–16 idle hands with work ⊕ judge queue 18–30 ⊕ 60–248 open blocks through the real fed snapshot run and graphs/policies/op-world.yaml top_blocker: judge wait with L-GREEN-BATCH sent = AUTO (result only, no FIRST action) · ready-drought = OP FIRST action · a «would» verdict is never AUTO · open blocks AUTO only with a block-clock sweep result · an AUTO episode climbs to OP at +120 min and stays · fed snapshot head = savedTopBlockerLines = op world line · KPI closed 2 · without OP 1 (50%)"
+    },
+    "supervisors/SUP-SPACE-STEWARD-NO-SHADOW": {
+      "expect": "green",
+      "greenSince": "2026-11-29 NO-BUILTIN-SHADOW (this PR)",
+      "reason": "operator config TC `shadow` · UX `off` through the real user-config reader → TC live · UX off · real node runner (legacy list · graph = space.yaml edges) → every idle TC hand gets one TC cell through the real claim-for door (shared wake ledger → work next · owner change on the board) · one claimed mail per hand · off scope untouched (no ledger) · rows carry no mode · state.live.json only, no state.shadow.json · second tick keeps WIP 1 (5 seeds · legacy+graph)"
+    },
+    "supervisors/STAGE-SLOTS": {
+      "expect": "green",
+      "greenSince": "2026-11-29 STAGE-SLOTS-BY-PRESSURE (#40883 shipped the scene · listed by SIM-SUPERVISORS-MAIN-RED-4)",
+      "reason": "shipped stage-slots policy ⊕ graph over a 5-min tick world: waiting ÷ slots > 2 for 10 min → +2 per window to the ceiling 12 · same-file conflicts > 30 % → −2 to the floor 1 · a lane host full / dead → closed, checks spread, cap = room left, one dropped row · no host → cap 0 · gh budget low → no up · first tick keeps the land graph count · no signal → cap stays · guardian primary (5 seeds · legacy+graph)"
     }
   }
 }

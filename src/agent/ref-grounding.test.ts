@@ -22,6 +22,17 @@ describe('localRefGroundingDigest — 로컬 ref 실존 디렉터리 그라운�
     expect(out).toContain(join(root, 'ouroboros'));
     expect(out).toContain('로컬');
   });
+  test('실존 README만 파일 인용, 없는 README는 저장소 루트 인용', () => {
+    const first = tmpRoot(['lazycodex']);
+    const second = tmpRoot(['ouroboros']);
+    writeFileSync(join(first, 'lazycodex', 'README.md'), '# lazycodex');
+    const out = localRefGroundingDigest('lazycodex ouroboros', ['/not/a/real/ref/root', first, second]);
+    expect(out).toContain('ref:lazycodex/README.md');
+    expect(out).toContain('ref:ouroboros/');
+    expect(out).not.toContain('ref:ouroboros/README.md');
+    expect(out).toContain(join(first, 'lazycodex'));
+    expect(out).toContain(join(second, 'ouroboros'));
+  });
   test('없는 이름은 무시 → 빈 문자열(false positive 0)', () => {
     const root = tmpRoot(['lazycodex']);
     expect(localRefGroundingDigest('nonexistentref 조사', [root])).toBe('');

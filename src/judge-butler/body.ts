@@ -23,6 +23,7 @@ import { frozenBy, holdsCovering } from '../hold-ledger/hold-ledger.js';
 import { GREEN_RULES, isE4Cell, judgeCell, RULES_VERSION, signWithoutE4, simEvidenceLine, type CellIn, type PrFacts, type Verdict } from './done-when.js';
 import { evidenceCommandOf } from '../release-loop/checklist.js';
 import { pv } from '../loop-agent/policy-context.js';
+import { emptyQueueLedger, loadJudgeQueuePolicy, planJudgeQueue, queueReasonFor, wakeBody, type QueueIn, type QueueKpi, type QueueRow } from '../kit/judge-queue/index.js';
 import { BUTLER_SEAT, BUTLER_SUPERVISOR, type ButlerLevel, type ButlerMemory, type ButlerState, type Case } from './memory.js';
 
 export const HOLD_FREEZE_HANDS = 3;
@@ -281,6 +282,11 @@ export interface TickReport {
   readonly digest: number | null;
   /** E4 opportunistic runs: tried/ok/fail · FU cells registered · why the rest were not tried. */
   readonly e4: { tried: number; ok: number; fail: number; fu: number; noCommand: number; cooldown: number; cap: number };
+  /** JUD-LOOP-SIGN: the judge queue — one lane per judged, unsigned yellow cell (butler · jud · evidence) · green-triage reads it. */
+  readonly queue?: QueueRow[];
+  /** JUD-LOOP-SIGN: queue size per lane ⊕ wait age (judge_queue_median_wait) ⊕ human judge wakes this tick. */
+  readonly queueKpi?: QueueKpi;
+  readonly woke?: string[];
 }
 
 const kase = (k: Case['kind'], subject: string, why: string, now: Date, refs?: readonly string[], extra?: Record<string, unknown>): Case =>
@@ -367,7 +373,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     if (!evidence.length) return refuse('doneCriterion 근거 없음');
     // JUDGE-SIM-RECEIPT (대표 15:2x): the sim world / E4 receipt the criterion asks for, on this cell's own PRs (the kit's boundPrs)
     const mine = boundPrs(cellId, [...facts.values()].filter(f => f.merged).map(f => f.pr), pr => facts.get(pr)?.binding ?? null, GREEN_RULES.prBinding).bound;
-    const simPrs = mine.map(pr => ({ pr, head: facts.get(pr)!.landedHead, scenes: facts.get(pr)!.scenes ?? [] }));
+    const simPrs = mine.map(pr => ({ pr, head: facts.get(pr)!.landedHead, scenes: facts.get(pr)!.scenes ?? [], diffScenes: facts.get(pr)!.diffScenes ?? [], simTests: facts.get(pr)!.simTests ?? [] }));
     let sim = assessSimEvidence({ cellId, criterion: fresh.doneCriterion ?? '', e4Line: simEvidenceLine(fresh), prs: simPrs }, { summaries: ports.simSummaries?.() ?? [], ...(ports.simCarries ? { carries: ports.simCarries } : {}) });
     let selfNote = '';
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: the butler runs the scene / E4 the criterion names itself before asking anyone
@@ -376,8 +382,10 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       // not green — one line to the owner with the exact run and what the butler already ran (quiet for JUD: this is supply)
       r.signRefused.push({ cell: cellId, why: sim.why }); mem.appendCase(kase('sign-refused', cellId, `${sim.why} · ${selfNote} · 요청: ${sim.request}`, now));
       const to = fresh.owner ? fresh.owner.split('/')[0]! : BUTLER_SUPERVISOR;
-      const key = `sim-request:${cellId}:${new Bun.CryptoHasher('sha256').update(sim.why).digest('hex').slice(0, 12)}`;
-      if (!state.sent[key]) { const id = ports.post(key, to, `[판정 집사 · 시뮬/E4 영수] ${cellId}: ${sim.why}. ${selfNote} — 남은 실행: ${sim.request} · 영수가 붙으면 다음 틱에 자동 서명.`, 'request'); if (id !== null) state.sent[key] = now.toISOString(); }
+      // JUDGE-SCENE-FROM-PR-DIFF: ONE request per cell to its owner (the hand that wrote it) — a why that only changes its numbers
+      // («regression 20 → 4» · a new note) is no new event; a key from before (per-why hash) counts as already sent
+      const key = `sim-request:${cellId}`;
+      if (!state.sent[key] && !Object.keys(state.sent).some(k => k.startsWith(`${key}:`))) { const id = ports.post(key, to, `[판정 집사 · 시뮬/E4 영수] ${cellId}: ${sim.why}. ${selfNote} — 남은 실행: ${sim.request} · 영수가 붙으면 다음 틱에 자동 서명.`, 'request'); if (id !== null) state.sent[key] = now.toISOString(); }
       return false;
     }
     if (sim.need === 'met') evidence.push(...sim.rows);
@@ -544,6 +552,30 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     state.sent[key] = `${now.toISOString()}#${fp}`;
     mem.appendCase(kase('not-signed', c.id, why, now, [`cell:${c.id}`]));
   }
+  // JUD-LOOP-SIGN: the judge queue (lane per cell from the verdict kind) ⊕ the human judge wake with readback
+  // (graphs/policies/judge-queue.yaml · src/kit/judge-queue): a judge seat woken and not started within readback → the next one.
+  const queueIn: QueueIn[] = [];
+  for (const c of view.cells) {
+    if (c.status !== 'yellow' || r.signed.includes(c.id)) continue;
+    const v = plan.verdicts.get(c.id);
+    if (!v || (v.kind === 'missing' && v.missing.length === 1 && v.missing[0] === 'merged PR')) continue;
+    const refused = r.signRefused.find(x => x.cell === c.id);
+    if (refused && ports.readCell(c.id)?.status !== 'yellow') continue; // another judge closed it mid-tick — not queued
+    queueIn.push({ cell: c.id, reason: queueReasonFor(v.kind, { vetoed: !!state.reversed[c.id], held: namedByHold(view.holds, c.id, view.now), refused: !!refused }), why: (refused?.why ?? r.notSigned.find(x => x.cell === c.id)?.why ?? v.why).slice(0, 240) });
+  }
+  const qPolicy = loadJudgeQueuePolicy();
+  const prior = Object.fromEntries(queueIn.filter(q => state.sent[`security:${q.cell}`]).map(q => [q.cell, { seat: BUTLER_SUPERVISOR, at: state.sent[`security:${q.cell}`]! }]));
+  const qPlan = planJudgeQueue(queueIn, state.judgeQueue ?? emptyQueueLedger(), new Map(view.cells.map(c => [c.id, { updatedAt: c.updatedAt, updatedBy: c.updatedBy }] as const)), qPolicy, now, prior);
+  const woke: string[] = [];
+  for (const a of qPlan.actions) {
+    const to = a.kind === 'wake' ? a.seat : a.to;
+    const id = ports.post(a.key, to, wakeBody(a, qPolicy), a.kind === 'wake' ? qPolicy.wakeKind : 'request');
+    woke.push(`${a.cell}→${to}${id !== null ? `#${id}` : ''}`);
+    mem.appendCase(kase(a.kind === 'wake' ? 'jud-wake' : 'jud-wake-escalate', a.cell, `${to} · ${a.why}`.slice(0, 300), now, [`cell:${a.cell}`, ...(id !== null ? [`msg:${id}`] : [])]));
+  }
+  if (qPolicy.error && !state.sent['judge-queue-policy']) { state.sent['judge-queue-policy'] = now.toISOString(); mem.appendCase(kase('verify-failed', 'judge-queue', qPolicy.error, now)); }
+  state.judgeQueue = qPlan.ledger;
+  Object.assign(r, { queue: qPlan.rows, queueKpi: qPlan.kpi, woke });
   state.frozenLast = Object.fromEntries(plan.frozen);
   // report: one OP digest per 30 min, only when something closed or stuck
   const moved = r.signed.length + r.expired.length + r.escalated.length + r.answered.length + r.proposed.length;

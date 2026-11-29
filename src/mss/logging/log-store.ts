@@ -168,6 +168,10 @@ export interface LogQuery {
   events?: string[];
   /** event/data/category LIKE 부분 일치. */
   grep?: string;
+  /** CLI-only pipe alternation; absent for logs_query literal compatibility. */
+  grepAlternation?: boolean;
+  /** Exact callId in the structured data payload. */
+  trace?: string;
   sessionId?: string;
   /** Trace ownership: explicit row projectId takes precedence over session ownership. */
   projectId?: string;
@@ -558,9 +562,17 @@ export class LogStore {
       params.push(...q.events);
     }
     if (q.grep) {
-      const needle = `%${escapeLike(q.grep)}%`;
-      where.push(`(event LIKE ? ESCAPE '\\' OR data LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')`);
-      params.push(needle, needle, needle);
+      const terms = q.grepAlternation ? q.grep.split('|') : [q.grep];
+      const matches = terms.map(() => `(event LIKE ? ESCAPE '\\' OR data LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')`);
+      where.push(`(${matches.join(' OR ')})`);
+      for (const term of terms) {
+        const needle = `%${escapeLike(term)}%`;
+        params.push(needle, needle, needle);
+      }
+    }
+    if (q.trace) {
+      where.push("CASE WHEN json_valid(data) THEN json_extract(data, '$.callId') ELSE NULL END = ?");
+      params.push(q.trace);
     }
     if (q.sessionId) { where.push('session_id = ?'); params.push(q.sessionId); }
     if (q.projectId !== undefined) {

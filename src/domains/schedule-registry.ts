@@ -483,7 +483,8 @@ export function inventoryCrontab(db: Database, opts: { crontab?: string; now?: s
     seenIds.add(id);
     // A lingering crontab line after migration is not a request to override the
     // trigger's state (including an explicit disable). Keep the migrated row intact.
-    if (prior?.run_via === 'trigger') continue;
+    // A content-derived crontab id must never take over an unrelated source row.
+    if (prior && (prior.source !== 'crontab' || prior.run_via === 'trigger')) continue;
     if (!prior) added++;
     const unchanged = prior?.source === 'crontab' && prior.name === name && prior.cron === parsed.cron
       && prior.command === parsed.command && prior.category === category
@@ -534,11 +535,11 @@ export function inventoryCrontab(db: Database, opts: { crontab?: string; now?: s
 export function reindexCrontabEntry(db: Database, oldId: string, newId: string): boolean {
   if (!oldId || !newId || oldId === newId) return false;
   const old = db.prepare(
-    `SELECT last_run, note, domain, managed_by, run_via, autopilot_id FROM schedule_registry WHERE id = ?`,
+    `SELECT last_run, note, domain, managed_by, run_via, autopilot_id FROM schedule_registry WHERE id = ? AND source = 'crontab'`,
   ).get(oldId) as
     | { last_run: string | null; note: string | null; domain: string | null; managed_by: string | null; run_via: string | null; autopilot_id: string | null }
     | undefined;
-  const fresh = db.prepare(`SELECT id FROM schedule_registry WHERE id = ?`).get(newId);
+  const fresh = db.prepare(`SELECT id FROM schedule_registry WHERE id = ? AND source = 'crontab'`).get(newId);
   if (!old || !fresh) return false;
   // COALESCE(옛값, 새행값) — 옛 행의 사용자 override/이력이 있으면 우선 보존, 없으면 인벤토리 기본 유지.
   db.run(

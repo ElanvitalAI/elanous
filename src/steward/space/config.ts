@@ -4,7 +4,9 @@
 /** Which nodes an instance emphasises. The scope list itself is never declared here — it comes from the federation
  *  ladder (els journal ⊕ federation.yaml); a profile only says what a given coordinator's steward does most. */
 export type StewardSpaceProfile = 'hands' | 'judge' | 'resource' | 'release' | 'hq';
-export type StewardSpaceMode = 'off' | 'shadow' | 'live';
+/** No shadow stage (CEO 11-29 21:0x «no shadow mode — pass enough sim-world tests, then go straight live»): a scope is off
+ *  or live. */
+export type StewardSpaceMode = 'off' | 'live';
 
 export interface StewardSpaceCaps { readonly assign: number; readonly pregate: number; readonly judge: number }
 
@@ -91,9 +93,9 @@ export interface ResolvedScope {
 const capOf = (value: unknown, fallback: number): number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 50 ? value : fallback;
 
-export function resolveScope(scope: string, hq: string, config: StewardSpaceConfig | undefined, forceShadow = false): ResolvedScope {
+export function resolveScope(scope: string, hq: string, config: StewardSpaceConfig | undefined): ResolvedScope {
   const entry = config?.scopes?.[scope];
-  const mode: StewardSpaceMode = forceShadow ? 'shadow' : entry?.mode ?? config?.defaultMode ?? 'off';
+  const mode: StewardSpaceMode = entry?.mode ?? config?.defaultMode ?? 'off';
   const base = config?.caps ?? {};
   const own = entry?.caps ?? {};
   return {
@@ -107,7 +109,7 @@ export function resolveScope(scope: string, hq: string, config: StewardSpaceConf
   };
 }
 
-/** Which nodes act for a profile. R0 (snapshot) and X (exceptions) run for every live/shadow scope. */
+/** Which nodes act for a profile. R0 (snapshot) and X (exceptions) run for every live scope. */
 export const PROFILE_NODES: Record<StewardSpaceProfile, ReadonlySet<string>> = {
   hands: new Set(['r1', 'r2', 'r5', 'r6']),
   judge: new Set(['r3', 'r4', 'r5', 'r6']),
@@ -117,10 +119,12 @@ export const PROFILE_NODES: Record<StewardSpaceProfile, ReadonlySet<string>> = {
 };
 
 // ── config parse ───────────────────────────────────────────────────────────────────────────────
-// `eln config set loops.stewardSpace.scopes.TC.mode shadow` wrote the key, but the user-config reader rebuilt `loops`
+// `eln config set loops.stewardSpace.scopes.TC.mode <mode>` wrote the key, but the user-config reader rebuilt `loops`
 // from named parsers only and dropped `stewardSpace` — every scope read `off` (11-25 15:37). Keep only well-typed fields.
 
-const MODES: ReadonlySet<string> = new Set(['off', 'shadow', 'live']);
+// A legacy `shadow` (operator config written before the shadow stage was deleted · CEO 11-29) reads as `live`: the operator
+// turned that scope on, and there is no «would do» stage left to run it in.
+const modeOf = (v: unknown): StewardSpaceMode | undefined => (v === 'off' ? 'off' : v === 'live' || v === 'shadow' ? 'live' : undefined);
 const PROFILES: ReadonlySet<string> = new Set(['hands', 'judge', 'resource', 'release', 'hq']);
 const SCOPE_NAME = /^[A-Z][A-Z0-9_-]{0,63}$/;
 const obj = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined);
@@ -150,14 +154,16 @@ export function parseStewardSpaceConfig(raw: unknown): StewardSpaceConfig | unde
     if (!SCOPE_NAME.test(scope) || !s) continue;
     const caps = parseCaps(s.caps);
     const entry: { mode?: StewardSpaceMode; profile?: StewardSpaceProfile; caps?: Partial<StewardSpaceCaps> } = {};
-    if (typeof s.mode === 'string' && MODES.has(s.mode)) entry.mode = s.mode as StewardSpaceMode;
+    const mode = modeOf(s.mode);
+    if (mode) entry.mode = mode;
     if (typeof s.profile === 'string' && PROFILES.has(s.profile)) entry.profile = s.profile as StewardSpaceProfile;
     if (caps) entry.caps = caps;
     if (Object.keys(entry).length) scopes[scope] = entry;
   }
   const out: { -readonly [K in keyof StewardSpaceConfig]: StewardSpaceConfig[K] } = {};
   if (Object.keys(scopes).length) out.scopes = scopes;
-  if (typeof r.defaultMode === 'string' && MODES.has(r.defaultMode)) out.defaultMode = r.defaultMode as StewardSpaceMode;
+  const defaultMode = modeOf(r.defaultMode);
+  if (defaultMode) out.defaultMode = defaultMode;
   const caps = parseCaps(r.caps);
   if (caps) out.caps = caps;
   const hosts = strList(r.pregateHosts);

@@ -1,4 +1,4 @@
-import { nextNode, withGrowth } from '../graph-runner/runner.js';
+import { selectNextEdge, withGrowth, type GraphEdgeChoice } from '../graph-runner/runner.js';
 import type { GraphGrowth } from '../graph-runner/graph-grow.js';
 import type { GraphEdgeSpec, GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 
@@ -12,6 +12,9 @@ export interface GraphEngineSimObservation {
   readonly from: string;
   readonly outcome: string;
   readonly to?: string;
+  /** GRAPH-WHEN-EVAL: how the production selector chose (`edge` = node has no `when` edge). */
+  readonly via: GraphEdgeChoice['via'];
+  readonly condition?: string;
   readonly growthApplied: boolean;
   readonly sourceGraphUnchanged: boolean;
 }
@@ -24,15 +27,20 @@ export function simGraphEngineSelection(input: {
   graph: GraphTemplateSpec;
   exit: GraphEngineSimExit;
   growth?: GraphGrowth;
+  /** Condition state the selector reads for `when` edges (graph input keys ⊕ declared outputs). */
+  state?: Readonly<Record<string, unknown>>;
 }): GraphEngineSimObservation {
   const sourceEdges = input.graph.edges;
   const graph = input.growth ? withGrowth(input.graph, [input.growth]) : input.graph;
   const isSuccess = input.exit.outcome === 'success';
-  const to = nextNode(graph.edges, input.exit.nodeId, isSuccess ? 'ok' : 'fail', input.exit.outcome);
+  const choice = selectNextEdge(graph.edges, input.exit.nodeId, isSuccess ? 'ok' : 'fail', input.exit.outcome, input.state);
+  const to = choice.to;
   return {
     from: input.exit.nodeId,
     outcome: input.exit.outcome,
     ...(to === undefined ? {} : { to }),
+    via: choice.via,
+    ...(choice.condition === undefined ? {} : { condition: choice.condition }),
     growthApplied: graph !== input.graph,
     sourceGraphUnchanged: input.graph.edges === sourceEdges,
   };

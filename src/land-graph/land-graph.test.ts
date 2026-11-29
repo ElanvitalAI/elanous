@@ -3,13 +3,32 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendLedger, classifyLandExit, decide, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
+import { appendLedger, classifyLandExit, declaredAfter, decide, orderedAfter, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
 
 const pr = { number: 40001, head: 'a'.repeat(40), base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/x.ts'] };
 const receipt = { dir: '/r/40001-aaaaaaaaaaaa-minim5', head: 'a'.repeat(40), host: 'minim5', focused: ['src/x.test.ts'], rawDir: '/raw' };
 const ORG = join(mkdtempSync(join(tmpdir(), 'lg-org-')), 'federation.yaml');
 writeFileSync(ORG, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
 const facts = (o: Partial<Facts> = {}): Facts => ({ org: { path: ORG }, pr, receipt, olderReceiptHead: null, focused: { pass: 9, fail: 0 }, hold: null, security: [], landedBefore: false, ...o });
+
+describe('declared landing order', () => {
+  test('parses both explicit forms without matching ordinary prose', () => {
+    expect(declaredAfter('after: #12\n착지 순서: after #34\nprose after #56')).toEqual([12, 34]);
+  });
+  test('unmerged predecessor waits; merged predecessor proceeds', async () => {
+    const current = { ...pr, body: 'after: #12' };
+    const dep = { ...pr, number: 12 };
+    expect(await orderedAfter(current, async () => dep)).toEqual({ action: 'wait', why: 'ordered-after #12 not merged or unreadable' });
+    expect(await orderedAfter(current, async () => ({ ...dep, state: 'MERGED' }))).toBeNull();
+    expect((await orderedAfter(current, async () => null))?.action).toBe('wait');
+  });
+  test('rejects transitive cycles and self references', async () => {
+    const current = { ...pr, body: 'after: #12' };
+    const dep = { ...pr, number: 12, body: `after: #${pr.number}` };
+    expect((await orderedAfter(current, async () => dep))?.why).toContain('cycle');
+    expect((await orderedAfter({ ...pr, body: `after: #${pr.number}` }, async () => null))?.action).toBe('refuse');
+  });
+});
 
 describe('decide', () => {
   test('same-head receipt + focused 0 fail → land', () => { expect(decide(facts()).action).toBe('land'); });
@@ -120,6 +139,27 @@ describe('tickLand', () => {
     listPrs: async () => [pr], prNow: async () => pr, receipt: () => receipt, olderReceiptHead: () => null,
     focused: () => ({ pass: 9, fail: 0 }), security: () => [], land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {}, ...over,
   });
+  test('synthetic tick waits for predecessor then lands after it merges, without OP HOLD', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-order-'));
+    const current = { ...pr, body: 'after: #12' };
+    let merged = false; let lands = 0;
+    const d = deps(root, { synthetic: true, org: { path: ORG }, listPrs: async () => [current],
+      prNow: async n => n === 12 ? { ...pr, number: 12, state: merged ? 'MERGED' : 'OPEN' } : current,
+      land: async () => { lands++; return { rc: 0, text: '' }; } });
+    const waiting = await tickLand(d);
+    expect([lands, waiting.decisions[0]?.action, waiting.decisions[0]?.why]).toEqual([0, 'wait', 'ordered-after #12 not merged or unreadable']);
+    merged = true;
+    const done = await tickLand(d);
+    expect([lands, done.landed]).toEqual([1, [pr.number]]);
+  });
+  test('a declaration added before the merge is rechecked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-order-fresh-')); let lands = 0;
+    const result = await tickLand(deps(root, { synthetic: true, org: { path: ORG },
+      prNow: async n => n === 12 ? { ...pr, number: 12 } : { ...pr, body: 'after: #12' },
+      land: async () => { lands++; return { rc: 0, text: '' }; } }));
+    expect(lands).toBe(0);
+    expect(result.decisions.at(-1)?.why).toContain('ordered-after #12');
+  });
   test('a refused gate on the same head is not re-run next tick', async () => {
     const root = mkdtempSync(join(tmpdir(), 'lg-')); let lands = 0; const state = 'OPEN' as const;
     const d = deps(root, { land: async () => { lands++; return { rc: 9, text: 'STOP isolation-gate rc=1' }; }, prNow: async () => ({ ...pr, state }) });
@@ -130,6 +170,16 @@ describe('tickLand', () => {
     const root = mkdtempSync(join(tmpdir(), 'lg-')); let lands = 0;
     const res = await tickLand(deps(root, { org: { path: ORG }, judHold: () => ({ reason: 'HOLD verdict hold-40001', by: 'JUD' }), land: async () => { lands++; return { rc: 0, text: '' }; } }));
     expect([lands, res.decisions[0]?.action]).toEqual([0, 'hold']);
+  });
+  test('stale revert refusal delivers the declaration candidate without landing', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-')); const posts: string[] = []; let lands = 0;
+    const candidate = '의도된 삭제: src/x.ts (의도 확인 후 사용)';
+    await tickLand(deps(root, {
+      org: { path: ORG }, staleRevert: () => ({ ok: false, why: 'src/x.ts (own)', detail: candidate }),
+      post: (_to, body) => { posts.push(body); }, land: async () => { lands++; return { rc: 0, text: '' }; },
+    }));
+    expect(lands).toBe(0);
+    expect(posts.some(body => body.includes(candidate))).toBe(true);
   });
   // LAND10-RESTICKY-REFUSAL — the #40516 shape (11-27): refused stale-base-revert, then the author added the
   // «의도된 삭제» lines to the PR body at the SAME head. The refusal used to stick until a new head.

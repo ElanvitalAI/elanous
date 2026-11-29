@@ -21,6 +21,7 @@
 //                 the hourly turn cap counted every mail turn and stopped OP in 10 min — removed; a stored
 //                 «시간당 자율 턴 상한» stop is cleared on load, logged once). Cost guard: no per-seat token budget
 //                 exists in config yet → skipped.
+import { nextGoalDriveClockAt } from './goal-drive-clock.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -81,6 +82,8 @@ export interface AutopilotState {
   firstClass?: FirstClassGoal[];
   /** Closed first-class ids (a re-delivered crown mail never re-opens its goal) — last CLOSED_FIRST_CLASS_KEEP. */
   closedFirstClass?: string[];
+  /** Mail ids already used to clear a goal; retained across goal changes and restarts. */
+  consumedGoalDoneMailIds?: number[];
   /** The effective goal last applied (`goal` mirrors its text) — change detection for `goal-derived`. */
   derived?: DerivedGoal;
   /** AUTOPILOT-HUMAN-GOAL — the first-class goal id that already got its «초안부터» nudge (once per goal). */
@@ -443,7 +446,7 @@ export function createAutopilot(deps: AutopilotDeps) {
     save();
   };
   /** Goal-tier fields every state rebuild carries over (on/off/until never drop an open directive). */
-  const goalTier = (): Pick<AutopilotState, 'firstClass' | 'closedFirstClass' | 'derived' | 'awaitNudged' | 'pins' | 'pinExpired'
+  const goalTier = (): Pick<AutopilotState, 'firstClass' | 'closedFirstClass' | 'consumedGoalDoneMailIds' | 'derived' | 'awaitNudged' | 'pins' | 'pinExpired'
     | 'life' | 'history' | 'goalOpens' | 'pinChanges' | 'replacements' | 'freezeUntil'> => ({
     ...(state.life?.length ? { life: state.life } : {}),
     ...(state.history?.length ? { history: state.history } : {}),
@@ -456,6 +459,7 @@ export function createAutopilot(deps: AutopilotDeps) {
     ...(state.firstClass?.length ? { firstClass: state.firstClass } : {}),
     ...(state.awaitNudged ? { awaitNudged: state.awaitNudged } : {}),
     ...(state.closedFirstClass?.length ? { closedFirstClass: state.closedFirstClass } : {}),
+    ...(state.consumedGoalDoneMailIds?.length ? { consumedGoalDoneMailIds: state.consumedGoalDoneMailIds } : {}),
     ...(state.derived ? { derived: state.derived } : {}),
   });
   /**
@@ -912,10 +916,17 @@ export function createAutopilot(deps: AutopilotDeps) {
         if (lives().length) {
           for (const m of mails) {
             const arrivedAt = m.createdAt ? Date.parse(m.createdAt) || t : t;
-            for (const ref of goalDoneRefs(m)) {
+            const doneReplay = typeof m.msgId === 'number' && state.consumedGoalDoneMailIds?.includes(m.msgId);
+            for (const ref of doneReplay ? [] : goalDoneRefs(m)) {
               const target = matchGoalRef(ref, lives(), activeLife()?.id);
-              if (target) { cleared = clearGoal(target.id, 'mail', 'done', `${m.sender ?? 'mail'}${m.msgId ? ` msg:${m.msgId}` : ''}`) || cleared; }
-              else log('goal-done-unmatched', { ref, from: m.sender ?? '', msgId: m.msgId ?? null });
+              if (target) {
+                // Save the id in the same state snapshot as the closure: a replay of
+                // `current` must never resolve against a subsequently opened goal.
+                if (typeof m.msgId === 'number' && !state.consumedGoalDoneMailIds?.includes(m.msgId)) {
+                  state = { ...state, consumedGoalDoneMailIds: [...(state.consumedGoalDoneMailIds ?? []), m.msgId] };
+                }
+                cleared = clearGoal(target.id, 'mail', 'done', `${m.sender ?? 'mail'}${m.msgId ? ` msg:${m.msgId}` : ''}`) || cleared;
+              } else log('goal-done-unmatched', { ref, from: m.sender ?? '', msgId: m.msgId ?? null });
             }
             for (const life of [...lives()]) {
               if (mailCheckTrue(life.check, m.sender, arrivedAt, life.at)) { cleared = clearGoal(life.id, 'check') || cleared; continue; }
@@ -1352,7 +1363,7 @@ export function createAutopilot(deps: AutopilotDeps) {
       if (state.paused) { save(); return { arm: null, ...(state.backoff ? { backoff: state.backoff.reason } : {}) }; }
       if (end.scheduledWakeAt !== undefined) { state = { ...state, nextWakeAt: end.scheduledWakeAt }; save(); return withNudge({ arm: null }); }
       if (end.rhythmActive && deps.coordinator && !state.backoff) { save(); return withNudge({ arm: null }); }
-      const delayMs = state.backoff ? AUTOPILOT_BACKOFF_CADENCE_MS : end.openWork ? AUTOPILOT_OPEN_WORK_CADENCE_MS : AUTOPILOT_DEFAULT_CADENCE_MS;
+      const delayMs = state.backoff ? AUTOPILOT_BACKOFF_CADENCE_MS : end.openWork ? AUTOPILOT_OPEN_WORK_CADENCE_MS : deps.seat === 'OP' ? nextGoalDriveClockAt(t, 'Asia/Seoul') - t : AUTOPILOT_DEFAULT_CADENCE_MS;
       save();
       return withNudge({ arm: { delayMs, reason: `🚗 자율주행: 목표를 향해 이어서 진행${state.goal ? ` — ${state.goal}` : ''}` }, ...(state.backoff ? { backoff: state.backoff.reason } : {}) });
     },

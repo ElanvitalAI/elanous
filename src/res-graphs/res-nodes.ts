@@ -28,7 +28,16 @@ export interface NodeContext {
 export interface NodeDeps {
   now?: () => Date;
   actuate?: (step: string, host: string, leaseId: string) => { status: number | null; stdout: string; stderr: string };
+  /** BURST-READY: the incident door (kit/incident) — used only when the graph node declares `input.incident`. Default = the live
+   *  ledger under the run's state root ⊕ ladder mail from GUARDIAN (kit/incident/live). */
+  incident?: {
+    /** raise one «burst host not ready» incident (the same key merges) · returns the kit outcome */
+    raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string;
+    /** close it when the host is ready again · returns resolved | none */
+    resolve(key: string, why: string, now: Date): string;
+  };
 }
+type IncidentDoor = NonNullable<NodeDeps['incident']>;
 type Out = Record<string, unknown> & { outcome: string };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -115,20 +124,57 @@ export function step(ctx: NodeContext, name: string, deps: NodeDeps = {}): Out {
 export function readyMark(ctx: NodeContext, deps: NodeDeps = {}): Out {
   const now = deps.now?.() ?? new Date(); const run = loadRun(ctx);
   markReady(root(ctx), run.host, 'ready', `graph ${ctx.graphId} run ${ctx.runId} · start→sanitize→catchup→auth→smoke ok`, now);
+  const inc = incidentSpec(ctx);
+  const closed = inc?.resolve ? incidentDoor(ctx, deps)?.resolve(burstIncidentKey(run.host), `ready again · graph ${ctx.graphId} run ${ctx.runId}`, now) ?? 'no-door' : null;
   // Golden image hook: TODO actuator — when `image: true` and the actuator implements `image`, snapshot after ready.
   if (ctx.nodeInput?.image === true) {
     const res = actuate(deps, 'image', run.host, run.leaseId);
     receipt(root(ctx), { kind: 'image', host: run.host, exit: res.status, note: res.status === 0 ? 'snapshot requested' : 'image actuator not wired (TODO)' }, now);
   }
-  return { outcome: 'ok', host: run.host };
+  return { outcome: 'ok', host: run.host, ...(closed ? { incident: closed } : {}) };
 }
 
-/** A failed ready/activation run: mark failed, card-worthy evidence, and always stop the host it started. */
+/** A failed ready/activation run: mark failed, card-worthy evidence, and always stop the host it started. BURST-READY: with
+ *  `input.incident` the failure is ONE incident per host (kit/incident · named owner · clock ladder) — never a quiet «failed» row. */
 export function runFail(ctx: NodeContext, deps: NodeDeps = {}): Out {
   const now = deps.now?.() ?? new Date(); const r = root(ctx); const run = loadRun(ctx);
   markReady(r, run.host, 'failed', `graph ${ctx.graphId} run ${ctx.runId} failed (see receipts.jsonl)`, now);
   const stopped = stopLease(ctx, run, 'failed', deps, now);
-  return { outcome: 'ok', host: run.host, stopped };
+  const inc = incidentSpec(ctx);
+  const raised = inc && !inc.resolve ? incidentDoor(ctx, deps)?.raise({ key: burstIncidentKey(run.host), owner: inc.owner, coordinator: inc.coordinator, severity: inc.severity,
+    detail: `유료 버스트 호스트 ${run.host} 준비 실패 — graph ${ctx.graphId} run ${ctx.runId} (receipts.jsonl) · 호스트 ${stopped ? '멈춤' : '멈춤 실패(draining)'} · 수리 = res-burst-lease 준비 경로 재실행`,
+    by: `graph:${ctx.graphId ?? 'res'}`, refs: [`run:${ctx.runId ?? '?'}`, `host:${run.host}`] }, now) ?? 'no-door' : null;
+  return { outcome: 'ok', host: run.host, stopped, ...(raised ? { incident: raised } : {}) };
+}
+
+// ── BURST-READY (OP 11-29 16:4x) — readiness KPI snapshot ⊕ incident door ───────────────────────────────────────────
+const burstIncidentKey = (host: string): string => `burst-not-ready:${host}`;
+function incidentSpec(ctx: NodeContext): { resolve: boolean; owner: string; coordinator: string; severity: string } | null {
+  const v = ctx.nodeInput?.incident;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const s = (k: string) => (typeof o[k] === 'string' && o[k] ? String(o[k]) : null);
+  if (o.resolve === true) return { resolve: true, owner: '', coordinator: '', severity: '' };
+  const owner = s('owner'); const coordinator = s('coordinator'); const severity = s('severity');
+  return owner && coordinator && severity ? { resolve: false, owner, coordinator, severity } : null; // a half-declared spec raises nothing (YAML lint is the caller's)
+}
+function incidentDoor(ctx: NodeContext, deps: NodeDeps): IncidentDoor | null {
+  if (deps.incident) return deps.incident;
+  try {
+    const k = require('../kit/incident/index.js') as typeof import('../kit/incident/index.js');
+    const live = require('../kit/incident/live.js') as typeof import('../kit/incident/live.js');
+    const io = live.liveIncidentIo(stateRoot(ctx), live.msgStoreMail('GUARDIAN'));
+    if (!io) return null;
+    return {
+      raise: (input, now) => k.raise(io, input, now).outcome,
+      resolve: (key, why, now) => (k.resolve(io, key, { by: `graph:${ctx.graphId ?? 'res'}`, why }, now) ? 'resolved' : 'none'),
+    };
+  } catch { return null; }
+}
+/** Ready burst hosts now: the condition's list minus the stale ones (a host under a live lease counts as available). */
+function burstReadySnapshot(r: string, maxAgeDays: number, now: Date): { at: string; ready: number; total: number; maxAgeDays: number; notReady: Array<{ host: string; why: string }> } {
+  const notReady = staleHosts(r, BURST_HOSTS, maxAgeDays, now);
+  return { at: now.toISOString(), ready: BURST_HOSTS.length - notReady.length, total: BURST_HOSTS.length, maxAgeDays, notReady };
 }
 
 function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', deps: NodeDeps, now: Date): boolean {
@@ -218,6 +264,10 @@ export function windowDone(ctx: NodeContext, deps: NodeDeps = {}): Out {
     : join(stateRoot(ctx), 'loops', `${ctx.graphId ?? 'res'}.jsonl`);
   mkdirSync(dirname(ledger), { recursive: true });
   appendFileSync(ledger, `${JSON.stringify({ window: ctx.input?.window ?? 'manual', graph: ctx.graphId, runId: ctx.runId, stage: ctx.input?.stage ?? 'manual', at: now.toISOString() })}\n`);
+  // BURST-READY: the guardian's burst_hosts_ready KPI file (node input kpi_file · max_age_days — YAML, not code)
+  const kpiFile = typeof ctx.nodeInput?.kpi_file === 'string' ? ctx.nodeInput.kpi_file.replaceAll('{stateRoot}', stateRoot(ctx)) : null;
+  const age = typeof ctx.nodeInput?.max_age_days === 'number' && ctx.nodeInput.max_age_days > 0 ? ctx.nodeInput.max_age_days : READY_MAX_AGE_DAYS;
+  if (kpiFile) { const snap = burstReadySnapshot(root(ctx), age, now); mkdirSync(dirname(kpiFile), { recursive: true }); writeFileSync(kpiFile, `${JSON.stringify(snap)}\n`); return { outcome: 'ok', ledger, burstReady: snap.ready }; }
   return { outcome: 'ok', ledger };
 }
 

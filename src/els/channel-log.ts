@@ -103,6 +103,15 @@ export interface ChannelMeta {
 
 export const DEFAULT_POLICY: ChannelPolicy = { autoReply: 'ask-only', floor: 'free', maxMessages: 200, maxPerSenderPerMinute: 6 };
 
+/** ELS-ROOM-CHANNEL-NO-LIFETIME-CAP (대표 11-29 03:0x «감독자 대화 풀 사용 가능하게»): `maxMessages` is a LIFETIME total — the
+ *  right guard for a run or pair channel (a bounded conversation that must not ping-pong forever), wrong for a standing room.
+ *  ws:supervisors reached 200 at 11-28 11:32 KST and every loop agent line was refused for 15 h. Standing rooms (`ws:<id>`
+ *  workspace rooms · `loop:<id>` agent channels) have no lifetime cap; the per-sender rate cap, dup/turn/ping-pong guards
+ *  and the in-memory window (CHANNEL_MEMORY_WINDOW) still bound them. */
+export const LIFETIME_CAP_KINDS: ReadonlySet<ChannelRef['kind']> = new Set<ChannelRef['kind']>(['run', 'pair']);
+/** Does `maxMessages` apply to this channel? An unknown ref keeps the cap (fail closed). */
+export const hasLifetimeCap = (ref: ChannelRef | undefined): boolean => !ref || LIFETIME_CAP_KINDS.has(ref.kind);
+
 export const senderKey = (from: ChannelMessage['from'] | ChannelCaller): string => from.pane ?? (from.seat ? `seat:${from.seat}` : from.role);
 
 // ── pure judges ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -139,14 +148,15 @@ export interface PostDraft {
 
 export const bodyHash = (body: string): string => createHash('sha256').update(body.trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 16);
 
-/** ELS-CHANNEL §3-2 — every refusal rule in one pure function. `recent` = the channel's recent window, oldest first. */
-export function judgePost(recent: readonly ChannelMessage[], lastSeq: number, meta: ChannelMeta, draft: PostDraft, now: number): PostVerdict {
+/** ELS-CHANNEL §3-2 — every refusal rule in one pure function. `recent` = the channel's recent window, oldest first.
+ *  `ref` = the channel (standing rooms skip the lifetime cap — see LIFETIME_CAP_KINDS; omitted = capped). */
+export function judgePost(recent: readonly ChannelMessage[], lastSeq: number, meta: ChannelMeta, draft: PostDraft, now: number, ref?: ChannelRef): PostVerdict {
   if (draft.type === 'system' && draft.from.role !== 'server') return { ok: false, code: 'invalid', message: 'type system is written by the server only' };
   if (draft.from.role === 'server') return { ok: true };
   const human = draft.human === true;
   const me = senderKey(draft.from);
   if (meta.paused && !human) return { ok: false, code: 'paused', message: `channel paused (${meta.paused.reason}) — a person resumes it: els channel resume` };
-  if (lastSeq >= meta.policy.maxMessages && !human) return { ok: false, code: 'cap', message: `channel holds ${lastSeq} messages (cap ${meta.policy.maxMessages})`, pause: 'cap' };
+  if (hasLifetimeCap(ref) && lastSeq >= meta.policy.maxMessages && !human) return { ok: false, code: 'cap', message: `channel holds ${lastSeq} messages (cap ${meta.policy.maxMessages})`, pause: 'cap' };
   if (!human) {
     const lastMinute = recent.filter((m) => senderKey(m.from) === me && now - m.at < 60_000).length;
     if (lastMinute >= meta.policy.maxPerSenderPerMinute) return { ok: false, code: 'rate', message: `${lastMinute} messages from this sender in the last minute (max ${meta.policy.maxPerSenderPerMinute})` };
@@ -297,6 +307,9 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
     if (!existsSync(metaPath) && !existsSync(logPath)) return undefined;
     let meta: ChannelMeta = { policy: DEFAULT_POLICY };
     try { if (existsSync(metaPath)) { const raw = JSON.parse(readFileSync(metaPath, 'utf8')) as ChannelMeta; meta = { ...raw, policy: { ...DEFAULT_POLICY, ...raw.policy } }; } } catch { /* keep defaults */ }
+    // A standing room paused by the old lifetime cap: that cap no longer exists, so the pause is stale — lift it.
+    const staleCapPause = meta.paused?.reason === 'cap' && !hasLifetimeCap(parseChannelId(id));
+    if (staleCapPause) { const { paused: _lifted, ...rest } = meta; meta = rest; }
     repairTail(logPath);
     repairTail(file(id, '.acks.jsonl'));
     const all = readLines<ChannelMessage>(logPath);
@@ -305,6 +318,7 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
     const state: ChannelState = { meta, lastSeq: all.length ? all[all.length - 1]!.seq : 0, recent: all.slice(-CHANNEL_MEMORY_WINDOW), acks, ids: new Set(), open: new Set() };
     for (const m of all) track(state, m);
     states.set(id, state);
+    if (staleCapPause) saveMeta(id, state);
     return state;
   };
   const create = (id: string, meta: ChannelMeta): ChannelState => {
@@ -376,7 +390,7 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
         state ??= create(id, { policy: DEFAULT_POLICY });
         const from: ChannelMessage['from'] = { role: caller.role, ...(caller.pane ? { pane: caller.pane } : {}), ...(caller.seat ? { seat: caller.seat } : {}) };
         const draft: PostDraft = { type: type as ChannelMessageType, body, from, ...(to ? { to } : {}), ...(request.turn ? { turn: request.turn } : {}), ...(caller.human ? { human: true } : {}) };
-        const verdict = judgePost(state.recent, state.lastSeq, state.meta, draft, now());
+        const verdict = judgePost(state.recent, state.lastSeq, state.meta, draft, now(), ref);
         if (!verdict.ok) {
           if (verdict.pause && !state.meta.paused) pause(id, state, verdict.pause);
           return { exitCode: 1, message: JSON.stringify({ refused: verdict.code, message: verdict.message }) };
@@ -399,7 +413,7 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
         if (refs === null) return fail(2, 'refs must be a short id list (≤16)');
         state ??= create(id, { policy: DEFAULT_POLICY });
         const from: ChannelMessage['from'] = { role: 'loop', seat: `loop:${loop}` };
-        const verdict = judgePost(state.recent, state.lastSeq, state.meta, { type: 'say', body, from }, now());
+        const verdict = judgePost(state.recent, state.lastSeq, state.meta, { type: 'say', body, from }, now(), ref);
         if (!verdict.ok) return { exitCode: 1, message: JSON.stringify({ refused: verdict.code, message: verdict.message }) };
         const message = append(id, state, { type: 'say', from, body, ...(refs ? { refs } : {}) });
         return ok({ id: message.id, seq: message.seq });

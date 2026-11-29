@@ -5,6 +5,9 @@ trigger-wake:
 trigger-idle-probe:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" idle-probe'
   timeout_ms: 30000 # A few stat() calls and one ledger append.
+trigger-idle-wake:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" idle-wake'
+  timeout_ms: 300000 # els ls ⊕ checklist ⊕ fed-state read, then ≤ max_wakes OP wakes (each ≤ 20 s els wake bound).
 trigger-pulse-measure:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" pulse-measure'
   timeout_ms: 120000 # One git fetch + ledger reads + unified usage (each probe fails open).
@@ -101,17 +104,27 @@ land-graph-tick:
 land-steward-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land steward tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 2700000 # The land-graph tick (≤ 2 lands × ~20 min v2 preflight) + KPI from local files + ≤ 4 els channel lines (10 s each).
+# PR-TRIAGE (graphs/triggers/pr-triage.yaml): count prints {"outcome":"due"|"idle","kpi":…} · run prints {"outcome":"ok",…} · exit ≠ 0 → failed
+pr-triage-count:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land triage count --json'
+  timeout_ms: 300000 # snapshot read (one gh page set when stale) + receipt folders + board · no writes to GitHub.
+pr-triage-run:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land triage run --json'
+  timeout_ms: 1200000 # ≤ per_run ready 30 + close 10 gh writes (≤ 60 s each through the governed door) + 3 detached pregate launches.
 land-rail-watch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land rail-watch --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 420000 # 4 smokes × ≤ 60 s + one git fetch/log; same-rail ticks return at once.
-macrophage-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent macrophage tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+# LOOP-AGENT-DEMOTE: macrophage is a supervised graph body (graphs/triggers/macrophage-agent.yaml body: · no identity) — the shared door
+macrophage-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body macrophage-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
-watchers-check-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent watchers-check tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+# LOOP-AGENT-DEMOTE: watchers-check is a supervised graph body (graphs/triggers/watchers-check-agent.yaml body: · no identity) — the shared door
+watchers-check-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body watchers-check-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
-silence-watch-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent silence-watch tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+# LOOP-AGENT-DEMOTE: silence-watch is a supervised graph body (graphs/triggers/silence-watch-agent.yaml body: · no identity) — the shared door
+silence-watch-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body silence-watch-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
 train-manager-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent train-manager tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -122,20 +135,24 @@ release-rocket-agent-tick:
 hand-steward-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent hand-steward tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
-run-supervisor-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent run-supervisor tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+# LOOP-AGENT-DEMOTE: run-supervisor is a supervised graph body (graphs/triggers/run-supervisor-agent.yaml body: · no identity) — the shared door
+run-supervisor-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body run-supervisor-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
 run-doctor-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent run-doctor tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
-autopsy-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent autopsy tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+# LOOP-AGENT-DEMOTE: autopsy is a supervised graph body (graphs/triggers/autopsy-agent.yaml body: · no identity) — the shared door
+autopsy-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body autopsy-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
-fed-analyst-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent fed-analyst tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+# LOOP-AGENT-DEMOTE: fed-analyst is a supervised graph body (graphs/triggers/fed-analyst-agent.yaml body: · no identity) — the shared door
+fed-analyst-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body fed-analyst-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe (msg store window · fed kpi · registry · board) + publish (one cheap LLM call ≤60 s) + ≤6 case rows.
-supervisor-auditor-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent supervisor-auditor tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+# LOOP-AGENT-DEMOTE: supervisor-auditor is a supervised graph body (graphs/triggers/supervisor-auditor-agent.yaml body: · no identity) — the shared door
+supervisor-auditor-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body supervisor-auditor-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe (every loop-agent home ⊕ registry rows) + ≤5 actions (registry request · mail · bus · telegram) + ≤5 mail voice turns.
 rail-canary-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent rail-canary tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -152,3 +169,11 @@ trigger-steward-mail-shadow:
 gh-mirror-refresh:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/gh-proxy/mirror-node.ts" refresh'
   timeout_ms: 720000 # ≤ refreshes_per_tick (2) × fetch_timeout_sec (300 s) + refresh_min_interval_sec (60 s) between them.
+# HAND-POOL-LEDGER-SCALE (src/kit/hand-pool-scale/node.ts · graphs/triggers/hand-pool.yaml). LLM 0 · prints its own outcome line.
+hand-pool-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/hand-pool-scale/node.ts"'
+  timeout_ms: 300000 # ledger read + hand pool view (els ls · checklist · git log) + ≤ step seat-door opens (each ≤ lanes.hands.timeout_sec) + ≤ step closes.
+# STAGE-SLOTS-BY-PRESSURE (src/kit/stage-slots/node.ts · graphs/triggers/stage-slots.yaml). LLM 0 · no ssh · prints its own outcome line.
+stage-slots-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-slots/node.ts"'
+  timeout_ms: 120000 # three local ledger reads (signals · RES leases · gh-governor) + the registry facts + ≤ one incident write per lane host.

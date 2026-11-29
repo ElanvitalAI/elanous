@@ -5,6 +5,7 @@ import { createDefaultMarketDataRegistry } from './capability-providers/market-d
 import type { GraphCapabilityRegistry } from './capabilities.js';
 import { APP_BUILD_SUPERVISOR_CONTRACT, registerAppBuildSupervisorProvider } from './capability-providers/app-build-supervisor.js';
 import { guardS2RetirementProviders, S2_GRAPH_IDENTITY } from './app-build/s2-declaration-rules.js';
+import { assertInstalledGraphProvider } from '../plugins/install/plugin-install.js';
 
 /** This extension is available only to the manifest-declared S2 graph. */
 export function withS2SupervisorProvider(pluginId: string | undefined, relativeGraph: string,
@@ -34,6 +35,8 @@ export async function defaultCapabilityRegistryForGraph(file: string, graphRoot?
   if (!declaredGraphs.includes(relativeGraph)) return createDefaultMarketDataRegistry();
   const declaration = extension?.graphProviders?.[relativeGraph] ?? extension?.graphProviders?.[`./${relativeGraph}`];
   if (!declaration) return createDefaultMarketDataRegistry();
+  // The graph-run storage root is not the plugin installation state root.
+  assertInstalledGraphProvider(graphPath, pluginRoot);
   const modulePath = realpathSync(resolve(import.meta.dir, '../..', declaration.module));
   const providerRoot = realpathSync(resolve(import.meta.dir, '.'));
   if (!modulePath.startsWith(providerRoot + '/')) throw new Error('plugin graph provider must use the shared graph runner');

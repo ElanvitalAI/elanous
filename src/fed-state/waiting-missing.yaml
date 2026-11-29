@@ -1,0 +1,12 @@
+# fed-state · waiting-on-missing-party policy (MAIL-DEAD-ADDRESS-GUARD ② · CEO 11-29 16:0x «OP 는 이런 미스매칭을 왜 안 보는 구조인가»)
+# The only numbers of the rule — change them here, not in TypeScript.
+version: 1
+# A waited-on seat whose pane has been IDLE this long (with the wait open) counts as not answering.
+idleMinutes: 120
+# Unanswered requests to an address the address book says nobody answers are read back this far.
+requestWindowMinutes: 1440
+# The case (cases/waiting-on-missing-party.jsonl) is the waiter's coordinator's; past this SLA it climbs to `escalateTo`.
+caseSlaMinutes: 30
+escalateTo: OP
+# Mail sender for the case notices (a machine address · never a seat).
+sender: FED-SNAPSHOT

@@ -1824,11 +1824,32 @@ workCmd.command('roster [ids...]').description('Show or set OP\'s roster rank fo
 workCmd.command('block <cell>').description('My cell waits on another seat (approval · HOLD · decision): park it on my coordinator\'s board as blocked-on:<seat> (lease released · one exception mail to that seat\'s coordinator) — then run `eln work next`. The cell comes back to me first when that seat answers.')
   .requiredOption('--on <seat>', 'the seat the cell waits on (e.g. RES)')
   .requiredOption('--reason <text>', 'one line: what it waits for')
+  .option('--kind <kind>', 'what it waits for: question (default) · approval · decision · receipt · hold — a return (wip-return · not-mine · assign-check) is refused: use `eln work release <cell>`')
+  .option('--about <topic>', 'what the wait is about (mail steward table): assign · receipt · writer · launch-path · money · security · irreversible · scope · other — money/security/irreversible/scope go to the awaited seat as a decision; the rest are answered at once by the table when it can')
   .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
   .option('--version <v>', 'checklist version (default: current dev)')
   .option('--json', 'JSON result')
-  .action(async (cell: string, opts: { on?: string; reason?: string; seat?: string; version?: string; json?: boolean }) => {
+  .action(async (cell: string, opts: { on?: string; reason?: string; kind?: string; about?: string; seat?: string; version?: string; json?: boolean }) => {
     process.exitCode = await (await import('./steward/space/work-next-cli.js')).runWorkBlockCli(cell, opts);
+  });
+// BLOCK-AUTO-ANSWER ③ — the awaited seat answers its open blocks in a batch (the mail steward's table by pattern) or one by one.
+workCmd.command('answer [cells...]').description('Answer the open `work block` rows waiting on me: no args = list them by pattern (A WIP · B receipt · C writer · D launch path · the rest = real decisions) · --pattern <A|B|C|D> --all = answer every block of that pattern by the mail steward table · <cell…> --text "<answer>" = my own answer (a ledger row bound to the block — it survives later cell changes)')
+  .option('--to-me', 'blocks waiting on my seat (the default)')
+  .option('--pattern <p>', 'A · B · C · D (the steward table pattern)')
+  .option('--all', 'with --pattern: answer every matching block')
+  .option('--text <answer>', 'with <cell…>: the answer text sent to the hand')
+  .option('--release', 'with <cell…> --text: the cell goes to the pool (default: back to the hand first)')
+  .option('--seat <seat>', 'answering seat (default: ELANOUS_TRACK, then this directory\'s seat)')
+  .option('--json', 'JSON output')
+  .action(async (cells: string[], opts: { toMe?: boolean; pattern?: string; all?: boolean; text?: string; release?: boolean; seat?: string; json?: boolean }) => {
+    process.exitCode = await (await import('./kit/mail-route/block-answer-cli.js')).runWorkAnswerCli(cells ?? [], opts);
+  });
+// HAND-RELEASE-SANITIZE — a shared hand returns its cell and itself to the pool (kit/hand-release · graphs/policies/hand-release.yaml).
+workCmd.command('release <cell>').description('Shared hand return ritual: claim → coordinator · unpushed work archived · worktrees removed · their processes stopped (exact PID) · cell mail forwarded · session reset requested')
+  .option('--seat <seat>', 'the hand (default: ELANOUS_TRACK or the seat folder)')
+  .option('--json', 'JSON report')
+  .action(async (cell: string, opts: { seat?: string; json?: boolean }) => {
+    process.exitCode = await (await import('./kit/hand-release/live.js')).runWorkReleaseCli(cell, opts);
   });
 // DEV-REVIEW-COMMON — the review units the TA journey and the hand path share (graphs/review/*.yaml · src/kit/dev-review).
 const workReviewCmd = workCmd.command('review').description('Shared dev review (graphs/review): cell-review⊕pre-impl on a cell · post-impl on a PR\'s first pregate · same judge line as the judge butler');
@@ -1894,7 +1915,7 @@ fedCmd.command('chatlog').description('All-seat chat log: every seat\'s turns (i
     process.exitCode = await (await import('./fed-observe/fed-observe-cli.js')).runFedChatlogCli(opts);
   });
 // FED-ANALYST-LOOP-AGENT (0.3.39) — the 30-min federation analysis (six lines ⊕ topology pass board), deterministic; the loop
-// agent fed-analyst runs the same function every 30 min (graphs/loop-agents/fed-analyst/agent.yaml).
+// graph body fed-analyst runs the same function every 30 min (graphs/triggers/fed-analyst-agent.yaml · LOOP-AGENT-DEMOTE).
 fedCmd.command('analyze').description('30-min federation analysis: six finding lines (who · what · re-check) ⊕ topology pass board — numbers are deterministic, prose optional (--prose)')
   .option('--at <iso>', 'window end (default now)').option('--window <min>', 'window minutes', '30')
   .option('--mail <file>', 'recorded chat-log mail.jsonl instead of the msg store').option('--panes <file>', 'recorded screens/panes.tsv instead of the fed snapshot')
@@ -1912,22 +1933,9 @@ stewardSpaceCmd.command('status').description('Last tick per scope: counts · ro
   });
 stewardSpaceCmd.command('tick').description('Run the steward graph now for one scope or every scope')
   .option('--scope <seat>', 'One coordinator scope, e.g. TC')
-  .option('--shadow', 'Record «would do» rows only — no mail, no assignment, no pregate')
   .option('--json', 'Print run state as JSON')
-  .action(async (opts: { scope?: string; shadow?: boolean; json?: boolean }) => {
+  .action(async (opts: { scope?: string; json?: boolean }) => {
     process.exitCode = (await import('./steward/space/status.js')).runStewardSpaceTickCli(opts);
-  });
-
-const stewardHqCmd = stewardCmd.command('hq').description('교통 행정관 steward:hq — the HQ instance of the space steward (FEDERATION-STEWARDS §5a)');
-stewardHqCmd.command('shadow-report').description('Shadow «would pair» rows vs what OP actually assigned (fed-state) · agreement vs the §5a target')
-  .option('--since <w>', 'window (30m · 1h · 1d)', '1h')
-  .option('--hq <seat>', 'HQ seat', 'OP')
-  .option('--root <dir>', 'state root (default: this instance)')
-  .option('--facts <path>', 'fed-state facts.jsonl (default: <root>/fed-state/facts.jsonl)')
-  .option('--replay', 'Replay the kept R0 snapshots instead of reading the shadow ledger')
-  .option('--json', 'JSON output')
-  .action(async (opts: { since?: string; hq?: string; root?: string; facts?: string; replay?: boolean; json?: boolean }) => {
-    process.exitCode = (await import('./steward/space/hq-shadow-cli.js')).runHqShadowReportCli(opts);
   });
 
 program.command('directive').description('Turn instructions into Linear issues')
@@ -2673,22 +2681,6 @@ program
     const unknown = rows.filter((r) => r.v.tier === '⛔ 못 잰다').length;
     console.log(`\n업무 ${rows.length}건 · 입력 ${tok.toLocaleString()} 토큰 · 비용 ≈ $${(tok * 0.042 / 1e6).toFixed(4)}`);
     if (unknown) console.log(`⛔ 「현재판단」 칸이 빈 업무 ${unknown}건 — 순위를 매기지 «않았다». 인터뷰로 채워라.`);
-  });
-
-// ── jev-recall-agreement (JEV-MEMORY-RECALL — 기억 회상 luna ↔ Jev 그림자 일치율) ──
-program
-  .command('jev-recall-agreement')
-  .description('기억 회상 판정의 그림자 일치율(luna vs Jev)을 읽는다 — 원장 <state>/jev/memory-recall-shadow.jsonl · 전환 스위치 = graphs/policies/jev-sites.yaml memory-recall.params.mode')
-  .option('--since <window>', '창 (예: 30m · 24h · 7d)', '24h')
-  .option('--json', 'JSON 출력')
-  .action(async (opts: { since: string; json?: boolean }) => {
-    const m = /^(\d+)\s*(m|h|d)$/u.exec(opts.since.trim());
-    if (!m) { console.error(`--since 는 30m · 24h · 7d 꼴이다 (받은 것: ${opts.since})`); process.exitCode = 1; return; }
-    const ms = Number(m[1]) * (m[2] === 'm' ? 60_000 : m[2] === 'h' ? 3_600_000 : 86_400_000);
-    const { formatRecallShadowSummary, readRecallShadow, summarizeRecallShadow } = await import('./memory-triage/recall-jev.js');
-    const summary = summarizeRecallShadow(readRecallShadow(), Date.now() - ms);
-    if (opts.json) { await writeStdoutJson(JSON.stringify(summary, null, 2) + '\n'); return; }
-    console.log(formatRecallShadowSummary(summary));
   });
 
 // ── decide-recipe (⛔ 「Claude 없이 도는 결정」 — 질문이 파일에 «고정»되어 있다) ──

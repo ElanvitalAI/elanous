@@ -44,9 +44,17 @@ describe('crown directive cards', () => {
     expect(crownCardName(n)).toBe(`crown-1128-tc-release-never-${n.id.slice(3, 9)}`);
     expect(crownCardName(directiveCardOf({ source: 'decision:D-20261128-03', quote: 'q', scope: 's', recordedAt: T10 }, POLICY))).toBe('ceo-decision-1128-decision-d-20261128-03');
   });
+  test('large seat lists preserve distinct memory identities', () => {
+    const shape = { seats: Array.from({length: 100}, (_, i) => `HAND-${String(i).padStart(4, '0')}`), only: ['DOCS-*'], never: [] };
+    const a = directiveCardOf({ source: 'decision:large-a', quote: 'q', scope: 's', shape, recordedAt: T10 }, POLICY);
+    const b = directiveCardOf({ source: 'decision:large-b', quote: 'q', scope: 's', shape, recordedAt: T10 }, POLICY);
+    expect(crownCardName(a)).not.toBe(crownCardName(b));
+    expect(crownCardName(a)).toEndWith(a.id.slice(3, 9));
+  });
   test('policy: every value named · a missing one refused', () => {
-    const ok = 'version: 1\ncard:\n  default_expiry_h: 72\n  guarded_actions: [assign, handoff]\nmemory:\n  seat: op\n  turn_max_cards: 6\n  turn_max_chars: 1500\n  update_max_chars: 1500\n  pinned: true\n  kind: 교정\n  scope: role\nroles:\n  file: ROLE.md\n  summary_chars: 160\n';
-    expect(parseCrownDirectivePolicy(ok)).toEqual({ defaultExpiryH: 72, guardedActions: ['assign', 'handoff'], memoryPinned: true, memoryKind: '교정', memoryScope: 'role', memorySeat: 'OP', turnMaxCards: 6, turnMaxChars: 1500, updateMaxChars: 1500, roleFile: 'ROLE.md', roleSummaryChars: 160 });
+    const ok = 'version: 1\ncard:\n  default_expiry_h: 72\n  guarded_actions: [assign, handoff]\nmemory:\n  seat: op\n  turn_max_cards: 15\n  turn_max_chars: 1500\n  turn_card_chars: 70\n  update_max_chars: 1500\n  pinned: true\n  kind: 교정\n  scope: role\nroles:\n  file: ROLE.md\n  summary_chars: 160\n';
+    expect(parseCrownDirectivePolicy(ok)).toEqual({ defaultExpiryH: 72, guardedActions: ['assign', 'handoff'], memoryPinned: true, memoryKind: '교정', memoryScope: 'role', memorySeat: 'OP', turnMaxCards: 15, turnMaxChars: 1500, turnCardChars: 70, updateMaxChars: 1500, roleFile: 'ROLE.md', roleSummaryChars: 160 });
     expect(() => parseCrownDirectivePolicy(ok.replace('  default_expiry_h: 72\n', ''))).toThrow('default_expiry_h');
+    expect(() => parseCrownDirectivePolicy(ok.replace('  turn_card_chars: 70\n', ''))).toThrow('turn_card_chars');
   });
 });

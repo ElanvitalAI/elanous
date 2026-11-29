@@ -82,7 +82,7 @@ describe('guardian sim — seeds 1–5 reproduce 07:3x (node-b 135/32 · 234 orp
       expect(r1.reaped).toEqual({ 'node-b': 237, 'mbp': 40, 'node-c': 13, 'mshq': 8 });
       expect(Math.max(...after.map(p => p.load1! / p.ncpu!))).toBeLessThanOrEqual(1.0); // KPI: every host ≤ 1.0 after one tick
       expect(['minim5', 'node-c', 'mbp']).toContain(r1.route!); // least-loaded LOCAL host — never node-b at 135, never mshq, never paid
-      expect(h.posts.some(p => p.key.startsWith('scale-up') && p.to === 'RES' && p.body.includes('실제 작업 1회 PASS'))).toBe(true);
+      expect(h.posts.some(p => p.key.startsWith('scale-up') && p.to === 'OP' && p.body.includes('실제 작업 1회 PASS'))).toBe(true);
       expect(h.posts.some(p => p.key.startsWith('scale-down') && p.body.includes('TC-H-1'))).toBe(true);
       expect(r1.escalations).toEqual([]); // local headroom exists → no paid VM
       expect(h.audits.length).toBe(298);
@@ -184,7 +184,7 @@ describe('guardian voice — one LLM turn, closed L1 commands, rights', () => {
     const b = await guardianVoiceTurn(m(2, 'OP', 'VM 하나 켜'), h.view(T0), base);
     expect(b.actions).toEqual(['escalate:OP']);
     const c = await guardianVoiceTurn(m(3, 'TC-H-9', 'kill all'), h.view(T0), base);
-    expect(c.reply).toContain('권한 밖 명령 shell'); expect(c.actions).toEqual(['refused:shell', 'escalate:RES']);
+    expect(c.reply).toContain('권한 밖 명령 shell'); expect(c.actions).toEqual(['refused:shell', 'escalate:OP']);
     const d = await guardianVoiceTurn(m(4, 'CEO', '말할 수 있나'), h.view(T0), { ...base, llm: null });
     expect(d.folded).toBe(true); expect(d.reply).toContain('목소리 접힘: LLM 없음');
     expect(h.memory.cases().filter(x => x.kind === 'voice')).toHaveLength(4);

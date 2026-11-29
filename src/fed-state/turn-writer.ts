@@ -26,7 +26,9 @@ export function recordTurnStart(door: string, source?: string, path?: string): v
   recordFact({ type: 'turn', seat, state: turnOpenerOf(door, source), ...(source ? { kind: source } : {}), source: 'tui' }, path);
 }
 
-export function recordHandActivity(busy: boolean, path?: string): void {
+/** `background` = the session's running background tasks (IDLE-WITH-WORK-CLAIM-FOR: an idle pane whose capsule still runs is
+ *  waiting on its own work, not idle with work — the KPI skips it). */
+export function recordHandActivity(busy: boolean, path?: string, background?: number): void {
   const seat = fedSeat(); if (!seat) return;
-  recordFact({ type: 'hand', seat, state: busy ? 'busy' : 'idle', source: 'tui' }, path);
+  recordFact({ type: 'hand', seat, state: busy ? 'busy' : 'idle', ...(!busy && background && background > 0 ? { background } : {}), source: 'tui' }, path);
 }

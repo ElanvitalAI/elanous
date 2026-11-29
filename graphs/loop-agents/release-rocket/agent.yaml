@@ -88,6 +88,11 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
   serves:
     - "OP (L0 · release-supervision)"
     - "REL (발행국)"
+# supervises (LOOP-AGENT-DEMOTE · D18) — the countdown executor graph (graphs/release-rocket/release-rocket.yaml) and the rla-*
+# release actions (graphs/release/plugin.json) belong to this supervisor
+supervises:
+  - { graph: release-rocket, file: release-rocket/release-rocket.yaml, kpis: [late_milestones] }
+  - { graph: rail-canary-agent, kpis: [canary_fail_to_rollback_minutes, false_rollbacks] }   # KPI-OWNERS · 레일 캐너리(설치 빌드 회귀 → 되돌림) — 발행국 한 주인
 wake:
   registered_as: release-rocket-agent
   trigger:

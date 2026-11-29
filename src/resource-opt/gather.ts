@@ -21,7 +21,9 @@ export async function gatherMatchingTable(opts: { seat: string; hqRoot?: string;
   const now = (opts.now ?? Date.now)();
   const unmeasured: string[] = [];
   const { resolveCurrentVersion } = await import('../ops-dashboard/current-version.js');
-  const version = resolveCurrentVersion({ hqRoot }).version;
+  // WORK-NEXT-AFTER-CUT — pair hands with the working board (after the current board's cut: the next scheduled one).
+  const { workingBoardVersion } = await import('../release-loop/working-version.js');
+  const version = workingBoardVersion(resolveCurrentVersion({ hqRoot }).version);
 
   let panes: PaneIn[] = [];
   let hqSeat = opts.seat;

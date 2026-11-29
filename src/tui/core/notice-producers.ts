@@ -8,6 +8,7 @@ import { legacyIntent } from '../../msg/msg-receipts.js';
 import { classifySeatMail } from '../queue-finish-first.js';
 import { FEDERATION_WORK_ORDER_NOTE, MAIL_DIGEST_CLOSE, MAIL_DIGEST_NOTE, federationWorkOrderFrame, isOrderMail, neutraliseFrameTags } from '../../chat/interjection.js';
 import { seatMailTrustFor } from '../../msg/seat-mail-trust.js';
+import { liveStewardRoute } from '../../kit/mail-route/steward-mail.js';
 
 /**
  * ELN-CHILD-NOTICE-INTO-QUEUE (IMPL-TASK-QUEUE-1117 D칸) — 완료·도착 사건을 입력 큐의
@@ -20,6 +21,7 @@ export interface ChildNoticeQueue {
   enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta?: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta }): NextTuiQueueItem;
   enqueueCapsuleDoneNotice?(text: string, capsuleId: string, status: string, occurredAt?: number, wake?: boolean): NextTuiQueueItem | null;
   readonly items: readonly NextTuiQueueItem[];
+  readonly logicalItems?: readonly NextTuiQueueItem[];
 }
 
 /** 사이드탭 미션 결과 한 줄 — 상태와 결과 파일 경로가 있으면 함께. */
@@ -133,7 +135,11 @@ export function seatMessageNoticeParts(message: SeatMessageNoticeInput, declared
   // work-order frame, no «받음 + 첫 행동» ritual. A bundle folds these entries into ONE digest (seatMailBundleText).
   if (!isOrderMail({ intent, crownDirective: message.crownDirective ?? null })) {
     const unread = message.unreadTotal === undefined ? '' : ` unread="${message.unreadTotal}"`;
-    const head = `<mail_digest count="1"${unread}>\n${MAIL_DIGEST_NOTE}\n${mailDigestEntryHead(message.id, message.fromSeat ?? message.sender, intent)}`;
+    // Only explicit information classifications get quiet-close guidance; legacy unknowns fail open.
+    const knownInfoKinds = ['info', 'notice', 'status', 'report', 'ack', 'receipt'];
+    const knownInfo = message.intent === 'info' && (!message.kind || knownInfoKinds.includes(message.kind));
+    const guidance = knownInfo ? ' If this turn contains only classified informational mail and there is no open work, request, human input, or tool-result follow-up, reply only: 일감 0. Otherwise continue the work; never quiet-close unknown classifications.' : '';
+    const head = `<mail_digest count="1"${unread}>\n${MAIL_DIGEST_NOTE}${guidance}\n${mailDigestEntryHead(message.id, message.fromSeat ?? message.sender, intent)}`;
     return { text: `${head}${body}\n${MAIL_DIGEST_CLOSE}`, bodyAt: head.length, bodyLength: body.length };
   }
   const frame = federationWorkOrderFrame({ msgId: message.id, from: message.fromSeat ?? message.sender,
@@ -195,13 +201,21 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue) {
      * 돌려준 항목이 곧 영수증 `delivered` 의 구조 근거다(호출자가 기록).
      */
     seatMessageArrived(message: SeatMessageNoticeInput): NextTuiQueueItem | null {
-      const stillQueued = queue.items.some((item) => item.kind === 'notice' && item.source === 'seat-mail' && item.msgId === message.id);
+      const stillQueued = (queue.logicalItems ?? queue.items).some((item) => item.kind === 'notice' && item.source === 'seat-mail' && item.msgId === message.id);
       if (stillQueued) return null;
       const occurredAt = message.createdAt === undefined ? undefined : Date.parse(message.createdAt);
       // Only the ledger arrival watcher feeds this producer (seat-mail-arrival.ts) — the authenticated source.
       const notice = seatMessageNoticeParts(message, undefined, true);
       const routed = seatMailRoute({ ...message, origin: message.origin ?? null, fromSeat: message.fromSeat ?? message.sender });
-      const passive = routed.route === 'passive';
+      // BLOCK-AUTO-ANSWER — the mail steward is LIVE for its recipients (steward-mail.yaml stage · recipients): its verdict
+      // decides turn vs digest (wake-now → turn · digest / record-only → the digest). Other seats keep the router.
+      const steward = liveStewardRoute({ id: message.id, from: message.fromSeat ?? message.sender, to: message.recipient ?? null,
+        ...(message.createdAt ? { createdAt: message.createdAt } : {}), kind: message.kind ?? null, intent: message.intent ?? null,
+        needsAck: message.needsAck ?? null, priority: message.priority ?? null, crownDirective: message.crownDirective ?? null,
+        originDelegated: message.origin?.delegatedByCrown === true, fromKind: message.origin?.kind ?? message.fromKind ?? null,
+        refs: message.refs ?? [], replyTo: message.replyTo ?? null, doneWhen: message.doneWhen ?? null, deadlineAt: message.deadlineAt ?? null,
+        resultState: message.resultState ?? null, body: message.body, replyToOwn: message.replyToOwn ?? null });
+      const passive = steward ? steward.route === 'passive' : routed.route === 'passive';
       // SEAT-TURN-FOLLOWUPS ② — a delegated result is P1: it joins open work after the 60 s window (several results → one turn).
       const delegatedResult = routed.reason === 'delegated-result';
       return queue.enqueueNotice(message.handCard ? `${notice.text}\n${message.handCard}` : notice.text, 'seat-mail', {

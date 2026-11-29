@@ -1,5 +1,6 @@
 // SIM-WORLD supervisors · SUPERVISOR-AUDITOR-LOOP — the loop agent supervisor-auditor (an agent.yaml instance of the shared kind
-// fleet-audit.observe) on the REAL path: supervisorTick over graphs/loop-agents/supervisor-auditor/agent.yaml ⊕ the real kit
+// fleet-audit.observe) on the REAL path — LOOP-AGENT-DEMOTE (대표 11-29): a demoted graph body now, ticked like `eln loop body
+// supervisor-auditor-agent tick` (graphs/triggers/supervisor-auditor-agent.yaml body: · GRAPH_BODY_TICK · owner judge-butler) ⊕ the real kit
 // readers over agent homes written in this universe (state.json · last-tick.json · journal rows · lessons) ⊕ the real trigger
 // registry (requestFire → a registry tick dispatches). Only the doors are fakes: mail (deduped by key like appendOnce) · the HQ
 // bus line · telegram. Literal expectations (OPS-RULES 11) · LLM 0 · no ssh · fake agents and a fake host only.
@@ -12,11 +13,10 @@
 //   SUP-AUDITOR-RED:        two watch-only agents for 3h → telegram ONCE ⊕ one OP red mail · owner card ⊕ ✋ once each · 4 hourly summaries
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { loadCard } from '../../../loop-agent/card.js';
 import { agentHome, fileAgentMemory, emptyAgentState } from '../../../loop-agent/memory.js';
 import { appendJournal, type JournalRow } from '../../../loop-agent/journal.js';
-import type { AgentPorts } from '../../../loop-agent/runtime.js';
-import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
+import { tickAgent, type AgentPorts } from '../../../loop-agent/runtime.js';
+import { GRAPH_BODY_TICK, readGraphBody } from '../../../loop-agent/v3/graph-body.js';
 import { createFleetAuditBody, type FleetAuditDeps } from '../../../loop-agent/v3/fleet-audit-kind.js';
 import { readFleetReading, type FleetMember } from '../../../kit/fleet-audit/index.js';
 import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, requestFire, tickTriggers, type TriggerTickDeps } from '../../../loops/trigger-registry.js';
@@ -59,7 +59,7 @@ const quietProbes = (now: () => Date): ConditionProbes => ({
   publishedVersions: async () => [], installedVersion: async () => null,
 });
 
-/** One auditor world: the fake fleet ⊕ the real auditor card/agent.yaml ⊕ collecting doors. */
+/** One auditor world: the fake fleet ⊕ the real auditor graph body card ⊕ collecting doors. */
 function world(ctx: SimWorldScenarioContext, agents: readonly FakeAgent[], triggers: Readonly<Record<string, string>> = {}) {
   const stateRoot = join(ctx.universeRoot, 'state'); mkdirSync(stateRoot, { recursive: true });
   for (const a of agents) seedAgent(stateRoot, a);
@@ -76,10 +76,10 @@ function world(ctx: SimWorldScenarioContext, agents: readonly FakeAgent[], trigg
     bus: (key, body) => { if (busKeys.has(key)) return 'duplicate'; busKeys.add(key); busLines.push(body); return 'posted'; },
     notify: (line) => { tg.push(line); return true; },
   };
-  const card = loadCard(AUDITOR);
+  const card = readGraphBody(`${AUDITOR}-agent`).card;
   const body = createFleetAuditBody({ stateRoot, card }, deps);
   const ports: AgentPorts = { memory: fileAgentMemory(stateRoot, AUDITOR, card.supervisor), post: (k, to, b, kind = 'request') => post(k, to, b, kind), beat: () => {} };
-  const tick = async (min: number) => (await supervisorTick(card, body, ports, at(min))).report;
+  const tick = async (min: number) => tickAgent(card, body, ports, at(min), { graph: GRAPH_BODY_TICK, ...(card.policies ? { policies: card.policies } : {}) });
   return { stateRoot, db, mails, busLines, tg, tick, home: agentHome(stateRoot, AUDITOR), close: () => db.close() };
 }
 const ours = (mails: ReadonlyArray<{ key: string }>, prefix: string) => mails.filter(m => m.key.startsWith(prefix)).map(m => m.key);

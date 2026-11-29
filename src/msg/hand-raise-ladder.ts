@@ -65,8 +65,17 @@ export interface FederationLadder {
 
 const canon = (seat: string): string => { try { return canonicalMessageAddress(seat); } catch { return seat.trim().toUpperCase(); } };
 
-/** Pure: the ladder from a declared HQ coordinator and the spaces (coordinator ⊕ member seats). */
-export function buildFederationLadder(input: { readonly hq?: string | null; readonly spaces: readonly FederationSpace[] }): FederationLadder {
+/** HAND-TAB-ONE-CONTRACT ⓐ — the seat contract's declarations (graphs/policies/seat-roles.yaml via kit/seat-area/contract.ts
+ *  declaredSeatsOf): a declared coordinator is one whatever els workspace its pane sits in, and a declared `scope` is a hand's
+ *  coordinator whatever workspace its pane sits in. Declarations win over the journal (where a pane happens to be). */
+export interface DeclaredSeats {
+  coordinator(seat: string): boolean;
+  /** The declared coordinator of a hand (never the seat itself) · undefined = not declared. */
+  scopeOf(seat: string): string | undefined;
+}
+
+/** Pure: the ladder from a declared HQ coordinator and the spaces (coordinator ⊕ member seats) ⊕ the seat contract. */
+export function buildFederationLadder(input: { readonly hq?: string | null; readonly spaces: readonly FederationSpace[]; readonly declared?: DeclaredSeats }): FederationLadder {
   const hq = canon(input.hq?.trim() ? input.hq : 'OP');
   const coordinators = new Set<string>();
   const memberOf = new Map<string, string>();
@@ -79,18 +88,23 @@ export function buildFederationLadder(input: { readonly hq?: string | null; read
       if (seat !== coordinator && !memberOf.has(seat)) memberOf.set(seat, coordinator);
     }
   }
+  const declaredCoordinator = (seat: string): boolean => { try { return input.declared?.coordinator(seat) === true; } catch { return false; } };
+  const declaredScope = (seat: string): string | undefined => { try { const s = input.declared?.scopeOf(seat); return s ? canon(s) : undefined; } catch { return undefined; } };
+  const isCoordinator = (seat: string): boolean => coordinators.has(seat) || declaredCoordinator(seat);
   const parentOf = (raw: string): string => {
     const seat = canon(raw);
     if (seat === HAND_CEO) return HAND_CEO;
     if (seat === hq) return HAND_CEO;
-    if (coordinators.has(seat)) return hq;
+    if (isCoordinator(seat)) return hq;
+    const declared = declaredScope(seat);
+    if (declared && declared !== seat) return declared;
     return memberOf.get(seat) ?? hq;
   };
   const depthOf = (raw: string): number => {
     const seat = canon(raw);
     if (seat === HAND_CEO) return 0;
     if (seat === hq) return 1;
-    return coordinators.has(seat) ? 2 : 3;
+    return isCoordinator(seat) ? 2 : 3;
   };
   return { hq, parentOf, depthOf };
 }
@@ -128,11 +142,28 @@ export function spacesOfElsJournal(journal: JournalLike): { hq?: string; spaces:
   return { ...(journal.hqCoordinatorSeat ? { hq: journal.hqCoordinatorSeat } : {}), spaces };
 }
 
+/** The live seat-contract declarations (seat-roles.yaml) · unreadable = none (the workspace ladder alone). */
+function liveDeclaredSeats(): DeclaredSeats | undefined {
+  try {
+    const sa = require('../kit/seat-area/index.js') as typeof import('../kit/seat-area/index.js');
+    const contract = require('../kit/seat-area/contract.js') as typeof import('../kit/seat-area/contract.js');
+    const roles = sa.liveSeatRoles();
+    return roles.source === 'yaml' ? contract.declaredSeatsOf(roles.policy) : undefined;
+  } catch { return undefined; }
+}
+
 /**
- * The live ladder: the els journal (`<state>/els/journal.json` — the running federation) merged with the workspace
- * declaration (federation.yaml). Unreadable sources contribute nothing; with no declared HQ the root is OP.
+ * The live ladder — ONE coordinator definition (HAND-TAB-ONE-CONTRACT ⓐ): the els journal (`<state>/els/journal.json` — the
+ * running federation) ⊕ the workspace declaration (federation.yaml) ⊕ the org map ⊕ the seat contract (seat-roles.yaml:
+ * kind coordinator · scope). Unreadable sources contribute nothing; with no declared HQ the root is OP.
  */
 export function loadFederationLadder(deps: { journalPath?: string; cwd?: string; home?: string } = {}): FederationLadder {
+  const ws = workspaceLadderInputs(deps);
+  const declared = liveDeclaredSeats();
+  return buildFederationLadder({ ...ws, ...(declared ? { declared } : {}) });
+}
+
+function workspaceLadderInputs(deps: { journalPath?: string; cwd?: string; home?: string }): { hq?: string; spaces: FederationSpace[] } {
   const spaces: FederationSpace[] = [];
   let hq: string | undefined;
   try {
@@ -168,7 +199,7 @@ export function loadFederationLadder(deps: { journalPath?: string; cwd?: string;
       if (under.length) spaces.push({ coordinator: sp.leader, seats: under });
     }
   } catch { /* an unreadable org map changes nothing */ }
-  return buildFederationLadder({ ...(hq ? { hq } : {}), spaces });
+  return { ...(hq ? { hq } : {}), spaces };
 }
 
 /** Capacity decisions cannot use the fail-soft ladder: missing or invalid inputs mean unknown. */
@@ -193,7 +224,8 @@ export function loadFederationLadderStrict(deps: { journalPath?: string; cwd?: s
       if (seats.length) spaces.push({ coordinator: space.leader, seats });
     }
     const hq = orgMod.orgDutyDeclared('escalation-parent', { cwd, home }) ?? fromJournal.hq ?? workspace.config.hq?.coordinator;
-    return buildFederationLadder({ hq, spaces });
+    const declared = liveDeclaredSeats();
+    return buildFederationLadder({ hq, spaces, ...(declared ? { declared } : {}) });
   } catch { return null; }
 }
 

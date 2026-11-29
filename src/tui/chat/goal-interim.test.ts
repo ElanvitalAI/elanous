@@ -24,7 +24,7 @@ test('one goal with two marked interim iterations and a final result uses the ne
   // Dark token: grey 235 band, grey 252 text (literal — rule 11).
   const band = '\u001b[48;5;235;38;5;252m\u001b[1m❯\u001b[22m n8n 영상 만들기' + ' '.repeat(83) + '\u001b[0m';
   expect(lines).toEqual([
-    band, 'Tool: ScheduleWakeup 예약됨',
+    band, '▸ Tool ScheduleWakeup · 1 lines (folded)',
     '  · in progress — 1단계 렌더했습니다. (folded)',
     '  · in progress — 2단계 렌더했습니다. (folded)',
     '최종 영상: /tmp/final.mp4',

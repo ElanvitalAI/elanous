@@ -3,6 +3,7 @@ world: capsule-events
 scenarios:
   - { id: BUS-P0-BUSY-ONCE, module: src/ux-sim/sim-world/capsule-events/bus-p0-steer.ts }
   - { id: BUS-P0-FALLBACK-IDLE, module: src/ux-sim/sim-world/capsule-events/bus-p0-steer.ts }
+  - { id: C-MAIL-COALESCE, module: src/ux-sim/sim-world/capsule-events/c-mail-coalesce.ts }
   - { id: SEAT-STEER-PREEMPT-137, module: src/ux-sim/sim-world/capsule-events/steer-preempt.ts }
   - { id: SEAT-CAPSULE-NO-REPEAT-REPORT, module: src/ux-sim/sim-world/capsule-events/c8-no-repeat.ts }
   - id: C1

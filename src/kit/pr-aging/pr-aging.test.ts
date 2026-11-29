@@ -1,12 +1,19 @@
-// PR-ZOMBIE-AGING kit — the shipped YAML, the head-age basis, the zombie verdict, fresh supply, and local commit times.
-// Expected values are literals (rule 11): days, PR numbers and stage names written from the scene, not from the kit.
+// PR-ZOMBIE-AGING ⊕ PR-TRIAGE kit — the shipped YAML, the head-age basis, the zombie verdict, fresh supply, local commit times,
+// and the PR triage sim edges (absorbs the retired graphs/drafts/draft-cleanup.test.ts: one graph, live, no shadow input).
+// Expected values are literals (rule 11): days, PR numbers, classes and stage names written from the scene, not from the kit.
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse } from 'yaml';
+import { runGraph } from '../../graph-runner/runner.js';
+import { readTriggerDecl } from '../../loops/trigger-registry.js';
+import { accountability } from '../supervisor-index/owners.js';
+import { greenStatusOf } from '../../cli/land-graph-cli.js';
 import {
-  agingCard, conflictEvidence, headAtOf, headCommitTimes, isFreshPr, judgePrAging, parsePrAgingPolicy, prAgingPolicyPath, splitSupply,
+  agingCard, applyTriage, conflictEvidence, headAtOf, headCommitTimes, isFreshPr, judgePrAging, parsePrAgingPolicy, parsePrTriagePolicy,
+  prAgingPolicyPath, splitSupply, triageKpi, triageRows, type TriageEffects, type TriagePr, type TriageRow,
 } from './index.js';
 
 const policy = parsePrAgingPolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
@@ -103,5 +110,177 @@ describe('local commit times (git, no network)', () => {
     const t = headCommitTimes(repo, [head, H(99), 'not-a-sha']);
     expect([...t.entries()]).toEqual([[head, Date.parse('2026-11-19T02:30:00Z')]]);
     expect(headCommitTimes('', [head]).size).toBe(0);
+  });
+});
+
+// ── PR triage (graphs/triggers/pr-triage.yaml) ─────────────────────────────────────────────────────────────────────────
+const REPO = join(import.meta.dir, '../../..');
+const triage = parsePrTriagePolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
+const hoursAgo = (h: number) => ({ at: NOW - h * 3_600_000, source: 'commit' as const });
+const tp = (pr: number, o: Partial<TriagePr> = {}): TriagePr => ({
+  pr, head: H(pr), base: 'main', draft: true, title: `pr ${pr}`, labels: [], headAt: hoursAgo(2), held: false,
+  green: null, olderReceipt: false, redSteps: [], landRefusals: [], cell: null, ...o,
+});
+// The world (11-29 shape, one PR per edge): every class a–e ⊕ the guards around them.
+const world: TriagePr[] = [
+  tp(101, { green: 'LIGHT_PASS_NOT_FULL_GATE' }),                                  // (a) GREEN draft → ready
+  tp(101, { green: 'LIGHT_PASS_NOT_FULL_GATE' }),                                  //     listed twice → classified once
+  tp(102),                                                                         // (b) fresh, no receipt → pregate
+  tp(103, { redSteps: ['merge-main'], headAt: hoursAgo(3) }),                      // (c) conflict → incident merge-conflict
+  tp(104, { landRefusals: ['stale-base-revert'], green: 'GATES_PASS_REVIEW_REQUIRED' }), // (c) stale-base beats its GREEN
+  tp(105, { olderReceipt: true, headAt: hoursAgo(30) }),                           // (c) head mismatch → incident stale-head
+  tp(106, { draft: false, headAt: hoursAgo(8 * 24) }),                             // (d) 8 d · no cell → close
+  tp(107, { headAt: hoursAgo(9 * 24), cell: { id: 'CELL-A', status: 'yellow' } }), // (d) guard: cell in progress → kept
+  tp(108, { headAt: hoursAgo(9 * 24), cell: { id: 'CELL-B', status: 'green' } }),  // (d) cell green → close
+  tp(109, { headAt: hoursAgo(9 * 24), cell: undefined }),                          // (d) guard: board unreadable → kept
+  tp(110, { headAt: hoursAgo(4 * 24) }),                                           // (e) no cell · idle 96 h → candidate
+  tp(111, { head: H(999), headAt: hoursAgo(30) }),                                 // (e) duplicate head → candidate
+  tp(112, { head: H(999), headAt: hoursAgo(30) }),                                 // (e) duplicate head → candidate
+  tp(113, { green: 'LIGHT_PASS_NOT_FULL_GATE', base: 'feature-x' }),               // (c) GREEN off base main → incident
+  tp(114, { labels: ['elanous:keep'], green: 'LIGHT_PASS_NOT_FULL_GATE' }),        // keep label → untouched
+  tp(115, { draft: false }),                                                       // non-draft → the land graph's
+  tp(116, { green: 'GATES_PASS_REVIEW_REQUIRED', headAt: hoursAgo(9 * 24) }),      // GREEN beats inactivity → ready
+  tp(117, { green: 'FULL_GATE_FAILED' }),                                          // a status outside green_statuses is no GREEN
+];
+
+describe('PR triage policy (graphs/policies/pr-aging.yaml triage:)', () => {
+  test('shipped numbers and names', () => {
+    // 출처: R-TST16 — the shipped YAML values pinned as literals (a value change must bite here).
+    expect(triage).toEqual({
+      greenStatuses: ['LIGHT_PASS_NOT_FULL_GATE', 'GATES_PASS_REVIEW_REQUIRED'], readyBase: 'main',
+      pregateFreshHours: 24, inactiveDays: 7, candidateIdleHours: 72, closeCellStatuses: ['green', 'done'], keepLabels: ['elanous:keep'],
+      incidentSignals: { pregateRedStages: ['merge-main'], landRefusals: ['merge-conflict', 'stale-base-revert'] },
+      perRun: { ready: 30, close: 10, pregate: 3 }, pregateJobMaxMin: 75,
+      kpi: { greenDraftPrsMax: 0, inactivePrsMax: 0, openPrsMax: 150 },
+    });
+  });
+  test('invalid values are refused, never defaulted', () => {
+    const text = readFileSync(prAgingPolicyPath(), 'utf8');
+    expect(() => parsePrTriagePolicy(text.replace('inactive_days: 7', 'inactive_days: soon'))).toThrow('triage.inactive_days');
+    expect(() => parsePrTriagePolicy(text.replace('open_prs_max: 150', 'open_prs_max: -1'))).toThrow('triage.kpi.open_prs_max');
+    expect(() => parsePrTriagePolicy(text.replace('close_cell_statuses: [green, done]', 'close_cell_statuses: []'))).toThrow('triage.close_cell_statuses');
+  });
+});
+
+describe('PR triage classification (sim edges)', () => {
+  test('every open PR gets exactly one class · a–e and the guards', () => {
+    const rows = triageRows(world, triage, NOW);
+    expect(rows.map(r => [r.pr, r.cls, r.incident ?? null])).toEqual([
+      [101, 'ready', null], [102, 'pregate', null], [103, 'incident', 'merge-conflict'], [104, 'incident', 'stale-base-revert'],
+      [105, 'incident', 'stale-head'], [106, 'close', null], [107, 'keep', null], [108, 'close', null], [109, 'keep', null],
+      [110, 'candidate', null], [111, 'candidate', null], [112, 'candidate', null], [113, 'incident', 'base-not-main'],
+      [114, 'keep', null], [115, 'land', null], [116, 'ready', null], [117, 'pregate', null],
+    ]);
+    expect(rows.find(r => r.pr === 107)!.why).toBe('head 9d unchanged · cell CELL-A yellow (in progress) — not closed');
+    expect(rows.find(r => r.pr === 109)!.why).toBe('head 9d unchanged · board unreadable — cell status unknown, not closed');
+    expect(rows.find(r => r.pr === 108)!.why).toBe('head 9d unchanged ≥ 7d · cell CELL-B green · no same-head GREEN');
+    expect(rows.find(r => r.pr === 111)!.why).toBe('no cell · same head as another open PR');
+  });
+
+  test('KPI before and after the run · breaches name the KPI over its policy maximum', () => {
+    expect(triageKpi(world, triage, NOW)).toEqual({ green_draft_prs: 2, inactive_prs: 5, open_prs: 17, breaches: ['green_draft_prs', 'inactive_prs'] });
+    expect(triageKpi(world, triage, NOW, { readied: [101, 116], closed: [106, 108] })).toEqual({ green_draft_prs: 0, inactive_prs: 3, open_prs: 15, breaches: ['inactive_prs'] });
+    expect(triageKpi([tp(1)], triage, NOW).breaches).toEqual([]);
+  });
+
+  const fake = (o: { failReady?: number[] } = {}) => {
+    const calls: string[] = []; const incidentRows: TriageRow[][] = [];
+    const fx: TriageEffects = {
+      ready: n => { calls.push(`ready ${n}`); if (o.failReady?.includes(n)) throw new Error('gh: secondary rate limit'); return { ok: true }; },
+      close: (n, c) => { calls.push(`close ${n} · ${c}`); return { ok: true }; },
+      launchPregate: n => { calls.push(`pregate ${n}`); return { ok: true, pid: 4242, log: `/tmp/${n}.log` }; },
+      alive: () => true,
+      incidents: rows => { incidentRows.push([...rows]); return { opened: rows.map(r => `pr-${r.pr}-${r.incident}`), open: rows.length }; },
+    };
+    return { fx, calls, incidentRows };
+  };
+
+  test('one action per PR · cases batched · a second run does not repeat the pregate or open anything twice', () => {
+    const rows = triageRows(world, triage, NOW);
+    const f = fake();
+    const r1 = applyTriage(rows, triage, f.fx, {}, new Date(NOW));
+    expect(f.calls).toEqual([
+      'ready 101', 'pregate 102',
+      'close 106 · [train-manager · PR triage] closed — head 8d unchanged ≥ 7d · no cell · no same-head GREEN. Reopen to keep it: merge origin/main → push → pregate --light → gh pr ready 106.',
+      'close 108 · [train-manager · PR triage] closed — head 9d unchanged ≥ 7d · cell CELL-B green · no same-head GREEN. Reopen to keep it: merge origin/main → push → pregate --light → gh pr ready 108.',
+      'ready 116', 'pregate 117',
+    ]);
+    expect(f.incidentRows.map(b => b.map(r => r.pr))).toEqual([[103, 104, 105, 113]]);
+    expect(r1.acts.map(a => [a.pr, a.state])).toEqual([[101, 'readied'], [102, 'launched'], [106, 'closed'], [108, 'closed'], [116, 'readied'], [117, 'launched'],
+      [103, 'case'], [104, 'case'], [105, 'case'], [113, 'case']]);
+    expect(new Set(r1.acts.map(a => a.pr)).size).toBe(r1.acts.length); // duplicate handling 0
+    expect(Object.keys(r1.jobs)).toEqual([`102@${H(102)}`, `117@${H(117)}`]);
+    // second run on the same heads (the pregate still running): no second launch
+    const f2 = fake();
+    const r2 = applyTriage(rows, triage, f2.fx, r1.jobs, new Date(NOW + 600_000));
+    expect(f2.calls.filter(c => c.startsWith('pregate'))).toEqual([]);
+    expect(r2.acts.filter(a => a.cls === 'pregate').map(a => [a.pr, a.state])).toEqual([[102, 'running'], [117, 'running']]);
+  });
+
+  test('per-run caps defer the rest · a gh failure fails one PR and the run goes on · a moved head drops its job', () => {
+    const capped = { ...triage, perRun: { ready: 1, close: 1, pregate: 1 } };
+    const rows = triageRows(world, triage, NOW);
+    const f = fake({ failReady: [101] });
+    const r = applyTriage(rows, capped, f.fx, { [`555@${H(555)}`]: { pr: 555, head: H(555), at: '2026-11-28T00:00:00.000Z', pid: 1 } }, new Date(NOW));
+    expect(r.acts.filter(a => a.cls !== 'incident').map(a => [a.pr, a.state])).toEqual([[101, 'failed'], [102, 'launched'], [106, 'closed'], [108, 'deferred'], [116, 'readied'], [117, 'deferred']]);
+    expect(r.acts.find(a => a.pr === 101)!.why).toContain('gh: secondary rate limit');
+    expect(Object.keys(r.jobs)).toEqual([`102@${H(102)}`]);
+  });
+
+  test('no incident policy → incident rows fail visibly (never silently dropped)', () => {
+    const f = fake();
+    const r = applyTriage(triageRows([tp(103, { redSteps: ['merge-main'] })], triage, NOW), triage, { ...f.fx, incidents: () => null }, {}, new Date(NOW));
+    expect(r.acts.map(a => [a.pr, a.state, a.why])).toEqual([[103, 'failed', 'draft · merge-conflict on this head · no incident policy']]);
+  });
+});
+
+describe('same-head GREEN receipt (PREGATE-GREEN/<PR>-<head12>-<host>/SUMMARY.json)', () => {
+  test('status of the same head only · head inside receipt.json must match · another PR or head = none', () => {
+    const root = mkdtempSync(join(tmpdir(), 'pr-triage-green-'));
+    const put = (name: string, pr: number, head: string, status: string) => {
+      mkdirSync(join(root, name), { recursive: true });
+      writeFileSync(join(root, name, 'receipt.json'), JSON.stringify({ pr, head, status, steps: [] }));
+      writeFileSync(join(root, name, 'SUMMARY.json'), JSON.stringify({ status, head }));
+      return join(root, name);
+    };
+    const head = 'a'.repeat(40); const other = 'b'.repeat(40);
+    const dirs = [put(`40877-${head.slice(0, 12)}-host-a`, 40877, head, 'LIGHT_PASS_NOT_FULL_GATE'), put(`40877-${other.slice(0, 12)}-host-a`, 40877, other, 'GATES_PASS_REVIEW_REQUIRED'),
+      put(`40877-${'c'.repeat(12)}-host-b`, 40877, other, 'LIGHT_PASS_NOT_FULL_GATE')];
+    expect(greenStatusOf(dirs, 40877, head)).toBe('LIGHT_PASS_NOT_FULL_GATE');
+    expect(greenStatusOf(dirs, 40877, 'c'.repeat(40))).toBeNull(); // folder says ccc… but receipt.json says bbb… → head mismatch
+    expect(greenStatusOf(dirs, 40878, head)).toBeNull();
+  });
+});
+
+describe('graph graphs/triggers/pr-triage.yaml (live · one owner)', () => {
+  const graph = join(REPO, 'graphs/triggers/pr-triage.yaml');
+  const run = async (count: { stdout: string; exitCode: number }) => {
+    const root = mkdtempSync(join(tmpdir(), 'pr-triage-graph-'));
+    const seen: string[] = [];
+    const res = await runGraph(graph, { deps: { root, runBash: async (_command, opts) => {
+      const node = (JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')) as { nodeId: string }).nodeId;
+      seen.push(node);
+      return node === 'count' ? { ...count, stderr: '' } : { stdout: '{"outcome":"ok"}', stderr: '', exitCode: 0 };
+    } } });
+    return { path: res.path, status: res.status, seen };
+  };
+  test('count due → run · idle → done without acting · count failure → failed', async () => {
+    expect(await run({ stdout: '{"outcome":"due","kpi":{"green_draft_prs":68}}', exitCode: 0 })).toEqual({ path: ['count', 'run', 'done'], status: 'done', seen: ['count', 'run'] });
+    expect(await run({ stdout: '{"outcome":"idle"}', exitCode: 0 })).toEqual({ path: ['count', 'done'], status: 'done', seen: ['count'] });
+    expect((await run({ stdout: '', exitCode: 1 })).status).toBe('failed');
+  });
+  test('the recipes call the land triage CLI · no shadow / dry / legacy anywhere in the graph or its recipes', () => {
+    const recipes = parse(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
+    expect(recipes['pr-triage-count']!.command).toContain('land triage count --json');
+    expect(recipes['pr-triage-run']!.command).toContain('land triage run --json');
+    const text = [readFileSync(graph, 'utf8'), recipes['pr-triage-count']!.command, recipes['pr-triage-run']!.command].join('\n');
+    for (const word of ['shadow', 'dry', 'legacy', 'cutover', 'mode']) expect(text.toLowerCase().includes(word)).toBe(false);
+  });
+  test('trigger declaration parses · D18 pair with loop:train-manager (owner and its three KPIs)', () => {
+    const decl = readTriggerDecl('graphs/triggers/pr-triage.yaml', REPO);
+    expect([decl.graphId, decl.owner, decl.supervisor, decl.legacy, decl.condition?.maxWaitMin]).toEqual(['pr-triage', 'TC', 'train-manager', undefined, 1440]);
+    const a = accountability(REPO);
+    expect(a.detectors.find(d => d.graph === 'pr-triage')).toEqual({ graph: 'pr-triage', file: 'graphs/triggers/pr-triage.yaml', owner: 'train-manager', ok: true, why: 'supervises: pr-triage' });
+    expect(a.unownedDetectors.includes('pr-triage')).toBe(false);
   });
 });

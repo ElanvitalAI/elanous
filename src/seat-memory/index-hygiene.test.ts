@@ -1,6 +1,6 @@
 // MEMORY-INDEX-HYGIENE (내부 문서 `MEMORY-CONTRACT` §6a ①②) — a real seat store in a temp dir. Literal expectations (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSeatMemoryIndexBlock, saveSeatMemory } from './seat-memory.js';
@@ -69,5 +69,34 @@ describe('① an overflowing session-start index keeps live crown- cards', () =>
     expect(built.truncated).toBe(false);
     expect(built.lines).toBe(3);
     expect(built.block.indexOf('- [old-1]')).toBeLessThan(built.block.indexOf('[crown-1128-ux-pwa-only]'));
+  }));
+});
+
+describe('① FU (11-29) — the charter bundle first, then the newest write', () => {
+  test('the headed sections at the bottom survive the cap · the newest entry is kept · old top lines go first', () => withDir((dir) => {
+    mkdirSync(dir, { recursive: true });
+    const charter = '# OP 기억 색인 (공용 헌장이 먼저)\n- 공용 헌장 = ../_common/charter-common.md\n- [character](character.md) — 캐릭터\n## 무효로 한 것\n- «옛 규칙» → 무효';
+    writeFileSync(join(dir, 'MEMORY.md'), `${filler(10)}\n\n${charter}\n`);
+    saveSeatMemory({ name: 'newest', description: 'n', type: 'project', body: 'newest body' }, dir, 'OP');
+    const built = buildSeatMemoryIndexBlock('OP', dir, { maxBytes: 420, nowMs: NOW })!;
+    expect(built.truncated).toBe(true);
+    for (const line of charter.split('\n')) expect(built.block.split('\n')).toContain(line);
+    expect(built.block).toContain('- [newest](newest.md) — n');
+    expect(built.block).toContain('- [old-0](old-0.md)');
+    expect(built.block).not.toContain('- [old-9](old-9.md)');
+    expect(built.bytes).toBeLessThanOrEqual(420);
+  }));
+
+  test('the rest from both ends: the index top (pin zone) and the newest write · the old middle goes first', () => withDir((dir) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'MEMORY.md'), '');
+    for (const n of ['a', 'b', 'c', 'd']) saveSeatMemory({ name: n, description: n.repeat(30), type: 'project', body: `${n} body` }, dir, 'OP');
+    const set = (n: string, iso: string) => utimesSync(join(dir, `${n}.md`), new Date(iso), new Date(iso));
+    set('a', '2026-11-01T00:00:00Z'); set('b', '2026-11-10T00:00:00Z'); set('c', '2026-11-05T00:00:00Z'); set('d', '2026-11-29T00:00:00Z');
+    const built = buildSeatMemoryIndexBlock('OP', dir, { maxLines: 2, nowMs: NOW })!;
+    expect(built.block).toContain('- [a](a.md)'); // index top = pin zone, however old
+    expect(built.block).toContain('- [d](d.md)'); // newest write
+    expect(built.block).not.toContain('- [b](b.md)');
+    expect(built.block).not.toContain('- [c](c.md)');
   }));
 });

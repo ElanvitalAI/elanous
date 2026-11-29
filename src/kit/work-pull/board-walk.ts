@@ -1,0 +1,75 @@
+// kit/work-pull/board-walk — WORK-NEXT-CURRENT-BOARD-FIRST (0.3.40 · 대표 11-29 «완결률 우선: 현재 판 먼저, 현재 판이
+// 비었거나 막혔을 때만 다음 판»). `eln work next` over the pull boards (kit/work-pull pullBoards): the working board first,
+// a later board only when every earlier one has 0 claimable · WIP 1 across the walk · `peek` = the same walk with every
+// write stubbed (the federation KPI's idle-with-work asks it — one judgment, no copy).
+// 세 얼굴: 관측 = the result's version · versionReason («fallthrough: 0.3.40 claimable 0») · tried ⊕ one work-next.jsonl
+//          row per board asked · 판단 근거 = workNext per board (rules, no LLM) · 수복과 인계 = an all-empty walk is exit 3
+//          naming every board; a lost race on one board moves to the next candidate, then the next board.
+import { workNext, type WorkNextDeps, type WorkNextResult } from '../../steward/space/work-next.js';
+
+/** WORK-NEXT-CURRENT-BOARD-FIRST — the boards one pull walks: `versions[0]` = the working board, then the fallthrough
+ *  boards in order (kit/work-pull pullBoards); `depsFor` = the board's deps (shared reads across boards are the caller's). */
+export interface WorkNextBoards {
+  readonly versions: readonly string[];
+  readonly depsFor: (version: string) => WorkNextDeps;
+}
+
+/** A walk result: the board it answered on, why that board, and the boards it looked at (in order). */
+export type BoardWorkNextResult = WorkNextResult & { readonly version: string; readonly versionReason?: string; readonly versionLine?: string; readonly tried: readonly string[] };
+
+/** Why a later board: every earlier board had 0 claimable. */
+export const fallthroughReason = (earlier: readonly string[]): string => `fallthrough: ${earlier.join(' · ')} claimable 0`;
+
+/** The same deps with every write stubbed (a claim «wins» without touching the ledger · no rows · no lend · no resume). */
+export function peekDeps(deps: WorkNextDeps): WorkNextDeps {
+  const { record: _r, lend: _l, resume: _s, ...rest } = deps;
+  return { ...rest, swap: () => ({ outcome: 'swapped' as const }), ...(deps.setWriter ? { setWriter: () => ({ outcome: 'swapped' as const }) } : {}) };
+}
+
+/**
+ * `eln work next` over the pull boards: an active own cell on any walked board first (WIP 1 across the walk), then the
+ * first board — in order — with a claim; a board is skipped only when it answers 0 claimable. All boards empty = exit 3
+ * naming every board. One board = exactly {@link workNext}. `peek` = the same walk without a single write.
+ */
+export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, opts: { scope?: string; peek?: boolean } = {}): BoardWorkNextResult {
+  const versions = [...new Set(boards.versions)];
+  if (!versions.length) throw new Error('work next: no board to pull from');
+  const made = new Map<string, WorkNextDeps>();
+  const depsAt = (i: number): WorkNextDeps => {
+    const v = versions[i]!;
+    let d = made.get(v);
+    if (!d) {
+      const base = boards.depsFor(v);
+      d = i === 0 ? base : { ...base, versionReason: fallthroughReason(versions.slice(0, i)) };
+      if (opts.peek) d = peekDeps(d);
+      made.set(v, d);
+    }
+    return d;
+  };
+  const scope = opts.scope ? { scope: opts.scope } : {};
+  const tag = (r: WorkNextResult, i: number): BoardWorkNextResult => {
+    const d = depsAt(i);
+    return { ...r, version: versions[i]!, ...(d.versionReason ? { versionReason: d.versionReason } : {}), ...(i === 0 && d.versionLine ? { versionLine: d.versionLine } : {}), tried: versions.slice(0, i + 1) };
+  };
+  const probes: WorkNextResult[] = [];
+  if (versions.length > 1) {
+    // WIP 1 across the walk — the own active cell on the earliest walked board is continued before anything new.
+    for (let i = 0; i < versions.length; i++) {
+      const probe = workNext(seatRaw, opts.peek ? depsAt(i) : peekDeps(depsAt(i)), scope);
+      if (probe.code === 4) return tag(opts.peek ? probe : workNext(seatRaw, depsAt(i), scope), i);
+      probes.push(probe);
+    }
+  }
+  let first: WorkNextResult | undefined;
+  for (let i = 0; i < versions.length; i++) {
+    const r = opts.peek && probes[i] ? probes[i]! : workNext(seatRaw, depsAt(i), scope);
+    if (r.code !== 3) return tag(r, i);
+    first ??= r;
+  }
+  if (versions.length === 1) return tag(first!, 0);
+  const empty = first as Extract<WorkNextResult, { code: 3 }>;
+  const d0 = depsAt(0);
+  return { code: 3, line: empty.line.replace(/\(([^()]*)\)$/u, `(${versions.join(' → ')})`),
+    ...(empty.breakdown ? { breakdown: `${empty.breakdown} · next boards ${versions.slice(1).join(' · ')} claimable 0` } : {}),
+    version: versions[0]!, ...(d0.versionReason ? { versionReason: d0.versionReason } : {}), ...(d0.versionLine ? { versionLine: d0.versionLine } : {}), tried: versions };
+}

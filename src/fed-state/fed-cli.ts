@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { type Fact, isFactType, readFacts, recordFact } from './ledger.js';
-import { fedKpi, formatFedKpi, showFed } from './kpi.js';
+import { fedKpi, formatFedKpi, liveHasWork, showFed } from './kpi.js';
 
 export function runFedRecordCli(type: string, opts: { seat?: string; cell?: string; state?: string; from?: string; to?: string; kind?: string; ref?: string; workReady?: boolean; at?: string; source?: string }): number {
   if (!isFactType(type)) { console.error(`fed record: unknown type ${type}`); return 2; }
@@ -16,8 +16,15 @@ export function runFedRecordCli(type: string, opts: { seat?: string; cell?: stri
 }
 
 export function runFedKpiCli(opts: { window?: string; json?: boolean }): number {
-  const k = fedKpi({ window: opts.window ?? '1h' });
-  console.log(opts.json ? JSON.stringify(k) : formatFedKpi(k));
+  const now = new Date();
+  const k = fedKpi({ window: opts.window ?? '1h', now, hasWork: liveHasWork(now) });
+  // OP-TURN-STATE-FIRST — the saved snapshot's ranked blocker ⊕ «blockers closed without OP» lead the KPIs (one latest.json).
+  let top: string[] = []; let closedWithoutOp: unknown = null;
+  try {
+    const fo = require('../fed-observe/fed-observe-cli.js') as typeof import('../fed-observe/fed-observe-cli.js');
+    top = fo.savedTopBlockerLines({ now }); closedWithoutOp = fo.readLatestSnapshot()?.topKpi ?? null;
+  } catch { /* no saved snapshot */ }
+  console.log(opts.json ? JSON.stringify({ ...k, closedWithoutOp }) : [...top, formatFedKpi(k)].join('\n'));
   return 0;
 }
 

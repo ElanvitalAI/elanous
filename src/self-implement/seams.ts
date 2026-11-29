@@ -63,7 +63,7 @@ import {
 import { runConfigSyntaxGate } from './config-gate.js';
 import { runHarnessPolicyGates } from './harness-policy-gates.js';
 import { isPwaAppSource, runDependencyChangeGate } from './dependency-change-gate.js';
-import { prDelta } from '../git-smart/delta.js';
+import { prDelta } from '../kit/smart-merge/delta.js';
 import { gitAt, type GitRun } from '../git-fs/smart-run.js';
 import { pwaReachableSrcFiles } from './pwa-import-graph.js';
 import { stageNonGitDir, stageFile, applyShadowToTarget, applyFileToTarget } from './shadow-stage.js';
@@ -507,7 +507,7 @@ export function changedFiles(cwd: string): string[] {
  * S: after the pre-PR main sync the dependency/PWA gate re-ran on the integrated tree; any file list that is not anchored
  *    on the merge with main (e.g. the worktree-cut fallback base) carries main's pulled-in package.json/bun.lock and the
  *    PR is charged with a PWA build it did not cause (TA canaries cn2/cn3 · #40501 · #40537).
- * A: the one PR-own definition (`prDelta` · src/git-smart/delta.ts — diff(merge-base(main, HEAD), HEAD)) ⊕ what is not
+ * A: the one PR-own definition (`prDelta` · src/kit/smart-merge/delta.ts — diff(merge-base(main, HEAD), HEAD)) ⊕ what is not
  *    committed yet (tracked edits vs that merge-base, untracked). After a sync the merge-base is the synced main tip, so
  *    main's changes fall out; a conflict resolution stays in (it is part of the PR's tree). Renames list both sides
  *    (`--no-renames`) — a moved import target must still be seen as deleted.

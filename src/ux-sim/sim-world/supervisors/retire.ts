@@ -5,11 +5,11 @@
 //   SUP-RETIRE-BEAT:   the keeper (watchers-check loop agent) carries the retired job: a DEAD supervisor beat is counted and
 //                      named for the trigger registry (it refires · LOOP-AGENTS-AS-PLUGINS P1 — the keeper wakes nobody), the
 //                      retired checker's own stale beat is history (no subject).
-//   SUP-ROLE-KEPT:     FEDERATION-ORG §4 «역할 은퇴 0» — the two retired shadow watchers' roles live on as absorbs rows of the keepers
-//                      (KPI · L0) and their event is caught there: an OP request nobody judged → silence-watch rings OP · a
+//   SUP-ROLE-KEPT:     FEDERATION-ORG §4 «역할 은퇴 0» — the two retired shadow watchers' roles live on with their keepers
+//                      (silence-watch graph · KPI kept by guardian supervises — LOOP-AGENT-DEMOTE · hand-steward absorbs) and their event is caught there: an OP request nobody judged → silence-watch rings OP · a
 //                      stalled seat next to an unowned ready P0 → hand-steward assigns it.
 //   SUP-RETIRE-FAULTS: failure paths of the absorb — a garbled `absorbs` refuses the registration loudly · an absorb of a
-//                      graph this install never had retires nothing · the keeper's agent.yaml asking for executor @4 is refused.
+//                      graph this install never had retires nothing · an agent.yaml (hand-steward) asking for executor @4 is refused.
 // Literal expectations (OPS-RULES 11); real registry (temp sqlite) · real shell (tickAgent) · fake beats.
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,8 @@ import { parse } from 'yaml';
 import { createBody, type WatchersCheckDeps } from '../../../loop-agent/bodies/watchers-check.js';
 import type { Beat } from '../../../kit/heartbeat/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 const REPO = resolve(import.meta.dir, '../../../..');
 const T0 = Date.parse('2026-11-28T00:00:00Z');
@@ -84,7 +86,7 @@ async function absorb(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
 
 async function beat(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = mkdtempSync(join(tmpdir(), `la-beat-${ctx.seed}-`));
-  const card = loadCard('watchers-check');
+  const card = graphCard('watchers-check-agent');
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   const posts: string[] = [];
   const ports: AgentPorts = { memory, post(key, to, body) { posts.push(`${to}:${key}:${body.slice(0, 40)}`); return posts.length; }, beat: () => {}, speak: () => {}, llm: null };
@@ -110,25 +112,27 @@ async function faults(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   const root = mkdtempSync(join(tmpdir(), `la-faults-${ctx.seed}-`));
   const tree = join(root, 'graphs');
   cpSync(join(REPO, 'graphs', 'triggers'), join(tree, 'triggers'), { recursive: true });
-  cpSync(join(REPO, 'graphs', 'loop-agents', 'watchers-check'), join(tree, 'loop-agents', 'watchers-check'), { recursive: true });
-  const agentYaml = join(tree, 'loop-agents', 'watchers-check', 'agent.yaml');
-  const original = readFileSync(agentYaml, 'utf8');
+  // LOOP-AGENT-DEMOTE (대표 11-29): watchers-check is a demoted graph body — its absorbs row is the graph's own loop.absorbs
+  const graphYaml = join(tree, 'triggers', 'watchers-check-agent.yaml');
+  const original = readFileSync(graphYaml, 'utf8');
   const out: Record<string, string> = {};
   // (a) garbled absorbs → the registry refuses the declaration (never a silent half-registration)
-  const block = /absorbs:.*\n  - \{ id: watchers-check, kind: trigger[^\n]*\n/u;
-  if (!block.test(original)) return fail('absorbs-block', 'watchers-check agent.yaml has no absorbs trigger row');
-  writeFileSync(agentYaml, original.replace(block, 'absorbs: watchers-check\n'));
+  const block = /^  absorbs: \["watchers-check"\]\n/mu;
+  if (!block.test(original)) return fail('absorbs-block', 'watchers-check-agent.yaml has no loop.absorbs row for the old graph');
+  writeFileSync(graphYaml, original.replace(block, '  absorbs: watchers-check\n'));
   try { readTriggerDecl('graphs/triggers/watchers-check-agent.yaml', root); out.garbled = 'accepted'; } catch (e) { out.garbled = e instanceof Error ? e.message : String(e); }
-  // (b) absorb of a graph this install never registered → nothing retired, the agent registers live
-  writeFileSync(agentYaml, original.replace(block, `absorbs:\n  - { id: never-here-${ctx.seed}, kind: trigger }\n`));
+  // (b) absorb of a graph this install never registered → nothing retired, the graph registers live
+  writeFileSync(graphYaml, original.replace(block, `  absorbs: ["never-here-${ctx.seed}"]\n`));
   const db = openTriggerRegistry(join(root, 'state'));
   try {
     const r = registerTrigger(db, readTriggerDecl('graphs/triggers/watchers-check-agent.yaml', root), { now: new Date(T0) });
     out.unknown = `${r.row.stage} retired=${r.retired.length}`;
   } finally { db.close(); }
-  // (c) executor version mismatch → lint refuses loudly (the install runs loop-agent@3)
-  writeFileSync(agentYaml, original.replace('executor: loop-agent@3', 'executor: loop-agent@4'));
-  const lint = lintAgentDir(join(tree, 'loop-agents', 'watchers-check'));
+  // (c) executor version mismatch → lint refuses loudly (the install runs loop-agent@3) — on a loop agent still shipped
+  cpSync(join(REPO, 'graphs', 'loop-agents', 'hand-steward'), join(tree, 'loop-agents', 'hand-steward'), { recursive: true });
+  const agentYaml = join(tree, 'loop-agents', 'hand-steward', 'agent.yaml');
+  writeFileSync(agentYaml, readFileSync(agentYaml, 'utf8').replace('executor: loop-agent@3', 'executor: loop-agent@4'));
+  const lint = lintAgentDir(join(tree, 'loop-agents', 'hand-steward'));
   out.executor = lint.ok ? 'ok' : lint.errors.find(e => e.includes('executor')) ?? lint.errors.join(' · ');
   ctx.recorder.event('faults', { seed: ctx.seed, ...out });
   if (out.garbled !== 'trigger watchers-check-agent: loop.absorbs must be a list of other graph ids') return fail('garbled-absorbs', out.garbled);
@@ -140,10 +144,13 @@ async function faults(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
 async function roleKept(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   // ① the roles are declared on the keepers (relation key absorbs · KPI · L0 = the keeper's supervisor) — role rows only:
   //    `kind: script` rows (YAML-OPS-SCRIPTS-ABSORB · retired ops scripts) and `kind: trigger` rows are other relations
-  const rows = (id: string) => ((parse(readFileSync(join(REPO, 'graphs', 'loop-agents', id, 'agent.yaml'), 'utf8')) as { absorbs?: Array<Record<string, string>> }).absorbs ?? [])
-    .filter(r => r.kind === 'role').map(r => `${r.id}:${r.kind}:${r.kpi}:${r.l0}`);
-  const decl = { silence: rows('silence-watch'), hand: rows('hand-steward') };
-  if (JSON.stringify(decl.silence) !== '["op-mail-coverage-watch:role:unanswered_mail_past_sla:supervisor","supervision-silence-watch:role:unanswered_mail_past_sla:supervisor"]') return fail('silence-absorbs', decl.silence);
+  const doc = (id: string) => parse(readFileSync(join(REPO, 'graphs', 'loop-agents', id, 'agent.yaml'), 'utf8')) as { absorbs?: Array<Record<string, string>>; supervises?: Array<{ graph: string; kpis: string[] }> };
+  const rows = (id: string) => (doc(id).absorbs ?? []).filter(r => r.kind === 'role').map(r => `${r.id}:${r.kind}:${r.kpi}:${r.l0}`);
+  // LOOP-AGENT-DEMOTE (대표 11-29): silence-watch is a demoted graph body — its role (the SLA KPI) is kept by the owner supervisor
+  // guardian through `supervises:` (the graph's supervisors: names loop:guardian@1 back)
+  const kept = (doc('guardian').supervises ?? []).filter(r => r.graph === 'silence-watch-agent').map(r => `${r.graph}:${r.kpis.join(',')}`);
+  const decl = { silence: kept, hand: rows('hand-steward') };
+  if (JSON.stringify(decl.silence) !== '["silence-watch-agent:unanswered_mail_past_sla"]') return fail('silence-supervises', decl.silence);
   if (JSON.stringify(decl.hand) !== '["seat-stall-watch:role:idle_hands_with_ready_cells:supervisor"]') return fail('hand-absorbs', decl.hand);
   const port = (root: string, id: string): AgentPorts => ({ memory: fileAgentMemory(root, id, 'OP'), post: () => 1, beat: () => {}, speak: () => {}, llm: null });
   // ② op-mail-coverage's event: a request to OP past the SLA that nobody judged → rung once · KPI 1
@@ -152,7 +159,7 @@ async function roleKept(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   const deps: SilenceDeps = { overdue: () => [{ id: 9001, from: 'TC', to: 'OP', ageMin: age, summary: '판단 요청' }], readers: (_n, a) => new Map(a.map(x => [x, true])),
     stalled: () => [], ring: (to, id) => { rung.push(`${to}:${id}`); return true; }, post: () => 1 };
   const rootA = mkdtempSync(join(tmpdir(), `la-role-a-${ctx.seed}-`));
-  const sc = loadCard('silence-watch');
+  const sc = graphCard('silence-watch-agent');
   const ra = await tickAgent(sc, silenceBody({ stateRoot: rootA, card: sc }, deps), port(rootA, 'silence-watch'), new Date(T0));
   // ③ seat-stall's event: a seat idle 40 min next to an unowned ready P0 → assigned (pull hint)
   const w = hsWorld({});
@@ -166,8 +173,8 @@ async function roleKept(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'SUP-RETIRE-ABSORB', title: 'wave-1: the agent shim absorbs the old watchers-check graph — retired in the registration · no second retire · no fire at the old window · one shipped trigger', run: absorb },
-  { id: 'SUP-ROLE-KEPT', title: 'wave-1 «역할 은퇴 0»: op-mail-coverage · seat-stall roles are absorbs rows of silence-watch · hand-steward (KPI · L0) and their events are caught there', run: roleKept },
+  { id: 'SUP-RETIRE-ABSORB', title: 'wave-1: the watchers-check graph (demoted · loop.absorbs) absorbs the old watchers-check graph — retired in the registration · no second retire · no fire at the old window · one shipped trigger', run: absorb },
+  { id: 'SUP-ROLE-KEPT', title: 'wave-1 «역할 은퇴 0»: op-mail-coverage · seat-stall roles are kept by guardian supervises (the silence-watch graph · its SLA KPI) · hand-steward absorbs (KPI · L0) and their events are caught there', run: roleKept },
   { id: 'SUP-RETIRE-FAULTS', title: 'wave-1 failure paths: garbled absorbs refuses the registration · an unknown absorb retires nothing · executor @4 is refused by lint', run: faults },
   { id: 'SUP-RETIRE-BEAT', title: 'wave-1: the keeper carries the retired job — a DEAD supervisor counted (KPI 1 · the registry refires it, the keeper wakes nobody) · the retired checker\'s stale beat is no subject', run: beat },
 ];

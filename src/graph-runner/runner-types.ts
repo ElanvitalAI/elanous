@@ -145,6 +145,10 @@ export interface GraphRunState {
   growthPark?: { from: string; outcome: string; reason: string; decisionId: string; decisionRef: string; growth: GraphGrowth; command?: GrowthCommand; approval?: string };
   /** An in-flight declared repair/detour survives a process restart before its rejoin. */
   healPending?: { edgeRef: string; from: string; via: string; to: string; exhaustedTo: string };
+  /** GRAPH-WHEN-EVAL — for each completed visit of a node with `when` edges: the chosen edge and every
+   *  condition evaluated (declared order). Absent for graphs without `when` edges. */
+  edgeChoices?: Array<{ from: string; visit: number; to: string | null; via: 'edge' | 'when' | 'default' | 'no-route' | 'unevaluable';
+    condition?: string; checked: Array<{ when: string; to: string; verdict: string }> }>;
   /** The declared edge selected for each completed source visit. */
   healTransitions?: Array<{ edgeRef: string; kind: string; from: string; visit: number; to: string }>;
   resume?: { from: string; visitId?: string; at: string; previousStatus: GraphRunState['status']; graph?: 'snapshot' | 'current'; budgetReset?: { reason: string; at: string; priorExecuted: number; resumedPrefixExecuted: number; priorUnitCalls: number; resumedPrefixUnitCalls: number } };

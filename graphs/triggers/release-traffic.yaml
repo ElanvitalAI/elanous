@@ -1,5 +1,9 @@
 graph_id: release-traffic
 version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 발행 트래픽 (node-b 예약 · aws1 흡수) — 수호자 임대관(lease) (host_load_per_cpu).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: Release traffic control (node-b reserve · aws1 absorb · restore)
   root: 자원국

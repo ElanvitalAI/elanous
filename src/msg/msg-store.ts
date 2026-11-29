@@ -1,6 +1,8 @@
+import { defaultMsgStorePath } from './msg-path.js';
 import { recordFact as recordFedFact } from '../fed-state/ledger.js';
 import { V2_AGENT_SEATS } from '../loop-agent/seats.js';
 import { Database } from 'bun:sqlite';
+import { recordProxyLesson } from './op-proxy-lesson.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -16,7 +18,30 @@ import { appendedBody } from './outbound-coalesce.js';
 import { readMailRoutePolicy } from '../kit/mail-route/policy.js';
 import { readHandRoutes } from '../kit/mail-route/hand-routes.js';
 import { defaultNeedsAck } from '../kit/mail-route/notice.js';
+import { mailDoorOf, normalizeMailDoor } from '../kit/mail-door/index.js';
+import { addressVerdict, DeadAddressError, FORWARDED_FROM_REF, readMailAddressBook, type MailAddressBook } from '../kit/mail-door/addresses.js';
 import { OP_DIGEST_RECIPIENT, OP_DIGEST_SENDER, OP_DIGEST_TOP, needsDecision, opDigestFolds, renderOpDigest, landGraphException, type ParkedItem } from './op-machine-digest.js';
+
+/** Explicit cause identifiers are opaque and must be unambiguous; never infer one from mail text. */
+function explicitCauseKey(message: MessageEnvelope): string | null {
+  const keys = (message.refs ?? []).filter(ref => /^(?:causeRef|dedupKey):/i.test(ref));
+  if (keys.length !== 1) return null;
+  const match = /^(causeRef|dedupKey):([^\s:][^\s]*)$/i.exec(keys[0]!);
+  return match ? `${match[1]!.toLowerCase() === 'causeref' ? 'causeRef' : 'dedupKey'}:${match[2]}` : null;
+}
+
+export function messageCauseKey(message: MessageEnvelope): string | null {
+  return /^(?:status|receipt)$/i.test(message.kind ?? '') ? explicitCauseKey(message) : null;
+}
+
+/** Explicitly protected messages must never be folded, even into another protected message. */
+export function causeFoldProtected(message: MessageEnvelope): boolean {
+  return message.origin?.kind === 'human' || deriveMessageFromKind(message.from) === 'human'
+    || Boolean(message.crownDirective?.trim()) || (message.priority ?? 0) >= 1
+    || message.intent === 'alert' || /^(?:alert|urgent|security|decision|request|question)$/i.test(message.kind ?? '')
+    || /(?:🚨|\b(?:urgent|security)\b|긴급|보안)/i.test(message.body)
+    || (message.refs ?? []).some(ref => /^(?:security|urgent)(?::|$)/i.test(ref));
+}
 
 /** ELS-ORCH-TASK-ENVELOPE §1 — one result artifact reference (WU §4-3 `attachments[{path, sha}]` shape). */
 export interface TaskResultArtifact { path: string; sha: string; }
@@ -52,6 +77,8 @@ export interface MessageEnvelope {
   result?: TaskResultEnvelope;
   /** CROWN-GOAL-APPLY: the autopilot goal this mail sets on the receiving seat (structured — the body is never parsed for it). */
   goal?: string;
+  /** OP-SILENCE-TURN-MAIL: the automatic door that posted this (kit/mail-door) · absent = a seat/session turn. Defaults to the process door. */
+  door?: string;
 }
 
 /**
@@ -158,12 +185,27 @@ export const SEAT_ALIASES: Readonly<Record<string, string>> = {
   F: 'UX', UX: 'UX', CXO: 'UX',
 };
 
-/** Normalize historic role names to the current seats; leave other valid seats usable. */
+/** HAND-NAME-GENERAL — the registry's old-name → seat map (seat-registry.json `aliases`). Test seam: {@link setSeatAliasReader}. */
+let seatAliasReader: (() => ReadonlyMap<string, string>) | null = null;
+const liveSeatAliases = (): ReadonlyMap<string, string> => {
+  try {
+    const { resolveSeatStateRoot } = require('../loops/msg-wake.js') as typeof import('../loops/msg-wake.js');
+    const reg = require('../loops/seat-registry.js') as typeof import('../loops/seat-registry.js');
+    return reg.registryAliasMap(reg.seatRegistryPath(resolveSeatStateRoot()));
+  } catch { return new Map(); }
+};
+/** Replace the registry alias reader (tests · sims); null = the live registry. */
+export function setSeatAliasReader(reader: (() => ReadonlyMap<string, string>) | null): void { seatAliasReader = reader; }
+
+/** Normalize historic role names and renamed seats (registry aliases) to the current seats; leave other valid seats usable. */
 export function canonicalSeatId(value: string): string {
   if (typeof value !== 'string') throw new TypeError('seat must be a string');
   const seat = value.trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat)) throw new Error('invalid seat ID');
-  return Object.hasOwn(SEAT_ALIASES, seat) ? SEAT_ALIASES[seat]! : seat;
+  if (Object.hasOwn(SEAT_ALIASES, seat)) return SEAT_ALIASES[seat]!;
+  let renamed: string | undefined;
+  try { renamed = (seatAliasReader ?? liveSeatAliases)().get(seat); } catch { renamed = undefined; }
+  return renamed ?? seat;
 }
 
 /**
@@ -290,9 +332,10 @@ export function validateMessageEnvelope(input: unknown): MessageEnvelope {
   const result = validateTaskResult(record.result);
   // CROWN-GOAL-APPLY — one goal line; blank is the same as absent.
   const goal = typeof record.goal === 'string' && record.goal.trim() ? record.goal.replace(/\s+/g, ' ').trim() : undefined;
+  const door = normalizeMailDoor(record.door);
   if (record.goal !== undefined && record.goal !== null && typeof record.goal !== 'string') throw new Error('goal must be a string');
   // MSG-FILTERS-RELAX: an unknown field is ignored (and logged), never a refused message.
-  const unknownFields = Object.keys(record).filter(key => !['from', 'to', 'body', 'kind', 'replyTo', 'expiresAt', 'priority', 'supersedes', 'provenance', 'intent', 'refs', 'deadlineAt', 'doneWhen', 'needsAck', 'crownDirective', 'correlationId', 'result', 'origin', 'goal'].includes(key));
+  const unknownFields = Object.keys(record).filter(key => !['from', 'to', 'body', 'kind', 'replyTo', 'expiresAt', 'priority', 'supersedes', 'provenance', 'intent', 'refs', 'deadlineAt', 'doneWhen', 'needsAck', 'crownDirective', 'correlationId', 'result', 'origin', 'goal', 'door'].includes(key));
   if (unknownFields.length > 0) {
     try { debug.log('msg', 'msg.envelope.unknown-fields-ignored', { fields: unknownFields }, { level: 'warn' }); } catch { /* observability is fail-open */ }
   }
@@ -313,6 +356,7 @@ export function validateMessageEnvelope(input: unknown): MessageEnvelope {
     ...(correlationId === undefined ? {} : { correlationId }),
     ...(result === undefined ? {} : { result: Object.freeze({ ...result }) }),
     ...(goal === undefined ? {} : { goal }),
+    ...(door === undefined ? {} : { door }),
     ...(record.origin === undefined ? {} : { origin: normalizeMessageOrigin(record.origin as Record<string, unknown>, from) }),
   };
 }
@@ -484,6 +528,7 @@ interface MessageRow {
   correlation_id?: string | null;
   result_json?: string | null;
   goal_text?: string | null;
+  door?: string | null;
 }
 
 function fromRow(row: MessageRow): Message {
@@ -507,6 +552,7 @@ function fromRow(row: MessageRow): Message {
     ...(parseStoredResult(row.result_json) ? { result: parseStoredResult(row.result_json)! } : {}),
     ...(row.crown_directive == null ? {} : { crownDirective: row.crown_directive }),
     ...(row.goal_text == null ? {} : { goal: row.goal_text }),
+    ...(row.door == null ? {} : { door: row.door }),
     ...(parseStoredProvenance(row.provenance_json) ? { provenance: parseStoredProvenance(row.provenance_json)! } : {}),
     ...(origin ? { origin } : {}),
     schemaVersion: row.schema_version ?? 1,
@@ -576,6 +622,9 @@ export class MsgStore {
   private postedEventDepth = 0;
   /** MSG-LEDGER-ARCHIVE-THREAD-READ-FU ③ — 읽기 폴백 보관 원장(옵션 · 지연 오픈 · 읽기 전용). */
   private readonly archivePathOption: string | null = null;
+  /** MAIL-DEAD-ADDRESS-GUARD — the address book the write path reads: 'live' = addresses.yaml ⊕ override (the canonical
+   *  ledger) · null = off (a scratch / test store opened at its own path, unless it passes a book). */
+  private readonly addressBookOption: MailAddressBook | 'live' | null = null;
   private archiveDb: Database | null = null;
 
   /** ELS-SERVER-EVENT-HUB-NO-DB-POLL — one best-effort sidecar line beside a COMMITTED ledger write; ':memory:' is exempt. */
@@ -679,8 +728,9 @@ export class MsgStore {
   /** MAIL-ANTI-FLOOD — the ledger file (its folder holds the diverted side ledgers). */
   get storePath(): string { return this.dbPath; }
 
-  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string } = {}) {
+  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null } = {}) {
     this.clock = options.now ?? (() => new Date());
+    this.addressBookOption = options.addressBook !== undefined ? options.addressBook : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.readOnlyStore = options.readOnly === true;
     this.dbPath = path;
     this.dedupeWindowMs = resolveDedupeWindowMs(options.dedupeWindowMs);
@@ -706,6 +756,11 @@ export class MsgStore {
       last_id INTEGER NOT NULL DEFAULT 0 CHECK(last_id >= 0)
     );
     CREATE TABLE IF NOT EXISTS msg_message_acks (message_id INTEGER NOT NULL REFERENCES msg_messages(id), recipient TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('acked','done')), PRIMARY KEY(message_id, recipient));
+    CREATE TABLE IF NOT EXISTS msg_request_posts (
+      request_id TEXT PRIMARY KEY NOT NULL,
+      payload TEXT NOT NULL,
+      message_id INTEGER NOT NULL REFERENCES msg_messages(id)
+    );
     CREATE TABLE IF NOT EXISTS msg_provenance (
       provenance_key TEXT PRIMARY KEY,
       message_id INTEGER NOT NULL REFERENCES msg_messages(id)
@@ -794,6 +849,8 @@ export class MsgStore {
       if (!columns.has('result_json')) this.db.exec('ALTER TABLE msg_messages ADD COLUMN result_json TEXT');
       // CROWN-GOAL-APPLY — the structured autopilot goal a mail sets (additive; old binaries ignore it).
       if (!columns.has('goal_text')) this.db.exec('ALTER TABLE msg_messages ADD COLUMN goal_text TEXT');
+      // OP-SILENCE-TURN-MAIL — the automatic door that posted the row (NULL = a turn · additive; old binaries ignore it).
+      if (!columns.has('door')) this.db.exec('ALTER TABLE msg_messages ADD COLUMN door TEXT');
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_msg_messages_reply_to ON msg_messages(reply_to, id)');
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_msg_messages_dedupe ON msg_messages(sender, recipient, created_at)');
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_msg_messages_post_attempt ON msg_messages(post_attempt)');
@@ -812,7 +869,7 @@ export class MsgStore {
     const columns = new Set((this.db.query('PRAGMA table_info(msg_messages)').all() as { name: string }[]).map(row => row.name));
     const wanted = ['reply_to', 'expires_at', 'priority', 'supersedes', 'provenance_json', 'from_kind', 'crown_directive', 'intent',
       'refs_json', 'body_ref_json', 'deadline_at', 'needs_ack', 'schema_version', 'origin_seat', 'origin_delegated', 'done_when', 'body_sha256',
-      'post_attempt', 'repeat_count', 'last_repeat_at', 'correlation_id', 'result_json', 'goal_text'];
+      'post_attempt', 'repeat_count', 'last_repeat_at', 'correlation_id', 'result_json', 'goal_text', 'door'];
     if (wanted.some(name => !columns.has(name))) return true;
     const indexes = new Set((this.db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'msg_messages'").all() as { name: string }[])
       .map(row => row.name));
@@ -868,6 +925,32 @@ export class MsgStore {
     try { debug.log('msg', 'msg.hand-ask.by-reference', { msgId: first.id, from: first.from, to: first.to, ask, repeatCount: repeated.repeatCount }); } catch { /* fail-open */ }
     return { ...repeated, handAskRepeat: true as const,
       repeatReason: `same ✋ ask as #${first.id} (×${repeated.repeatCount ?? 2} · ${ask.slice('hand-ask:'.length)} within ${minutes} min) — answered by reference, no new row` };
+  }
+
+  /** Durable event facts are separate from the folded mail projection. */
+  listCauseEvents(causeKey: string): Array<{ id: number; causeKey: string; sender: string; recipient: string; body: string; kind: string | null; createdAt: string }> {
+    const exists = this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='msg_cause_events'").get();
+    if (!exists) return [];
+    return this.db.query(`SELECT id, cause_key AS causeKey, sender, recipient, body, kind, created_at AS createdAt
+      FROM msg_cause_events WHERE cause_key = ? ORDER BY id`).all(causeKey) as Array<{ id: number; causeKey: string; sender: string; recipient: string; body: string; kind: string | null; createdAt: string }>;
+  }
+
+  private recordCauseEvent(message: MessageEnvelope, causeKey: string, at: string): void {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS msg_cause_events (
+      id INTEGER PRIMARY KEY, cause_key TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL,
+      body TEXT NOT NULL, kind TEXT, created_at TEXT NOT NULL)`);
+    this.db.query('INSERT INTO msg_cause_events (cause_key, sender, recipient, body, kind, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(causeKey, message.from, message.to, message.body, message.kind ?? null, at);
+  }
+
+  private findRecentCausePost(message: MessageEnvelope, causeKey: string, since: string, now: string): Message | null {
+    const rows = this.db.query('SELECT id FROM msg_messages WHERE sender = ? AND recipient = ? AND created_at >= ? AND created_at <= ? ORDER BY id DESC')
+      .all(message.from, message.to, since, now) as { id: number }[];
+    for (const row of rows) {
+      const existing = this.getMessage(row.id);
+      if (existing && !causeFoldProtected(existing) && messageCauseKey(existing) === causeKey) return existing;
+    }
+    return null;
   }
 
   /** SEAT-MAIL #16 — a suppressed repeat is not silent: bump the first row's counter and last time, return it with why. */
@@ -970,6 +1053,29 @@ export class MsgStore {
     return this.db.inTransaction ? run() : this.withPostedEvents(run);
   }
 
+  /**
+   * MAIL-DEAD-ADDRESS-GUARD (CEO 11-29) — the address book at the one write path: a post to an address nobody answers is
+   * refused for a seat's own post ({@link DeadAddressError} carries the guide) and moved to the row's reader for mail an
+   * automatic door posts; an old address with an answering party is forwarded. Rows only (kit/mail-door/addresses.yaml).
+   */
+  private addressed(msg: MessageEnvelope, seatTurn: boolean): MessageEnvelope {
+    const book = this.addressBookOption === 'live' ? readMailAddressBook() : this.addressBookOption;
+    if (!book) return msg;
+    const v = addressVerdict(book, { from: msg.from, to: msg.to, kind: msg.kind ?? null, seatTurn });
+    if (v.action === 'pass') return msg;
+    if (v.action === 'refuse') {
+      try { debug.log('msg', 'msg.post.dead-address', { from: msg.from, to: msg.to, kind: msg.kind ?? null }, { level: 'warn' }); } catch { /* fail-open */ }
+      throw new DeadAddressError(msg.to, v.guide);
+    }
+    try { debug.log('msg', 'msg.post.forwarded', { from: msg.from, to: msg.to, into: v.to, note: v.note }); } catch { /* fail-open */ }
+    // The marks (body prefix · ref) are best-effort: a mail at the body / ref limits is still delivered to its reader unmarked.
+    const refs = [...(msg.refs ?? []).filter((r) => !r.startsWith(FORWARDED_FROM_REF)), `${FORWARDED_FROM_REF}${msg.to}`];
+    for (const candidate of [{ ...msg, to: v.to, refs, body: `[forwarded from ${msg.to}] ${msg.body}` }, { ...msg, to: v.to, refs }, { ...msg, to: v.to }]) {
+      try { return validateMessageEnvelope(candidate); } catch { /* next, less marked */ }
+    }
+    return validateMessageEnvelope({ ...msg, to: v.to });
+  }
+
   append(input: MessageEnvelope): Message { return this.post(input); }
 
   /** Append once for a coordination comment, task failure, or decided notification. */
@@ -978,12 +1084,13 @@ export class MsgStore {
     if (typeof provenanceKey !== 'string' || !/^\S{1,512}$/.test(provenanceKey)) {
       throw new Error('invalid message provenance key');
     }
-    const msg = validateMessageEnvelope(input);
+    let msg = validateMessageEnvelope(input);
     // Integrity kept: a known family's key names its recipient in the third part — one key, one recipient.
     if (/^(?:coord|ta-failure|decision|release-event|rla-held-event|rla-command-reply|rla-question-reply):[^:]+:[^:]+$/.test(provenanceKey)
       && provenanceKey.split(':')[2] !== msg.to) {
       throw new Error('provenance recipient does not match message recipient');
     }
+    msg = this.addressed(msg, false);
     return this.withPostedEvents(() => {
       const meta = envelopeMetaSql(this.db, true);
       const fromKindSql = columnPresent(this.db, 'from_kind') ? 'm.from_kind' : 'NULL AS from_kind';
@@ -1024,7 +1131,7 @@ export class MsgStore {
     const correlationId = msg.correlationId ?? (msg.replyTo !== undefined && columnPresent(this.db, 'correlation_id')
       ? ((this.db.query('SELECT correlation_id FROM msg_messages WHERE id = ?').get(msg.replyTo) as { correlation_id: string | null } | null)?.correlation_id ?? undefined)
       : undefined);
-    const createdAt = new Date().toISOString();
+    const createdAt = this.clock().toISOString();
     if (msg.supersedes !== undefined && !this.db.query('SELECT 1 FROM msg_messages WHERE id = ?').get(msg.supersedes)) throw new Error(`superseded message not found: #${msg.supersedes}`);
     // §5 canonical intent (v2 rows never store NULL): absent intent maps through the §1b legacy-kind table —
     // identical to the v1 read-path normalization (`fromRow`).
@@ -1042,8 +1149,12 @@ export class MsgStore {
     const result = this.db.query(`INSERT INTO msg_messages(sender, recipient, body, kind, reply_to, created_at, expires_at, priority, supersedes, provenance_json, from_kind, intent, refs_json, deadline_at, needs_ack, crown_directive, schema_version, body_ref_json, origin_seat, origin_delegated, done_when, body_sha256, post_attempt, correlation_id, result_json)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(msg.from, msg.to, msg.body, msg.kind ?? null, msg.replyTo ?? null, createdAt, msg.expiresAt ?? null, msg.priority ?? null, msg.supersedes ?? null, msg.provenance ? JSON.stringify(msg.provenance) : null, fromKind, intent, msg.refs ? JSON.stringify(msg.refs) : null, msg.deadlineAt ?? null, needsAck ? 1 : 0, msg.crownDirective ?? null, 2, null, origin?.seat ?? null, origin?.delegatedByCrown === undefined ? null : (origin.delegatedByCrown ? 1 : 0), msg.doneWhen ?? null, messageBodySha256(msg.body), attemptToken ?? null, correlationId ?? null, msg.result ? JSON.stringify(msg.result) : null);
     const id = Number(result.lastInsertRowid);
+    recordProxyLesson(this.db, { id, from: msg.from, body: msg.body, createdAt });
     // CROWN-GOAL-APPLY — the structured goal rides its own column (same transaction as the INSERT above).
     if (msg.goal !== undefined && columnPresent(this.db, 'goal_text')) this.db.query('UPDATE msg_messages SET goal_text = ? WHERE id = ?').run(msg.goal, id);
+    // OP-SILENCE-TURN-MAIL — an automatic door (explicit, else the process door) marks its row; a turn leaves it NULL.
+    const door = mailDoorOf(msg.door);
+    if (door !== undefined && columnPresent(this.db, 'door')) this.db.query('UPDATE msg_messages SET door = ? WHERE id = ?').run(door, id);
     this.queueBell(msg.to, id);
     // SEAT-INBOX B1-C §4a — posted = 원장 커밋. 수신자 칸은 주소 그대로(ALL · group 포함).
     recordReceiptOn(this.db, { messageId: id, recipient: msg.to, state: 'posted', source: 'ledger' }, () => new Date(createdAt),
@@ -1219,18 +1330,51 @@ export class MsgStore {
     return listReceiptsOn(this.db, { ...query, ...(query.from === undefined ? {} : { from: canonicalSeatId(query.from) }) });
   }
 
+  /** Persist a caller-owned request ID and its normalized payload atomically with the message.
+   * Reusing an ID for a different payload is an error, even after a process restart. Unlike
+   * windowed dedupe, this always creates a distinct message for a distinct request ID. */
+  postIdempotent(requestId: string, input: MessageEnvelope): Message {
+    if (typeof requestId !== 'string' || !requestId.trim()) throw new Error('requestId must be nonempty');
+    const message = validateMessageEnvelope(input);
+    const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
+      : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => [k, canonical(v)])) : value;
+    const payload = JSON.stringify(canonical(message));
+    return this.withPostedEvents(() => {
+      const prior = this.db.query('SELECT payload, message_id FROM msg_request_posts WHERE request_id = ?').get(requestId) as { payload: string; message_id: number } | null;
+      if (prior) {
+        if (prior.payload !== payload) throw new Error(`requestId payload conflict: ${requestId}`);
+        const existing = this.getMessage(prior.message_id);
+        if (!existing) throw new Error(`requestId message missing: ${requestId}`);
+        return { ...existing, deduped: true };
+      }
+      if (message.to.startsWith('group:') && !this.db.query('SELECT 1 FROM msg_groups WHERE address = ?').get(message.to)) throw new Error(`group not found: ${message.to}`);
+      const posted = this.insertMessage(message);
+      this.db.query('INSERT INTO msg_request_posts(request_id, payload, message_id) VALUES (?, ?, ?)').run(requestId, payload, posted.id);
+      return posted;
+    });
+  }
   /** `dedupe: true` = the sender idempotency key applies (see {@link MSG_DEDUPE_WINDOW_MS}). */
   post(input: MessageEnvelope, options: { dedupe?: boolean; attemptToken?: string } = {}): Message {
-    const message = validateMessageEnvelope(input);
+    // MAIL-DEAD-ADDRESS-GUARD — a sender entrance (dedupe) with no automatic door is a seat's own post: refused at a dead address.
+    const message = this.addressed(validateMessageEnvelope(input), options.dedupe === true && mailDoorOf(input.door) === undefined);
     // ELN-MSG-POST-IDEMPOTENT — the lookup and the insert share one IMMEDIATE transaction on EVERY branch (a seat,
     // `group:`, `ALL`): a concurrent identical post waits for this one and then finds it (no unique index can express
     // «within N minutes»). Sender entrances (`msg post`, MsgPost) opt in; programmatic producers keep exact append.
     const windowMs = options.dedupe === true ? this.dedupeWindowMs : 0;
-    const recent = (): Message | null => windowMs > 0
-      ? this.findRecentPost(message, new Date(Date.now() - windowMs).toISOString())
-      : null;
+    const causeKey = messageCauseKey(message);
+    const hasCauseRef = (message.refs ?? []).some(ref => /^(?:causeRef|dedupKey):/i.test(ref));
+    const now = this.clock();
+    const recent = (): Message | null => {
+      if (windowMs <= 0 || causeFoldProtected(message)) return null;
+      if (causeKey) return this.findRecentCausePost(message, causeKey, new Date(now.getTime() - windowMs).toISOString(), now.toISOString());
+      // State reports without a known explicit cause must not be conflated by the old body-based rule.
+      if (hasCauseRef || /^(?:status|receipt)$/i.test(message.kind ?? '')) return null;
+      return this.findRecentPost(message, new Date(now.getTime() - windowMs).toISOString());
+    };
     const insert = (envelope: MessageEnvelope): Message => this.insertMessage(envelope, options.attemptToken);
     let posted: Message = this.withPostedEvents((): Message => {
+      const eventCause = explicitCauseKey(message);
+      if (eventCause) this.recordCauseEvent(message, eventCause, now.toISOString());
       if (message.to.startsWith('group:')) {
         if (!this.db.query('SELECT 1 FROM msg_groups WHERE address = ?').get(message.to)) throw new Error(`group not found: ${message.to}`);
         const existing = recent();
@@ -1942,7 +2086,7 @@ export const MSG_SLA_ALERTS_SCHEMA = `CREATE TABLE IF NOT EXISTS msg_sla_alerts 
   message_id INTEGER NOT NULL, recipient TEXT NOT NULL, stage TEXT NOT NULL, target TEXT NOT NULL,
   alert_id INTEGER NOT NULL, at TEXT NOT NULL, PRIMARY KEY (message_id, recipient, stage, target))`;
 
-export function defaultMsgStorePath(): string { return join(elanousStateRoot(), 'msg', 'messages.db'); }
+export { defaultMsgStorePath } from './msg-path.js';
 export function openMsgStore(path?: string, options: { archivePath?: string } = {}): MsgStore { return new MsgStore(path, options); }
 export function openMsgStoreReadOnly(path?: string, options: { archivePath?: string } = {}): MsgStore { return new MsgStore(path, { ...options, readOnly: true }); }
 
@@ -2056,7 +2200,7 @@ export function readUnreadSource(recipient: string, path: string = defaultMsgSto
 }
 
 const V2_CORE_COLUMNS = ['intent', 'refs_json', 'deadline_at', 'needs_ack', 'crown_directive', 'schema_version', 'body_ref_json', 'correlation_id', 'result_json'] as const;
-const V2_ORIGIN_COLUMNS = ['origin_seat', 'origin_delegated', 'done_when', 'goal_text'] as const;
+const V2_ORIGIN_COLUMNS = ['origin_seat', 'origin_delegated', 'done_when', 'goal_text', 'door'] as const;
 
 function columnPresent(db: Database, name: string): boolean {
   return (db.query("SELECT COUNT(*) AS count FROM pragma_table_info('msg_messages') WHERE name = ?")

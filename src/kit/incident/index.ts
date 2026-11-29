@@ -1,0 +1,472 @@
+// kit/incident — INCIDENT-ONE-OWNER-CLOCK ⊕ LOOP-AGENT-V3-CLOSED-LOOP readback (대표 11-29 10:3x · 16:2x «다 너무 느립니다. 오늘 다»).
+//
+// S: 11-29 — watchers-check looked for 3 h and did nothing · eln OP was silent 2 h and only Claude OP's hourly check caught it ·
+//    16 seats were woken and nobody checked that any of them restarted. Several supervisors see the same fault, each sends
+//    its own card to «someone», and no card carries a clock (the bystander effect: the more watchers, the less anyone moves).
+// C: one detection = ONE incident (the same key from several detectors merges) · exactly one named owner (none given → the
+//    coordinator, and the detector is marked as an alarm-fatigue candidate) · a severity clock · an expired clock climbs the
+//    ladder owner → coordinator → eln OP → 대표 card · and every action a supervisor takes reads back (assigned → claimed ·
+//    woken → turn opened · request → reply/ack) — no readback by the deadline = one retry, then an incident.
+// Q: what is the one shared piece the land-refusal ladder (#40846), the missing-party guard and the owner-less detector
+//    refusal can all call instead of writing their own ladder?
+// A: this kit, on the existing case ledger (kit/case-ledger · one row per transition · `note` rows for merges and ladder
+//    steps). Policy numbers in policy.yaml. No I/O besides the ledger files and the caller's `post` / `card` ports.
+//
+// 세 얼굴: 관측 = `<stateRoot>/cases/<domain>.jsonl` (the incident rows: owner · holder · step · deadlineAt · detectors) ⊕
+//          `<stateRoot>/incidents/readbacks.jsonl` (pending · met · retry · failed) ⊕ `incidentStats` (open · overdue · by step ·
+//          ownerless detectors) / 판단 근거 = policy.yaml (ladder · clock per severity · flood caps · readback deadlines) /
+//          수복과 인계 = the ladder itself: every climb is one mail to the next holder with the next deadline; the top step is
+//          one 대표 card (`card` port) and the incident stays `escalated` until someone resolves it.
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { appendAuditSafe, readAuditTail } from '../audit-ledger/index.js';
+import { moveCase, noteCase, openCase, readCases, type Case } from '../case-ledger/index.js';
+
+// ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export type LadderRole = 'owner' | 'coordinator' | 'eln_op' | 'crown';
+const ROLES: readonly LadderRole[] = ['owner', 'coordinator', 'eln_op', 'crown'];
+export interface IncidentPolicy {
+  readonly domain: string;
+  readonly ladder: readonly LadderRole[];
+  readonly elnOp: string;
+  readonly crown: string;
+  readonly clockMin: Readonly<Record<string, number>>;
+  readonly defaultSeverity: string;
+  readonly coordinatorDefault: string;
+  readonly families: readonly { readonly re: RegExp; readonly coordinator: string }[];
+  readonly flood: { readonly openPerDetectorMax: number; readonly mailPerTickMax: number; readonly crownPerDetectorH: number };
+  readonly readback: { readonly retry: number; readonly severity: string; readonly deadlineMin: Readonly<Record<string, number>> };
+  readonly ownerless: { readonly windowH: number; readonly demoteAt: number };
+  /** One writer per ledger: the longest wait for the lock before a call gives up (the next tick retries). */
+  readonly lockWaitMs: number;
+}
+export const POLICY_PATH = join(import.meta.dir, 'policy.yaml');
+
+const posNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+const nonNeg = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+const word = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const numMap = (v: unknown): Record<string, number> | null => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const out: Record<string, number> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) { const n = posNum(x); if (n === null) return null; out[k] = n; }
+  return Object.keys(out).length ? out : null;
+};
+
+/** Parse policy.yaml. Every field is required — a missing one is an error, never a silent default (fail-closed). */
+export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | null; error: string | null } {
+  const bad = (error: string) => ({ policy: null, error: `incident policy: ${error}` });
+  let y: Record<string, unknown>;
+  try { y = parse(text) as Record<string, unknown>; } catch (e) { return bad(`yaml ${e instanceof Error ? e.message : String(e)}`); }
+  if (!y || typeof y !== 'object') return bad('not a mapping');
+  const domain = word(y.domain); if (!domain || !/^[a-z][a-z0-9-]{0,62}$/u.test(domain)) return bad('domain (slug) required');
+  const ladder = Array.isArray(y.ladder) ? y.ladder.filter((x): x is LadderRole => ROLES.includes(x as LadderRole)) : [];
+  if (!Array.isArray(y.ladder) || ladder.length !== y.ladder.length || ladder[0] !== 'owner' || new Set(ladder).size !== ladder.length) return bad('ladder must start with owner and name each of owner · coordinator · eln_op · crown at most once');
+  const elnOp = word(y.eln_op); const crown = word(y.crown); const coordinatorDefault = word(y.coordinator_default);
+  if (!elnOp || !crown || !coordinatorDefault) return bad('eln_op · crown · coordinator_default required');
+  const clockMin = numMap(y.clock_min); if (!clockMin) return bad('clock_min (severity → positive minutes) required');
+  const defaultSeverity = word(y.default_severity); if (!defaultSeverity || !(defaultSeverity in clockMin)) return bad('default_severity must name a clock_min key');
+  const families: { re: RegExp; coordinator: string }[] = [];
+  for (const f of Array.isArray(y.families) ? y.families : []) {
+    const m = word((f as { match?: unknown })?.match); const c = word((f as { coordinator?: unknown })?.coordinator);
+    if (!m || !c) return bad('families[] needs match and coordinator');
+    try { families.push({ re: new RegExp(m, 'u'), coordinator: c }); } catch { return bad(`families match ${JSON.stringify(m)} is not a regex`); }
+  }
+  const fl = (y.flood ?? {}) as Record<string, unknown>;
+  const openPerDetectorMax = posNum(fl.open_per_detector_max); const mailPerTickMax = posNum(fl.mail_per_tick_max); const crownPerDetectorH = posNum(fl.crown_per_detector_h);
+  if (!openPerDetectorMax || !mailPerTickMax || !crownPerDetectorH) return bad('flood.open_per_detector_max · flood.mail_per_tick_max · flood.crown_per_detector_h required');
+  const rb = (y.readback ?? {}) as Record<string, unknown>;
+  const retry = nonNeg(rb.retry); const rbSev = word(rb.severity); const deadlineMin = numMap(rb.deadline_min);
+  if (retry === null || !rbSev || !(rbSev in clockMin) || !deadlineMin || !('default' in deadlineMin)) return bad('readback.retry · readback.severity (a clock_min key) · readback.deadline_min (with default) required');
+  const ol = (y.ownerless ?? {}) as Record<string, unknown>;
+  const windowH = posNum(ol.window_h); const demoteAt = posNum(ol.demote_at);
+  if (!windowH || !demoteAt) return bad('ownerless.window_h · ownerless.demote_at required');
+  const lockWaitMs = posNum((y.lock as Record<string, unknown> | undefined)?.wait_ms); if (!lockWaitMs) return bad('lock.wait_ms required');
+  return { policy: { domain, ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, mailPerTickMax, crownPerDetectorH },
+    readback: { retry, severity: rbSev, deadlineMin }, ownerless: { windowH, demoteAt }, lockWaitMs }, error: null };
+}
+
+export function loadIncidentPolicy(path = POLICY_PATH): { policy: IncidentPolicy | null; error: string | null } {
+  try { return existsSync(path) ? parseIncidentPolicy(readFileSync(path, 'utf8')) : { policy: null, error: `incident policy: ${path} missing` }; }
+  catch (e) { return { policy: null, error: `incident policy: ${e instanceof Error ? e.message : String(e)}` }; }
+}
+
+// ── ports ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** One notification the kit asks the caller to send (it never sends mail itself). */
+export interface IncidentNotice {
+  readonly kind: 'mail' | 'card';
+  readonly to: string;
+  readonly role: LadderRole;
+  readonly key: string;
+  readonly body: string;
+  /** The holder's deadline — the mail's deadlineAt. Absent on the 대표 card (it has no clock above it). */
+  readonly deadlineAt?: string;
+  /** Dedupe key for the mail store: `incident:<key>:<episode>:<step>` — one mail per step per episode. */
+  readonly dedupeKey: string;
+}
+export interface IncidentIo {
+  readonly stateRoot: string;
+  readonly policy: IncidentPolicy;
+  /** Domain override (default policy.domain). */
+  readonly domain?: string;
+  /** Send one notice (mail or 대표 card). Absent = the caller sends the returned notices itself. */
+  notify?(n: IncidentNotice): void;
+}
+
+// ── incidents ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface IncidentMeta {
+  readonly kind: 'incident';
+  readonly severity: string;
+  readonly coordinator: string;
+  /** Ladder index of the current holder (0 = owner). */
+  readonly step: number;
+  readonly holder: string;
+  readonly deadlineAt: string;
+  /** Every detector that raised this key in this episode (first = the opener). */
+  readonly detectors: readonly string[];
+  readonly ownerBasis: 'named' | 'coordinator-fallback';
+  /** Detections merged into this incident (≥ 1). */
+  readonly count: number;
+  readonly detail: string;
+  /** The caller's own clock (minutes per ladder step) from its YAML — overrides the severity clock for this incident. */
+  readonly clockMin?: number;
+  /** Set on the 대표 rung: when the card went out · or the key of the card this one was folded into (crown flood guard). */
+  readonly cardedAt?: string;
+  readonly foldedInto?: string;
+}
+export interface Incident { readonly key: string; readonly state: Case['state']; readonly owner: string; readonly detectedAt: string; readonly updatedAt: string; readonly meta: IncidentMeta; readonly history: Case['history'] }
+
+const asIncident = (c: Case): Incident | null => (c.meta?.kind === 'incident' ? { key: c.id, state: c.state, owner: c.owner, detectedAt: c.detectedAt, updatedAt: c.updatedAt, meta: c.meta as unknown as IncidentMeta, history: c.history } : null);
+const domainOf = (io: IncidentIo): string => io.domain ?? io.policy.domain;
+export const readIncidents = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): Incident[] =>
+  readCases(io.stateRoot, domainOf(io as IncidentIo)).map(asIncident).filter((x): x is Incident => x !== null);
+
+// ── one writer at a time per ledger (Terra #40850 r1: two supervisors raising the same key in the same instant both read
+// «absent» and both opened — two mails, a lost detector). An exclusive lock file per ledger holding the holder's pid ·
+// re-entrant in-process · taken over only when that pid is gone (r2: never from a live holder) · bounded wait in every
+// branch (r2: an unwritable dir must not spin) — busy → the caller's next tick retries the same detection.
+const held = new Set<string>();
+function holderAlive(path: string): boolean | null {
+  let pid: number;
+  try { pid = Number(readFileSync(path, 'utf8').trim()); } catch { return null; } // vanished or unreadable → retry the open
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+function withLock<T>(path: string, waitMs: number, fn: () => T, onBusy: () => T): T {
+  if (held.has(path)) return fn();
+  try { mkdirSync(join(path, '..'), { recursive: true }); } catch { /* the open below reports it */ }
+  const until = Date.now() + waitMs; let fd: number | null = null;
+  while (fd === null) {
+    try { fd = openSync(path, 'wx'); writeSync(fd, String(process.pid)); break; }
+    catch {
+      if (fd !== null) break;
+      if (Date.now() > until) return onBusy(); // every branch is bounded (Terra r3: a failing unlink must not spin)
+      const alive = holderAlive(path);
+      // a dead holder: remove the lock only if it still names that dead pid (narrows the swap window to one read)
+      if (alive === false) { const dead = (() => { try { return readFileSync(path, 'utf8'); } catch { return null; } })(); try { if (dead !== null && holderAlive(path) === false && readFileSync(path, 'utf8') === dead) unlinkSync(path); } catch { /* another taker won */ } continue; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+  held.add(path);
+  try { return fn(); } finally { held.delete(path); try { closeSync(fd); } catch { /* closed */ } try { unlinkSync(path); } catch { /* gone */ } }
+}
+const ledgerLock = (stateRoot: string, name: string): string => join(stateRoot, 'incidents', `${name}.lock`);
+
+const SEAT_RE = /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/u;
+const clockOf = (p: IncidentPolicy, sev: string): number => p.clockMin[sev] ?? p.clockMin[p.defaultSeverity]!;
+/** The incident's clock: its own (raise `clockMin`) else its severity's. */
+const clockFor = (p: IncidentPolicy, m: Pick<IncidentMeta, 'severity' | 'clockMin'>): number => m.clockMin ?? clockOf(p, m.severity);
+const sevRank = (p: IncidentPolicy, sev: string): number => clockOf(p, sev); // a shorter clock = more severe
+const iso = (ms: number): string => new Date(ms).toISOString();
+const hhmm = (s: string): string => s.slice(11, 16);
+
+/** The coordinator above `owner`: the caller's · the first family rule · the default — never the owner itself (→ eln OP). */
+export function coordinatorOf(p: IncidentPolicy, owner: string, named?: string | null): string {
+  const fam = p.families.map(f => { const m = f.re.exec(owner); return m ? f.coordinator.replace(/\$(\d)/gu, (_, i: string) => m[Number(i)] ?? '') : null; }).find(x => !!x);
+  return [named, fam, p.coordinatorDefault].find((x): x is string => !!x && x !== owner) ?? p.elnOp;
+}
+
+/** The address holding ladder step `i` of an incident. */
+function addressAt(p: IncidentPolicy, i: number, owner: string, coordinator: string): string {
+  const role = p.ladder[i]!;
+  return role === 'owner' ? owner : role === 'coordinator' ? coordinator : role === 'eln_op' ? p.elnOp : p.crown;
+}
+/** The next step above `step` whose address differs from the current holder (a step naming the same seat is skipped). */
+function nextStep(p: IncidentPolicy, step: number, owner: string, coordinator: string): number | null {
+  const cur = addressAt(p, step, owner, coordinator);
+  for (let i = step + 1; i < p.ladder.length; i++) if (p.ladder[i] === 'crown' || addressAt(p, i, owner, coordinator) !== cur) return i;
+  return null;
+}
+
+function noticeFor(p: IncidentPolicy, inc: { key: string; owner: string; meta: IncidentMeta; detectedAt: string }, step: number, climbed: boolean): IncidentNotice {
+  const role = p.ladder[step]!;
+  const to = addressAt(p, step, inc.owner, inc.meta.coordinator);
+  const next = nextStep(p, step, inc.owner, inc.meta.coordinator);
+  const nextTo = next === null ? null : addressAt(p, next, inc.owner, inc.meta.coordinator);
+  const who = inc.meta.ownerBasis === 'coordinator-fallback' ? `책임자 없는 감지(${inc.meta.detectors[0]}) → 조율자 ${inc.owner}` : `책임자 ${inc.owner}`;
+  const dedupeKey = `incident:${inc.key}:${inc.detectedAt}:${step}`;
+  const head = `[사건 ${inc.key} · ${inc.meta.severity}${climbed ? ` · 상향 ${step}/${p.ladder.length - 1} ${role}` : ''}]`;
+  const seen = `감지 ${inc.meta.detectors.join('·')}${inc.meta.count > 1 ? ` (${inc.meta.count}회 병합)` : ''}`;
+  if (role === 'crown') return { kind: 'card', to, role, key: inc.key, dedupeKey,
+    body: `${head} ${inc.meta.detail} — ${[...new Set(p.ladder.slice(0, step).map((_, i) => addressAt(p, i, inc.owner, inc.meta.coordinator)))].join(' → ')} 모두 시계 안에 움직이지 않았다 · ${who} · ${seen} · CEO 결정 필요` };
+  return { kind: 'mail', to, role, key: inc.key, dedupeKey, deadlineAt: inc.meta.deadlineAt,
+    body: `${head} ${inc.meta.detail} — ${who}${climbed ? ` 가 시계 안에 움직이지 않아 ${to} 에게 넘어왔다` : ''} · ${seen} · 시계 ${clockFor(p, inc.meta)}분(${hhmm(inc.meta.deadlineAt)}Z)${nextTo ? ` 만료 → ${nextTo}` : ''} · 닫기 = 원인 정상화 후 resolve` };
+}
+
+export interface RaiseInput {
+  /** The incident key — the same key from any detector is the same incident (merge). Detector-independent: name the fault, not the watcher. */
+  readonly key: string;
+  /** The named owner (exactly one seat). Absent / empty → the coordinator owns it and the detector is marked owner-less. */
+  readonly owner?: string | null;
+  readonly severity?: string;
+  readonly detail: string;
+  /** The detector (supervisor / loop agent / graph) raising it. */
+  readonly by: string;
+  /** The owner's coordinator, when the caller knows it (the cell's coordinator · the seat family) — else policy.families. */
+  readonly coordinator?: string | null;
+  readonly refs?: readonly string[];
+  /** The caller's own clock from its YAML (minutes per ladder step) — e.g. land-graph's incident.clock_min. Absent = severity clock. */
+  readonly clockMin?: number;
+  /** The opening row's reason (default «owner X (named) · coordinator Y»). */
+  readonly why?: string;
+}
+export interface RaiseResult {
+  readonly incident: Incident | null;
+  /** opened = a new incident · merged = joined an unresolved one · flooded = folded into the detector's roll-up · refused = bad input / write failed */
+  readonly outcome: 'opened' | 'merged' | 'flooded' | 'refused';
+  readonly notices: readonly IncidentNotice[];
+  readonly error?: string;
+}
+
+/** Raise one detection. Idempotent per key while the incident is unresolved (a second detector merges: no second mail).
+ *  One writer at a time per ledger (lock busy past the wait → refused · the next detection raises it again). */
+export function raise(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult {
+  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy.lockWaitMs, () => raiseLocked(io, input, now), () => ({ incident: null, outcome: 'refused', notices: [], error: 'ledger busy' }));
+}
+function raiseLocked(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult {
+  const p = io.policy; const domain = domainOf(io);
+  const refused = (error: string): RaiseResult => ({ incident: null, outcome: 'refused', notices: [], error });
+  if (!input.key || input.key.length > 200) return refused('key required (≤ 200 chars)');
+  if (!input.by || !SEAT_RE.test(input.by)) return refused('by (detector address) required');
+  const severity = input.severity ?? p.defaultSeverity;
+  if (!(severity in p.clockMin)) return refused(`severity ${JSON.stringify(severity)} is not in clock_min`);
+  if (input.clockMin !== undefined && !(Number.isFinite(input.clockMin) && input.clockMin > 0)) return refused('clockMin must be positive minutes');
+  const named = input.owner && SEAT_RE.test(input.owner.trim()) ? input.owner.trim() : null;
+  const all = readIncidents(io);
+  const cur = all.find(i => i.key === input.key && i.state !== 'resolved');
+  if (cur) {
+    // merge: one more detection of the same fault — no new incident, no new mail. A more severe detection shortens the clock.
+    const sharper = sevRank(p, severity) < sevRank(p, cur.meta.severity);
+    const deadline = sharper ? iso(Math.min(Date.parse(cur.meta.deadlineAt), now.getTime() + clockOf(p, severity) * 60_000)) : cur.meta.deadlineAt;
+    const meta: Partial<IncidentMeta> = { count: cur.meta.count + 1, ...(cur.meta.detectors.includes(input.by) ? {} : { detectors: [...cur.meta.detectors, input.by] }),
+      ...(sharper ? { severity, deadlineAt: deadline } : {}) };
+    const c = noteCase(io.stateRoot, domain, cur.key, { by: input.by, why: `merged: ${input.by} saw the same fault${sharper ? ` · severity ${cur.meta.severity} → ${severity}` : ''} — ${input.detail.slice(0, 200)}`, meta, ...(input.refs?.length ? { refs: input.refs } : {}) }, now);
+    return { incident: c ? asIncident(c) : cur, outcome: 'merged', notices: [] };
+  }
+  // flood guard: a detector with too many unresolved incidents folds every further new key into one roll-up incident
+  const mine = input.key.startsWith('flood:') ? [] : all.filter(i => i.state !== 'resolved' && i.meta.detectors[0] === input.by && !i.key.startsWith('flood:'));
+  if (mine.length >= p.flood.openPerDetectorMax) {
+    const r = raise(io, { key: `flood:${input.by}`, owner: coordinatorOf(p, input.by), severity, by: input.by, refs: input.refs,
+      detail: `${input.by} 가 미해결 사건 ${mine.length}건을 가진 채 새 감지를 올린다(폭주 방지 · 최신 ${input.key}: ${input.detail.slice(0, 120)}) — 감지기 점검` }, now);
+    return { ...r, outcome: r.outcome === 'refused' ? 'refused' : 'flooded' };
+  }
+  const owner = named ?? coordinatorOf(p, input.by, input.coordinator);
+  const coordinator = named ? coordinatorOf(p, named, input.coordinator) : coordinatorOf(p, owner);
+  const clock = input.clockMin ?? clockOf(p, severity);
+  const deadlineAt = iso(now.getTime() + clock * 60_000);
+  const meta: IncidentMeta = { kind: 'incident', severity, coordinator, step: 0, holder: owner, deadlineAt, detectors: [input.by], ownerBasis: named ? 'named' : 'coordinator-fallback', count: 1, detail: input.detail.slice(0, 400),
+    ...(input.clockMin !== undefined ? { clockMin: input.clockMin } : {}) };
+  const c = openCase(io.stateRoot, { domain, id: input.key, subject: input.detail.slice(0, 160), owner, slaMin: clock, by: input.by,
+    why: input.why ?? (named ? `owner ${owner} (named) · coordinator ${coordinator}` : `no owner named by ${input.by} → coordinator ${owner}`), refs: input.refs, meta: meta as unknown as Record<string, unknown> }, now);
+  const inc = c ? asIncident(c) : null;
+  if (!inc) return refused('ledger write failed');
+  const n = noticeFor(p, inc, 0, false);
+  io.notify?.(n);
+  return { incident: inc, outcome: 'opened', notices: [n] };
+}
+
+export interface TickResult {
+  readonly climbed: readonly string[];
+  readonly carded: readonly string[];
+  /** Expired clocks left for the next tick (mail_per_tick_max reached). */
+  readonly deferred: readonly string[];
+  readonly notices: readonly IncidentNotice[];
+}
+
+/** Climb every expired clock one step (most severe · oldest deadline first · at most mail_per_tick_max). `only` limits the
+ *  tick to incidents a given detector opened or joined (a supervisor ticks its own; a domain owner ticks all). */
+export function tick(io: IncidentIo, now: Date, opts: { only?: (i: Incident) => boolean } = {}): TickResult {
+  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy.lockWaitMs, () => tickLocked(io, now, opts), () => ({ climbed: [], carded: [], deferred: [], notices: [] }));
+}
+function tickLocked(io: IncidentIo, now: Date, opts: { only?: (i: Incident) => boolean }): TickResult {
+  const p = io.policy; const domain = domainOf(io); const nowMs = now.getTime();
+  const due = readIncidents(io).filter(i => (i.state === 'detected' || i.state === 'acting') && Date.parse(i.meta.deadlineAt) <= nowMs && (!opts.only || opts.only(i)))
+    .sort((a, b) => sevRank(p, a.meta.severity) - sevRank(p, b.meta.severity) || Date.parse(a.meta.deadlineAt) - Date.parse(b.meta.deadlineAt) || a.key.localeCompare(b.key));
+  const climbed: string[] = []; const carded: string[] = []; const deferred: string[] = []; const notices: IncidentNotice[] = [];
+  // crown flood guard: per first detector, at most crown_per_detector_h cards in the last hour — the rest fold into the latest
+  const crownSince = nowMs - 3_600_000;
+  const crowned = new Map<string, string[]>();
+  for (const i of readIncidents(io)) if (i.meta.cardedAt && Date.parse(i.meta.cardedAt) >= crownSince) crowned.set(i.meta.detectors[0]!, [...(crowned.get(i.meta.detectors[0]!) ?? []), i.key]);
+  for (const i of due) {
+    if (notices.length >= p.flood.mailPerTickMax) { deferred.push(i.key); continue; }
+    const step = nextStep(p, i.meta.step, i.owner, i.meta.coordinator);
+    if (step === null) continue; // the ladder has no step above (a ladder without crown) — stays with the top holder
+    const role = p.ladder[step]!;
+    const holder = addressAt(p, step, i.owner, i.meta.coordinator);
+    const deadlineAt = iso(nowMs + clockFor(p, i.meta) * 60_000);
+    const why = `clock ${clockFor(p, i.meta)}m expired at ${hhmm(i.meta.deadlineAt)}Z · ${i.meta.holder} did not resolve → ${role} ${holder}`;
+    const det = i.meta.detectors[0]!; const prior = crowned.get(det) ?? [];
+    const fold = role === 'crown' && prior.length >= p.flood.crownPerDetectorH ? prior[prior.length - 1]! : null;
+    const meta = { step, holder, ...(role === 'crown' ? (fold ? { foldedInto: fold } : { cardedAt: now.toISOString() }) : { deadlineAt }) };
+    // the top holder of the ladder (the CEO card · or eln OP on a ladder without crown) = escalated: no clock above it
+    const top = nextStep(p, step, i.owner, i.meta.coordinator) === null;
+    const c = role === 'crown' || top ? moveCase(io.stateRoot, domain, i.key, 'escalated', { by: 'incident:clock', why: fold ? `${why} · CEO card folded into ${fold} (${det} already carded ${prior.length} in 1 h)` : why, meta }, now)
+      : noteCase(io.stateRoot, domain, i.key, { by: 'incident:clock', why, meta }, now);
+    const inc = c ? asIncident(c) : null;
+    if (!inc) continue; // write failed — the clock is still expired, the next tick climbs
+    if (fold) { carded.push(`${i.key}→${holder}(folded:${fold})`); continue; }
+    if (role === 'crown') crowned.set(det, [...prior, i.key]);
+    const n = noticeFor(p, inc, step, true);
+    io.notify?.(n); notices.push(n);
+    (role === 'crown' ? carded : climbed).push(`${i.key}→${holder}`);
+  }
+  return { climbed, carded, deferred, notices };
+}
+
+/** Close an incident (its fault is normal again). Unknown / already resolved → null. */
+export function resolve(io: IncidentIo, key: string, m: { by: string; why: string }, now: Date): Incident | null {
+  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy.lockWaitMs, () => resolveLocked(io, key, m, now), () => null);
+}
+function resolveLocked(io: IncidentIo, key: string, m: { by: string; why: string }, now: Date): Incident | null {
+  const cur = readIncidents(io).find(i => i.key === key);
+  if (!cur || cur.state === 'resolved') return null;
+  const c = moveCase(io.stateRoot, domainOf(io), key, 'resolved', m, now);
+  return c ? asIncident(c) : null;
+}
+
+export interface IncidentStats {
+  readonly open: number; readonly overdue: number;
+  readonly byRole: Readonly<Record<string, number>>;
+  /** Detectors that raised ≥ ownerless.demote_at owner-less incidents in the window — alarm-fatigue (demotion) candidates. */
+  readonly ownerlessDetectors: readonly { readonly detector: string; readonly n: number }[];
+}
+export function incidentStats(io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>, now: Date): IncidentStats {
+  const p = io.policy; const all = readIncidents(io); const nowMs = now.getTime();
+  const open = all.filter(i => i.state !== 'resolved');
+  const byRole: Record<string, number> = {};
+  for (const i of open) { const r = p.ladder[i.meta.step] ?? '?'; byRole[r] = (byRole[r] ?? 0) + 1; }
+  const since = nowMs - p.ownerless.windowH * 3_600_000; const n = new Map<string, number>();
+  for (const i of all) if (i.meta.ownerBasis === 'coordinator-fallback' && Date.parse(i.detectedAt) >= since && !i.key.startsWith('flood:')) n.set(i.meta.detectors[0]!, (n.get(i.meta.detectors[0]!) ?? 0) + 1);
+  return { open: open.length, overdue: open.filter(i => i.state !== 'escalated' && Date.parse(i.meta.deadlineAt) <= nowMs).length, byRole,
+    ownerlessDetectors: [...n].filter(([, k]) => k >= p.ownerless.demoteAt).map(([detector, k]) => ({ detector, n: k })).sort((a, b) => b.n - a.n || a.detector.localeCompare(b.detector)) };
+}
+
+// ── readback (closed loop) ─────────────────────────────────────────────────────────────────────────────────────────
+
+export type ReadbackState = 'pending' | 'met' | 'retry' | 'failed';
+export interface Readback {
+  readonly id: string;
+  /** The check kind: assign (→ claimed) · wake (→ turn opened) · request (→ reply / ack) · any other the caller's probe knows. */
+  readonly action: string;
+  /** The seat (or cell · mail id) the action went to. */
+  readonly target: string;
+  /** The issuer (supervisor address) — the readback's owner when `owner` is absent. */
+  readonly by: string;
+  readonly owner?: string;
+  readonly severity: string;
+  /** The issuer's own action name and target to re-run on retry (e.g. a loop agent's `assign` on `CELL@SEAT`). */
+  readonly act?: string;
+  readonly actTarget?: string;
+  readonly ref?: string;
+  readonly issuedAt: string;
+  readonly deadlineAt: string;
+  readonly attempt: number;
+  readonly state: ReadbackState;
+  readonly why?: string;
+}
+export const READBACK_SCHEMA = 'incident-readback/1';
+export const readbackPath = (stateRoot: string): string => join(stateRoot, 'incidents', 'readbacks.jsonl');
+
+/** Latest row per readback id. */
+export function readReadbacks(stateRoot: string, limit = 0): Readback[] { // 0 = every row in the ledger tail (2 MB)
+  const by = new Map<string, Readback>();
+  for (const r of readAuditTail<Readback>(readbackPath(stateRoot), limit)) if (r && typeof r.id === 'string' && r.state) by.set(r.id, r);
+  return [...by.values()];
+}
+const writeRb = (stateRoot: string, r: Readback): boolean => appendAuditSafe(readbackPath(stateRoot), READBACK_SCHEMA, r as unknown as Record<string, unknown>);
+
+export interface ReadbackInput {
+  readonly action: string; readonly target: string; readonly by: string;
+  readonly owner?: string; readonly severity?: string; readonly act?: string; readonly actTarget?: string;
+  /** The action's own id (mail id · cell id · run id) — one readback per (action · target · ref). */
+  readonly ref?: string;
+  /** Override the policy deadline (minutes from now). */
+  readonly deadlineMin?: number;
+}
+
+/** Register the readback an action expects. The same (action · target · ref) while pending is not registered twice. */
+export function readback(io: Pick<IncidentIo, 'stateRoot' | 'policy'>, input: ReadbackInput, now: Date): Readback | null {
+  const p = io.policy;
+  if (!input.action || !input.target || !input.by) return null;
+  if (input.deadlineMin !== undefined && !(Number.isFinite(input.deadlineMin) && input.deadlineMin > 0)) return null;
+  if (input.severity !== undefined && !(input.severity in p.clockMin)) return null;
+  return withLock(ledgerLock(io.stateRoot, 'readbacks'), io.policy.lockWaitMs, () => readbackLocked(io, input, now), () => null);
+}
+function readbackLocked(io: Pick<IncidentIo, 'stateRoot' | 'policy'>, input: ReadbackInput, now: Date): Readback | null {
+  const p = io.policy;
+  const id = `${input.action}:${input.target}:${input.ref ?? now.toISOString()}`;
+  const cur = readReadbacks(io.stateRoot).find(r => r.id === id);
+  if (cur && (cur.state === 'pending' || cur.state === 'retry')) return cur;
+  const min = input.deadlineMin ?? p.readback.deadlineMin[input.action] ?? p.readback.deadlineMin.default!;
+  const rb: Readback = { id, action: input.action, target: input.target, by: input.by, ...(input.owner ? { owner: input.owner } : {}), severity: input.severity ?? p.readback.severity,
+    ...(input.act ? { act: input.act } : {}), ...(input.actTarget ? { actTarget: input.actTarget } : {}), ...(input.ref ? { ref: input.ref } : {}), issuedAt: now.toISOString(), deadlineAt: iso(now.getTime() + min * 60_000), attempt: 0, state: 'pending' };
+  return writeRb(io.stateRoot, rb) ? rb : null;
+}
+
+/** The predicate a caller answers per readback: true = met · false = not (yet) · null = unknown (cannot read the source). */
+export type ReadbackProbe = (rb: Readback) => boolean | null;
+export interface ReadbackCheck {
+  readonly met: readonly Readback[];
+  /** Deadline passed, a retry is left: the caller re-sends the action now (a new deadline is already set). */
+  readonly retry: readonly Readback[];
+  /** Deadline passed after the last retry: an incident was raised (key `readback:<id>`). */
+  readonly failed: readonly Readback[];
+  readonly waiting: number;
+  readonly incidents: readonly RaiseResult[];
+}
+
+/** Walk the pending readbacks (of issuer `by` when given): met → closed · past deadline → retry (≤ policy.readback.retry) →
+ *  failed + an incident owned by the readback's owner (else the issuer). An unknown probe never fails a readback before
+ *  its deadline, and past the deadline unknown counts as «not met» (an unreadable confirmation is not a confirmation). */
+export function checkReadbacks(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by?: string } = {}): ReadbackCheck {
+  return withLock(ledgerLock(io.stateRoot, 'readbacks'), io.policy.lockWaitMs, () => checkLocked(io, now, probe, opts), () => ({ met: [], retry: [], failed: [], waiting: 0, incidents: [] }));
+}
+function checkLocked(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by?: string }): ReadbackCheck {
+  const p = io.policy; const nowMs = now.getTime();
+  const met: Readback[] = []; const retry: Readback[] = []; const failed: Readback[] = []; const incidents: RaiseResult[] = []; let waiting = 0;
+  for (const rb of readReadbacks(io.stateRoot)) {
+    if (rb.state !== 'pending' && rb.state !== 'retry') continue;
+    if (opts.by && rb.by !== opts.by) continue;
+    let ok: boolean | null;
+    try { ok = probe(rb); } catch { ok = null; }
+    if (ok === true) { const m: Readback = { ...rb, state: 'met', why: `met at ${now.toISOString()}` }; if (writeRb(io.stateRoot, m)) met.push(m); continue; }
+    if (Date.parse(rb.deadlineAt) > nowMs) { waiting += 1; continue; }
+    if (rb.attempt < p.readback.retry) {
+      const min = p.readback.deadlineMin[rb.action] ?? p.readback.deadlineMin.default!;
+      const r: Readback = { ...rb, state: 'retry', attempt: rb.attempt + 1, deadlineAt: iso(nowMs + min * 60_000), why: `no readback by ${hhmm(rb.deadlineAt)}Z${ok === null ? ' (unknown)' : ''} · retry ${rb.attempt + 1}/${p.readback.retry}` };
+      if (writeRb(io.stateRoot, r)) retry.push(r);
+      continue;
+    }
+    // the incident first: a refused raise (ledger busy · write failed) leaves the readback open, so the next tick raises it again
+    const inc = raise(io, { key: `readback:${rb.id}`, owner: rb.owner ?? rb.by, severity: rb.severity, by: rb.by, refs: rb.ref ? [rb.ref] : undefined,
+      detail: `받음 확인 실패 — ${rb.action} → ${rb.target}${rb.ref ? ` (${rb.ref})` : ''}: ${hhmm(rb.issuedAt)}Z 에 보냈고 재시도 ${rb.attempt}회 뒤에도 확인 없음` }, now);
+    if (inc.outcome === 'refused') continue;
+    const f: Readback = { ...rb, state: 'failed', why: `no readback by ${hhmm(rb.deadlineAt)}Z after ${rb.attempt} retr${rb.attempt === 1 ? 'y' : 'ies'}${ok === null ? ' (unknown)' : ''}` };
+    writeRb(io.stateRoot, f); // a failed write: the raise above merges next tick (same key) — no second incident
+    failed.push(f); incidents.push(inc);
+  }
+  return { met, retry, failed, waiting, incidents };
+}

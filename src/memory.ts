@@ -742,13 +742,11 @@ export interface MemoryJudgeOpts extends InjectOpts {
   recentTools?: string[];
   /** 기본 judge 모델 override(config `llm.memoryJudge.model`). 미지정 = env / luna(경량). */
   model?: string;
-  /** JEV-MEMORY-RECALL 이음매(시험·시뮬) — 모드 덮어쓰기 · 키트 deps · 원장 파일 · audience · 그림자 줄 받기. 미지정 = jev-sites.yaml `memory-recall`. */
+  /** JEV-MEMORY-RECALL 이음매(시험·시뮬) — 모드 덮어쓰기 · 키트 deps(가짜 Jev) · audience. 미지정 = jev-sites.yaml `memory-recall`. */
   recallJev?: {
     mode?: import('./memory-triage/recall-jev.js').MemoryRecallMode;
     deps?: import('./kit/jev-decide/index.js').JevDecideDeps;
-    ledgerFile?: string;
     audience?: import('./kit/jev-decide/index.js').JevAudience;
-    onShadow?: (row: import('./memory-triage/recall-jev.js').RecallShadowRow) => void;
   };
 }
 
@@ -872,43 +870,37 @@ export async function buildMemoryInjectionLLM(
     if (candidates.length > 0) {
       const keywordFallback = (): MemoryEntry[] => searchMemories(userText, { limit: maxSelect }, root)
         .map((h) => h.entry).filter((e) => !injected.includes(e.id));
-      // JEV-MEMORY-RECALL — jev-sites.yaml `memory-recall.params.mode`: luna · shadow(기본 — luna 가 정하고 Jev 는 옆에서 기록만) · jev.
+      // JEV-MEMORY-RECALL — jev-sites.yaml `memory-recall.params.mode`: jev(기본 — Jev 가 정한다 · 답이 없으면 luna → 키워드) · luna.
+      // CEO 11-29 21:0x 그림자 단계 없음 — 시뮬 세계 장면(src/ux-sim/sim-world/memory/recall-jev-live.ts)이 증명이다.
       let rj: typeof import('./memory-triage/recall-jev.js') | null = null;
       try { rj = await import('./memory-triage/recall-jev.js'); } catch { rj = null; }
       let mode: import('./memory-triage/recall-jev.js').MemoryRecallMode = 'luna';
       try { mode = opts.recallJev?.mode ?? rj?.memoryRecallMode() ?? 'luna'; } catch { mode = 'luna'; }
-      const jevInput = rj && mode !== 'luna' ? {
-        message: userText,
-        candidates: candidates.map((c) => ({ id: c.id, type: c.type, name: c.name, description: c.description })),
-        ...(opts.recentTools ? { recentTools: opts.recentTools } : {}),
-        audience: opts.recallJev?.audience ?? rj.memoryRecallAudience(),
-        maxSelect,
-      } : null;
-      if (rj && jevInput && mode === 'jev') {
-        // Jev 가 정한다 · luna 는 부르지 않는다 · Jev 실패 = 키워드 폴백.
-        const j = await rj.judgeRecallWithJev(jevInput, opts.recallJev?.deps);
-        judged = j.ok ? j.ids.map((id) => candidates.find((c) => c.id === id)).filter((e): e is MemoryEntry => e !== undefined) : keywordFallback();
-      } else {
-        // 그림자: Jev 를 luna 와 «동시에» 띄우고 턴은 luna 만 기다린다(지연 0 · 행동 변화 0). 비교 줄은 Jev 가 끝난 뒤 남긴다.
-        const jevPending = rj && jevInput && mode === 'shadow' ? rj.judgeRecallWithJev(jevInput, opts.recallJev?.deps) : null;
-        const lunaStart = Date.now();
-        let lunaIds: string[] | null = null;
+      const luna = async (): Promise<MemoryEntry[]> => {
+        try { return await selectJudgedMemories(userText, candidates, opts); } catch { return keywordFallback(); }
+      };
+      if (rj && mode === 'jev') {
+        let j: import('./memory-triage/recall-jev.js').RecallJevResult;
         try {
-          judged = await selectJudgedMemories(userText, candidates, opts);
-          lunaIds = judged.map((e) => e.id);
-        } catch {
-          judged = keywordFallback();
+          j = await rj.judgeRecallWithJev({
+            message: userText,
+            candidates: candidates.map((c) => ({ id: c.id, type: c.type, name: c.name, description: c.description })),
+            ...(opts.recentTools ? { recentTools: opts.recentTools } : {}),
+            audience: opts.recallJev?.audience ?? rj.memoryRecallAudience(),
+            maxSelect,
+          }, opts.recallJev?.deps);
+        } catch (e) {
+          j = { ok: false, reason: e instanceof Error ? `exception:${e.name}` : 'exception', ms: 0 };
         }
-        const lunaMs = Date.now() - lunaStart;
-        if (rj && jevPending && jevInput) {
-          const shadow = rj;
-          void jevPending.then((jev) => {
-            if (!jev.ok && jev.reason === 'no-live-in-test') return; // 시험에서 실제 Jev 없이 원장을 쓰지 않는다
-            const row = shadow.recallShadowRow({ at: new Date(), audience: jevInput.audience, candidates: candidates.length, luna: lunaIds, lunaMs, jev });
-            try { opts.recallJev?.onShadow?.(row); } catch { /* observation only */ }
-            shadow.appendRecallShadow(row, opts.recallJev?.ledgerFile);
-          }).catch(() => { /* the shadow never touches a turn */ });
+        if (j.ok) {
+          judged = j.ids.map((id) => candidates.find((c) => c.id === id)).filter((e): e is MemoryEntry => e !== undefined);
+        } else {
+          // Jev 가 답하지 못했다 → luna 가 정한다(luna 도 실패하면 키워드 폴백).
+          try { debug.log('agent.source', 'recall-jev-fallback', { reason: j.reason, ms: j.ms, candidates: candidates.length }); } catch { /* fail-open */ }
+          judged = await luna();
         }
+      } else {
+        judged = await luna();
       }
     }
   }

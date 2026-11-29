@@ -123,8 +123,8 @@ describe('scope membership', () => {
   });
   test('instance id and default profile per coordinator', () => {
     expect(resolveScope('JUD', 'OP', undefined)).toEqual({ scope: 'JUD', instanceId: 'steward:JUD', mode: 'off', profile: 'judge', caps: { assign: 4, pregate: 3, judge: 2 } });
-    expect(resolveScope('OP', 'OP', undefined, true).profile).toBe('hq');
-    expect(resolveScope('OP', 'OP', undefined, true).mode).toBe('shadow');
+    expect(resolveScope('OP', 'OP', undefined).profile).toBe('hq');
+    expect(resolveScope('OP', 'OP', { scopes: { OP: { mode: 'live' } } }).mode).toBe('live');
     expect(resolveScope('UX', 'OP', { scopes: { UX: { mode: 'live', caps: { assign: 8 } } }, caps: { pregate: 6 } }).caps).toEqual({ assign: 8, pregate: 6, judge: 2 });
   });
 });
@@ -351,9 +351,9 @@ describe('R5 watch · R6 digest · X card', () => {
   });
   test('card: sub-scope sends reject/ambiguous to its coordinator, keeps escalations for HQ; HQ cards everything; repeats suppressed', () => {
     const rows = [
-      { node: 'r1', scope: 'TC', action: 'escalate' as const, target: 'CELL-B', reason: 'no-hand-in-scope', mode: 'live' as const },
-      { node: 'r5', scope: 'TC', action: 'ambiguous' as const, target: '#101', head12: 'aaaaaaaaaaaa', reason: 'pregate-stuck', mode: 'live' as const },
-      { node: 'r1', scope: 'OP', action: 'escalate' as const, target: 'CELL-Z', reason: 'no-idle-hand-anywhere', mode: 'live' as const },
+      { node: 'r1', scope: 'TC', action: 'escalate' as const, target: 'CELL-B', reason: 'no-hand-in-scope' },
+      { node: 'r5', scope: 'TC', action: 'ambiguous' as const, target: '#101', head12: 'aaaaaaaaaaaa', reason: 'pregate-stuck' },
+      { node: 'r1', scope: 'OP', action: 'escalate' as const, target: 'CELL-Z', reason: 'no-idle-hand-anywhere' },
     ];
     const tc = exceptionCard('TC', 'OP', rows, emptyScopeState(), NOW)!;
     expect(tc.to).toBe('TC');
@@ -365,7 +365,7 @@ describe('R5 watch · R6 digest · X card', () => {
     expect(exceptionCard('TC', 'OP', rows, seen, NOW)).toBeNull();
   });
   test('card: one per scope, duplicates counted once, at most 10 lines then the count', () => {
-    const rows = Array.from({ length: 14 }, (_, i) => ({ node: 'r4', scope: 'JUD', action: 'ambiguous' as const, target: `#${500 + i}`, reason: 'pass-not-landed', mode: 'shadow' as const }));
+    const rows = Array.from({ length: 14 }, (_, i) => ({ node: 'r4', scope: 'JUD', action: 'ambiguous' as const, target: `#${500 + i}`, reason: 'pass-not-landed' }));
     const card = exceptionCard('JUD', 'OP', [...rows, rows[0]!, rows[1]!], emptyScopeState(), NOW)!;
     const lines = card.body.split('\n');
     expect(lines[0]).toBe('[행정관 · JUD] 예외 카드 14건');

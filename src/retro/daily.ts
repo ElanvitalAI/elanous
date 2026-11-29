@@ -6,9 +6,11 @@
  *
  * - 사실은 `elanous retro facts --since 24h --json`(RETRO-FACTS) 에서만 온다. 글은 읽지 않는다.
  * - 반복(지난 7일 회고 파일)과 «초록으로 닫은 뒤 다시 깨진 것»을 1순위로 올린다.
- * - 조치는 최대 셋, 칸 «초안 글»뿐이다 — 체크리스트에 쓰지 않는다(그림자).
- * - `retro.daily.mode` = shadow(기본) | live. shadow 는 체크리스트·메시지·브리핑 어느 것도 건드리지 않는다.
- *   live 는 day 파일에 `briefing: true` 를 찍어 08:30 데일리 리뷰가 세 줄을 싣게 한다(체크리스트 쓰기는 아직 없다).
+ * - 조치는 최대 셋, 칸 «초안 글»뿐이다 — 체크리스트에 쓰지 않는다.
+ * - 늘 live 다(옵션 없음 · CEO 11-29 «그림자 단계 없이 시뮬 월드 통과 뒤 바로 실가동»): day 파일에 `briefing: true` 를 찍어
+ *   08:30 데일리 리뷰가 세 줄을 싣게 한다. 체크리스트 쓰기·메시지는 없다.
+ * - 예외 하나 = «정답지 대조 드라이런»(scripts/retro/answer-key-dry-run.ts): 임시 우주에서 그래프 입력 `mode: 'shadow'` 로
+ *   돌려 기록만 남기고 브리핑 깃발을 끈다. 단계가 아니라 오프라인 채점 도구다.
  *
  * RFC: 내부 문서 `RFC-retro-loop-daily-weekly-insight-2026-10-07` §1 (§0 표가 첫 판의 정답지).
  */
@@ -18,7 +20,6 @@ import { dirname, join, resolve } from 'node:path';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
-import { getUserConfig } from '../user-config/reader.js';
 import { debug } from '../debug/log.js';
 import { boardVersion } from '../release-loop/board-version.js';
 
@@ -27,6 +28,7 @@ export const RETRO_MAX_ACTIONS = 3;
 export const RETRO_LOOKBACK_DAYS = 7;
 const MAX_FACTS = 2000;
 
+/** live = 늘(기본) · shadow = 정답지 대조 드라이런 입력에서만(기록만 · 브리핑 깃발 끔). */
 export type RetroMode = 'shadow' | 'live';
 export type RetroStage = 'collect' | 'cluster' | 'recur' | 'insight' | 'act' | 'report';
 export const RETRO_STAGES: readonly RetroStage[] = ['collect', 'cluster', 'recur', 'insight', 'act', 'report'];
@@ -239,15 +241,14 @@ export function summaryLines(recurrences: readonly Recurrence[], actions: readon
 }
 
 // ── 모드 ───────────────────────────────────────────────────────────────
-export function resolveRetroMode(input: Record<string, unknown>, readConfig: () => unknown = () => getUserConfig().raw): RetroMode {
-  // 입력은 «더 안전한 쪽»으로만 바꿀 수 있다(shadow 강제). live 는 config 에서만 온다.
-  if (input.mode === 'shadow') return 'shadow';
-  try { return record(record(record(readConfig()).retro).daily).mode === 'live' ? 'live' : 'shadow'; } catch { return 'shadow'; }
+export function resolveRetroMode(input: Record<string, unknown>): RetroMode {
+  // 기본 live · config 를 읽지 않는다(옵션 없음). 정답지 대조 드라이런만 입력 `mode: 'shadow'` 로 기록만 남긴다.
+  return input.mode === 'shadow' ? 'shadow' : 'live';
 }
 
 // ── 노드 실행 ─────────────────────────────────────────────────────────
 type Ctx = { graphId?: string; nodeId?: string; input: Record<string, unknown> | null; outputs: Record<string, Record<string, unknown> | null> };
-export type RetroDeps = { now?: Date; readFacts?: (since: string, root: string) => unknown; readGreenCells?: () => GreenCell[]; readConfig?: () => unknown; repo?: string };
+export type RetroDeps = { now?: Date; readFacts?: (since: string, root: string) => unknown; readGreenCells?: () => GreenCell[]; repo?: string };
 
 const repoRoot = resolve(import.meta.dir, '..', '..');
 
@@ -316,7 +317,7 @@ export async function runRetroStage(stage: RetroStage, ctx: Ctx, root: string, d
         try { greenCells = (deps.readGreenCells ? deps.readGreenCells() : await readGreenCellsFromChecklist()).map(c => ({ ...c, title: (c.title ?? "").slice(0, 120) })); sources.green = 'checklist'; }
         catch (error) { sources.green = `unreadable: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`; }
       }
-      return { outcome: 'ok', day, since, mode: resolveRetroMode(input, deps.readConfig), facts, factCount: facts.length, truncated, unavailable, greenCells, sources };
+      return { outcome: 'ok', day, since, mode: resolveRetroMode(input), facts, factCount: facts.length, truncated, unavailable, greenCells, sources };
     }
     case 'cluster': {
       const clusters = clusterFacts((out.collect?.facts ?? []) as RetroFact[]);
@@ -333,12 +334,12 @@ export async function runRetroStage(stage: RetroStage, ctx: Ctx, root: string, d
       return { outcome: 'ok', insights };
     }
     case 'act': {
-      // 그림자든 live 든 이 노드는 «글»만 낸다 — `checklist add` 를 부르지 않는다(RETRO-DAILY 첫 조각).
+      // live 든 정답지 드라이런이든 이 노드는 «글»만 낸다 — `checklist add` 를 부르지 않는다(RETRO-DAILY 첫 조각).
       const actions = draftActions((out.insight?.insights ?? []) as Insight[], (out.recur?.recurrences ?? []) as Recurrence[], day);
       return { outcome: 'ok', actions, wroteChecklist: false };
     }
     case 'report': {
-      const mode = (str(out.collect?.mode) || 'shadow') as RetroMode;
+      const mode = (str(out.collect?.mode) || 'live') as RetroMode;
       const facts = (out.collect?.facts ?? []) as RetroFact[];
       const recurrences = (out.recur?.recurrences ?? []) as Recurrence[];
       const actions = (out.act?.actions ?? []) as DraftCell[];
@@ -354,7 +355,7 @@ export async function runRetroStage(stage: RetroStage, ctx: Ctx, root: string, d
       const md = [`# 매일 회고 ${day} (${mode})`, '', ...summary.map(l => `- ${l}`), '', '## 반복 (순위)',
         ...recurrences.filter(r => r.recurring).map(r => `${r.rank}. ${r.title} — ${r.count}건${r.reBrokeAfterGreen ? ' · 초록 뒤 재발' : r.recurAfterAction ? ' · 조치 뒤 재발' : ''}${r.daysSeen.length ? ` · ${r.daysSeen.length}일째` : ''} · ${r.signatures.join(', ')}`),
         '', '## 인사이트', ...((out.insight?.insights ?? []) as Insight[]).map(i => `- ${i.text}`),
-        '', '## 조치 초안 (그림자 — 체크리스트에 쓰지 않았다)', ...actions.map(a => `- ${a.id} · ${a.owner} · ${a.title} · 판정선: ${a.verdictLine} · 반증: ${a.falsifier} · 근거: ${a.evidence.join(', ')}`), ''].join('\n');
+        '', '## 조치 초안 (체크리스트에 쓰지 않았다)', ...actions.map(a => `- ${a.id} · ${a.owner} · ${a.title} · 판정선: ${a.verdictLine} · 반증: ${a.falsifier} · 근거: ${a.evidence.join(', ')}`), ''].join('\n');
       if (!dryRun) {
         writeAtomic(file, JSON.stringify(dayFile, null, 2) + '\n');
         writeAtomic(file.replace(/\.json$/, '.md'), md);
@@ -365,7 +366,7 @@ export async function runRetroStage(stage: RetroStage, ctx: Ctx, root: string, d
   }
 }
 
-/** 08:30 데일리 리뷰가 싣는 세 줄 — live 로 쓴 회고 파일만 읽는다(shadow 는 브리핑에 안 나간다). */
+/** 08:30 데일리 리뷰가 싣는 세 줄 — live 로 쓴 회고 파일만 읽는다(정답지 대조 드라이런 파일은 브리핑에 안 나간다). */
 export function retroBriefingLines(root: string, day: string): string[] {
   try {
     const file = record(JSON.parse(readFileSync(retroDayFile(root, day), 'utf8')));

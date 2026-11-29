@@ -1,0 +1,63 @@
+# STAGE-SLOTS-BY-PRESSURE (대표 11-29 21:1x «원격 착지 슬롯도 쓴 적이 있다 · 각 단계 부하에 따라 조절하면 된다» · 21:2x «수호자가 계속 봐야
+# 할 것 — 랜딩 슬롯뿐 아니라 버전 발행 슬롯까지 종합 · 일단 랜딩 슬롯부터» · 21:3x «리뷰·랜딩·발행·구현·테스트 슬롯 — 하나하나 늘려 나가자»).
+# One allocator for every stage's slot count: the guardian (graphs/triggers/stage-slots.yaml · supervises: stage-slots). The
+# consumers only emit signals (waiting · refused · landed rows) and read the guardian's snapshot
+# ({stateRoot}/loop-agents/guardian/stage-slots.json). Code = src/kit/stage-slots (pure fold) · numbers = this file only.
+#
+# Stages, in the order they will be wired (each a small PR). `wired: false` = not connected yet — no values, no shadow: the
+# stage is simply not allocated by this graph today (its old fixed number keeps working where it lives).
+stages:
+  # 착지 (land graph · src/land-graph) — LIVE. Signal = one row per land tick (waiting for a slot · same-file conflict
+  # refusals · landed). Before this the count was the fixed config land.graph.slots (4 → 8 by hand at 20:59, 19 waiting).
+  land:
+    wired: true
+    # Start value when the guardian has no snapshot yet. Source: 4 = land.graph.slots before the 20:59 hand raise.
+    start: 4
+    # Never under / over. Source: floor 1 = the land graph's single-flight default · ceiling 12 = 8 (the 20:59 hand value) + two steps.
+    floor: 1
+    ceiling: 12
+    # Up: every signal of the last sustain_min says waiting ÷ slots > wait_per_slot_up (대표 example «대기 ÷ 슬롯 > 2 가 10분»).
+    wait_per_slot_up: 2
+    sustain_min: 10
+    step_up: 2
+    # Down: same-file conflict refusals ÷ (landed + conflict refusals) over conflict_window_min above conflict_rate_down with
+    # at least conflict_min_attempts attempts (대표 example «충돌 거절률 > 30% → −2»).
+    conflict_rate_down: 0.3
+    conflict_window_min: 30
+    conflict_min_attempts: 3
+    step_down: 2
+    # One change per cooldown (the next change re-measures). Source: 10 = sustain_min — one step per measured window.
+    cooldown_min: 10
+    # A signal older than this is not «now» (the land graph ticks every 5 min · one missed tick allowed).
+    signal_max_age_min: 12
+    # The conflict classes that count (src/land-graph RefusalClass · the train manager's hot-file churn set).
+    conflict_classes: [stale-base-revert, merge-conflict, main-moved-overlap]
+    # GitHub budget: no step up while the land graph's lane has less than this share of its hourly GraphQL budget left
+    # (graphs/policies/gh-governor.yaml lanes · every land re-reads the PR before the merge).
+    gh_min_share_left: 0.2
+    # Remote land lane = the hosts that run the land-time ratchet preflight on the merge result (op-direct-land-v2.sh →
+    # enqueue-ratchet-preflight.sh LAND_RATCHET_HOST). Which hosts: the world registry (kit/resource-facts hostsFor
+    # route_purpose · HQ never) — no host list here. Each host gives at most slots_per_host land slots, and never more than its
+    # free RES host-slot leases (res caps ledger: slot-capacity-policy − active leases). The lane opens only as many hosts as
+    # the slot count needs (the least busy first) and closes the rest; an open host that drops out (unhealthy · reserved ·
+    # leases full · gone from the registry) closes at once and raises one incident to the guardian.
+    remote_lane:
+      route_purpose: tsc
+      slots_per_host: 4
+      min_open_hosts: 1
+      incident_severity: P2
+  # 테스트 (pregate host slots · RES/tools/pregate least-loaded host) — next PR.
+  test: { wired: false }
+  # 구현 (the hand pool · src/kit/hand-pool-scale · graphs/policies/burst-actuators.yaml hand_pool) — moves into this kit after test.
+  impl: { wired: false }
+  # 리뷰 (Terra concurrent reviews) — after impl.
+  review: { wired: false }
+  # 발행 (release train slots) — last.
+  release: { wired: false }
+
+# The guardian's snapshot: a consumer reads it only when fresh (else its own fixed fallback, said in its line).
+snapshot_max_age_min: 15
+# KPI «착지 슬롯 대기 p50» window (guardian agent.yaml land_slot_wait_p50).
+kpi_window_min: 60
+# The signal ledger keeps at most this many rows (oldest dropped on append).
+signals_keep_rows: 2000

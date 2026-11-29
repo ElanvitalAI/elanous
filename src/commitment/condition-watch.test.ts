@@ -66,6 +66,27 @@ describe('condition grammar', () => {
   });
 });
 
+describe('signal causal provenance', () => {
+  for (const condition of ['pr-merged:42', 'pregate-receipt:42', 'cell-status:TEST-1=green']) {
+    test(`${condition} carries only the originating explicit cause`, async () => {
+      const w = world({ prMerged: async () => true, pregateReceipt: async () => 'receipt 42', cellStatus: async () => ({ status: 'green' }) });
+      let id = 0;
+      w.deps.newId = () => `cause-${condition}-${++id}`;
+      const refsSeen: (string[] | undefined)[] = [];
+      w.deps.postNotice = async (_seat, _body, refs) => { refsSeen.push(refs); return 1; };
+      const store = new MsgStore(join(w.root, 'messages.db'));
+      try {
+        for (const refs of [['causeRef:incident-7'], [], ['causeRef:a', 'causeRef:b'], ['causeRef:a', 'dedupKey:b']]) {
+          const msg = store.post({ from: 'OP', to: 'TC', kind: 'request', body: 'watch outcome', refs });
+          const result = await armMessageFollowUp(msg, undefined, { ledger: w.ledger, timer: w.deps, launch: async () => {} }, condition);
+          await evaluateWaker('OP', result.wakerId, w.deps);
+        }
+      } finally { store.close(); }
+      expect(refsSeen).toEqual([['causeRef:incident-7'], undefined, undefined, undefined]);
+    });
+  }
+});
+
 describe('ledger watch', () => {
   test('pregate receipt appears → commitment closes with evidence, owner woken once', async () => {
     const w = world();

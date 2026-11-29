@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Database } from 'bun:sqlite';
-import { goalHolds, listFires, listTriggers, openTriggerRegistry, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger,
+import { goalHolds, listFires, listTriggers, openTriggerRegistry, parseTriggerRegistryPolicy, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger,
   tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
 import { idleProbe, wake } from './trigger-nodes.js';
 
@@ -72,8 +72,42 @@ nodes:
     expect(result.maxAttempts).toBe(3);
     expect(result.goalDeadlineMin).toBe(20);
     expect(result.backoffSec).toEqual([60, 300]);
-    expect(result.cutoverAfter).toBe(2);
+    // 대표 11-29 14:0x «그림자 모드 웬만해서는 만들지 마세요» — no declared cutover_after = live from the first tick.
+    expect(result.cutoverAfter).toBe(0);
     expect(result.staleAfterMin).toBe(30);
+  });
+
+  test('the defaults pack is refused when malformed (no silent default)', () => {
+    // 출처: 내부 문서 `LOOP-GRAPH-CORE` D30 — fixture-only pack literals (independent of graphs/policies/trigger-registry.yaml).
+    expect(() => parseTriggerRegistryPolicy('version: 2\ndefaults: {}\n')).toThrow('version must be 1');
+    expect(() => parseTriggerRegistryPolicy('version: 1\ndefaults: { goal_deadline_min: 20, max_attempts: 3, backoff_sec: [60], stale_after_min: 30 }\n'))
+      .toThrow('defaults.cutover_after');
+    expect(() => parseTriggerRegistryPolicy('version: 1\ndefaults: { goal_deadline_min: 20, max_attempts: 3, backoff_sec: [], cutover_after: 0, stale_after_min: 30 }\n'))
+      .toThrow('backoff_sec');
+    expect(parseTriggerRegistryPolicy('version: 1\ndefaults: { goal_deadline_min: 5, max_attempts: 1, backoff_sec: [9], cutover_after: 4, stale_after_min: 7 }\n'))
+      .toEqual({ goalDeadlineMin: 5, maxAttempts: 1, backoffSec: [9], cutoverAfter: 4, staleAfterMin: 7 }); // 출처: 내부 문서 `LOOP-GRAPH-CORE` D30 — fixture echo
+  });
+
+  test('cutover_after: 0 is a valid declaration; a declared N is kept', () => {
+    const zero = join(dir, 'zero.yaml');
+    writeFileSync(zero, `graph_id: zero-trigger
+loop:
+  owner: OP
+  trigger: { cron: '*/5 * * * *' }
+  goal: { kind: file-mtime, path: '/tmp/zero' }
+  legacy: { kind: marker, path: '/tmp/zero-marker' }
+  cutover_after: 0
+`);
+    expect(readTriggerDecl(zero, dir).cutoverAfter).toBe(0);
+    const three = join(dir, 'three.yaml');
+    writeFileSync(three, `graph_id: three-trigger
+loop:
+  owner: OP
+  trigger: { cron: '*/5 * * * *' }
+  goal: { kind: file-mtime, path: '/tmp/three' }
+  cutover_after: 3
+`);
+    expect(readTriggerDecl(three, dir).cutoverAfter).toBe(3);
   });
 
   test('shared YAML reader rejects malformed and duplicate mappings', () => {

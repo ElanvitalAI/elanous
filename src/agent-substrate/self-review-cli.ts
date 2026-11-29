@@ -41,8 +41,8 @@ import { listRunLedgers, lookupPrGoalAcceptance, lookupRunLedger, type PrGoalAcc
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT, REVIEW_CAP_RELEASE_PATHS, reviewCapIncidentId } from './review-cap-policy.js';
 import { NEEDS_CLEAN_BRANCH_DELTA_REFUSALS } from './review-runner-guard.js';
 import { gitAt, type GitRun } from '../git-fs/smart-run.js';
-import { deltaSince, SHA40 } from '../git-smart/delta.js';
-import { mergeTree } from '../git-smart/merge-tree.js';
+import { deltaSince, SHA40 } from '../kit/smart-merge/delta.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 
 /** SUBSCRIPTION-EXHAUST-REROUTE — API reviewer when the configured `roleLlm.reviewer` lane is unavailable (off codex). */

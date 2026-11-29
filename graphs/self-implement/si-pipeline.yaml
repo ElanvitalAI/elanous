@@ -1,0 +1,99 @@
+# TA-GRAPH-1124 H3 — the 8 pipeline nodes runGraph walks.
+# Outcome names are the stage strings in
+# src/self-implement/pipeline-shape.ts TERMINAL_STAGES_BY_NODE.
+# A stage name ends the run at that node's terminal. `continue` follows
+# PIPELINE_EDGES_BY_NODE. The runner keeps one edge per node, so every
+# exit from a node lives in that one map.
+graph_id: si-pipeline
+version: 1
+entry_node: implement
+terminal_nodes:
+  - aborted
+  - timed-out
+  - soft-stopped
+  - parked
+  - review-blocked
+  - gate-failed
+  - no-changes
+  - merge-conflict
+  - pr-declined
+  - pr-opened
+  - worktree-completed
+  - merged
+  - merge-ready
+nodes:
+  - { node_id: implement, kind: agent, recipe: 'handler:si-implement', max_visits: 14 }
+  - { node_id: gate, kind: gate, recipe: 'handler:si-gate', max_visits: 13 }
+  - { node_id: review, kind: judge, recipe: 'handler:si-review', max_visits: 13 }
+  - { node_id: rework, kind: agent, recipe: 'handler:si-rework', max_visits: 12 }
+  - { node_id: main-sync, kind: git, recipe: 'handler:si-main-sync', max_visits: 4 }
+  - { node_id: regate, kind: gate, recipe: 'handler:si-regate', max_visits: 4 }
+  - { node_id: open-pr, kind: git, recipe: 'handler:si-open-pr', max_visits: 4 }
+  - { node_id: merge, kind: git, recipe: 'handler:si-merge', max_visits: 4 }
+  - { node_id: aborted, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: timed-out, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: soft-stopped, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: parked, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: review-blocked, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: gate-failed, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: no-changes, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: merge-conflict, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: pr-declined, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: pr-opened, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: worktree-completed, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: merged, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: merge-ready, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - from: implement
+    on: outcome
+    map:
+      continue: gate
+      aborted: aborted
+      timed-out: timed-out
+      soft-stopped: soft-stopped
+      parked: parked
+  - from: gate
+    on: outcome
+    map:
+      review: review
+      rework: rework
+      main-sync: main-sync
+      open-pr: open-pr
+  - from: review
+    on: outcome
+    map:
+      rework: rework
+      main-sync: main-sync
+      open-pr: open-pr
+      review-blocked: review-blocked
+  - from: rework
+    on: outcome
+    map:
+      continue: implement
+      gate-failed: gate-failed
+      review-blocked: review-blocked
+      no-changes: no-changes
+  - from: main-sync
+    on: outcome
+    map:
+      regate: regate
+      open-pr: open-pr
+      merge-conflict: merge-conflict
+  - from: regate
+    on: outcome
+    map:
+      continue: open-pr
+      gate-failed: gate-failed
+  - from: open-pr
+    on: outcome
+    map:
+      continue: merge
+      pr-declined: pr-declined
+      pr-opened: pr-opened
+      worktree-completed: worktree-completed
+  - from: merge
+    on: outcome
+    map:
+      merged: merged
+      pr-opened: pr-opened
+      merge-ready: merge-ready

@@ -1,0 +1,17 @@
+# Declaration defaults of the graph trigger registry (src/loops/trigger-registry.ts readTriggerDecl). A trigger YAML that
+# leaves a key out gets the value here; change a value here, not in TS (YAML-FIRST-RATCHET). A malformed pack is refused
+# at read time — no silent default.
+version: 1
+defaults:
+  # A failed run or a missed goal is a retry after this many minutes without the goal file / ledger line.
+  goal_deadline_min: 20
+  # Attempts per window before one exception card to the owner.
+  max_attempts: 3
+  # Seconds before attempt k+1 (the last value repeats).
+  backoff_sec: [60, 300]
+  # Goal-verified shadow windows before cutover. 0 = no shadow stage: a trigger with a legacy path turns the legacy off
+  # on its first tick and that window already runs live (대표 11-29 14:0x «그림자 모드 웬만해서는 만들지 마세요. 켜는 것을
+  # 까먹게 되고, 실전으로 체크하는 게 낫습니다» · LOOP-GRAPH-CORE D30). Proof = sim world and edge scenes before landing.
+  cutover_after: 0
+  # A due window older than this is not fired (restart catch-up fires only the latest window).
+  stale_after_min: 30

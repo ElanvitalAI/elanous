@@ -1,6 +1,6 @@
 // SPACE-ADVISOR graph node (graphs/triggers/space-advisor-tc.yaml · recipe space-advisor-tick) — one advise run per tick.
 // Prints one JSON line `{ outcome, ... }` and appends the window goal line to {stateRoot}/loops/space-advisor-<space>.jsonl.
-// stage `live` writes outcomes and cards; any other stage is shadow (decide only).
+// stage `live` writes outcomes and cards; a non-live stage decides only (writes nothing).
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';

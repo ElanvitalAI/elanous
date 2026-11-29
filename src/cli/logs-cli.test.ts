@@ -595,8 +595,6 @@ describe('0건 인스턴스 · 상한 힌트 — 구조적 판정', () => {
 
   it('파이프·이스케이프 파이프·쉼표·OR·공백 다중 --grep 경고는 분리 토큰을 보여 준다', () => {
     const cases: Array<[string, string[]]> = [
-      ['a\\|b', ["'a\\'", "'b'"]],
-      ['a|b', ["'a'", "'b'"]],
       ['a,b', ["'a'", "'b'"]],
       ['a OR b', ["'a'", "'b'"]],
       ['a b', ["'a'", "'b'"]],
@@ -2169,6 +2167,29 @@ describe('runLogsCli — 사람용 출력 wiring', () => {
     }
   });
 
+  it('pipe grep returns both alternatives; empty and oversized patterns fail closed', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'logs-or-'));
+    try {
+      const store = new LogStore(join(home, '.elanous', 'logs', 'logs.db'));
+      store.insertBatch([
+        { rec: { ts: new Date().toISOString(), category: 'or-fixture', event: 'alpha-only' }, surface: 'nexus' },
+        { rec: { ts: new Date().toISOString(), category: 'or-fixture', event: 'bravo-only' }, surface: 'nexus' },
+        { rec: { ts: new Date().toISOString(), category: 'or-fixture', event: 'neither' }, surface: 'nexus' },
+      ]);
+      store.close();
+      const found = await runLogs(['--category', 'or-fixture', '--grep', 'alpha|bravo'], home);
+      expect(found.status).toBe(0);
+      expect(found.stdout).toContain('alpha-only');
+      expect(found.stdout).toContain('bravo-only');
+      expect(found.stdout).not.toContain('neither');
+      expect((await runLogs(['--grep', ''], home)).status).not.toBe(0);
+      expect((await runLogs(['--grep', 'x'.repeat(4097)], home)).status).not.toBe(0);
+      expect((await runLogs(['--grep', 'alpha|'], home)).status).not.toBe(0);
+      const none = await runLogs(['--category', 'or-fixture', '--grep', 'missing1|missing2'], home);
+      expect(none.status).toBe(0);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
   it('연합 조회에서 한 인스턴스 읽기가 실패하면 사람·JSON 산출에 이름을 싣고 커서와 같은 종료값 2를 낸다', async () => {
     const home = mkdtempSync(join(tmpdir(), 'elanous-logs-unreadable-'));
     const prodDbPath = join(home, '.elanous', 'logs', 'logs.db');
@@ -2186,7 +2207,7 @@ describe('runLogsCli — 사람용 출력 wiring', () => {
       name: 'test:unreadable', stateDir: unreadableState, kind: 'test', configDir: unreadableState, pid: 0, startedAt: '',
     }] }));
     try {
-      const text = await runLogs(['--all', '--include-test', '--category', 'unreadable'], home);
+      const text = await runLogs(['--all', '--include-test', '--category', 'unreadable', '--grep', 'prod|missing'], home);
       expect(text.status).toBe(2);
       expect(text.stdout).toContain('⚠️ 못 읽은 인스턴스 1개: test:unreadable');
       expect(text.stdout).toContain('prod');

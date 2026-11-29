@@ -57,5 +57,27 @@ test('the actual suggested post is accepted and verifies only its original marke
     const entries = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(entries).toEqual([{ goal: 'met', window, beats: [`#${marked!.id}→TC`], at: now.toISOString() }]);
     expect(verifyBeats({ ledger, window: '2026-11-27T03:00:00.000Z', mails, now }).ok).toBe(false);
+    // A normal self-wake, even if it mentions the tag, is not a beat or mailbox row.
+    await cli.parseAsync(['msg', 'post', '--from', 'OP', '--to', 'OP', '--kind', 'info', '--body', `[pulse ${window}] ordinary wake`], { from: 'user' });
+    store = new MsgStore(db);
+    try { expect(store.list('OP')).toHaveLength(0); } finally { store.close(); }
+    // The documented self beat survives the gate; retrying it is counted once.
+    const selfTokens = tokens.slice(1).map(t => t === 'TC' ? 'OP' : t);
+    await cli.parseAsync(selfTokens, { from: 'user' });
+    await cli.parseAsync(selfTokens, { from: 'user' });
+    store = new MsgStore(db);
+    let self;
+    try { self = store.list('OP'); } finally { store.close(); }
+    expect(self.length).toBeGreaterThanOrEqual(1);
+    expect(self[0]).toMatchObject({ from: 'OP', to: 'OP', kind: 'beat' });
+    const all = [...mails, ...self];
+    const checked = verifyBeats({ ledger, window, mails: all, now });
+    expect(checked.ok).toBe(true);
+    expect(checked.beats.map(b => b.to).sort()).toEqual(['OP', 'TC']);
+    expect(verifyBeats({ ledger, window: '2026-11-27T03:00:00.000Z', mails: all, now }).ok).toBe(false);
+    const wakeOnly = [{ id: 999, from: 'OP', to: 'OP', kind: 'info', body: `[pulse ${window}] ordinary wake` }];
+    expect(verifyBeats({ ledger, window, mails: wakeOnly, now }).ok).toBe(false);
+    const duplicate = { ...self[0]!, id: self[0]!.id + 1000 };
+    expect(verifyBeats({ ledger, window, mails: [...all, duplicate], now }).beats.map(b => b.to).sort()).toEqual(['OP', 'TC']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

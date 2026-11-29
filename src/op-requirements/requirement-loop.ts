@@ -75,7 +75,7 @@ export interface Requirement {
   /** P0 cell owner (checklist `owner`), for the blocked route to the owner's coordinator. */
   cellOwner?: string;
   /** REQ-BLOCK-ROUTE-TO-ASKEE — what the blocked route already did (one re-ask · one exception line). */
-  blockRoute?: { reaskAt?: string; reaskTo?: string; reaskMsgId?: number; exceptionAt?: string; exceptionTo?: string };
+  blockRoute?: { reaskAt?: string; reaskTo?: string; reaskMsgId?: number; pendingReask?: { to: string; body: string; refs: string[]; reason: string; requestId?: string; target?: { to: string; body: string; refs: string[] } }; exceptionAt?: string; exceptionTo?: string };
   stale?: { at: string; note: string };
   createdAt: string;
   updatedAt: string;

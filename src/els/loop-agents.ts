@@ -1,7 +1,7 @@
 // SIDETAB-LOOP-AGENTS-UNDER-SPACE (대표 11-26 07:3x · 07:5x «루프 에이전트 = 탭 · 실제 상호작용이 탭 안에 라이브로»): REL and RES
-// were absorbed into loop-agent graph triggers owned by OP. Each trigger is one read-only els tab «↻ <id>» in the space of
-// the seat that holds it now (loop-tabs reconciler · `eln loop trigger tabs`), and the tab runs `eln loop trigger watch
-// <id>`: a header (id · stage · owner · next fire · last result) over a timeline of fires → run → card/error.
+// were absorbed into loop-agent graph triggers owned by OP. Every live trigger is listed by one read-only els tab «↻ loops (N)»
+// in the space graphs/policies/loop-tabs.yaml declares (loop-tabs reconciler · `eln loop trigger tabs` · LOOP-TABS-IN-SUP);
+// Enter opens `eln loop trigger watch <id>`: a header (id · stage · owner · next fire · last result) over a timeline of fires.
 //
 // Three faces: observe = the trigger registry fire log, re-read only when the registry file changes (mtime) · judge = the
 // glyph (exception = red ✕) · repair/hand-off = the tab shows the error line and the card it raised.
@@ -9,6 +9,9 @@ import { clipCells, fitCells } from './attach-view.js';
 import { nextRuns } from '../domains/schedule-state.js';
 import { DEFAULT_ORG } from '../org/org-map.js';
 import type { FireRow } from '../loops/trigger-registry.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
 
 export interface LoopAgent {
   readonly id: string;
@@ -79,30 +82,69 @@ export function loopNext(agent: LoopAgent, now: number): string {
 }
 
 /**
- * The loop-tabs reconciler's plan (대표 11-26 11:1x «OP 스페이스에 루프 탭이 너무 많다»): every space with live triggers gets ONE
- * read-only tab «↻ loops (N)» (the list view · Enter opens one loop's watch inside it). Per-loop tabs «↻ <id>» the reconciler
- * opened before are closed (it owns them); a list tab whose count is stale, whose space has no loops left, or that is a
- * duplicate is closed and the right one opened.
+ * The loop-tabs reconciler's plan (대표 11-26 11:1x «OP 스페이스에 루프 탭이 너무 많다» · LOOP-TABS-IN-SUP 11-29): every live loop
+ * agent is listed by ONE read-only tab «↻ loops (N)» (the list view · Enter opens one loop's watch inside it) in the space
+ * graphs/policies/loop-tabs.yaml declares (N = all live loops). A list tab already there with the right count stays
+ * (open 0 · close 0); list tabs in any other space, a stale count, a duplicate, and the per-loop tabs «↻ <id>» it opened
+ * before close. (Before 11-29 it kept one tab in the space NAMED after each owner seat, so a tab in the supervision space was
+ * «misplaced» and every rail / els start closed it and reopened it in OP / TC / JUD.)
  */
-export interface LoopTabPane { readonly tab: string; readonly title: string; readonly workspace: string }
-export interface LoopTabsPlan { open: { ws: string; count: number }[]; close: { tab: string; id: string }[] }
-export function planLoopTabs(bySeat: ReadonlyMap<string, readonly LoopAgent[]>, panes: readonly LoopTabPane[]): LoopTabsPlan {
-  const want = new Map<string, number>();
-  for (const [seat, agents] of bySeat) if (agents.length) want.set(seat.toUpperCase(), agents.length);
-  const have = new Set<string>();
+export interface LoopTabPane { readonly tab: string; readonly title: string; readonly workspace: string; /** els address `els:<wsId>/<tab>/<pane>` (the space id). */ readonly address?: string }
+/** `ws` = where `els new --ws` opens it (the space id) · `space` = the `loop trigger loops <space>` argument (the declared value). */
+export interface LoopTabsPlan { open: { ws: string; count: number; space: string }[]; close: { tab: string; id: string }[] }
+/** The declared space resolved in `els ls` (id ⊕ name) and the policy value the list tab is opened with. */
+export interface LoopTabsTarget { readonly id: string; readonly name: string; readonly declared: string }
+
+const wsIdOf = (pane: LoopTabPane): string | undefined => /^els:([^/]+)\//u.exec(pane.address ?? '')?.[1];
+
+export function planLoopTabs(bySeat: ReadonlyMap<string, readonly LoopAgent[]>, panes: readonly LoopTabPane[], target: LoopTabsTarget): LoopTabsPlan {
+  let total = 0;
+  for (const agents of bySeat.values()) total += agents.length;
   const close: { tab: string; id: string }[] = [];
   const closing = new Set<string>();
   const drop = (tab: string, id: string): void => { if (!closing.has(tab)) { closing.add(tab); close.push({ tab, id }); } };
+  let kept = false;
   for (const pane of panes) {
     const id = isLoopTabTitle(pane.title);
     if (id) { drop(pane.tab, id); continue; }
     const count = loopsListCount(pane.title);
     if (count === undefined) continue;
-    const ws = pane.workspace.toUpperCase();
-    if (want.get(ws) !== count || have.has(ws)) drop(pane.tab, 'loops');
-    else have.add(ws);
+    const wsId = wsIdOf(pane);
+    const inTarget = wsId !== undefined ? wsId === target.id : pane.workspace === target.name;
+    if (inTarget && count === total && total > 0 && !kept) kept = true;
+    else drop(pane.tab, 'loops');
   }
-  return { open: [...want].filter(([ws]) => !have.has(ws)).map(([ws, count]) => ({ ws, count })), close };
+  return { open: !kept && total > 0 ? [{ ws: target.id, count: total, space: target.declared }] : [], close };
+}
+
+// ── LOOP-TABS-IN-SUP policy (graphs/policies/loop-tabs.yaml) ─────────────────────────────────────────────────────
+
+export const loopTabsPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'loop-tabs.yaml');
+
+/** The declared loop-tab space (id or name). A malformed pack throws, naming the field — no silent default. */
+export function parseLoopTabsPolicy(text: string): { readonly space: string } {
+  const raw = parse(text) as { version?: unknown; tabs?: { space?: unknown } } | null;
+  if (!raw || typeof raw !== 'object' || raw.version !== 1) throw new Error('loop-tabs policy: version must be 1');
+  const space = typeof raw.tabs?.space === 'string' ? raw.tabs.space.trim() : '';
+  if (!space) throw new Error('loop-tabs policy: tabs.space must name an els space (its id or name)');
+  return { space };
+}
+
+export function loadLoopTabsPolicy(path = loopTabsPolicyPath()): { readonly space: string } {
+  if (!existsSync(path)) throw new Error(`loop-tabs policy missing: ${path}`);
+  return parseLoopTabsPolicy(readFileSync(path, 'utf8'));
+}
+
+/** The declared space in `els ls` workspaces: by id first, then by name. Missing = a named error (no tab is changed). */
+export function loopTabsTarget(declared: string, workspaces: readonly { readonly id?: string; readonly name?: string }[]): LoopTabsTarget {
+  const hit = workspaces.find((ws) => ws.id === declared) ?? workspaces.find((ws) => ws.name === declared);
+  if (!hit?.id || !hit.name) throw new Error(`loop-tabs policy space «${declared}» is not an els space (graphs/policies/loop-tabs.yaml tabs.space) — no loop tab changed`);
+  return { id: hit.id, name: hit.name, declared };
+}
+
+/** Is `space` (the `loop trigger loops <space>` argument) the declared loop-tab space? Then its list shows every live loop. */
+export function isDeclaredLoopTabSpace(space: string, declared: string | undefined): boolean {
+  return !!declared && space.trim().toUpperCase() === declared.trim().toUpperCase();
 }
 
 export const loopTabTitle = (id: string): string => `${LOOP_MARK} ${id}`;

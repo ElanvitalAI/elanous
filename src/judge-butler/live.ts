@@ -5,10 +5,10 @@ import { loadSimEvidencePolicy, readSimSummaries, simEvidenceRunRoot } from '../
 import { spawnSync } from 'node:child_process';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { homedir } from 'node:os';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
-import { carryProofAt, ownChangeLines, prDelta } from '../git-smart/delta.js';
+import { carryProofAt, ownChangeLines, prDelta } from '../kit/smart-merge/delta.js';
 import { runNamedScene } from '../kit/requirement-judge/sim-run.js';
 import { readReleaseGraphVersion, resolveCurrentVersion } from '../ops-dashboard/current-version.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -70,7 +70,7 @@ export function liveContext(now: Date = new Date()): LiveContext {
       const f = landDeps.focused(r);
       const focused = f === 'unreadable' ? (typeof r.focusedExit === 'number' ? { exit: r.focusedExit } : null) : 'swept' in f ? { exit: f.exit } : { pass: f.pass, fail: f.fail };
       // BUTLER-SIGN-MERGED-PATCHID: the land graph's receipt facts go through whole (grade · focused step · baseline · reuse)
-      return { head: r.head, dir: r.dir, focusedFiles: r.focused.length, focused,
+      return { head: r.head, dir: r.dir, focusedFiles: r.focused.length, focused, focusedList: r.focused,
         ...(r.grade ? { grade: r.grade } : {}), focusedExit: r.focusedExit ?? null,
         ...(r.focusedBaseline ? { focusedBaseline: r.focusedBaseline } : {}), ...(r.reusedFrom ? { reusedFrom: r.reusedFrom } : {}) };
     },
@@ -111,7 +111,7 @@ export function liveContext(now: Date = new Date()): LiveContext {
     // FU-FLOOD (JUDGE-NOT-OVERSTRICT): one line onto a FU cell's evidence — snapshot-guarded, idempotent on the exact line
     appendEvidence: (id, line) => appendEvidenceLine(version, id, line, BUTLER_SEAT),
     // SIM-RECEIPT-CARRY: a receipt of an older head of the same PR stands for the landed head when the carry rule says so
-    // (src/git-smart/delta.ts carryProofAt on the HQ repo · the land graph's own door for pregate receipts)
+    // (src/kit/smart-merge/delta.ts carryProofAt on the HQ repo · the land graph's own door for pregate receipts)
     simCarries: (oldHead, pr, head) => {
       const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
       if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
@@ -128,6 +128,10 @@ export function liveContext(now: Date = new Date()): LiveContext {
       return runNamedScene({
         policy, git, runRoot, buildSha: installedBuildSha(join(import.meta.dir, '..', '..')), exists: existsSync,
         fetchHead: n => { git(['fetch', '-q', 'origin', `pull/${n}/head`]); },
+        // JUDGE-SCENE-RERUN-ON-BUILD: a seed that failed on an older build is set aside (never deleted) and run again on this one
+        read: path => { try { return readFileSync(path, 'utf8'); } catch { return null; } },
+        moveAside: (from, to) => { mkdirSync(dirname(to), { recursive: true }); renameSync(from, existsSync(to) ? `${to}.${Date.now()}` : to); },
+        write: (path, text) => { writeFileSync(path, text); },
         // the child CLI with --test=<runRoot> writes <runRoot>/sim-world/<runId> — the first judging.yaml sim_evidence root (the
         // explicit root: cwd = dirname(runRoot) is ~ on the installed box, no git tree above it · JUDGE-BUTLER-SELF-RUN-FIX)
         run: argv => {

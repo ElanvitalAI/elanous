@@ -1,5 +1,5 @@
 # WORK-PULL-REACHES-ROSTER (0.3.39 P0 · Claude OP 11-28) — ONE «ready for a hand» policy. Read by `eln work next`
-# (src/steward/space/work-next.ts), `eln work block` (cell-block.ts), the space steward (model.ts live R1 · hq-shadow.ts)
+# (src/steward/space/work-next.ts), `eln work block` (cell-block.ts), the space steward (model.ts live R1 · kit/steward-hq)
 # and OP's assignment table (src/resource-opt/matching-table.ts) through ONE reader: src/kit/work-pull/index.ts.
 # Change a value here, not in TS. An unreadable file = the pre-policy board (named in the reader's error), never a stop.
 #
@@ -38,3 +38,50 @@ writer:
 # the pre-policy rule that re-offered 93 cells in one hour — is accepted here but not used.)
 block:
   resolve_on: [reply-to, cell-ref, cell-touch]
+  # WORK-BLOCK-CLOCK (0.3.40 P0 · 11-29 16:4x SUPPLY-UNBLOCK): ~240 open blocks (TC 143 · JUD 15) had no clock — a block
+  # nobody answered kept its cell off the pool forever, and `work next` showed «일감 0». A block unanswered for answer_min
+  # opens a case (cases/block-unanswered.jsonl · owner = the awaited seat when it is a coordinator, else its coordinator ·
+  # one notice) · past escalate_min the case climbs to escalate_to once · past release_min (2 × answer_min) the block is
+  # released: a resume row, one evidence line on the cell, and the cell is plain READY again («an unanswered block does not
+  # hold supply»). Swept by `eln fed snapshot` (OP pulse) — the doors already treat a block past release_min as released.
+  clock:
+    answer_min: 45
+    escalate_min: 65
+    release_min: 90
+    # BLOCK-CHURN-AT-DOOR ④ (11-29 19:5x) — the climb ladder: the case climbs to the first entry that is not its owner
+    # (a block awaiting OP is owned by OP → «climb to OP» was a dead end · 107 OP blocks). The second rung is the same seat
+    # the CEO channel fails over to (KPI-OWNERS #40867). A plain string = a one-rung ladder (the pre-ladder shape).
+    escalate_to: [OP, CLAUDE-OP]
+    sender: BLOCK-CLOCK
+  # WORK-BLOCK-KIND — `eln work block --kind <kind>` (default = default_kind). A block is a wait for ANOTHER seat's answer;
+  # returning a cell (WIP 1 · «not my cell» · «check the assignment») is `eln work release <cell>`, never a block — those
+  # kinds are refused with that guide (11-29: 20 of OP's 39 open blocks were «WIP-1 반환»).
+  kinds: [question, approval, decision, receipt, hold, wip-return, not-mine, assign-check]
+  refuse_kinds: [wip-return, not-mine, assign-check]
+  default_kind: question
+  # BLOCK-CHURN-AT-DOOR ② (11-29 19:5x SUPPLY-UNBLOCK-2) — refusing wip-return by kind moved the same return to
+  # kind=decision/question (HAND-09: 30 blocks in 25 min, its own PR's cell among them). `eln work block` refuses a return
+  # by STRUCTURE, whatever the kind: the hand already holds another active cell or an open PR of its own (that is its WIP) ·
+  # the cell is named by the hand's own open PR (it is the WIP). And one hand holds at most open_blocks_per_hand unanswered
+  # blocks at a time (every board) — past it the block is refused: «one cell — the one you were doing».
+  open_blocks_per_hand: 3
+  # BLOCK-CHURN-AT-DOOR ③ — the 15-min re-offer to the hand that parked the cell is withheld when that hand had already
+  # blocked this cell before (a re-block): the answered cell goes to the pool, not back into the same loop.
+  reoffer_after_reblock: false
+
+# ASSIGN-SINGLE-WRITER-AT-DOOR (0.3.40 P0 · 11-29) — every assign door (`eln work next` · the hand steward's claim-for ·
+# the space steward R1 · `eln seat assign`) refuses a cell another seat already writes and takes the next READY cell
+# (src/kit/work-pull/index.ts writerHold): the writer event within writer.lease_min of its latest progress · an open
+# `work block` the awaited seat has not answered · an open PR (draft too) naming the cell from another seat, updated within
+# open_pr_hold_min. 11-29 05:4x: 9 / 3 / 19 hands sat blocked on three single-writer cells the doors kept handing out.
+door:
+  open_pr_hold_min: 240
+
+# WORK-NEXT-CURRENT-BOARD-FIRST (0.3.40 · 대표 11-29 «완결률 우선: 현재 판 먼저, 현재 판이 비었거나 막혔을 때만 다음 판») —
+# 11-29 09:4x: the 0.3.40 board had claimable 0 (board 177 · yellow 63 · blocked 50 · needs-spec 9) while the roster held
+# hundreds of cells on 0.4.1~0.4.11 → 19 hands sat on «일감 0». A pull walks the working board first; only when it has 0
+# claimable does it try the next SCHEDULED board (release schedule rows, version order), and so on up to next_boards
+# later boards. A board with no schedule row (the old 0.4.12 archive board) is never walked. An explicit
+# `--version` is that one board only. `eln fed snapshot` kpi.idleWithWork asks the same walk (src/fed-state/kpi.ts).
+fallthrough:
+  next_boards: 5

@@ -125,6 +125,31 @@
       "expect": "green",
       "reason": "HAND-RAISE-DOMAIN-ROUTING · 2130 window (11-27 12:00–12:30Z) replay of the 13 real ✋ to TC · Jev down → TC 11 · GUARDIAN 1 (+1 folded) · recorded live Jev answers (231–234 ms) → TC 6 (2 plan-limit = auto-continue, resumed by the 행정관) · JUDGE-BUTLER 3 · GUARDIAN 2 · 2 folded by reference",
       "greenSince": "2026-11-27"
+    },
+    "seat-mail/DA1": {
+      "expect": "green",
+      "reason": "MAIL-DEAD-ADDRESS-GUARD (CEO 11-29 16:0x «RES 가 없지 않나요?») · address book refuse/forward at the store write path ⊕ waiting-on-missing-party anomaly/case",
+      "greenSince": "2026-11-29"
+    },
+    "seat-mail/DA2": {
+      "expect": "green",
+      "reason": "MAIL-DEAD-ADDRESS-GUARD (CEO 11-29 16:0x «RES 가 없지 않나요?») · address book refuse/forward at the store write path ⊕ waiting-on-missing-party anomaly/case",
+      "greenSince": "2026-11-29"
+    },
+    "seat-mail/DA3": {
+      "expect": "green",
+      "reason": "MAIL-DEAD-ADDRESS-GUARD (CEO 11-29 16:0x «RES 가 없지 않나요?») · address book refuse/forward at the store write path ⊕ waiting-on-missing-party anomaly/case",
+      "greenSince": "2026-11-29"
+    },
+    "seat-mail/DA4": {
+      "expect": "green",
+      "reason": "MAIL-DEAD-ADDRESS-GUARD (CEO 11-29 16:0x «RES 가 없지 않나요?») · address book refuse/forward at the store write path ⊕ waiting-on-missing-party anomaly/case",
+      "greenSince": "2026-11-29"
+    },
+    "seat-mail/DA5": {
+      "expect": "green",
+      "reason": "MAIL-DEAD-ADDRESS-GUARD (CEO 11-29 16:0x «RES 가 없지 않나요?») · address book refuse/forward at the store write path ⊕ waiting-on-missing-party anomaly/case",
+      "greenSince": "2026-11-29"
     }
   }
 }

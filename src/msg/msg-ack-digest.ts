@@ -4,7 +4,7 @@
 // short digest — sender × class × receipt outcome counts, only the lines that carry meaning — printed, and saved as ONE
 // seat memory entry, so the seat keeps the meaning of what it acked instead of the raw mail.
 //
-// Pure: the caller passes the messages and their outcomes; saving is an injected port (default = the `eln memory add`
+// Pure: the caller passes the messages and their outcomes; saving is an injected port (default = the seat memory
 // store, loaded lazily so the hot `msg` path does not load the memory module).
 import type { Message } from './msg-store.js';
 
@@ -112,10 +112,11 @@ export function ackDigestMemory(digest: AckDigest, now: Date): AckDigestMemory {
     body: [digest.summary, ...digest.lines].join('\n') };
 }
 
-/** Default saver — the same global store `eln memory add` writes. Loaded lazily (keeps `msg` startup light). */
+/** Save to the acknowledged recipient's seat, never the caller's seat or the global store. */
 export async function saveAckDigestMemory(entry: AckDigestMemory, seat: string): Promise<void> {
-  const { saveMemory, memoryRoot } = await import('../memory.js');
-  saveMemory(entry, memoryRoot(), { origin: 'msg-ack-digest', seat });
+  const { saveSeatMemory, seatMemoryDir } = await import('../seat-memory/seat-memory.js');
+  const result = saveSeatMemory(entry, seatMemoryDir(seat), seat, { origin: 'msg-ack-digest' });
+  if (!result.ok) throw new Error(result.error);
 }
 
 export interface AckDigestPorts {

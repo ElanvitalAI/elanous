@@ -1,14 +1,14 @@
 // REPLAY ⊕ SIM — STEWARD-HQ (#40624 · 대표 11-28 07:5x/08:0x «시뮬레이션 월드에서 충분히 검증»). The live R0 snapshots of
 // 11-28 (fixtures/hq-live-1128-*.json: the run files trimmed ⊕ the 0.3.39 board rewound to the snapshot time) and a seeded
-// world. Two engines per finding: steward:hq = planHqPairs (the R1 hook) and replayHqShadow (the stored-run path the
-// report uses) · hand-steward = the pure pairs()/isReady and the body (observe → plan). Expected values are literals.
+// world. Two engines per finding: steward:hq = planHqPairs (the R1 hook) and the same plan over the stored run file (what
+// tick.ts r1 reads back from runs/<id>.json) · hand-steward = the pure pairs()/isReady and the body (observe → plan). Expected values are literals.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBody, coordinatorTest, isReady, pairs, type Cell, type Hand, type HandStewardDeps } from '../../loop-agent/bodies/hand-steward.js';
 import { activeBoardVersion } from '../../ops-dashboard/current-version.js';
-import { loadHqPolicy, planHqPairs, replayHqShadow } from './hq-shadow.js';
+import { loadHqPolicy, planHqPairs } from '../../kit/steward-hq/index.js';
 import type { CellView, Snapshot } from './model.js';
 import { checklistStatusArgs } from './sources.js';
 
@@ -21,13 +21,14 @@ let root = '';
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'hq-board-replay-')); });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
-const engine1 = (s: Snapshot) => { const t = planHqPairs(s, loadHqPolicy(), { at: new Date(s.nowMs).toISOString(), runId: 'r', source: 'tick' }); return { version: t.version, backlog: t.backlog, free: t.free, noCell: t.noCell, pairs: t.pairs.map((p) => `${p.hand}->${p.cell}`) }; };
+const engine1 = (s: Snapshot) => { const t = planHqPairs(s, loadHqPolicy(), { at: new Date(s.nowMs).toISOString(), runId: 'r' }); return { version: t.version, backlog: t.backlog, free: t.free, noCell: t.noCell, pairs: t.pairs.map((p) => `${p.hand}->${p.cell}`) }; };
 function engine2(s: Snapshot, startedAt: string) {
   mkdirSync(join(root, 'steward', 'space', 'runs'), { recursive: true });
   writeFileSync(join(root, 'steward', 'space', 'runs', 'r.json'), JSON.stringify({ runId: 'r', startedAt, snapshot: s }));
-  const [t] = replayHqShadow(root, new Date(Date.parse(startedAt) - 60_000), new Date(Date.parse(startedAt) + 60_000), loadHqPolicy());
+  const run = JSON.parse(readFileSync(join(root, 'steward', 'space', 'runs', 'r.json'), 'utf8')) as { startedAt: string; snapshot: Snapshot };
+  const t = planHqPairs(run.snapshot, loadHqPolicy(), { at: run.startedAt, runId: 'r' });
   rmSync(join(root, 'steward'), { recursive: true, force: true });
-  return { version: t!.version, backlog: t!.backlog, free: t!.free, noCell: t!.noCell, pairs: t!.pairs.map((p) => `${p.hand}->${p.cell}`) };
+  return { version: t.version, backlog: t.backlog, free: t.free, noCell: t.noCell, pairs: t.pairs.map((p) => `${p.hand}->${p.cell}`) };
 }
 
 describe('REPLAY 22:10Z — steward:hq «idle 6 · free 6 · in-scope 0 · no backlog 6»', () => {
@@ -49,7 +50,7 @@ describe('REPLAY 22:10Z — steward:hq «idle 6 · free 6 · in-scope 0 · no ba
   });
 });
 
-describe('REPLAY 22:25Z — the board in play, shadow pairs', () => {
+describe('REPLAY 22:25Z — the board in play, steward:hq pairs', () => {
   const f = fixture('2225');
   test('both engines: the 3 pairs the live report showed (TC-H-CC-2 · HAND-TUI-D · TC-H-CX-1)', () => {
     const want = { version: '0.3.39', backlog: { TC: 10, OP: 28 }, free: 7, noCell: 4, // 15 · 37 under #40624 alone (reserve · WIP · umbrella out)

@@ -103,7 +103,7 @@ test('TC silent: judgment class escalates to OP one tick before the ladder timer
   // routine cause whose precedent carries a key the ✋ lacks → no direct resolve; a card, then auto-apply after silence
   const s2 = setup([{ ...WRITER, id: 'wt-1', cause: 'worktree-path', keys: {} }]);
   const r = s2.raise('worktree-path');
-  // a card exists first (e.g. written by an earlier shadow-off tick): emulate by appending the provenance row
+  // a card exists first (e.g. written by an earlier live tick): emulate by appending the provenance row
   s2.store.appendWithProvenance({ from: 'TC-ADV', to: 'TC', kind: 'request', intent: 'decision', refs: [`advisor-rec:TC-ADV:${r.id}`], body: 'card' }, `advisor-rec:TC-ADV:${r.id}`);
   s2.at(T0 + 10 * ONE_MINUTE);
   expect(adviseTick(s2.store, s2.deps)).toEqual([{ kind: 'auto', handId: r.id, cause: 'worktree-path', precedent: 'wt-1' }]);
@@ -131,7 +131,7 @@ test('metrics ⊕ board line ⊕ 30-min digest (one mail per slot)', () => {
   expect(d1.body).toContain('open ✋ by cause: scope-decision 1');
 });
 
-test('shadow mode writes nothing', () => {
+test('a non-live advisor stage (live=false) decides only and writes nothing', () => {
   const { store, deps, raise } = setup([WRITER]);
   raise('writer');
   const before = (store.db.query('SELECT COUNT(*) AS n FROM msg_messages').get() as { n: number }).n;

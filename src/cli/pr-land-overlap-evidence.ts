@@ -25,7 +25,7 @@
  * - 관측: `pr.land` · `overlap-evidence` (decision · reason · 잰 값).
  */
 import { createHash } from 'node:crypto';
-import { mergeTree } from '../git-smart/merge-tree.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { basename, dirname, join, resolve } from 'node:path';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { debug } from '../debug/log.js';
@@ -33,7 +33,7 @@ import { acceptReviewModel } from '../kit/resource-facts/index.js';
 import type { CmdRunner } from '../autopilot/pr-manager.js';
 import { parseReviewResultOutput } from '../task-agent/review-result-capture.js';
 import { verifyVirtualRebasePatch } from './pr-land-virtual-rebase.js';
-import { parseMergeTreeConflictPaths } from './pr-land-conflict-merge.js';
+import { parseMergeTreeConflictPaths } from '../kit/smart-merge/append-merge.js';
 import { proveReviewCarry } from './review-carry.js';
 import { buildTypefixCarryCandidate, loadTypefixCarryContext as loadProductionTypefixCarryContext, proveTypefixCarry, writeTypefixCarryReceipt, type ProveTypefixCarryInput, type TypefixCarryContextOptions, type TypefixCarryDeps, type TypefixCarryReceipt } from './review-typefix-carry.js';
 

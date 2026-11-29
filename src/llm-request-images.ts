@@ -37,9 +37,24 @@ export function measureInlineImageChars(serialized: string): { count: number; ch
   return { count, chars };
 }
 
-/** The request size the text cap is meant for: everything except inline image payloads. */
+/** Text budget excludes payloads only in actual Responses image parts, never data URLs in text. */
 export function requestTextChars(serialized: string): number {
-  return serialized.length - measureInlineImageChars(serialized).chars;
+  try {
+    const body: unknown = JSON.parse(serialized);
+    if (!body || typeof body !== 'object' || !Array.isArray((body as { input?: unknown }).input)) return serialized.length;
+    let imageChars = 0;
+    for (const parts of partArrays((body as { input: unknown[] }).input)) {
+      for (const part of parts) {
+        if (!isInlineImagePart(part)) continue;
+        const match = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=]+)$/.exec(part.image_url);
+        if (match) imageChars += match[1]!.length;
+      }
+    }
+    return serialized.length - imageChars;
+  } catch {
+    // An unparseable body must not receive an image exemption.
+    return serialized.length;
+  }
 }
 
 type Part = Record<string, unknown>;

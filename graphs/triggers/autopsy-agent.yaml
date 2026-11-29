@@ -1,16 +1,53 @@
-# Tick shim for the loop agent autopsy (YAML-SUPERVISORS-RUNTIME). The trigger — wake (cron | condition) · failure · owner (L0
-# by duty) · goal — is defined ONLY in graphs/loop-agents/autopsy/agent.yaml `wake:`; the trigger registry builds it from there
-# (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one tick. Do not add loop.trigger here.
+# 부검반 (autopsy) — 강등된 루프 그래프 (LOOP-AGENT-DEMOTE · 대표 11-29 10:5x «책임지는 사람이 아무도 없다는 건 많다는 것»).
+# 정체성 없음(D18 — 정체성은 남는 감독의 agent.yaml 한 곳): 영혼·목소리·기억 훅·수준 사다리 0 · 주인 = loop:run-doctor (supervises: autopsy-agent).
+# 주인 근거: 사망 분류는 결정 없는 로직 · 분류 결과를 쓰는 쪽(진단·재실행)이 run-doctor.
+# 남은 것 = 결정적 몸(autopsy.observe · src/loop-agent/bodies/autopsy.ts) ⊕ 그 숫자(body:) — 공용 문 `eln loop body autopsy-agent tick` (src/loop-agent/v3/graph-body.ts).
+# graph_id 는 옛 등록 행·목표 파일·주인 kpi_rollup 과 이어지도록 그대로 둔다(옛 shim 과 같은 id).
 graph_id: autopsy-agent
 version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  from_agent: autopsy
+  title: "부검반 (autopsy) — 강등 그래프 · 주인 run-doctor"
+  managed_by: trigger-registry
+  description: "미분류 사망 0 · 반복 꼴(7일 3회)은 칸으로"
+  owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{stateRoot}/land-graph/ledger.jsonl"},{"file":"{stateRoot}/run-ledger"}]},"cooldown_min":2,"max_wait_min":15,"on_max_wait":"fire"}}
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/autopsy/last-tick.json' }
+  failure: {"goal_deadline_min":30,"max_attempts":2,"backoff_sec":[60]}
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: autopsy   # state home <stateRoot>/loop-agents/autopsy/ (kept: goal file · cases · the owner's kpi_rollup)
+  kind: autopsy.observe
+  address: AUTOPSY   # mail «from» of the body's posts (seats.ts)
+  subject: "착지 거부(land-graph ledger) · 닫힌 미병합 PR(gh) · 폐기된 런(run-ledger)"
+  goal: "미분류 사망 0 · 반복 꼴(7일 3회)은 칸으로"
+  kpi: {"name":"unclassified_deaths","at_most":0,"unit":"건"}   # kept by loop:run-doctor (its agent.yaml supervises:)
+  done_when: ["24h 창 사망 전부가 부검 원장에 분류 행(unclassified 아님)","7일 3회 넘는 꼴마다 칸 하나"]
+  rights:
+    actions: ["classify","open-cell","reclassify"]
+    never_auto: ["PR 다시 열기·닫기","런 재발사","칸 상태 변경·삭제(되돌림 제외)","꼴당 두 번째 칸"]
+    max_per_tick: 3
+    cooldown_min: 10
+  heartbeat_every_min: 15
+  escalate_after_min: 120
+  policies:
+    unclassified_deaths_max: 0
+    max_per_tick: 3
+    cooldown_min: 10
+    escalate_after_min: 120
+    heartbeat_every_min: 15
+    subject_lost_ticks: 3
+    window_h: 24
+    classify_batch: 50
+    cell_repeat: 3
+    cell_window_days: 7
+    cells_per_day: 2
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:
   - node_id: tick
     kind: agent
-    recipe: 'cmd:autopsy-agent-tick'
+    recipe: 'cmd:autopsy-graph-tick'
     max_visits: 1
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }

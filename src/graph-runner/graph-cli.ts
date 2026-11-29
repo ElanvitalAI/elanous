@@ -7,6 +7,7 @@ import type { GraphVariantPlan } from '../self-implement/graph-variant.js';
 import { debug } from '../debug/log.js';
 import { decideGraphApproval, graphRunAlive, lastJsonObject, latestGraphRun, listGraphRuns, manageGraphRun, readGraphRun, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
 import { defaultCapabilityRegistryForGraph } from './plugin-graph-providers.js';
+import { GraphProviderInstallError } from '../plugins/install/plugin-install.js';
 import { importN8nExecuteWorkflow } from '../graph-v2/n8n-import.js';
 import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import { findGraphFile } from './graph-file-lookup.js';
@@ -278,7 +279,8 @@ export function registerGraphCommands(program: Command, runsDeps: {
         else console.log(`${state.graphId} ${state.runId}: ${state.status} (${(state.plannedPath ?? state.path).join(' → ')}, executed: ${state.executed})${state.pending ? ` — ${state.pending.message}` : ''}`);
         if (state.status !== 'done' && state.status !== 'awaiting-approval') process.exitCode = 1;
       } catch (error) {
-        console.error(`graph run: ${error instanceof Error ? error.message : String(error)}`);
+        if (error instanceof GraphProviderInstallError) console.error(JSON.stringify(error.receipt));
+        else console.error(`graph run: ${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 1;
       }
     });

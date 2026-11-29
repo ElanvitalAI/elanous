@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import { appendAudit, appendAuditLine } from '../kit/audit-ledger/index.js';
 import { journalCase } from '../loop-agent/journal.js';
+import type { JudgeQueueLedger } from '../kit/judge-queue/index.js';
 
 export const BUTLER_ID = 'judge-butler';
 export const BUTLER_SEAT = 'JUDGE-BUTLER';
@@ -20,7 +21,7 @@ export const butlerHome = (stateRoot: string, agent: string = BUTLER_ID): string
 
 export interface Case {
   readonly at: string;
-  readonly kind: 'spawn' | 'world' | 'reap' | 'route' | 'hand-propose' | 'hand-scale-down' | 'paid-escalate' | 'probe' | 'sign' | 'escalation-withdrawn' | 'e4-run' | 'sim-run' | 'fu-line-fallback' | 'off-target' | 'sign-refused' | 'not-signed' | 'verify-failed' | 'escalate-cell' | 'hold-expire' | 'hold-propose' | 'hold-escalate' | 'hand-freed' | 'hand-answer' | 'hand-escalate' | 'voice' | 'lesson' | 'digest' | 'level';
+  readonly kind: 'spawn' | 'world' | 'reap' | 'route' | 'hand-propose' | 'hand-scale-down' | 'paid-escalate' | 'probe' | 'sign' | 'escalation-withdrawn' | 'e4-run' | 'sim-run' | 'fu-line-fallback' | 'off-target' | 'sign-refused' | 'not-signed' | 'jud-wake' | 'jud-wake-escalate' | 'verify-failed' | 'escalate-cell' | 'hold-expire' | 'hold-propose' | 'hold-escalate' | 'hand-freed' | 'hand-answer' | 'hand-escalate' | 'voice' | 'lesson' | 'digest' | 'level';
   readonly subject: string;
   readonly why: string;
   readonly refs?: readonly string[];
@@ -49,6 +50,8 @@ export interface ButlerState {
   /** BUTLER-RESPECT-VETO: evidence fingerprint at sign time · at veto time (re-sign only when it changes). */
   signedFp?: Record<string, string>;
   vetoFp?: Record<string, string>;
+  /** JUD-LOOP-SIGN: queue wait ages ⊕ human judge wakes (src/kit/judge-queue). */
+  judgeQueue?: JudgeQueueLedger;
 }
 export const emptyState = (): ButlerState => ({ version: null, signed: {}, reversed: {}, sent: {}, frozenLast: {}, voiceTurns: [], lastDigestAt: null, lastTickAt: null });
 

@@ -1,0 +1,96 @@
+// KIT mail-route · system senders — the machine addresses of the federation's loop units and graph doors, DERIVED from
+// their declarations (BLOCK-AUTO-ANSWER ① · 대표 11-29 20:3x «그것을 왜 eln OP 스스로 못 하나»).
+//
+// S: in 2 h OP got 225 BLOCK-CLOCK notices and 12–13 each from JUDGE-BUTLER · HAND-STEWARD · ORCHESTRATOR · LAND-GRAPH —
+//    every one framed «unknown-sender · trusted:false» (src/msg/seat-mail-trust.ts): the trust rule knew seats only.
+// C: a loop agent or a graph door is a declared unit of the federation, not an outsider; a hardcoded name list rots the
+//    moment a new loop is added (fed-analyst.yaml agent_senders already lags).
+// A: the set is read from where the units declare themselves — no names in this file or in the policy:
+//      cards = every YAML under the card dirs (graphs/loop-agents · graphs/triggers · graphs/steward): `identity.address`
+//              ⊕ `identity.voices` ⊕ a top-level `address` ⊕ a graph's `loop.voice` (the machine address its mail speaks as
+//              — land-graph.yaml LAND-GRAPH · steward/space.yaml ORCHESTRATOR)
+//      doors = every YAML under the door dirs (graphs/policies · src/fed-state): each scalar `sender:` key at any depth
+//              (work-pull.yaml block.clock.sender = BLOCK-CLOCK · waiting-missing.yaml sender = FED-SNAPSHOT)
+//    The dirs and the cache window come from steward-mail.yaml `systemSenders`. An unreadable file declares nothing (fail closed).
+// 세 얼굴: 관측 = `eln msg steward-shadow` report `systemSenders` count ⊕ the `seat-mail.frame {reason: system-sender}` log ·
+// 판단 근거 = the declarations above · 수복과 인계 = a missing address → that sender stays untrusted (the old frame), nothing breaks.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+
+const ADDRESS = /^[A-Z][A-Z0-9_-]{1,63}$/u;
+export const PACKAGE_ROOT = resolve(import.meta.dir, '../../..');
+
+export interface SystemSenderSources { readonly cards: readonly string[]; readonly doors: readonly string[] }
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const addr = (v: unknown): string | null => {
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toUpperCase();
+  return ADDRESS.test(s) ? s : null;
+};
+
+function yamlFiles(dir: string, depth = 2): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    let st; try { st = statSync(p); } catch { continue; }
+    if (st.isDirectory()) { if (depth > 0) out.push(...yamlFiles(p, depth - 1)); }
+    else if (/\.ya?ml$/u.test(name)) out.push(p);
+  }
+  return out;
+}
+
+function readYaml(path: string): unknown { try { return parseYaml(readFileSync(path, 'utf8')) as unknown; } catch { return null; } }
+
+/** Addresses a loop card declares: identity.address ⊕ identity.voices[] ⊕ a top-level address ⊕ loop.voice. Pure. */
+export function cardAddresses(doc: unknown): string[] {
+  if (!isObj(doc)) return [];
+  const out: string[] = [];
+  const push = (v: unknown) => { const a = addr(v); if (a) out.push(a); };
+  if (isObj(doc.identity)) {
+    push(doc.identity.address);
+    if (Array.isArray(doc.identity.voices)) for (const v of doc.identity.voices) push(v);
+  }
+  push(doc.address);
+  if (isObj(doc.loop)) push(doc.loop.voice);
+  return out;
+}
+
+/** Every scalar `sender:` a door policy declares (any depth). Pure. */
+export function doorSenders(doc: unknown, depth = 6): string[] {
+  if (depth < 0) return [];
+  if (Array.isArray(doc)) return doc.flatMap((v) => doorSenders(v, depth - 1));
+  if (!isObj(doc)) return [];
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(doc)) {
+    if (k === 'sender') { const a = addr(v); if (a) out.push(a); }
+    else if (v && typeof v === 'object') out.push(...doorSenders(v, depth - 1));
+  }
+  return out;
+}
+
+/** The derived set over `sources` (dirs relative to `root`). */
+export function deriveSystemSenders(sources: SystemSenderSources, root: string = PACKAGE_ROOT): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const d of sources.cards) for (const f of yamlFiles(join(root, d))) for (const a of cardAddresses(readYaml(f))) out.add(a);
+  for (const d of sources.doors) for (const f of yamlFiles(join(root, d))) for (const a of doorSenders(readYaml(f))) out.add(a);
+  return out;
+}
+
+let cache: { key: string; at: number; set: ReadonlySet<string> } | null = null;
+
+/** The live set (sources from steward-mail.yaml `systemSenders` · cached `cacheSeconds`). Never throws: failure = empty set. */
+export function liveSystemSenders(now = Date.now()): ReadonlySet<string> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { readStewardMailPolicy } = require('./steward-mail.js') as typeof import('./steward-mail.js');
+    const sources = readStewardMailPolicy().systemSenders;
+    const key = `${sources.cards.join(',')}|${sources.doors.join(',')}`;
+    if (cache && cache.key === key && now - cache.at < sources.cacheMs) return cache.set;
+    const set = deriveSystemSenders(sources);
+    cache = { key, at: now, set };
+    return set;
+  } catch { return new Set(); }
+}

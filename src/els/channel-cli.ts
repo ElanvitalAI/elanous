@@ -7,6 +7,7 @@ import { requestEls } from './client.js';
 import type { ElsResult } from './core.js';
 import { CHANNEL_WAIT_MAX_MS, type ChannelRequest } from './channel-log.js';
 import { elsSocketPath } from './server.js';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseChannelId } from './channel-log.js';
 import { runChannelView } from './channel-view.js';
@@ -22,10 +23,22 @@ export interface ChannelCliDeps {
   readonly elsDir?: () => string;
 }
 
-/** The program running this CLI, so a view tab runs the same build (the test universe's tree in a test run). */
-export function selfCommand(argv: readonly string[] = process.argv, execPath = process.execPath): string[] {
+/** An installed build: <prefix>/versions/<version>/<rest>. bun reports the real path of the entry (the `current` symlink
+ *  resolved), so a tab command built from it would stay on that version forever (11-29: viewer tabs pinned to 0.3.38-dev.0
+ *  kept failing auth after the server moved on). */
+const INSTALLED_VERSION_RE = /^(.*)\/versions\/[^/]+\/(.+)$/;
+
+/** The program running this CLI, so a view tab runs the same build (the test universe's tree in a test run). An installed
+ *  build is named through the install's `current` link instead of its version folder, so the tab follows updates. */
+export function selfCommand(argv: readonly string[] = process.argv, execPath = process.execPath, exists: (path: string) => boolean = existsSync): string[] {
   const script = argv[1] ?? '';
-  return /elanous(\.mjs|\.ts|\.js)?$/.test(script) && script !== execPath ? [execPath, script] : ['elanous'];
+  if (!/elanous(\.mjs|\.ts|\.js)?$/.test(script) || script === execPath) return ['elanous'];
+  const installed = INSTALLED_VERSION_RE.exec(script);
+  if (installed) {
+    const current = `${installed[1]}/current/${installed[2]}`;
+    return exists(current) ? [execPath, current] : ['elanous'];
+  }
+  return [execPath, script];
 }
 
 /** The workspace a channel's view tab opens in: ws:<name> → that workspace; otherwise this pane's workspace, else «channels». */
@@ -86,7 +99,7 @@ export function registerChannelCommands(side: Command, deps: ChannelCliDeps): vo
     .option('--floor <floor>', 'free · moderated')
     .option('--moderator <id>', 'pane id or seat that holds the floor')
     .option('--auto-reply <mode>', 'off · ask-only · on')
-    .option('--max <n>', 'message cap for the channel')
+    .option('--max <n>', 'lifetime message cap (run:/pair: channels — standing ws:/loop: rooms have none)')
     .option('--ws <workspace>', 'owner workspace (OP / operator only — a pane opens in its own workspace)')
     .action(async (ch: string, o: { floor?: string; moderator?: string; autoReply?: string; max?: string; ws?: string }) => {
       const bad = badNumber({ max: o.max });

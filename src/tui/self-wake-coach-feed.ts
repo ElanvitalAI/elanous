@@ -17,6 +17,21 @@
 import { debug } from '../debug/log.js';
 import { MAIL_ROUTE_POLICY_DEFAULTS, readMailRoutePolicy, windowDue } from '../kit/mail-route/policy.js';
 import { coachNoteLine, divertedLineCount, divertedRoot, divertedSince, foldedDigestLine, noteTurnStamp, pendingDiverted, takeDiverted, type DivertedEntry } from '../msg/diverted-mail.js';
+import { causeFoldProtected, type MessageEnvelope } from '../msg/msg-store.js';
+
+/** Only the watch's explicitly identified, successfully closed state signals may share a wake. */
+function stateSignalKey(e: DivertedEntry, seat: string): string | null {
+  if (typeof e.from !== 'string' || e.from !== seat || e.seat !== seat || e.kind !== 'notice' || !Array.isArray(e.refs)) return null;
+  const refs = e.refs.filter((r): r is string => typeof r === 'string');
+  if (refs.length !== e.refs.length) return null;
+  const keys = refs.filter(r => /^(?:causeRef|dedupKey):/i.test(r));
+  if (keys.length !== 1 || !/^causeRef:[^\s:][^\s]*$/i.test(keys[0]!)) return null;
+  const message = { ...e, to: seat } as MessageEnvelope;
+  if (causeFoldProtected(message)) return null;
+  const state = /^✅ watch satisfied · (pr-merged:\d+|pregate-receipt:\S+|cell-status:\S+=green) · .* — closed done with this evidence; no reply was needed$/s.exec(e.body);
+  if (!state) return null;
+  return JSON.stringify([keys[0]!.slice(keys[0]!.indexOf(':') + 1), e.dueAt ?? null]);
+}
 
 /** The folded-digest window — the default of the shared mail-route policy (`foldedWindowMinutes`). */
 export const FOLDED_DIGEST_WINDOW_MS = MAIL_ROUTE_POLICY_DEFAULTS.foldedWindowMs;
@@ -80,12 +95,36 @@ export function createSelfWakeCoachFeed(deps: SelfWakeCoachFeedDeps): SelfWakeCo
       try {
         // RAIL30 ④ — a self-wake overdue by > 2 h (the TUI was down) is dropped, not replayed: one line, no wake.
         let dropped = 0;
+        let folded = 0;
+        let index = 0;
+        const covered = new Set<number>();
+        const pending = pendingDiverted('self-wake', deps.seat, root);
         const wakes = takeDiverted('self-wake', deps.seat, (e) => {
+          const i = index++;
+          if (covered.has(i)) { folded += 1; return true; }
           const due = Date.parse(e.dueAt ?? e.at);
-          if (Number.isFinite(due) && at - due >= SELF_WAKE_STALE_DROP_MS) { dropped += 1; return true; }
-          return deps.schedule(e.body, e.dueAt ? Date.parse(e.dueAt) : null);
+          const key = stateSignalKey(e, deps.seat);
+          if (key && Number.isFinite(due) && at - due >= SELF_WAKE_STALE_DROP_MS) { dropped += 1; return true; }
+          const group = [e];
+          const groupIndices: number[] = [];
+          if (key) {
+            // Do not discard intervening entries: each is scheduled separately in ledger order.
+            // If one is refused, the cursor stops there; later grouped entries may replay, never disappear.
+            for (let j = i + 1; j < pending.length; j++) {
+              const next = pending[j]!;
+              const nextDue = Date.parse(next.dueAt ?? next.at);
+              if (stateSignalKey(next, deps.seat) !== key || (Number.isFinite(nextDue) && at - nextDue >= SELF_WAKE_STALE_DROP_MS)) continue;
+              group.push(next);
+              groupIndices.push(j);
+            }
+          }
+          const reason = group.length === 1 ? e.body : `[state signal · ${group.length} events]\n${group.map(item => item.body).join('\n')}`;
+          if (!deps.schedule(reason, e.dueAt ? Date.parse(e.dueAt) : null)) return false;
+          for (const j of groupIndices) covered.add(j);
+          return true;
         }, root);
-        out.wakes = wakes.length - dropped;
+        out.wakes = wakes.length - dropped - folded;
+        if (folded) log('msg.diverted.state-folded', { seat: deps.seat, count: folded });
         if (dropped > 0) { deps.enqueuePassive(`[self-wake] dropped ${dropped} stale wakes (overdue > 2 h)`); log('msg.diverted.stale-dropped', { seat: deps.seat, ledger: 'self-wake', count: dropped }); }
       } catch (error) { log('msg.diverted.drain-failed', { seat: deps.seat, ledger: 'self-wake', error: String(error).slice(0, 160) }); }
       if (deps.openRetroTurn) {

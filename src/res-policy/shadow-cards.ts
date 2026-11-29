@@ -59,7 +59,7 @@ export function shadowCardStep(prev: PatrolState, fresh: readonly PatrolFinding[
   pending.sort((a, b) => rank(a) - rank(b) || a.key.localeCompare(b.key));
   const lines = pending.map((finding) => `- ${finding.severity === 'critical' ? '🚨' : '❓'} ${finding.rule} · ${finding.subject} — ${finding.detail}${activeKeys.has(finding.key) ? '' : ' (cleared since)'}`);
   const critical = pending.filter((finding) => finding.severity === 'critical').length;
-  const to = dormant ? 'OP' : 'RES';
+  const to = 'OP'; // KPI-OWNERS (OP 11-29): one card to OP — RES has no reader
   const head = `[수호자 · RES · 그림자] 정책 밖 ${pending.length}건 (critical ${critical} · warn ${pending.length - critical}) — shadow: 행동 없음(거두기·VM 0)${forcedShadow ? ` · 강제 그림자: ${forcedShadow}` : ''}`;
   const tail = dormant ? '\n(RES dormant — 판단이 필요하면 `eln res capsule "<질문>"`)' : '\n(다음 묶음은 30분 뒤 · 지금 상태 `eln res patrol --dry-run`)';
   return { card: { to, body: `${head}\n${lines.join('\n')}${tail}` }, pending: [], lastCardAt: now.toISOString(), lastCardTo: to };

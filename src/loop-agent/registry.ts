@@ -41,6 +41,16 @@ export async function loadBody(id: string, env: BodyEnv): Promise<AgentBody> {
   return (await loadBodyFactory(id))(env);
 }
 
+/** LOOP-AGENT-DEMOTE: the body of a demoted graph (src/loop-agent/v3/graph-body.ts) by its kind — a shared body kind
+ *  (fleet-audit.observe …) or `<id>.observe` of a registered supervisor body. Unknown kind → throws (loud). */
+export async function loadBodyForKind(kind: string, env: BodyEnv): Promise<AgentBody> {
+  const shared = KIND_BODIES.get(kind);
+  const own = kind.endsWith('.observe') ? BODIES.get(kind.slice(0, -'.observe'.length)) : undefined;
+  const load = shared ?? own;
+  if (!load) throw new Error(`graph body kind ${kind}: no body is registered (src/loop-agent/registry.ts)`);
+  return (await load())(env);
+}
+
 /** Bespoke v2 agents with their own doors (they share the memory home and the knowhow/lesson/memory subcommands). */
 export const BESPOKE_AGENTS: Readonly<Record<string, string>> = { 'judge-butler': 'eln loop butler status|tick|voice', 'land-steward': 'eln land steward status|tick|voice' };
 

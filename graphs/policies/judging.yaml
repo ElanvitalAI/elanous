@@ -41,10 +41,20 @@ sim_evidence:
   # ran (a worktree · another host over ssh), so a receipt is never «somewhere else».
   #   root  an index into `roots` (-1 = the last one, the shared RES receipt root)
   #   host  hq = the resource-facts HQ host (src/kit/resource-facts hqHosts) — off it the copy goes over ssh
-  # A receipt of an older head of the same PR binds through the carry rule (src/git-smart/delta.ts carryProof).
+  # A receipt of an older head of the same PR binds through the carry rule (src/kit/smart-merge/delta.ts carryProof).
   publish:
     root: -1
     host: hq
+  # JUDGE-SCENE-FROM-PR-DIFF (11-30 · greens 1/h): a criterion that reads as a sim (markers) and names no scene, on a cell with no
+  # E4 line, takes the registered scene ids on the PR's OWN changed lines in these paths (pack row · expect key · scene code) —
+  # the butler runs them itself (request.scene) and signs on green. More than diff_scenes_max → none (the refusal says so).
+  scene_paths: ["src/ux-sim/worlds/", "src/ux-sim/sim-world/"]
+  diff_scenes_max: 6
+  # JUDGE-SIM-TEST-IN-RECEIPT (11-30): no scene and no E4 line → the PR's own sim test files (*.test.ts under paths, or ending in
+  # suffixes) that its same-head receipt's focused stage ran and passed are the sim receipt (같은 head 영수 + focused exit 0).
+  sim_tests:
+    paths: ["src/ux-sim/"]
+    suffixes: [".sim.test.ts", "-sim.test.ts"]
 
 # A «must unmet» from the LLM refuses the sign only when the judgment cites BOTH:
 #   clause       — the exact criterion text that is unmet (a verbatim substring of the requirement)

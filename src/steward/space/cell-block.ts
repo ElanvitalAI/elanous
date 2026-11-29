@@ -42,8 +42,15 @@ export type CellBlockRow = {
   /** The awaited seat. */
   readonly on: string;
   readonly reason?: string;
+  /** WORK-BLOCK-KIND — what the block waits for (graphs/policies/work-pull.yaml `block.kinds` · absent = before kinds). */
+  readonly kind?: string;
+  /** BLOCK-AUTO-ANSWER — what the wait is about (`--about` · steward-mail.yaml blockAnswer.topics · absent = not said). */
+  readonly about?: string;
   /** The exception mail sent at block time (the reply anchor). */
   readonly mailId?: number;
+  /** IDLE-WITH-WORK-CLAIM-FOR — a WAIT PARK (idle-wake escalation): the hand keeps the cell (no owner/writer swap · no
+   *  exception mail · no hand-release ritual); `mailId` = the hand's own ask. Open + unanswered = a wait, out of WIP 1. */
+  readonly park?: boolean;
 };
 
 export const cellBlocksPath = (root: string): string => join(root, 'steward', 'cell-blocks.jsonl');
@@ -81,8 +88,11 @@ export function openBlocks(rows: readonly CellBlockRow[], version: string): Map<
  *   ready    = answered · grace over → plain READY
  * `repliedAtMs` = when the awaited seat answered (undefined = not yet).
  */
-export function blockState(block: CellBlockRow, seat: string, repliedAtMs: number | undefined, nowMs: number): 'blocked' | 'reoffer' | 'reserved' | 'ready' {
+export function blockState(block: CellBlockRow, seat: string, repliedAtMs: number | undefined, nowMs: number, opts: { readonly noReoffer?: boolean } = {}): 'blocked' | 'reoffer' | 'reserved' | 'ready' {
   if (repliedAtMs === undefined) return 'blocked';
+  // BLOCK-CHURN-AT-DOOR ③ — a re-blocked cell (the same hand parked it before · policy block.reoffer_after_reblock false):
+  // the answer sends it to the pool — no re-offer to that hand, no grace for the others.
+  if (opts.noReoffer) return 'ready';
   if (block.by.toUpperCase() === seat.toUpperCase()) return 'reoffer';
   return nowMs - repliedAtMs < REOFFER_GRACE_MS ? 'reserved' : 'ready';
 }
@@ -103,6 +113,13 @@ export interface WorkBlockDeps {
   /** Posts the one exception mail; returns its id (undefined = not posted). */
   readonly mail: (input: { to: string; body: string; refs: string[] }) => number | undefined;
   readonly record: (row: CellBlockRow) => void;
+  /** WORK-BLOCK-KIND — the policy's refusal for a kind (kit/work-pull blockKindRefusal) · absent = every kind blocks. */
+  readonly refuseKind?: (kind: string, cellId: string) => string | undefined;
+  /** The kind when the caller names none (policy `block.default_kind`). Absent = 'question'. */
+  readonly defaultKind?: string;
+  /** BLOCK-CHURN-AT-DOOR ② — a return dressed as a block, judged by structure whatever the kind (kit/work-pull/seat-wip
+   *  blockWipRefusal: other WIP held · the cell is the hand's own open PR · the per-hand open block cap) · absent = none. */
+  readonly refuseWip?: (seat: string, cellId: string) => string | undefined;
 }
 
 export type WorkBlockResult =
@@ -112,12 +129,19 @@ export type WorkBlockResult =
 const ownerSeat = (owner: string | undefined): string => (owner ?? '').split('/')[0]!.trim().toUpperCase();
 
 /** `eln work block` — the caller's own yellow cell goes back to the board as blocked-on:<on>; one exception mail. */
-export function workBlock(seatRaw: string, cellId: string, input: { on: string; reason: string }, deps: WorkBlockDeps): WorkBlockResult {
+export function workBlock(seatRaw: string, cellId: string, input: { on: string; reason: string; kind?: string; about?: string }, deps: WorkBlockDeps): WorkBlockResult {
   const seat = seatRaw.trim().toUpperCase();
   const on = input.on.trim().toUpperCase();
   const reason = input.reason.replace(/\s+/g, ' ').trim().slice(0, 200);
+  // WORK-BLOCK-KIND — the kind is a structured field (never read from the reason text): a return is refused before any write.
+  const kind = (input.kind ?? '').trim().toLowerCase() || deps.defaultKind || 'question';
+  const refused = deps.refuseKind?.(kind, cellId);
+  if (refused) return { code: 2, line: refused };
   if (!on || !reason) return { code: 2, line: 'work block: --on <seat> and --reason <text> are required' };
   if (on === seat) return { code: 2, line: 'work block: --on names the awaited seat, not yourself' };
+  let wip: string | undefined;
+  try { wip = deps.refuseWip?.(seat, cellId); } catch { wip = undefined; }
+  if (wip) return { code: 2, line: wip };
   const cell = deps.cells().find((c) => c.id === cellId);
   if (!cell) return { code: 5, line: `work block: no cell ${cellId} in ${deps.version}` };
   if (cell.status !== 'yellow') return { code: 5, line: `work block: ${cellId} is ${cell.status} — only an open (yellow) cell blocks` };
@@ -147,6 +171,7 @@ export function workBlock(seatRaw: string, cellId: string, input: { on: string; 
       mailed = mailId !== undefined;
     } catch { mailId = undefined; }
   }
-  deps.record({ op: 'block', at, version: deps.version, cell: cellId, by: seat, on, reason, ...(mailId !== undefined ? { mailId } : {}) });
+  const about = (input.about ?? '').trim().toLowerCase();
+  deps.record({ op: 'block', at, version: deps.version, cell: cellId, by: seat, on, reason, kind, ...(about ? { about } : {}), ...(mailId !== undefined ? { mailId } : {}) });
   return { code: 0, board, mailed, line: `blocked ${cellId} on ${on} — back on the ${board} board · now run \`eln work next\`` };
 }

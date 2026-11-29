@@ -1,0 +1,166 @@
+// kit/work-pull/board-walk-live — WORK-NEXT-CURRENT-BOARD-FIRST live wiring: the shared reads of one pull
+// ({@link liveWorkNextContext}), the boards a seat walks ({@link liveWorkNextBoards} · release schedule rows ⊕ policy
+// `fallthrough.next_boards`), the walk itself ({@link liveWorkNext} — `eln work next` and the TUI knock) and the KPI's
+// «has work?» ({@link liveSeatHasWork} — the same walk, peek).
+// 세 얼굴: 관측 = work-next.jsonl rows ⊕ `pool work-pull-policy-unreadable` log · 판단 근거 = board-walk.ts ·
+//          수복과 인계 = unreadable schedule = the working board only · unreadable panes/PRs = the pre-fix fail-open reads.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { debug } from '../../debug/log.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { loadDeclaredSeatRoles, loadFederationLadder } from '../../msg/hand-raise-ladder.js';
+import { listChecklist } from '../../release-loop/checklist.js';
+import { liveWorkingVersion, type WorkingVersion } from '../../release-loop/working-version.js';
+import type { CellLanes, WaitFacts } from '../../steward/space/cell-wait.js';
+import { liveCellLanes, liveGhTargetDeps, liveSources, parsePanes, parsePrs, resolveGhTarget } from '../../steward/space/sources.js';
+import type { BoardCell } from '../../steward/space/work-next.js';
+import { liveBlockView } from './block-view.js';
+import { workNextAcrossBoards, type BoardWorkNextResult, type WorkNextBoards } from './board-walk.js';
+import { livePullPolicy, pullBoards, readRoster } from './index.js';
+import { readAllOpenPrs } from './open-pr-pages.js';
+
+type WorkNextCli = typeof import('../../steward/space/work-next-cli.js');
+// work-next-cli imports this module — read it at call time.
+const cli = (): WorkNextCli => require('../../steward/space/work-next-cli.js') as WorkNextCli;
+
+/**
+ * WORK-NEXT-CURRENT-BOARD-FIRST — the seat-independent reads of one pull, shared by every board it walks and every seat it
+ * asks for (the federation KPI asks each idle hand): ladder · roles · policy · owners' activity · open PRs ⊕ receipts ⊕
+ * verdicts · per board: cells · lanes · open blocks · the roster and priority ledgers. Each is read once, on first use.
+ */
+export interface WorkNextContext {
+  readonly now: number;
+  readonly ladder: ReturnType<typeof loadFederationLadder>;
+  readonly roles: ReturnType<typeof loadDeclaredSeatRoles>;
+  readonly pull: ReturnType<typeof livePullPolicy>;
+  /** Owners' last activity; null = panes unreadable (every owner counts as active · no lease is taken). */
+  readonly active: () => Map<string, number> | null;
+  /** Every open PR; throws when the source is unavailable. */
+  readonly openPrs: () => import('../../steward/space/model.js').PrView[];
+  readonly waitFacts: () => WaitFacts | null;
+  readonly cells: (version: string) => readonly BoardCell[];
+  readonly lanes: (version: string) => CellLanes | undefined;
+  readonly blocks: (version: string) => ReturnType<typeof liveBlockView>;
+  readonly knownSeats: () => ReadonlySet<string>;
+  readonly priority: () => ReturnType<WorkNextCli['readPriorityOrder']>;
+  readonly roster: () => ReturnType<typeof readRoster>;
+  /** The working version (resolver · read once). */
+  readonly working: () => WorkingVersion;
+}
+
+export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
+  const ladder = loadFederationLadder();
+  const roles = loadDeclaredSeatRoles();
+  const pull = livePullPolicy();
+  if (pull.error) debug.log('pool', 'work-pull-policy-unreadable', { error: pull.error });
+  // Owners' activity: the session clock (activity.ts). Panes unreadable → every owner counts as active (no lease is taken).
+  let active: Map<string, number> | null | undefined;
+  const activeOf = (): Map<string, number> | null => {
+    if (active !== undefined) return active;
+    try {
+      const sources = liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS });
+      active = new Map(parsePanes(sources.panes(), now, sources.sessionActivity).flatMap((s) =>
+        s.lastActiveMs !== undefined ? [[s.seat, s.lastActiveMs] as const] : s.activity === 'idle' && s.idleForMs !== null ? [[s.seat, now - s.idleForMs] as const] : s.activity === 'working' ? [[s.seat, now] as const] : []));
+    } catch { active = null; }
+    return active;
+  };
+  // Waiting facts (open PRs ⊕ same-head receipts ⊕ verdicts), read once on first use. Unreadable → every cell counts as
+  // active (the pre-rail-30 behaviour: WIP 1 holds, nothing is skipped) — never a wrong claim.
+  let openPrs: import('../../steward/space/model.js').PrView[] | null | undefined;
+  const readOpenPrs = (): import('../../steward/space/model.js').PrView[] => {
+    if (openPrs === null) throw new Error('open PR source unavailable');
+    if (openPrs !== undefined) return openPrs;
+    try {
+      openPrs = parsePrs(readAllOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), 20_000));
+      return openPrs;
+    } catch (error) { openPrs = null; throw error; }
+  };
+  let facts: WaitFacts | null | undefined;
+  const waitFacts = (): WaitFacts | null => {
+    if (facts !== undefined) return facts;
+    try {
+      const sources = liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS });
+      facts = { prs: readOpenPrs(),
+        receipts: sources.receipts(), verdicts: sources.verdicts() };
+    } catch { facts = null; }
+    return facts;
+  };
+  // Per board, read once (claims re-read nothing: swapOwnerIf checks the owner it ranked on).
+  const items = new Map<string, readonly BoardCell[]>();
+  const cells = (v: string): readonly BoardCell[] => { let c = items.get(v); if (!c) { c = listChecklist(v).items as readonly BoardCell[]; items.set(v, c); } return c; };
+  // STEWARD-READY-LANES — green-triage lanes (git log ⊕ receipt dirs · no network), independent of the PR read: an
+  // unreadable gh still keeps lane a off the board. Unreadable lanes → none (the pre-lane board).
+  const laneMaps = new Map<string, CellLanes | null>();
+  const lanes = (v: string): CellLanes | undefined => {
+    if (!laneMaps.has(v)) { try { laneMaps.set(v, liveCellLanes(v, cells(v))); } catch { laneMaps.set(v, null); } }
+    return laneMaps.get(v) ?? undefined;
+  };
+  // HAND-PULL-ON-BLOCK — cells parked by `eln work block` (unreadable ledger/mail → no block facts: the cell is a plain board cell).
+  const blockViews = new Map<string, ReturnType<typeof liveBlockView>>();
+  const blocks = (v: string): ReturnType<typeof liveBlockView> => {
+    let b = blockViews.get(v);
+    if (!b) { b = liveBlockView(v, { parentOf: (s) => ladder.parentOf(s) }, pull.policy.blockResolve); blockViews.set(v, b); }
+    return b;
+  };
+  let known: ReadonlySet<string> | undefined;
+  const knownSeats = (): ReadonlySet<string> => {
+    if (known) return known;
+    try {
+      const { declaredFederationSeats } = require('../../msg/seat-mail-trust.js') as typeof import('../../msg/seat-mail-trust.js');
+      known = new Set([...declaredFederationSeats(), ...Object.keys(roles)].map((s) => s.toUpperCase()));
+    } catch { known = new Set(Object.keys(roles).map((s) => s.toUpperCase())); }
+    return known;
+  };
+  let priority: ReturnType<WorkNextCli['readPriorityOrder']> | undefined;
+  let roster: { v: ReturnType<typeof readRoster> } | undefined;
+  let working: WorkingVersion | undefined;
+  return {
+    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, cells, lanes, blocks, knownSeats,
+    priority: () => (priority ??= cli().readPriorityOrder(effectiveInstanceRoot())),
+    roster: () => (roster ??= { v: readRoster(effectiveInstanceRoot()) }).v,
+    working: () => (working ??= liveWorkingVersion()),
+  };
+}
+
+/** Scheduled board versions (release schedule rows · the ledger). Unreadable = none (the working board only). */
+export function liveScheduledVersions(): string[] {
+  try {
+    const { releaseLedgerRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+    const root = releaseLedgerRoot();
+    if (!existsSync(join(root, 'release', 'features.sqlite'))) return [];
+    return (require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js')).readSchedules(root).map((r) => r.version);
+  } catch { return []; }
+}
+
+/**
+ * WORK-NEXT-CURRENT-BOARD-FIRST — the live boards one pull walks for `seat`: an explicit `version` = that board only;
+ * else the working board, then the next `fallthrough.next_boards` scheduled boards (kit/work-pull pullBoards).
+ */
+export function liveWorkNextBoards(seatRaw: string, opts: { version?: string; now?: number; ctx?: WorkNextContext } = {}): WorkNextBoards {
+  const ctx = opts.ctx ?? liveWorkNextContext(opts.now ?? Date.now());
+  if (opts.version) return { versions: [opts.version], depsFor: (v) => cli().liveWorkNextDeps(seatRaw, { version: v, ctx }) };
+  const working = ctx.working().version;
+  const versions = pullBoards(working, liveScheduledVersions(), ctx.pull.policy.fallthroughBoards);
+  return { versions, depsFor: (v) => cli().liveWorkNextDeps(seatRaw, v === working ? { ctx } : { version: v, ctx }) };
+}
+
+/** `eln work next` for `seat`, live — the walk over {@link liveWorkNextBoards}. `peek` = no write (the KPI's question). */
+export function liveWorkNext(seatRaw: string, opts: { version?: string; now?: number; scope?: string; peek?: boolean; ctx?: WorkNextContext } = {}): BoardWorkNextResult {
+  const boards = liveWorkNextBoards(seatRaw, { ...(opts.version ? { version: opts.version } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}), ...(opts.ctx ? { ctx: opts.ctx } : {}) });
+  return workNextAcrossBoards(seatRaw, boards, { ...(opts.scope ? { scope: opts.scope } : {}), ...(opts.peek ? { peek: true } : {}) });
+}
+
+/**
+ * WORK-NEXT-CURRENT-BOARD-FIRST — «does this hand have work?» = the same walk `eln work next` makes, without a write
+ * (code 0 = a claimable cell on a walked board · 4 = its own active cell · 3 = «일감 0»). One context for every seat
+ * asked. An unanswerable seat counts as having work (the pre-fix KPI: idle unless it said otherwise).
+ */
+export function liveSeatHasWork(now: number = Date.now()): (seat: string) => boolean {
+  let ctx: WorkNextContext | null | undefined;
+  return (seat) => {
+    try {
+      ctx ??= liveWorkNextContext(now);
+      return liveWorkNext(seat, { ctx, peek: true }).code !== 3;
+    } catch { return true; }
+  };
+}

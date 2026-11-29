@@ -18,7 +18,7 @@ import { prCellBinding } from '../../land-graph/cell-link.js';
 import { pregateLane, scanPregateLane } from '../../loop-agent/bodies/run-lifecycle-shared.js';
 import { judgeLlmRoute, readJudgeLlmPolicy } from '../requirement-judge/index.js';
 import {
-  createDevReviewHandlers, loadDevReviewPolicy, reviewUnitPath,
+  createDevReviewHandlers, fuParentOf, loadDevReviewPolicy, reviewUnitPath,
   type CellReviewResult, type DevReviewLedgerRow, type DevReviewPolicy, type DevReviewPorts, type FuCell, type PostImplResult, type PreImplResult,
 } from './index.js';
 
@@ -47,8 +47,11 @@ export function liveDevReviewPorts(version: string, opts: { write: boolean; poli
     },
     addFollowUp: (fu: FuCell, priority) => {
       if (item(fu.id)) return 'exists';
-      try { addItem(version, { id: fu.id, title: fu.title, priority: priority as 'P2', source: 'dev-review · DEV-REVIEW-COMMON (edge → FU before the sign)' }); return 'added'; } catch { return 'failed'; }
+      // SUPPLY-UNBLOCK (11-29) — the parent is the FU's predecessor: `eln work next` never offers it before the parent is done
+      const parent = fu.parent && fu.parent !== fu.id && item(fu.parent) ? [fu.parent] : undefined;
+      try { addItem(version, { id: fu.id, title: fu.title, priority: priority as 'P2', ...(parent ? { predecessors: parent } : {}), source: 'dev-review · DEV-REVIEW-COMMON (edge → FU before the sign)' }); return 'added'; } catch { return 'failed'; }
     },
+    fusOf: (parent) => listChecklist(version).items.filter(i => fuParentOf(i.id) === parent).map(i => i.id),
     appendEvidence: (cell, line) => {
       const i = item(cell);
       if (!i) return false;

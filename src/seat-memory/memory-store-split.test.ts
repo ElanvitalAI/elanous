@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSeatMemoryIndexSystemMessages, resetSeatBootCacheForTest, resolveSessionMemoryStore } from '../seat/seat-boot-preamble.js';
 import { applySeatMemoryTools } from './seat-memory-tools.js';
+import { resolveMemoryStore } from './memory-store.js';
+import { listSeatMemories } from './seat-memory.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 
 const roots: string[] = [];
@@ -116,4 +118,55 @@ test('general user (no seats/ · no seat-state): clone + 2 worktrees share one p
   expect(list.stdout).toContain('deploy-uses-port-8080');
   const where = await cli(['where'], other, state, { HOME: home });
   expect(where.stdout).toContain('store        project PROJECT-OTHER-');
+});
+
+test('project-personal isolates seats and repositories while sharing worktrees through session tools', async () => {
+  const root = world('personal');
+  const repo = join(root, 'repo'); const other = join(root, 'other'); const wt = join(root, 'wt');
+  mkdirSync(repo); mkdirSync(other);
+  git(repo, 'init', '-q'); git(other, 'init', '-q');
+  writeFileSync(join(repo, 'README'), 'init'); git(repo, 'add', 'README'); git(repo, 'commit', '-qm', 'init');
+  git(repo, 'worktree', 'add', '-qb', 'personal-wt', wt);
+  const base = join(root, 'memory');
+  const env = { ELANOUS_TRACK: 'OP', ELANOUS_MEMORY_STORE_SCOPE: 'project-personal' };
+  const resolve = (cwd: string, track = 'OP') => resolveMemoryStore(cwd, { baseRoot: base, env: { ...env, ELANOUS_TRACK: track } });
+  const first = resolve(repo); const linked = resolve(wt); const otherRepo = resolve(other); const otherSeat = resolve(repo, 'TC');
+  expect(first.dir).toBe(linked.dir);
+  expect(new Set([first.dir, otherRepo.dir, otherSeat.dir]).size).toBe(3);
+  expect(resolveMemoryStore(repo, { baseRoot: base, env: { ELANOUS_TRACK: 'OP' } }).dir).toBe(join(base, 'seats', 'OP'));
+  expect(() => resolveMemoryStore(root, { baseRoot: base, env })).toThrow('requires a git project');
+  expect(() => resolveMemoryStore(repo, { baseRoot: base, env: { ELANOUS_MEMORY_STORE_SCOPE: 'project-personal' } })).toThrow('requires a seat');
+  const deps = { env, seatMemoryRoot: base, home: join(root, 'home'), msgPath: join(root, 'msg.db') };
+  const target = resolveSessionMemoryStore(repo, deps)!;
+  expect(target.dir).toBe(first.dir);
+  const specs: LLMToolSpec[] = [{ name: 'memory_save', description: 'global', parameters: { type: 'object', properties: {} } }];
+  const dispatch = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+  applySeatMemoryTools(specs, dispatch, { seat: target.seat, dir: target.dir });
+  expect(await dispatch.get('memory_save')!({ name: 'personal-proof', description: 'personal proof', type: 'project', body: 'private to this project and seat' })).toMatchObject({ saved: true });
+  const shared = resolveMemoryStore(repo, { baseRoot: base, env: {} }).dir;
+  const wide = resolveMemoryStore(repo, { baseRoot: base, env: { ELANOUS_TRACK: 'OP' } }).dir;
+  expect(listSeatMemories(shared)).toHaveLength(0);
+  expect(listSeatMemories(wide)).toHaveLength(0);
+  expect(String(buildSeatMemoryIndexSystemMessages({ cwd: wt }, deps)[0]?.content)).toContain('personal-proof');
+  resetSeatBootCacheForTest();
+  expect(buildSeatMemoryIndexSystemMessages({ cwd: other }, deps).map(m => String(m.content)).join('')).not.toContain('personal-proof');
+  resetSeatBootCacheForTest();
+  expect(buildSeatMemoryIndexSystemMessages({ cwd: repo }, { ...deps, env: { ...env, ELANOUS_TRACK: 'TC' } }).map(m => String(m.content)).join('')).not.toContain('personal-proof');
+});
+
+test('project-personal storage failures do not fall back to broader stores', async () => {
+  const root = world('failure');
+  const repo = join(root, 'repo'); mkdirSync(repo); git(repo, 'init', '-q');
+  const base = join(root, 'memory');
+  const env = { ELANOUS_TRACK: 'OP', ELANOUS_MEMORY_STORE_SCOPE: 'project-personal' };
+  const target = resolveMemoryStore(repo, { baseRoot: base, env });
+  mkdirSync(join(target.dir, '..'), { recursive: true });
+  writeFileSync(target.dir, 'not a directory');
+  const specs: LLMToolSpec[] = [];
+  const dispatch = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+  applySeatMemoryTools(specs, dispatch, { seat: 'OP', dir: target.dir });
+  await expect(dispatch.get('memory_save')!({ name: 'fail', description: 'failure', type: 'project', body: 'do not escape' })).rejects.toThrow();
+  await expect(dispatch.get('memory_search')!({ query: 'fail' })).rejects.toThrow();
+  expect(listSeatMemories(resolveMemoryStore(repo, { baseRoot: base, env: {} }).dir)).toHaveLength(0);
+  expect(listSeatMemories(resolveMemoryStore(repo, { baseRoot: base, env: { ELANOUS_TRACK: 'OP' } }).dir)).toHaveLength(0);
 });

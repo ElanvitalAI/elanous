@@ -10,9 +10,11 @@
 #    fields cannot say «does the coordinator have to act now» asks Jev (Typesafe System One) — and Jev may only PROMOTE
 #    digest → wake-now (never silence a mail). No body regex anywhere (standing rule 11-20).
 #
-# SHADOW: this policy decides nothing yet. The steward-mail trigger records «would have woken / would not» next to what
-# the TUI router actually did (`eln msg steward-shadow` · <state>/steward/mail-shadow.jsonl). Live = a later PR, after
-# 1 h of ≥ 90% agreement on ≥ 30 samples (STEWARD-MAIL done criterion).
+# LIVE (BLOCK-AUTO-ANSWER · 대표 11-29 20:5x «OP 우편 폭주를 막으려고 집사·행정관을 고민했던 것 아닌가» · 21:5x «그림자는 만들지
+# 마세요» · D-20261129-07): the TUI router of every recipient below takes THIS verdict (wake-now → a turn · digest / record-only →
+# the digest), src/tui/core/notice-producers.ts. There is no shadow stage and no agreement gate. The per-mail rows (verdict next
+# to the old router's route and the coordinator's reply) stay as the observation face (`eln msg steward-shadow`).
+# 11-29 20:5x OP before: 209 mails/h · 144 turns/h.
 #
 # This file is the policy: change it here, not in TypeScript. An override at `<state>/msg/steward-mail.yaml` (same shape ·
 # any top-level key it names replaces the built-in one) is read when present.
@@ -21,12 +23,34 @@ version: 1
 # The coordinator(s) this steward serves.
 recipients: [OP]
 
+# BLOCK-AUTO-ANSWER ① — system senders (loop units · graph doors) are trusted at the seat-mail frame. The set is DERIVED from
+# their declarations (src/kit/mail-route/system-senders.ts) — these are the dirs to read, never names:
+#   cards = loop cards / graphs: identity.address ⊕ identity.voices ⊕ address ⊕ loop.voice
+#   doors = door policies: every scalar `sender:` key
+systemSenders:
+  cards: [graphs/loop-agents, graphs/triggers, graphs/steward]
+  doors: [graphs/policies, src/fed-state]
+  # The derived set is re-read at most this often (a new loop card is trusted within this many seconds).
+  cacheSeconds: 60
+
+# BLOCK-AUTO-ANSWER ① — notice floods. At the source the block clock folds its notices to ONE mail per recipient per
+# noticeBatchMinutes («열린 block N · 45분+ M · 상위 꼴» · kind notice · 225 single alerts in 2 h each woke OP before). A
+# non-urgent mail about one of these case domains (`case:<domain>` ref) rides the digest; an urgent one (crown · ✋ · P0 kind or
+# priority · decision · HQ reason) still wakes — the urgent verdicts are decided first.
+caseDigest:
+  domains: [block-unanswered]
+  noticeBatchMinutes: 15
+
+# KPI (steward report · mail-shadow.json): coordinator wakes per hour (wake-now ⊕ one per digest window) — target at most this.
+kpi:
+  wakesPerHourMax: 20
+
 # Digest cadence — every mail with verdict digest rides one turn per window.
 digestMinutes: 10
 # A repeat = same sender · same kind · same subject (pr / cell / block / correlation / thread / first ref) — or the same
 # body — inside this window. The first one keeps its verdict; the repeats are record-only.
 duplicateWindowMinutes: 30
-# OP «answered» a mail = OP posted a reply to it inside this window (the outcome the shadow agreement is scored on).
+# OP «answered» a mail = OP posted a reply to it inside this window (the outcome the observation rows are scored on).
 answeredWithinMinutes: 30
 
 wakeNow:
@@ -53,6 +77,46 @@ recordOnly:
   ledgerSenders: [LAND-GRAPH]
   # Repeats inside duplicateWindowMinutes.
   duplicates: true
+  # BLOCK-AUTO-ANSWER ② — a block notice / ✋ whose `cell:` block the blockAnswer table already answered (answer row) is a record.
+  autoAnswered: true
+
+# BLOCK-AUTO-ANSWER ② — a hand's `eln work block` that waits on a recipient is answered by THIS table, at once: by the block
+# door (`eln work block`) and by every steward tick for the blocks still open. Decided by STRUCTURED fields only (the block's
+# kind · its --about topic · the cell's state on the board / open PRs) — never the reason text. First matching rule wins.
+#   facts: otherWip  (bool) the hand holds another yellow cell (owner/writer) or an open PR of its own naming another cell
+#          ownPr     (bool) an open PR of the hand names this cell (the cell IS its WIP)
+#          otherWriter (none|live|stale) another seat writes the cell: its writer claim or open PR within the lease → live
+#          cellPr    (bool) some open PR names the cell (a receipt / verdict can be had)
+#          kind · about  the block row's own fields
+#   action: release = the block is closed (resume row) and the cell goes to the pool · proceed = the block is answered and the
+#           cell comes back to the hand first (`eln work next`) · a block no rule matches waits for the recipient (digest)
+# Crown stakes (about ∈ crownTopics) and escalateKinds are never answered here: one wake-now mail to the recipient.
+# The answer is a ledger row bound to the block (src/kit/work-pull/block-answers.ts) — it survives later cell changes.
+blockAnswer:
+  answerFor: [OP]
+  # `eln work block --about <topic>` — what the wait is about (structured · optional).
+  topics: [assign, receipt, writer, launch-path, money, security, irreversible, scope, other]
+  crownTopics: [money, security, irreversible, scope]
+  escalateKinds: [approval, hold]
+  rules:
+    - { pattern: A, when: { otherWip: true }, action: release }
+    - { pattern: A, when: { ownPr: true }, action: proceed }
+    - { pattern: A, when: { about: assign }, action: release }
+    - { pattern: C, when: { otherWriter: live }, action: release }
+    - { pattern: C, when: { otherWriter: stale }, action: proceed }
+    - { pattern: C, when: { about: writer }, action: proceed }
+    - { pattern: D, when: { about: launch-path }, action: proceed }
+    - { pattern: B, when: { kind: receipt }, action: proceed }
+    - { pattern: B, when: { about: receipt }, action: proceed }
+    - { pattern: B, when: { cellPr: true }, action: proceed }
+  # The answer text per pattern-action (OPS-RULES §판정·증거 · work-pull.yaml writer.lease_min · door.open_pr_hold_min).
+  answers:
+    A-release: "재배정 결정(손 판단 범위): 이 칸은 풀로 돌린다 — 다음 자유 손이 eln work next 로 집는다. 너는 지금 수행선 하나만 계속하고, 그 수행선이 착지·반환될 때까지 이 칸을 다시 집지 않는다. WIP 충돌은 block 이 아니라 eln work release <칸>."
+    A-proceed: "이 칸이 네 열린 PR 의 칸 = 네 수행선이다. 활성 칸으로 잡고 계속한다(eln work next 가 먼저 돌려준다)."
+    B-proceed: "판정 기준(OPS-RULES §판정·증거): 같은 diff 영수 + focused exit 0 충분 · main 병합으로 head 가 바뀌어도 유효 · 원출력을 칸·PR·evidence 에서 못 찾으면 «중복 시험» 아님 → 네가 시험 우주에서 done-when 장면 1회 실행 · 실행 HEAD·명령·exit·원출력을 칸 근거에 붙이면 손 몫 끝 · 서명은 JUD 판정 줄(기다리지 않는다). 영수·독립 판정 부재는 green 금지이지 시험 시작 금지가 아니다."
+    C-release: "다른 자리가 이 칸을 쓰는 중이다(writer 임대 또는 열린 PR · lease 안). 기다리지 말고 풀로 돌린다 — 너는 다음 칸(eln work next)."
+    C-proceed: "45분 진척 없는 writer·240분 지난 PR 은 끝난 것이다 → 네가 이어받는다(기존 가지 위에서). 설계 세부는 손 판단."
+    D-proceed: "TA 발사 불필요 — 손이 직접 구현한다(ROLE.md). 감독자 구현이면 플러그인(agent.yaml)로."
 
 # Mail that reaches digest with one of these kinds (or no kind) has no structured «act now» signal: Jev is asked.
 jev:
@@ -60,7 +124,7 @@ jev:
   # Top Jev word `wake` promotes only at or above this probability.
   minProbability: 0.7
   timeoutSeconds: 8
-  # Live shadow ticks ask at most this many per tick (cost bound); the rest keep the structured verdict.
+  # Steward ticks ask at most this many per tick (cost bound); the rest keep the structured verdict.
   maxCallsPerTick: 30
   choices:
     wake: "the coordinator must decide, unblock, approve or re-assign something NOW: a hand is stopped waiting for its decision, an owner conflict or HOLD only the coordinator can lift, money, security, credentials, a production outage, or something irreversible"

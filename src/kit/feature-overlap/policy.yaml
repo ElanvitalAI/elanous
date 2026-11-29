@@ -1,0 +1,54 @@
+# kit/feature-overlap policy — FEATURE-OVERLAP-MAP (대표 11-29 22:1x «미리 파일 겹침이 감지 가능하지 않나 · 초기 단계부터 착지 단계로
+# 올수록 진해지는 개념»). Read by src/kit/feature-overlap/index.ts (loadOverlapPolicy). Every number lives here.
+# A missing or malformed file is an error (the map is not computed — never with guessed weights).
+schema: feature-overlap-policy/1
+
+# How sure a node's file set is, by the stage it reached (the evidence gets darker toward landing):
+#   claimed        = the cell's named paths and cited docs (a prediction)
+#   wip            = the hand worktree's real diff (uncommitted included)
+#   pr-opened      = the PR's changed files
+#   ready          = a GREEN pregate receipt on the same head ⊕ the changed symbols of that head
+#   landing-queue  = the land graph decided land / wait-for-slot on this head (merge-tree against the other queued PRs)
+stage_weight:
+  claimed: 0.15
+  wip: 0.5
+  pr-opened: 0.7
+  ready: 0.9
+  landing-queue: 1
+
+# What two nodes share, weakest to strongest. An edge takes its strongest kind.
+#   concept  = the same cell · the same cited doc · the same decision id (D-nn)
+#   file     = the same path
+#   symbol   = the same changed function / export name in the same path (ready ⊕ landing-queue only)
+#   conflict = git merge-tree --write-tree of the two heads conflicts (both ready / in the landing queue)
+kind_weight:
+  concept: 0.3
+  file: 1
+  symbol: 1.5
+  conflict: 3
+
+# edge weight = stage_weight(a) × stage_weight(b) × kind_weight(kind) × liveness(a) × liveness(b) (kit/pin-liveness).
+# Level by weight (inclusive lower bounds). Below weak = no edge. strong also needs kind conflict (a real merge conflict).
+level_min:
+  weak: 0.005
+  medium: 0.2
+  strong: 2
+
+# Actions per level (each has one owner):
+#   weak   → hand steward bundles the pair at claim time (same hand or one first · FEATURE-OVERLAP-AT-CLAIM · read only here)
+#   medium → recorded on the map only — no mail (대표 11-29 22:3x «알림으로 해결될 일 아님» · the structural moves are next PRs:
+#            claim bundling · WIP limit per hot area · early smart merge on push · coupling-smell refactor cells)
+#   strong → train manager: serialize the landing order (a runtime lane pin · the second PR then goes through the smart refresh)
+#   clash  → two different cells citing the same doc / decision AND sharing a changed symbol or a conflict → one card
+# severity of the abandon hand-off incident (a claimed / wip cell going back · one mail to the hand) · of the clash card
+notice_severity: P2
+clash_severity: P1
+# The abandon / clash incident clock and the strong case's SLA (minutes) — the incident ladder climbs after it.
+notice_clock_min: 240
+
+# Work bounds per computation (git calls stay small on a loaded host).
+max_nodes: 200
+merge_tree_pairs_max: 40
+symbol_heads_max: 30
+fetch_heads_max: 10
+git_timeout_ms: 30000

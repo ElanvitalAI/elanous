@@ -1,5 +1,5 @@
-// SIM-STEWARD-SPACE-FLOOD-1125 — the 행정관 graph on the A/B world (seed 20261125) through the real node runner, shadow.
-// The 11-25 15:37 shadow tick flooded coordinators (OP escalate 64 · TC 45 · JUD 32). A tick must give: assign/dispatch
+// SIM-STEWARD-SPACE-FLOOD-1125 — the 행정관 graph on the A/B world (seed 20261125) through the real node runner, every scope
+// live against a fake outside (no shadow stage · CEO 11-29). The 11-25 15:37 shadow tick flooded coordinators (OP escalate 64 · TC 45 · JUD 32). A tick must give: assign/dispatch
 // for idle×work matches, defer for capacity, exception rows only for refused/ambiguous work, ≤ 1 card per scope ≤ 10 lines.
 // Expected values are literals (rule 11). $SIM_OUT (optional) receives the outcome JSON.
 import { describe, expect, test } from 'bun:test';

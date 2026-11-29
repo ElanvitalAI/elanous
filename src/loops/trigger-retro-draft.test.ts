@@ -1,12 +1,15 @@
 // OP-RETRO-STRUCTURAL — the op-retro graph writes the measured half itself and opens ONE retro turn (not a wake).
 // Expectations are literals written here (rule 11): section headings, ledger path and prompt words are spelled out,
 // never rebuilt from the product's own helpers.
+import { Database } from 'bun:sqlite';
+import { MsgStore } from '../msg/msg-store.js';
+import { proxyLessonReport, fillProxyLesson } from '../msg/op-proxy-lesson.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { retroDraft } from './trigger-nodes.js';
+import { retroDraft, unfilledRetroSections } from './trigger-nodes.js';
 import { appendDiverted, pendingDiverted, type DivertedEntry } from '../msg/diverted-mail.js';
 import { createSelfWakeCoachFeed } from '../tui/self-wake-coach-feed.js';
 
@@ -55,6 +58,90 @@ describe('retro-draft node', () => {
     expect(again).toMatchObject({ outcome: 'ok', drafted: false });
     expect(readFileSync(join(dir, 'seat', 'OP', 'retro', 'ELN-OP-RETRO-20261125.md'), 'utf8').split('op-retro window=').length).toBe(2);
     expect(queued).toHaveLength(1);
+  });
+
+  test('failed enqueue retries in the same window and does not duplicate the draft or successful turn', () => {
+    const queued: DivertedEntry[] = [];
+    const deps = { now: fixed, run: () => ({ status: 0, stdout: '1', stderr: '' }), enqueueTurn: () => { throw new Error('queue unavailable'); } };
+    expect(retroDraft(ctx('live'), deps)).toMatchObject({ outcome: 'fail', drafted: true });
+    const retry = { ...deps, enqueueTurn: (entry: DivertedEntry) => { queued.push(entry); } };
+    expect(retroDraft(ctx('live'), retry)).toMatchObject({ outcome: 'ok', drafted: false, turn: 'retro-turn requeued' });
+    expect(retroDraft(ctx('live'), retry)).toMatchObject({ outcome: 'ok', drafted: false });
+    expect(queued).toHaveLength(1);
+    const text = readFileSync(join(dir, 'seat', 'OP', 'retro', 'ELN-OP-RETRO-20261125.md'), 'utf8');
+    expect(text.split('op-retro window=').length).toBe(2);
+  });
+
+  test('large proxy retros preserve 50 cards and the complete op-eval first line', () => {
+    const store = new MsgStore(join(dir, 'messages.db'));
+    const db = new Database(join(dir, 'messages.db'));
+    try {
+      const ids = Array.from({ length: 50 }, (_, i) => store.post({
+        from: 'CLAUDE-OP', to: 'OP',
+        body: `[Claude OP 대행] 회고 ${i}\n놓친 이유: ${'긴입력'.repeat(100)}-${i}\n다음 감지 신호: 신호-${i}\n행동: 점검-${i}`,
+      }, { dedupe: false }).id);
+      const firstLine = `평가시작-${'긴평가'.repeat(1000)}-평가끝`;
+      const out = retroDraft(ctx('live', [{ label: '6능력·바탕(op-eval)', cmd: ['probe'] }]), {
+        now: fixed, run: () => ({ status: 0, stdout: `${firstLine}\n둘째 줄 제외`, stderr: '' }),
+        enqueueTurn: () => {}, proxyReport: (now) => proxyLessonReport(db, now),
+      });
+      expect(out).toMatchObject({ outcome: 'ok', drafted: true });
+      const text = readFileSync(join(dir, 'seat', 'OP', 'retro', 'ELN-OP-RETRO-20261125.md'), 'utf8');
+      expect(text).toContain(`- 6능력·바탕(op-eval): ${firstLine}\n`);
+      expect(text).not.toContain('둘째 줄 제외');
+      expect(text.match(/^- 대행 교훈 msg:/gm)).toHaveLength(50);
+      expect(text).toContain('누적 50건');
+      for (const [i, id] of ids.entries()) {
+        expect(text).toContain(`- 대행 교훈 msg:${id}:`);
+        expect(text).toContain(`${'긴입력'.repeat(100)}-${i} · 다음 신호 신호-${i} · 행동 점검-${i}`);
+      }
+      console.log(`BEGIN LARGE RETRO RAW\n${text}\nEND LARGE RETRO RAW`);
+    } finally { db.close(); store.close(); }
+  });
+
+  test('next retro reads actual later mail signal from rescan and instructs OP to fill', () => {
+    const path = join(dir, 'messages.db');
+    const store = new MsgStore(path);
+    const proxy = store.post({ from: 'CLAUDE-OP', to: 'OP', body: '[Claude OP 대행] blocked' }, { dedupe: false });
+    const db = new Database(path);
+    try {
+      const queued: DivertedEntry[] = [];
+      const deps = { now: fixed, run: () => ({ status: 0, stdout: '9', stderr: '' }), enqueueTurn: (e: DivertedEntry) => queued.push(e), proxyReport: (now: Date) => proxyLessonReport(db, now) };
+      retroDraft(ctx('live'), deps);
+      expect(queued[0]!.body).toContain('op-proxy-lesson.ts fill');
+      fillProxyLesson(db, proxy.id, 'missed queue', 'queue-recovered', 'check queue');
+      const signal = store.post({ from: 'TC', to: 'OP', body: 'queue-recovered' }, { dedupe: false });
+      const next = ctx('live'); next.input.window = '2026-11-25T11:16:00.000Z';
+      retroDraft(next, deps);
+      const text = readFileSync(join(dir, 'seat', 'OP', 'retro', 'ELN-OP-RETRO-20261125.md'), 'utf8');
+      expect(text).toContain(`관측 msg:${signal.id}`);
+      expect(text).toContain('누적 1건');
+    } finally { db.close(); store.close(); }
+  });
+
+  test('op-eval contributes only its first nonempty line to the retro', () => {
+    retroDraft(ctx('live', [{ label: '6능력·바탕(op-eval)', cmd: ['probe'] }]), {
+      now: fixed, run: () => ({ status: 0, stdout: '\n점검 한 줄\n긴 상세\n', stderr: '' }), enqueueTurn: () => {},
+    });
+    const text = readFileSync(join(dir, 'seat', 'OP', 'retro', 'ELN-OP-RETRO-20261125.md'), 'utf8');
+    expect(text).toContain('- 6능력·바탕(op-eval): 점검 한 줄');
+    expect(text).not.toContain('긴 상세');
+  });
+
+  test('a retro without the four evidence and action fields remains unfilled', () => {
+    const out = retroDraft(ctx('live'), { now: fixed, run: () => ({ status: 0, stdout: '9', stderr: '' }), enqueueTurn: () => {} });
+    expect(out.outcome).toBe('ok');
+    const file = join(dir, 'seat', 'OP', 'retro', 'ELN-OP-RETRO-20261125.md');
+    let text = readFileSync(file, 'utf8');
+    for (const field of ['저해 근거 ID', '구조 가설', '이번 실행 행동', '이전 행동 결과']) expect(text).toContain(`- ${field}: `);
+    text = text.replace('- 원인 가설: ', '- 원인 가설: 지연')
+      .replace('- 다음 손잡이: ', '- 다음 손잡이: 수리')
+      .replace('- 저해 근거 ID: ', '- 저해 근거 ID: msg-1')
+      .replace('- 구조 가설: ', '- 구조 가설: 누락')
+      .replace('- 이전 행동 결과: ', '- 이전 행동 결과: 실패');
+    expect(unfilledRetroSections(text)).toHaveLength(1);
+    expect(unfilledRetroSections(text.replace('- 이번 실행 행동: ', '- 이번 실행 행동: 없음'))).toHaveLength(1);
+    expect(unfilledRetroSections(text.replace('- 이번 실행 행동: ', '- 이번 실행 행동: 센서 설치'))).toHaveLength(0);
   });
 
   test('shadow: writes the draft (goal file updated) but only a receipt of the turn', () => {
@@ -110,6 +197,47 @@ describe('retro-draft node', () => {
       expect(new Set(hours).size).toBe(2);
       expect(queued).toHaveLength(2);
       expect(text).not.toContain('op-retro window=');
+    });
+  }
+});
+
+// RETRO-JUDGMENT-CARRY (대표 11-29 05:5x) — 11-29 night: 3 of 6 drafts (02:02 · 03:06 · 05:02) kept both judgement lines blank and
+// nothing noticed. The next draft counts them and its one turn carries them (no new agent · no mail).
+describe('retro-draft carries earlier blank judgement lines into the next turn', () => {
+  const draft = (clock: string, hyp: string, knob: string) =>
+    `\n## ${clock} 매시 회고 초안 (graph op-pulse · live)\n<!-- op-retro hour=2026-11-29T${clock.slice(0, 2)} -->\n### 실측 (그래프가 잰 것)\n- 착지 1h(main first-parent): 1\n### OP 판단 (OP 가 한 줄씩)\n- 원인 가설: ${hyp}\n- 다음 손잡이: ${knob}\n`;
+
+  test('unfilledRetroSections: a section with either line blank is listed by its clock · filled ones are not', () => {
+    const text = draft('00:14', '착지 1/h — 수행선 인수가 병목', '복구선 1건 병합') + draft('02:02', '', '') + draft('03:06', '판정 대기', '') + draft('04:06', '가설', '손잡이');
+    expect(unfilledRetroSections(text)).toEqual(['02:02', '03:06']);
+    expect(unfilledRetroSections('')).toEqual([]);
+    expect(unfilledRetroSections('# 다른 파일\n- 원인 가설: \n')).toEqual([]);
+  });
+
+  for (const seed of [1, 2, 3, 4, 5]) {
+    test(`SIM seed ${seed}: blank drafts before this hour → one fact line in the new draft ⊕ the same one turn names them · filled → no line`, () => {
+      const queued: DivertedEntry[] = [];
+      const file = join(dir, 'seat', 'OP', 'retro', 'ELN-OP-RETRO-20261129.md');
+      // seed picks which of the earlier hours stayed blank (always at least one, never all)
+      const clocks = ['00:14', '01:14', '02:02', '03:06', '04:06'];
+      const blank = clocks.filter((_, i) => (i + seed) % 2 === 0);
+      writeFileSync(file, clocks.map((c) => (blank.includes(c) ? draft(c, '', '') : draft(c, '가설 한 줄', '손잡이 한 줄'))).join(''));
+      const c = { graphId: 'op-pulse', runId: `s${seed}`,
+        input: { stage: 'live' as const, window: '2026-11-28T20:02:00.000Z', attempt: 1, shadowDir: join(dir, 'shadow'), vars: { stateRoot: join(dir, 'state'), seatState: join(dir, 'seat') } },
+        nodeInput: { seat: 'OP', every: 'hour', file: '{seatState}/OP/retro/ELN-OP-RETRO-20261129.md', measures: [{ label: '착지 1h', cmd: ['echo', '1'] }] } };
+      const out = retroDraft(c, { now: () => new Date('2026-11-28T20:02:20.000Z'), run: () => ({ status: 0, stdout: '1', stderr: '' }), enqueueTurn: (e) => queued.push(e) });
+      expect(out).toMatchObject({ outcome: 'ok', drafted: true, unfilled: blank });
+      const text = readFileSync(file, 'utf8');
+      expect(text).toContain(`- 지난 판단 빈칸: ${blank.length} (${blank.join(' · ')}) — 이번 회고 턴이 같이 채운다`);
+      expect(queued).toHaveLength(1);
+      expect(queued[0]!.body).toContain(`같은 파일의 지난 초안 ${blank.length}개(${blank.join(' · ')})도 판단 두 줄이 비어 있다`);
+      // OP fills every line → the next hour's draft carries nothing (the new draft's own blank lines count only from then on)
+      writeFileSync(file, clocks.map((cl) => draft(cl, '가설', '손잡이')).join(''));
+      const next = retroDraft({ ...c, input: { ...c.input, window: '2026-11-28T21:02:00.000Z' } },
+        { now: () => new Date('2026-11-28T21:02:20.000Z'), run: () => ({ status: 0, stdout: '1', stderr: '' }), enqueueTurn: (e) => queued.push(e) });
+      expect(next).toMatchObject({ outcome: 'ok', drafted: true, unfilled: [] });
+      expect(readFileSync(file, 'utf8')).not.toContain('지난 판단 빈칸');
+      expect(queued[1]!.body).not.toContain('지난 초안');
     });
   }
 });

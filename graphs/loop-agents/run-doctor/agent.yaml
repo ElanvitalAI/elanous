@@ -91,6 +91,10 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
   serves:
     - "TC (L0 · landing)"
     - "재시도를 기다리는 TA 런 주인"
+# supervises (LOOP-AGENT-DEMOTE · D18) — the run-health graphs this supervisor owns (they name loop:run-doctor@1 back)
+supervises:
+  - { graph: run-supervisor-agent, kpis: [zombie_runs] }        # stall → close · the lowest rung under the re-run ladder
+  - { graph: autopsy-agent, kpis: [unclassified_deaths] }       # death classification feeds this doctor's diagnosis
 wake:
   registered_as: run-doctor-agent
   trigger:

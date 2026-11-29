@@ -40,7 +40,7 @@ import { listPtyManifestRows } from '../pty-shell/pty-manifest.js';
 import { messageRouteFor, parsePaneMessageAddress, SEAT_MESSAGE_ROUTES, type MessageWake } from './msg-address.js';
 import { acquireLockSync } from '../storage/file-lock.js';
 import { removeSeatPaneDirectoryEntry, updateSeatPaneDirectory } from './seat-pane-directory.js';
-	import { normalizeSeatRegistryV1Entry, readRegistryFile, readSeatRegistry, readSeatRegistryV2, seatRegistryEntry, seatRegistryPath, seatRegistryV2Entry, type SeatAgentRuntime, type SeatRegistryEntry, type SeatRegistryEntryV2 } from './seat-registry.js';
+	import { normalizeSeatRegistryV1Entry, readRegistryFile, readSeatRegistry, readSeatRegistryV2, reconcileElsBindings, seatRegistryEntry, seatRegistryPath, seatRegistryV2Entry, type LiveSeatPane, type SeatAgentRuntime, type SeatBindingChange, type SeatRegistryEntry, type SeatRegistryEntryV2 } from './seat-registry.js';
 
 export const WAKE_DEBOUNCE_MS = 5 * 60_000;
 export const WAKE_TIMEOUT_MS = 3_000;
@@ -656,6 +656,7 @@ export function registerSeatPaneAddress(input: RegisterSeatPaneOptions, deps: Wa
       // Rebinding revokes consent unless this command explicitly opts the new target in.
       optIn: input.enableWake === true ? true : changed ? false : previous?.optIn ?? false,
       ...(runtime === undefined ? {} : { runtime }),
+      ...(previous?.aliases?.length ? { aliases: previous.aliases } : {}),
     };
     const nextSeats = [...seats.filter(row => row.address !== address), entry].sort((a, b) => a.address.localeCompare(b.address));
     const next = JSON.stringify({ version: 1, seats: nextSeats }, null, 2) + '\n';
@@ -676,6 +677,97 @@ export function registerSeatPaneAddress(input: RegisterSeatPaneOptions, deps: Wa
       if (nextDirectory !== (previousDirectory ?? '')) atomicPrivateWrite(directory, nextDirectory, previousDirectory !== null);
     }
     return { address, paneId, host, registryFile, changed: changedFile, wakeEnabled: entry.optIn };
+  } finally { unlock(); }
+}
+
+/**
+ * HAND-TAB-ONE-CONTRACT 3/3 ⓑ — write the live els panes into seat-registry.json (seat-registry.ts reconcileElsBindings), under
+ * the same lock and atomic write as {@link registerSeatPaneAddress}. Called by `els seat` / `els up` after opening and by the
+ * els close doors after closing. An absent registry starts empty; an invalid one is refused (never overwritten).
+ */
+export function syncSeatRegistryFromEls(live: readonly LiveSeatPane[], opened: ReadonlySet<string> = new Set(), deps: WakeDeps = {}): { registryFile: string; changes: SeatBindingChange[]; written: boolean } {
+  const root = resolveSeatStateRoot(deps);
+  const registryFile = deps.registryPath ?? seatRegistryPath(root);
+  try { if (lstatSync(registryFile).isSymbolicLink()) throw new Error('seat registry must not be a symlink'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  mkdirSync(dirname(registryFile), { recursive: true, mode: 0o700 });
+  const unlock = acquireLockSync(`${registryFile}.lock`, { breakDeadHolder: false, staleMs: 5 * 60_000 });
+  try {
+    const current = readSeatRegistry(registryFile);
+    if (current.status === 'invalid') throw new Error(`invalid seat registry: ${current.reason}`);
+    const rows = current.status === 'ready' ? current.registry.seats : [];
+    const { seats, changes } = reconcileElsBindings(rows, live, opened);
+    const next = JSON.stringify({ version: 1, seats }, null, 2) + '\n';
+    const old = current.status === 'ready' ? JSON.stringify({ version: 1, seats: [...rows].sort((a, b) => a.address.localeCompare(b.address)) }, null, 2) + '\n' : null;
+    const written = old !== next && changes.some((c) => c.change !== 'ambiguous');
+    if (written) atomicPrivateWrite(registryFile, next, current.status === 'ready');
+    debug.log('loops.msg-wake', 'seat-registry-sync', { registryFile, written, changes: changes.slice(0, 40) });
+    return { registryFile, changes, written };
+  } finally { unlock(); }
+}
+
+/**
+ * REMOTE-HAND-TABS — bind a hand row to a pane on another els host (host · `els:<ws/tab/pane>` of that host · wake els ·
+ * opt-in · runtime eln). A row already bound elsewhere is replaced; its aliases stay. Same lock · atomic write as every writer.
+ */
+export function bindRemoteSeatRow(seatRaw: string, host: string, target: string, deps: WakeDeps = {}): { registryFile: string; row: SeatRegistryEntry } {
+  const seat = seatRaw.trim().toUpperCase();
+  const registryFile = deps.registryPath ?? seatRegistryPath(resolveSeatStateRoot(deps));
+  const unlock = acquireLockSync(`${registryFile}.lock`, { breakDeadHolder: false, staleMs: 5 * 60_000 });
+  try {
+    const current = readSeatRegistry(registryFile);
+    if (current.status === 'invalid') throw new Error(`invalid seat registry: ${current.reason}`);
+    const rows = current.status === 'ready' ? current.registry.seats : [];
+    const old = rows.find((r) => r.address === seat);
+    const row = { ...(old ?? {}), address: seat, host, target, wake: 'els', replyBody: 'agent', optIn: true, runtime: 'eln' } as SeatRegistryEntry;
+    const seats = [...rows.filter((r) => r.address !== seat), row].sort((a, b) => a.address.localeCompare(b.address));
+    atomicPrivateWrite(registryFile, JSON.stringify({ version: 1, seats }, null, 2) + '\n', current.status === 'ready');
+    debug.log('loops.msg-wake', 'seat-registry-remote-bind', { registryFile, seat, host, target });
+    return { registryFile, row };
+  } finally { unlock(); }
+}
+
+/**
+ * HAND-NAME-GENERAL — rename a seat's registry row: the row keeps its binding, `from` joins its aliases (mail · cell owners · a
+ * tab still running under the old name resolve to `to`; the old name retires when that tab closes — reconcileElsBindings).
+ * `to` must be unused as an address and as an alias. Same lock · atomic write as every registry writer.
+ */
+export function renameSeatRegistryRow(fromRaw: string, toRaw: string, deps: WakeDeps = {}): { registryFile: string; row: SeatRegistryEntry } {
+  const from = fromRaw.trim().toUpperCase(); const to = toRaw.trim().toUpperCase();
+  const registryFile = deps.registryPath ?? seatRegistryPath(resolveSeatStateRoot(deps));
+  const unlock = acquireLockSync(`${registryFile}.lock`, { breakDeadHolder: false, staleMs: 5 * 60_000 });
+  try {
+    const current = readSeatRegistry(registryFile);
+    if (current.status !== 'ready') throw new Error(current.status === 'absent' ? 'seat registry absent' : `invalid seat registry: ${current.reason}`);
+    const rows = current.registry.seats;
+    const old = rows.find((r) => r.address === from);
+    if (!old) throw new Error(`no registry row ${from}`);
+    if (rows.some((r) => r.address === to || (r.aliases ?? []).includes(to))) throw new Error(`${to} is already a seat or an alias`);
+    const row: SeatRegistryEntry = { ...old, address: to, aliases: [...new Set([...(old.aliases ?? []), from])] };
+    const seats = [...rows.filter((r) => r.address !== from), row].sort((a, b) => a.address.localeCompare(b.address));
+    atomicPrivateWrite(registryFile, JSON.stringify({ version: 1, seats }, null, 2) + '\n', true);
+    debug.log('loops.msg-wake', 'seat-registry-rename', { registryFile, from, to });
+    return { registryFile, row };
+  } finally { unlock(); }
+}
+
+/** The local herdr pane ids alive now · null = census unreadable (a caller must treat herdr rows as unknown, not dead). */
+export function liveHerdrPaneIds(deps: WakeDeps = {}): Set<string> | null {
+  const panes = deps.listHerdrPanes ? deps.listHerdrPanes() : herdrPaneCensus(deps.runHerdrPaneList);
+  return panes === null ? null : new Set(panes.map((p) => p.paneId));
+}
+
+/** HAND-TAB-ONE-CONTRACT 3/3 — remove the named rows from seat-registry.json (same lock · atomic write). Returns the removed. */
+export function removeSeatRegistryRows(seats: ReadonlySet<string>, deps: WakeDeps = {}): { registryFile: string; removed: string[] } {
+  const registryFile = deps.registryPath ?? seatRegistryPath(resolveSeatStateRoot(deps));
+  const unlock = acquireLockSync(`${registryFile}.lock`, { breakDeadHolder: false, staleMs: 5 * 60_000 });
+  try {
+    const current = readSeatRegistry(registryFile);
+    if (current.status !== 'ready') throw new Error(current.status === 'absent' ? 'seat registry absent' : `invalid seat registry: ${current.reason}`);
+    const removed = current.registry.seats.filter((r) => seats.has(r.address)).map((r) => r.address);
+    if (removed.length) atomicPrivateWrite(registryFile, JSON.stringify({ version: 1, seats: current.registry.seats.filter((r) => !seats.has(r.address)) }, null, 2) + '\n', true);
+    debug.log('loops.msg-wake', 'seat-registry-prune', { registryFile, removed });
+    return { registryFile, removed };
   } finally { unlock(); }
 }
 
@@ -805,7 +897,9 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
     // ELN-SEAT-LIVE 11-18: every eln seat TUI watches its inbox (seat-mail notice queue, #38031/#38193) whether or not the
     // `autowake` opt-in file exists — typing into it as well made ONE mail two turns (HAND-ELN-ELS-API #87012: herdr turn,
     // then the queued notice; the duplicate read-only work hit the 60-tool turn cap twice). runtime=eln alone now decides.
-    if (!message.fallback && resolution.runtime === 'eln' && resolution.wake !== 'tmux') return done('eln-mail-watch', seatHasIdleMailWatch(address, deps) ? IDLE_WATCH_WAKE : ELN_SEAT_MAIL_QUEUE);
+    // REMOTE-HAND-TABS (11-29): the eln TUI watches ITS host's inbox — a remote-host eln seat (node-b hand) never sees an HQ
+    // mail that way, so a remote els seat is typed into like any other runtime (one knock; its mail lives here).
+    if (!message.fallback && resolution.runtime === 'eln' && resolution.wake !== 'tmux' && isLocalWakeHost(resolution.host, deps)) return done('eln-mail-watch', seatHasIdleMailWatch(address, deps) ? IDLE_WATCH_WAKE : ELN_SEAT_MAIL_QUEUE);
     if (!isLive(deps)) return done('skipped-test-universe');
     claim = claimWake(claimDbPath(deps), address, (deps.now ?? Date.now)());
     if (!claim) return done('debounced');

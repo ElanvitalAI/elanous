@@ -189,7 +189,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           if (!eq(got, want)) return fail('seat-pack-disagrees', `seed ${seed} seat ${seat}: ${JSON.stringify(got)} ≠ ${JSON.stringify(want)}`);
         }
         const k3 = d.k3(g.body).map((i) => i.id);
-        const k3Want = g.cards.filter((c) => c.seat === 'OP' && c.status === 'active' && c.command).map((c) => c.id).sort((a, b) => a.localeCompare(b));
+        // K3 accepts measured active cards from every seat (loop-agent memory, #40527).
+        const k3Want = g.cards.filter((c) => c.status === 'active' && c.command).map((c) => c.id).sort((a, b) => a.localeCompare(b));
         if (!eq(k3, k3Want)) return fail('k3-pack-disagrees', `seed ${seed}: ${JSON.stringify(k3)} ≠ ${JSON.stringify(k3Want)}`);
         if (g.malformed.length > 0) {
           try { d.lint(g.body, 'docs/roles/OP/KNOWHOW.md'); return fail('lint-accepted-malformed', `seed ${seed}: ${g.malformed[0]}`); }

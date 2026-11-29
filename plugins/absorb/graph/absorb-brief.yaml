@@ -3,7 +3,7 @@ graph: { id: absorb-brief, version: 1.0.0, layer: flow, purpose: "회원 스크�
 loop:                                      # 루프 등록 = 그래프 머리 한 곳 (레지스트리가 읽는 자리)
   root: 조율자
   parent: intake-daily
-  stage: shadow
+  stage: live
   trigger: { events: [scrap.shared, brief.requested], cron: "0 7 * * *" }   # 하루 경계 KST
   scope: { owner: member, entitlement: absorb }
   ext: { absorb.budget: { runs_per_day: 2, llm_calls: 5 }, absorb.kstDay: { default: run-start, outputNode: save-brief } } # Source: #37285 KST day fallback plus five model turns.

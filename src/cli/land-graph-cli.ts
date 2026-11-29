@@ -7,13 +7,14 @@
  *   land graph replay [--date]   graph decision vs the coach landings of that day (COACH-ACTIONS + coach-land-*.out/.log)
  *   land graph synth --seat X    shadow-only synthetic PR records (tagged synthetic) · cards go to seat X
  *   land hold <PR> --reason R    JUD/OP hold (re-checked right before the merge) · land unhold <PR>
+ *   land triage count | run      PR triage (graphs/triggers/pr-triage.yaml): KPI sensor · one class per open PR and its action
  *
  * Mode is never a flag: live only when config `land.graph.mode` = live; otherwise shadow.
  */
 import type { Command } from 'commander';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -23,19 +24,27 @@ import { userConfigPath } from '../user-config.js';
 import { landingOwner, mayRunLandOps } from '../org/land-authority.js';
 import { defaultRetryHosts, nextHost, tscHostsFor } from '../land-graph/red-receipt.js';
 import { filterRoutable, hostsFor } from '../kit/resource-facts/index.js';
+import * as stageSlots from '../kit/stage-slots/live.js';
+import { landSignalOf } from '../kit/stage-slots/index.js';
 import type { RefreshResult } from '../land-graph/finisher.js';
+import type { ChecklistItem } from '../release-loop/checklist.js';
 import { gitAt } from '../git-fs/smart-run.js';
-import { carriesOwnDiff, prDelta } from '../git-smart/delta.js';
-import { mergeTree } from '../git-smart/merge-tree.js';
-import { discoverParents, smartRefresh, smartRefreshSync, type SmartRefreshResult } from '../git-smart/smart-refresh.js';
+import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
+import { discoverParents, type SmartRefreshResult } from '../kit/smart-merge/smart-refresh.js';
+import { refresh as smartMergeRefresh, refreshSync as smartMergeRefreshSync } from '../kit/smart-merge/api.js';
 import { autofixPr, redRaw } from '../land-graph/autofix.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { GhGovernorRefusal, liveGhGovernorPolicy } from '../kit/gh-governor/index.js';
-import { headCommitTimes, livePrAgingPolicy } from '../kit/pr-aging/index.js';
+import {
+  applyTriage, headAtOf, headCommitTimes, livePrAgingPolicy, livePrTriagePolicy, TRIAGE_DOMAIN, triageKpi, triageRows,
+  type TriageAct, type TriageEffects, type TriageJob, type TriageKpi, type TriagePr, type TriageRow,
+} from '../kit/pr-aging/index.js';
+import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner } from '../land-graph/refusal-incident.js';
 import { invalidateOpenPrSnapshot, readOpenPrSnapshot, sleepSync, type OpenPrRecord } from '../kit/gh-governor/open-pr-snapshot.js';
 import {
-  clearHold, focusedCounts, isDocOnly, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand,
-  type BaselineDiff, type Focused, type LandDeps, type Mode, type PrInfo, type Receipt, type ReplayRow, type TerraReview,
+  acquireLock, clearHold, fixFor, focusedCounts, isDocOnly, landHome, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand,
+  type BaselineDiff, type Focused, type LandDeps, type Mode, type PrInfo, type Receipt, type RefusalClass, type ReplayRow, type TerraReview,
 } from '../land-graph/land-graph.js';
 
 interface LandConfig { orgPath?: unknown; repo?: unknown; mode?: unknown; slots?: unknown; cardSeat?: unknown; landCmd?: unknown; authors?: unknown; retryHosts?: unknown }
@@ -304,7 +313,13 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
   const cfg = readConfig();
   const authors = (cfg.authors && typeof cfg.authors === 'object' ? cfg.authors : {}) as Record<string, string>;
   const mode: Mode = cfg.mode === 'live' ? 'live' : 'shadow';
-  const slots = typeof cfg.slots === 'number' && cfg.slots > 0 ? cfg.slots : 1; // single-flight by default: one merge at a time
+  const cfgSlots = typeof cfg.slots === 'number' && cfg.slots > 0 ? cfg.slots : 1; // single-flight by default: one merge at a time
+  // STAGE-SLOTS-BY-PRESSURE: the guardian's land slot cap (graphs/policies/stage-slots.yaml · its fresh snapshot) and the remote
+  // lane host for each land's ratchet preflight · stale / absent snapshot → the config number and the registry's first host.
+  const guardian = stageSlots.liveLandSlots();
+  const slots = guardian ? guardian.cap : cfgSlots;
+  const laneHosts = guardian?.ratchetHosts.length ? guardian.ratchetHosts : hostsFor('tsc').slice(0, 1);
+  let landN = 0;
   const target = landTarget(cfg);
   const repoCwd = target.root ?? process.cwd();
   // 착지 집사 policy pack (graphs/loop-agents/land-steward/policies.yaml · decision 11-27): only explicit lane pins reorder a
@@ -357,7 +372,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       writeFileSync(extra, JSON.stringify(landExtra(pr, r, why, focused, ctx ?? {})));
       const cmd = typeof cfg.landCmd === 'string' ? cfg.landCmd : join(seatState(), 'OP', 'tools', 'op-direct-land-v2.sh');
       const out = spawnSync('zsh', [cmd, String(pr.number), pr.head, `land-graph 착지 · ${why}`, extra],
-        { encoding: 'utf8', cwd: repoCwd, env: { ...process.env, PATH: landToolPath(process.env.PATH), ...(target.slug ? { GH_REPO: target.slug } : {}), LAND_RATCHET_HOST: 'minim5',
+        { encoding: 'utf8', cwd: repoCwd, env: { ...process.env, PATH: landToolPath(process.env.PATH), ...(target.slug ? { GH_REPO: target.slug } : {}), ...ratchetEnv(laneHosts, landN++),
           // TSC-TIMEOUT: an unmeasured land-time tsc retries on the next host of the rotation (minim5 first, as before).
           LAND_TSC_HOSTS: tscHostsFor(ctx?.tscAttempt ?? 0, retryHosts(cfg, hostsFor('tsc')[0])) }, timeout: 40 * 60_000 }); // Source: v2 preflight ≤ ~30 min on the first registry tsc host.
       const text = `${out.stdout ?? ''}\n${out.stderr ?? ''}`;
@@ -379,19 +394,24 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       // SMART-MERGE ①: say whether each wiped file is in the PR's own change (merge-base..head) — «not own» = a stale copy.
       const own = prDelta(gitAt(cwd), pr.head);
       const ownFiles = new Set('error' in own ? [] : own.files);
-      return { ok: false, why: r.hits.map(h => `${h.file}←${h.commit.slice(0, 10)}${'error' in own ? '' : ownFiles.has(h.file) ? ' (own)' : ' (not own)'}`).join(', ').slice(0, 240) };
+      return { ok: false, why: r.hits.map(h => `${h.file}←${h.commit.slice(0, 10)}${'error' in own ? '' : ownFiles.has(h.file) ? ' (own)' : ' (not own)'}`).join(', ').slice(0, 240), detail: r.card };
     },
-    post(to, body) {
+    post(to, body, opts) {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { openMsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
       const store = openMsgStore();
-      try { store.post({ from: 'land-graph', to, kind: 'info', body } as Parameters<typeof store.post>[0]); } finally { store.close(); }
+      // INCIDENT-ONE-OWNER-CLOCK: a case mail is a request with the clock as deadline and the case id as correlation.
+      try { store.post({ from: 'land-graph', to, kind: opts?.kind ?? 'info', body, ...(opts ? { deadlineAt: opts.deadlineAt, correlationId: opts.correlationId } : {}) } as Parameters<typeof store.post>[0]); } finally { store.close(); }
     },
+    incident: policy.loadIncidentPolicy(),
     record(line) {
       appendFileSync(join(seatState(), 'OP', `COACH-ACTIONS-${ymd(new Date())}.md`), `- ${line}\n`);
     },
     finisher: finisherDeps(target, repoCwd, retryHosts(cfg)),
     smartMerge: smartMergeDeps(target),
+    stageSignal(res, newRows, tickStart) {
+      stageSlots.recordStageSignal(landSignalOf(res, newRows, slots, tickStart, new Date()));
+    },
     baseMerged(pr) {
       // The base branch's own PR merged → the stack's lower layer is in main.
       const v = ghJson(['pr', 'list', '--head', pr.base, '--state', 'merged', '--json', 'number', '--limit', '1'], target) as unknown[];
@@ -430,7 +450,7 @@ const patchIds = new Map<string, string | null>();
 export function patchIdOf(repo: string, head: string, pr?: number, mainRef = 'origin/main'): string | null {
   const key = `${repo}\0${mainRef}\0${head}`;
   if (patchIds.has(key)) return patchIds.get(key)!;
-  // SMART-MERGE ①: the one PR-own delta definition (src/git-smart/delta.ts prDelta).
+  // SMART-MERGE ①: the one PR-own delta definition (src/kit/smart-merge/delta.ts prDelta).
   const g = gitAt(repo, { timeoutMs: 60_000 });
   if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0 && pr) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
   const d = prDelta(g, head, mainRef);
@@ -439,7 +459,7 @@ export function patchIdOf(repo: string, head: string, pr?: number, mainRef = 'or
   return id;
 }
 
-/** LAND10-FINISHER-WAIT: the memoized carry proof now lives with carryProof (src/git-smart/delta.ts · shared with the judge). */
+/** LAND10-FINISHER-WAIT: the memoized carry proof now lives with carryProof (src/kit/smart-merge/delta.ts · shared with the judge). */
 export { carriesOwnDiff };
 
 /** A GREEN receipt of an older head whose PR-own change is the same counts for `head`: same stable patch-id, or (`carry`) the
@@ -508,13 +528,13 @@ export function supersededInMain(repo: string, pr: PrInfo): boolean {
 export const smartMergeLockDir = () => join(effectiveInstanceRoot(), 'land-graph', 'smart-merge-locks');
 
 /**
- * Bring a same-repo PR branch onto fresh main (src/git-smart/smart-refresh.ts): rebuild after a squash-landed parent ·
+ * Bring a same-repo PR branch onto fresh main (src/kit/smart-merge/smart-refresh.ts): rebuild after a squash-landed parent ·
  * else merge main · rerere + structural ladder · revert guard · plain push (never force). In-tick = no LLM.
  */
 export function refreshBranch(repo: string, pr: PrInfo, ctx?: { parentHeads?: readonly string[] }): { result: RefreshResult; newHead?: string; why?: string } {
   if (!pr.headRef || pr.crossRepo) return { result: 'error', why: 'no same-repo head branch' };
   const parentHeads = withDiscoveredParents(repo, pr.number, pr.head, ctx?.parentHeads ?? [], landTarget());
-  const r = smartRefreshSync({ repo, pr: pr.number, head: pr.head, branch: pr.headRef, ...(parentHeads.length ? { parentHeads } : {}), lockDir: smartMergeLockDir() });
+  const r = smartMergeRefreshSync({ repo, pr: pr.number, head: pr.head, branch: pr.headRef, ...(parentHeads.length ? { parentHeads } : {}), lockDir: smartMergeLockDir(), caller: 'land-graph-refresh' });
   return smartResultToRefresh(r);
 }
 
@@ -562,6 +582,18 @@ export function smartMergeDeps(target: LandRepo): NonNullable<LandDeps['smartMer
       return h && /^[0-9a-f]{40}$/.test(h) ? h : null;
     },
   };
+}
+
+/**
+ * STAGE-SLOTS-BY-PRESSURE: the n-th land of a tick runs its ratchet preflight on the n-th host of the guardian's lane order
+ * (enqueue-ratchet-preflight.sh LAND_RATCHET_HOST) and falls back to the next distinct lane host (LAND_RATCHET_FALLBACK) when
+ * the bundle copy fails · no lane host = the script's own default. Pure.
+ */
+export function ratchetEnv(hosts: readonly string[], n: number): { LAND_RATCHET_HOST?: string; LAND_RATCHET_FALLBACK?: string } {
+  if (!hosts.length) return {};
+  const host = hosts[n % hosts.length]!;
+  const fallback = hosts.find((h) => h !== host);
+  return { LAND_RATCHET_HOST: host, ...(fallback ? { LAND_RATCHET_FALLBACK: fallback } : {}) };
 }
 
 /**
@@ -690,6 +722,113 @@ export function synthPrs(): { prs: PrInfo[]; receipts: Record<number, Receipt>; 
   };
 }
 
+// ── PR triage (PR-TRIAGE · graphs/triggers/pr-triage.yaml · owner loop:train-manager) ────────────────────────────────
+// The IO of the kit's triageRows / applyTriage (src/kit/pr-aging): the shared open-PR snapshot (drafts included), the receipt
+// folders read once, the land ledger and holds, the current board's cells. Observation = <stateRoot>/land-graph/pr-triage.json.
+
+const triageFile = (stateRoot: string): string => join(landHome(stateRoot), 'pr-triage.json');
+interface TriageFileBody { at: string; phase: 'count' | 'run'; kpi: TriageKpi; jobs: Record<string, TriageJob>; rows?: TriageRow[]; acts?: TriageAct[]; incidents?: { opened: readonly string[]; open: number } | null }
+function readTriageJobs(stateRoot: string): Record<string, TriageJob> {
+  try { const j = JSON.parse(readFileSync(triageFile(stateRoot), 'utf8')) as Partial<TriageFileBody>; return j.jobs && typeof j.jobs === 'object' ? j.jobs : {}; } catch { return {}; }
+}
+function writeTriageFile(stateRoot: string, body: TriageFileBody): void {
+  mkdirSync(landHome(stateRoot), { recursive: true });
+  const f = triageFile(stateRoot); const tmp = `${f}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(body)); renameSync(tmp, f); // atomic: a reader never sees half a file
+}
+
+/** Receipt folders of one kind indexed by PR number (one readdir for the whole run · names `<PR>-<head12>-<host>`). */
+function receiptIndex(seatRoot: string, kind: 'PREGATE-GREEN' | 'PREGATE-RED'): Map<number, string[]> {
+  const root = join(seatRoot, 'RES', 'evidence', kind);
+  const out = new Map<number, string[]>();
+  if (!existsSync(root)) return out;
+  for (const n of readdirSync(root)) {
+    const pr = Number(n.split('-')[0]);
+    if (Number.isInteger(pr) && pr > 0) out.set(pr, [...(out.get(pr) ?? []), join(root, n)]);
+  }
+  return out;
+}
+/** SUMMARY.json status of a same-head GREEN receipt whose receipt.json names this PR and head · null = none. */
+export function greenStatusOf(dirs: readonly string[], pr: number, head: string): string | null {
+  for (const d of dirs) {
+    if (!d.split('/').pop()!.startsWith(`${pr}-${head.slice(0, 12)}-`)) continue;
+    const r = readReceipt(d, { expectedPr: pr });
+    if (!r || r.head !== head) continue;
+    for (const f of ['SUMMARY.json', 'receipt.json']) {
+      try { const st = (JSON.parse(readFileSync(join(d, f), 'utf8')) as { status?: unknown }).status; if (typeof st === 'string' && st) return st; } catch { /* next file */ }
+    }
+  }
+  return null;
+}
+export type TriageCellOf = (pr: PrInfo) => { id: string; status: string } | null | undefined;
+/** The PR's cell among these board items with its status · null = no cell · no items (no board / unreadable) = undefined: never closes. */
+export function triageCellsFrom(items: readonly ChecklistItem[] | null): TriageCellOf {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { matchCell } = require('../land-graph/cell-link.js') as typeof import('../land-graph/cell-link.js');
+  if (!items?.length) return () => undefined;
+  return pr => { const m = matchCell(pr, items); if (!m) return null; const it = items.find(i => i.id === m.id); return it ? { id: it.id, status: it.status } : undefined; };
+}
+/** The current board's cells (release/current-board pointer → checklist). */
+function triageCells(): TriageCellOf {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
+  const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  return triageCellsFrom((() => { try { const v = readBoardPointer(); return v ? listChecklist(v).items : null; } catch { return null; } })());
+}
+
+/** Every open PR (drafts included) as the triage reads it. Throws when the open set is unreadable (the run fails · retried).
+ *  `src` = where receipts and cells come from (production: the seat-state receipts and the current board · a sim world: its own). */
+export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot'>, src: { seatRoot: string; cellOf: TriageCellOf } = { seatRoot: seatState(), cellOf: triageCells() }): Promise<{ prs: PrInfo[]; inputs: TriagePr[] }> {
+  const prs = (await d.listPrs()).filter(p => p.state === 'OPEN');
+  const times = (() => { try { return d.headTimes ? d.headTimes(prs.map(p => p.head)) : new Map<string, number>(); } catch { return new Map<string, number>(); } })();
+  const ledger = readLedger(d.stateRoot); const holds = readHolds(d.stateRoot);
+  const greens = receiptIndex(src.seatRoot, 'PREGATE-GREEN'); const reds = receiptIndex(src.seatRoot, 'PREGATE-RED'); const cellOf = src.cellOf;
+  const inputs = prs.map((p): TriagePr => {
+    const g = greens.get(p.number) ?? [];
+    return {
+      pr: p.number, head: p.head, base: p.base, draft: p.draft, title: p.title, labels: p.labels ?? [],
+      headAt: headAtOf(times.get(p.head), p.updatedAt), held: !!holds[String(p.number)],
+      green: greenStatusOf(g, p.number, p.head),
+      olderReceipt: g.some(x => !x.split('/').pop()!.startsWith(`${p.number}-${p.head.slice(0, 12)}-`)),
+      redSteps: [...new Set(redReceipts(reds.get(p.number) ?? [], p.head, p.number).flatMap(r => (r.red?.failed ?? []).map(f => f.name)))],
+      landRefusals: ledger.filter(r => r.pr === p.number && r.head === p.head && r.event === 'refused' && r.cls && !r.synthetic).map(r => r.cls!),
+      cell: cellOf(p),
+    };
+  });
+  return { prs, inputs };
+}
+
+/** The live effects of one triage run: gh ready / close through the governed door · pregate --light · cases in kit/incident. */
+function triageEffects(d: LandDeps, prs: readonly PrInfo[], now: Date): TriageEffects {
+  const cfg = readConfig(); const target = landTarget(cfg); const repoCwd = target.root ?? process.cwd();
+  const byNo = new Map(prs.map(p => [p.number, p] as const));
+  const pr = (n: number) => { const p = byNo.get(n); if (!p) throw new Error(`#${n} not in the open set`); return p; };
+  return {
+    ready(n) {
+      const out = ghRun(['pr', 'ready', String(n)], target);
+      if (out.ok) invalidateOpenPrSnapshot(d.stateRoot, { slug: target.slug });
+      return out.ok ? { ok: true } : { ok: false, why: out.stderr.toString('utf8').trim().slice(0, 160) };
+    },
+    close(n, comment) { if (!d.closePr) return { ok: false, why: 'no close door' }; return d.closePr(pr(n), comment); },
+    launchPregate: n => finisherDeps(target, repoCwd, retryHosts(cfg)).launchPregate(pr(n)),
+    alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } },
+    incidents(rows) {
+      const p = d.incident;
+      if (!p) return null;
+      const refusals = rows.map(r => {
+        const info = pr(r.pr); const cls = r.incident ?? 'merge-conflict'; const owner = resolveOwner(info, p);
+        const fix = p.fix[cls] ? fillFix(p.fix[cls]!, r.pr, r.head, r.why) : fixFor(cls as RefusalClass, info, r.why).fix;
+        return { pr: r.pr, head: r.head, cls, title: info.title, fix, owner, coordinator: coordinatorOf(owner.seat, p) };
+      });
+      const t = reconcileIncidents({ stateRoot: d.stateRoot, policy: p, now, refusals, domain: TRIAGE_DOMAIN,
+        openPrs: new Map(prs.map(x => [x.number, x.head] as const)), stillBlocked: new Set(rows.map(r => r.pr)),
+        post: (to, body, o) => d.post(to, body, { kind: 'request', ...o }) });
+      return { opened: t.opened, open: t.open };
+    },
+  };
+}
+
 // ── CLI ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 function emit(v: unknown, json: boolean, text: () => string): void { console.log(json ? JSON.stringify(v) : text()); }
@@ -699,6 +838,7 @@ function handle(fn: () => Promise<void> | void): Promise<void> {
 
 export function registerLandCommands(program: Command, deps: () => LandDeps = () => defaultLandDeps()): void {
   const land = program.command('land').description('Land graph — judge → land under judge-kingdom autonomy (shadow by default)');
+  (require('./land-overlap-cli.js') as typeof import('./land-overlap-cli.js')).registerLandOverlapCommand(land); // FEATURE-OVERLAP-MAP
   const graph = land.command('graph').description('Land graph status · plan · tick · replay · synth');
   graph.command('status').option('--json').action((o: { json?: boolean }) => handle(async () => {
     const d = deps(); const rows = readLedger(d.stateRoot).filter(r => !r.synthetic);
@@ -709,8 +849,14 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     const open = await d.listPrs().then(ps => new Set(ps.filter(p => p.state === 'OPEN').map(p => p.number)), () => null);
     if (open) for (const pr of [...latest.keys()]) if (!open.has(pr)) latest.delete(pr);
     const today = new Date().toISOString().slice(0, 10);
-    const v = { mode: d.mode, slots: d.slots, holds: readHolds(d.stateRoot), landedToday: rows.filter(r => r.event === 'landed' && r.at.startsWith(today)).map(r => r.pr), latest: [...latest.values()] };
-    emit(v, !!o.json, () => [`land graph · mode ${v.mode} · slots ${v.slots} · landed today ${v.landedToday.length}`,
+    // 11-29 «ready 19» read as landable — ready = landable now · gate-refused = receipt gates pass but a sticky refusal binds ·
+    // incidents = INCIDENT-ONE-OWNER-CLOCK cases (open · overdue · owner action inside the clock).
+    const lt = (() => { try { return JSON.parse(readFileSync(join(landHome(d.stateRoot), 'last-tick.json'), 'utf8')) as { ready?: number; gateRefused?: number; incidents?: { open: number; overdue: number; ownerActedRatio: number | null; acted: number; expired: number } }; } catch { return {}; } })();
+    const v = { mode: d.mode, slots: d.slots, holds: readHolds(d.stateRoot), landedToday: rows.filter(r => r.event === 'landed' && r.at.startsWith(today)).map(r => r.pr), latest: [...latest.values()],
+      ready: lt.ready ?? null, gateRefused: lt.gateRefused ?? null, incidents: lt.incidents ?? null };
+    const inc = v.incidents;
+    emit(v, !!o.json, () => [`land graph · mode ${v.mode} · slots ${v.slots} · landed today ${v.landedToday.length} · ready ${v.ready ?? '?'} · gate-refused ${v.gateRefused ?? '?'}`,
+      ...(inc ? [`incidents · open ${inc.open} · overdue ${inc.overdue} · owner action ≤ clock ${inc.ownerActedRatio === null ? '-' : `${Math.round(inc.ownerActedRatio * 100)}%`} (${inc.acted}/${inc.acted + inc.expired})`] : []),
       ...Object.entries(v.holds).map(([pr, h]) => `HOLD #${pr} · ${h.reason} (${h.by})`),
       ...v.latest.map(r => `#${r.pr} @${r.head.slice(0, 12)} ${r.event === 'decision' ? r.action : r.event}${r.cls ? ` ${r.cls}` : ''} · ${r.why ?? ''}`)].join('\n'));
   }));
@@ -718,7 +864,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     .option('--reap', 'list open >24h PRs whose whole diff is already in main (dry run)').option('--apply', 'with --reap: close them with a comment')
     .action((o: { json?: boolean; reap?: boolean; apply?: boolean }) => handle(async () => {
     const res = await tickLand({ ...deps(), dry: true, ...(o.reap ? { reap: o.apply ? 'apply' as const : 'dry' as const } : {}) });
-    emit(res, !!o.json, () => [`plan · mode ${res.mode} · ready ${res.ready ?? 0}${res.error ? ` · ${res.error}` : ''}`, ...res.decisions.map(x => `#${x.pr} ${x.action}${x.cls ? ` ${x.cls}` : ''} · ${x.why}`),
+    emit(res, !!o.json, () => [`plan · mode ${res.mode} · ready ${res.ready ?? 0} · gate-refused ${res.gateRefused ?? 0}${res.error ? ` · ${res.error}` : ''}`, ...res.decisions.map(x => `#${x.pr} ${x.action}${x.cls ? ` ${x.cls}` : ''} · ${x.why}`),
       ...(res.finisher ?? []).map(f => `finisher #${f.pr} @${f.head.slice(0, 12)} ${f.kind} ${f.state} · ${f.why}`),
       ...(res.autofixPerHour !== undefined ? [`KPI autofix/h ${res.autofixPerHour}`] : []),
       ...(res.stale ?? []).map(s => `stale #${s.pr} ${s.ageH}h · ${s.reason}`),
@@ -759,6 +905,42 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       land: async () => { throw new Error('synthetic never lands'); } });
     emit(res, !!o.json, () => res.decisions.map(x => `[synthetic] #${x.pr} ${x.action}${x.cls ? ` ${x.cls}` : ''} · ${x.why}`).join('\n'));
   }));
+  // PR-TRIAGE (graphs/triggers/pr-triage.yaml · owner loop:train-manager): count = the KPI sensor (outcome due | idle) · run = one
+  // class per open PR and its action. No mode: run acts (policy graphs/policies/pr-aging.yaml triage:).
+  const triage = land.command('triage').description('PR triage — every open PR into one class (ready · pregate · incident · close · candidate) · KPI');
+  triage.command('count').description('measure green_draft_prs · inactive_prs · open_prs (outcome due when one breaches)').option('--json').action((o: { json?: boolean }) => handle(async () => {
+    const pol = livePrTriagePolicy();
+    if (!pol) throw new Error('pr-triage policy unreadable (graphs/policies/pr-aging.yaml triage:)');
+    const d = deps(); const now = d.now();
+    const { inputs } = await triageInputs(d);
+    const kpi = triageKpi(inputs, pol, now.getTime());
+    writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'count', kpi, jobs: readTriageJobs(d.stateRoot) });
+    const outcome = kpi.breaches.length ? 'due' : 'idle';
+    emit({ outcome, kpi }, !!o.json, () => `triage count · ${outcome} · green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs}${kpi.breaches.length ? ` · breach ${kpi.breaches.join(', ')}` : ''}`);
+  }));
+  triage.command('run').description('classify every open PR once and act: ready · pregate --light · incident case · close (cell checked first)').option('--json').action((o: { json?: boolean }) => handle(async () => {
+    const pol = livePrTriagePolicy();
+    if (!pol) throw new Error('pr-triage policy unreadable (graphs/policies/pr-aging.yaml triage:)');
+    const seat = process.env.ELANOUS_TRACK ?? landingOwner();
+    if (!mayRunLandOps(seat)) throw new Error(`seat ${seat} may not run land ops (pr triage closes and readies PRs)`);
+    const d = deps(); const now = d.now();
+    const release = acquireLock(d.stateRoot, now.getTime(), undefined, 'pr-triage.lock');
+    if (!release) { emit({ outcome: 'ok', skipped: 'another triage run holds the lock' }, !!o.json, () => 'triage run: another run holds the lock'); return; }
+    try {
+      const { prs, inputs } = await triageInputs(d);
+      const rows = triageRows(inputs, pol, now.getTime());
+      const r = applyTriage(rows, pol, triageEffects(d, prs, now), readTriageJobs(d.stateRoot), now);
+      const kpi = triageKpi(inputs, pol, now.getTime(), { readied: r.acts.filter(a => a.state === 'readied').map(a => a.pr), closed: r.acts.filter(a => a.state === 'closed').map(a => a.pr) });
+      writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'run', kpi, jobs: r.jobs, rows, acts: r.acts, incidents: r.incidents });
+      const log = r.acts.filter(a => a.state !== 'running' && a.state !== 'launched-before').map(a => JSON.stringify({ at: now.toISOString(), ...a }));
+      if (log.length) appendFileSync(join(landHome(d.stateRoot), 'pr-triage.jsonl'), `${log.join('\n')}\n`);
+      const counts: Record<string, number> = {};
+      for (const x of rows) counts[x.cls] = (counts[x.cls] ?? 0) + 1;
+      emit({ outcome: 'ok', kpi, counts, acts: r.acts, incidents: r.incidents }, !!o.json, () => [
+        `triage run · ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' · ')} · KPI green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs}`,
+        ...r.acts.map(a => `#${a.pr} @${a.head.slice(0, 12)} ${a.cls} ${a.state} · ${a.why}`)].join('\n'));
+    } finally { release(); }
+  }));
   // SMART-MERGE capsule / hand entry: rebuild-or-merge one PR onto main with the full ladder (rerere → structural → LLM).
   land.command('smart-merge <pr>').description('Bring a PR branch onto main: stack rebuild after a squash or main merge · conflict ladder · revert guard · plain push')
     .option('--head <sha>', 'expected PR head (default: the PR\'s current head from gh)').option('--branch <name>', 'PR head branch (default: from gh)')
@@ -779,8 +961,18 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const parentHeads = withDiscoveredParents(repo, Number(pr), head, given, target);
       const input = { repo, pr: Number(pr), head, branch, lockDir: smartMergeLockDir(), push: !o.dry, ...(parentHeads.length ? { parentHeads } : {}) };
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const llm = o.llm ? (require('../git-smart/llm.js') as typeof import('../git-smart/llm.js')).defaultSmartMergeLlm() : null;
-      const r = llm ? await smartRefresh({ ...input, llm }) : smartRefreshSync(input);
+      const llm = o.llm ? (require('../kit/smart-merge/llm.js') as typeof import('../kit/smart-merge/llm.js')).defaultSmartMergeLlm() : null;
+      // SMART-MERGE-ONE ②: both features' context (kit/feature-map · ledgers only) rides the LLM step and the card · fail-open.
+      const feature = (() => {
+        if (!llm) return null;
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const fm = require('../kit/feature-map/index.js') as typeof import('../kit/feature-map/index.js');
+          const block = fm.featureContext(Number(pr), fm.liveFeatureDeps({ repoRoot: repo }))?.block ?? '';
+          return block ? { block } : null;
+        } catch { return null; }
+      })();
+      const r = await smartMergeRefresh({ ...input, ...(llm ? { llm } : {}), ...(feature ? { feature } : {}), caller: o.llm ? 'land-graph-capsule' : 'eln-land-smart-merge' });
       console.log(o.json ? JSON.stringify(r) : `smart-merge #${pr} ${r.result}${'newHead' in r ? ` → ${r.newHead.slice(0, 12)}` : ''}${'why' in r ? ` · ${r.why}` : ''}${'card' in r ? `\n${r.card}` : ''}`);
       if (!['merged', 'rebuilt', 'up-to-date'].includes(r.result)) process.exitCode = 1;
     }));

@@ -10,6 +10,28 @@ import { debug } from '../debug/log.js';
 import { cardIdFromBody, guardNewPr } from '../pr-tool/census.js';
 import { composeSliceHandText } from '../task-agent/tier-split.js';
 import { prBody } from '../self-implement/orchestrator.js';
+import { parsePorcelainStatus } from '../cli/pr-cli.js';
+
+it('preserves the first path in real NUL-delimited git status output', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-porcelain-'));
+  try {
+    const git = (...args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' });
+    expect(git('init', '-q').status).toBe(0);
+    mkdirSync(join(dir, 'integrations'));
+    writeFileSync(join(dir, 'integrations', 'example'), 'before');
+    expect(git('add', '.').status).toBe(0);
+    expect(git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'initial').status).toBe(0);
+    writeFileSync(join(dir, 'integrations', 'example'), 'after');
+    const status = git('status', '--porcelain=v1', '-z');
+    expect(status.status).toBe(0);
+    const output = commandResultFromSpawn(status).out;
+    expect(output).toBe(' M integrations/example\0');
+    expect(parsePorcelainStatus(output)[0].path).toBe('integrations/example');
+    expect(commandResultFromSpawn({ status: 0, stdout: '  ordinary output\n' }).out).toBe('ordinary output');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const originalHarnessEnv = Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => key === 'ELANOUS_TASK_CARD_ID' || key === 'ELANOUS_SUBSTRATE' || key.startsWith('ELANOUS_POD_')));

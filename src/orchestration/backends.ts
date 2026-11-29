@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { EST_COST_USD, type WorkerBackend, type WorkerJob, type WorkerOutcome } from './runner.js';
-import type { WorkerKind } from './spec.js';
+import type { OrchestrationWorkerRuntime } from './spec.js';
 import { parseDeskResult, type DeskResult } from './sources.js';
 
 const REPO_ROOT = resolve(import.meta.dir, '../..');
@@ -208,7 +208,7 @@ export function elsBackend(o: ElsBackendOptions): WorkerBackend & { readonly pan
 }
 
 /** Seeded sim world. `missing` kinds report unavailable; round 1 answers are short unless `strong`, round 2+ long. */
-export interface SimOptions { readonly seed: number; readonly missing?: readonly WorkerKind[]; readonly delayMs?: number; readonly failIds?: readonly string[]; readonly strong?: boolean; readonly votes?: readonly string[] }
+export interface SimOptions { readonly seed: number; readonly missing?: readonly OrchestrationWorkerRuntime[]; readonly delayMs?: number; readonly failIds?: readonly string[]; readonly strong?: boolean; readonly votes?: readonly string[] }
 export function simBackend(o: SimOptions): WorkerBackend & { readonly launched: string[]; readonly closed: () => number } {
   let x = o.seed >>> 0 || 1;
   const rand = (): number => { x ^= x << 13; x >>>= 0; x ^= x >> 17; x ^= x << 5; x >>>= 0; return x / 0xffffffff; };

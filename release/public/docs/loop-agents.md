@@ -69,6 +69,10 @@ elanous loop status orchestrator
 elanous loop activity
 ```
 
+## Agent definitions and auditing
+
+Some loop agents are packaged as plugins. In a source checkout, `plugins/supervisor-auditor/plugin.yaml` points to its `agent.yaml` v3 definition. That definition declares the agent's schedule, policies and measures. The example auditor tracks `watch_only_agents` and `audit_age_min`; these are measures of its configured fleet, not guarantees about an unrelated installation. Review its permissions and configuration before installing it. See [Plugins](plugins.md#a-loop-agent-plugin-from-a-source-checkout) and [Build a loop agent](build-a-loop-agent.md#inspect-a-yaml-agent-definition).
+
 ## For developers — build your own
 
 See [Build a loop agent](build-a-loop-agent.md).

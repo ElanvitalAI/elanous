@@ -11,7 +11,11 @@
  *   - the ledger sender is a seat declared in the federation (seat registry · federation.yaml) → trusted
  *     («declared-seat»). A ledger row from a declared seat with no stored origin is that seat's agent (the ledger only
  *     derives origin for the four alias seats; the registry is the declaration for the rest);
- *   - anything else → untrusted («unknown-sender») — the prompt-injection defence stays for those.
+ *   - BLOCK-AUTO-ANSWER ① (대표 11-29 20:3x): the ledger sender is a SYSTEM sender — a loop unit or graph door address derived
+ *     from its own declaration (src/kit/mail-route/system-senders.ts · loop cards' identity.address/voices ⊕ door policies'
+ *     `sender:`) → trusted («system-sender»). 225 BLOCK-CLOCK notices in 2 h were framed «unknown-sender» before this;
+ *   - anything else → untrusted («unknown-sender») — the prompt-injection defence stays for those (a person and any
+ *     address no unit declares).
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -19,8 +23,9 @@ import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { readSeatRegistryV2, seatRegistryPath } from '../loops/seat-registry.js';
 import { readWorkspaceFile } from '../els/workspace-config.js';
+import { liveSystemSenders } from '../kit/mail-route/system-senders.js';
 
-export type SeatMailTrustReason = 'declared-seat' | 'crown-directive' | 'unauthenticated-path' | 'external-origin' | 'unknown-sender';
+export type SeatMailTrustReason = 'declared-seat' | 'crown-directive' | 'system-sender' | 'unauthenticated-path' | 'external-origin' | 'unknown-sender';
 
 export interface SeatMailTrust { readonly trusted: boolean; readonly reason: SeatMailTrustReason }
 
@@ -38,20 +43,22 @@ export interface SeatMailTrustInput {
 const SEAT = /^[A-Z][A-Z0-9_-]{0,63}$/;
 const DIRECTIVE_ID = /^[\w.:#-]{1,64}$/u;
 
-/** Pure: the trust decision from structured fields and the declared seat set. */
-export function decideSeatMailTrust(input: SeatMailTrustInput, declaredSeats: ReadonlySet<string>): SeatMailTrust {
+/** Pure: the trust decision from structured fields, the declared seat set and the derived system sender set. */
+export function decideSeatMailTrust(input: SeatMailTrustInput, declaredSeats: ReadonlySet<string>, systemSenders: ReadonlySet<string> = new Set()): SeatMailTrust {
   if (input.viaLedger !== true) return { trusted: false, reason: 'unauthenticated-path' };
   if (input.originKind !== undefined && input.originKind !== null && input.originKind !== 'agent') return { trusted: false, reason: 'external-origin' };
   const crown = typeof input.crownDirective === 'string' ? input.crownDirective.trim() : '';
   if (crown.length > 0 && DIRECTIVE_ID.test(crown)) return { trusted: true, reason: 'crown-directive' };
   const seat = (input.from ?? '').trim().toUpperCase();
   if (SEAT.test(seat) && declaredSeats.has(seat)) return { trusted: true, reason: 'declared-seat' };
+  if (SEAT.test(seat) && systemSenders.has(seat)) return { trusted: true, reason: 'system-sender' };
   return { trusted: false, reason: 'unknown-sender' };
 }
 
 /** Decide and log `seat-mail.frame {trusted, from, reason}`. */
-export function seatMailTrustFor(input: SeatMailTrustInput, declaredSeats: ReadonlySet<string> = declaredFederationSeats()): SeatMailTrust {
-  const trust = decideSeatMailTrust(input, declaredSeats);
+export function seatMailTrustFor(input: SeatMailTrustInput, declaredSeats: ReadonlySet<string> = declaredFederationSeats(),
+  systemSenders: ReadonlySet<string> = liveSystemSenders()): SeatMailTrust {
+  const trust = decideSeatMailTrust(input, declaredSeats, systemSenders);
   try { debug.log('seat-mail', 'seat-mail.frame', { trusted: trust.trusted, from: input.from, reason: trust.reason }); } catch { /* fail-open */ }
   return trust;
 }

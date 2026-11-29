@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ChecklistItem } from './checklist.js';
 import type { PrCellBinding } from '../land-graph/cell-link.js';
 import { bindingOf, boundPrs, liveBindingContext, readPrMetaCache, type BindingContext, type PrMetaIn } from '../land-graph/pr-binding.js';
+import { freshButlerQueue, loadJudgeQueuePolicy, type ButlerQueueSnapshot, type QueueReason } from '../kit/judge-queue/index.js';
 
 /**
  * GREEN-TRIAGE (OP 11-24): one deterministic call that sorts every 🟡 cell into what to do next.
@@ -17,9 +18,17 @@ import { bindingOf, boundPrs, liveBindingContext, readPrMetaCache, type BindingC
  * the cell by the ONE rule the judge butler signs on (src/land-graph/pr-binding.ts boundPrs · graphs/policies/pr-binding.yaml)
  * over the same facts (the butler's merged-PR cache · cell-link.jsonl · the evidence trail). Unbound PRs are named, not counted.
  * Only a source without `binding` (test fixtures) keeps the bare mention rule.
+ * JUD-LOOP-SIGN (대표 11-29 · «judge now 18» while the butler could sign none): with the judge butler's fresh queue (its last
+ * tick · src/kit/judge-queue) a «judge» row takes the butler's lane — `butler` (it signs) or `JUD` (security-4 · HOLD · veto:
+ * a human judge) stay «judge now»; a row whose gap is evidence (an E4 cell's own run · a sim receipt · a same-head receipt of
+ * another bound PR) moves to «produce evidence» with the butler's reason. One rule for both lanes; no queue → as before.
  */
 export type GreenTriageBucket = 'judge' | 'evidence' | 'supply';
 export interface GreenTriageRow { id: string; owner: string | null; bucket: GreenTriageBucket; prs: number[]; mergedPrs: number[]; receipt: string | null; reason: string;
+  /** JUD-LOOP-SIGN: who closes a «judge now» row (the butler's queue lane) · absent = no fresh butler queue. */
+  judge?: 'butler' | 'JUD';
+  /** JUD-LOOP-SIGN: the butler's structured reason for the row (its queue). */
+  butlerReason?: QueueReason;
   /** Merged PRs the cell cites that are not its own (binding) — named, never judged. */
   notMine?: string[] }
 /** JUDGE-GREEN-PR-BINDING: the facts a PR's binding is built from (the same ones the judge butler reads). */
@@ -44,6 +53,10 @@ export interface GreenTriageSources {
   history?: { repo: string; shallow: boolean };
   /** PR ↔ cell binding facts (every live reader passes them · readGreenTriageSources). Absent → a merged mention counts. */
   binding?: GreenTriageBinding;
+  /** JUD-LOOP-SIGN: the judge butler's fresh queue (last-tick.json) · absent/stale → judge rows are not split by lane. */
+  butlerQueue?: ButlerQueueSnapshot | null;
+  /** Why the butler queue was not applied (stale · absent) — shown as a warning. */
+  butlerQueueNote?: string | null;
 }
 
 export const GREEN_TRIAGE_ROW_LIMIT = 20;
@@ -88,6 +101,7 @@ export function triageGreen(version: string, items: readonly ChecklistItem[], so
   const rows: Record<GreenTriageBucket, GreenTriageRow[]> = { judge: [], evidence: [], supply: [] };
   const ctx = sources.binding ? sources.binding.context(items) : null;
   const memo = new Map<number, PrCellBinding | null>();
+  const queued = new Map((sources.butlerQueue?.rows ?? []).map((r) => [r.cell, r] as const));
   const bindingFor = (pr: number): PrCellBinding | null => { if (!memo.has(pr)) memo.set(pr, bindingOf(pr, sources.binding!.meta(pr), ctx!)); return memo.get(pr) ?? null; };
   for (const item of items) {
     if (item.status !== 'yellow') continue;
@@ -103,10 +117,13 @@ export function triageGreen(version: string, items: readonly ChecklistItem[], so
       continue;
     }
     const withReceipt = mergedPrs.map((pr) => ({ pr, receipt: receiptFor(pr, evidence, sources.greenLanes) })).find((entry) => entry.receipt);
-    if (withReceipt) rows.judge.push({ ...base, bucket: 'judge', receipt: withReceipt.receipt, reason: `#${withReceipt.pr} merged ${sources.merged.get(withReceipt.pr)!.slice(0, 12)} · receipt ${withReceipt.receipt}` });
+    const q = withReceipt ? queued.get(item.id) : undefined;
+    if (withReceipt && q?.lane === 'evidence') rows.evidence.push({ ...base, bucket: 'evidence', receipt: withReceipt.receipt, butlerReason: q.reason, reason: `#${withReceipt.pr} merged + receipt · butler: ${q.reason} — ${q.why.slice(0, 160)}` });
+    else if (withReceipt) rows.judge.push({ ...base, bucket: 'judge', receipt: withReceipt.receipt, reason: `#${withReceipt.pr} merged ${sources.merged.get(withReceipt.pr)!.slice(0, 12)} · receipt ${withReceipt.receipt}${q?.lane === 'jud' ? ` · JUD (${q.reason})` : ''}`,
+      ...(sources.butlerQueue ? { judge: q?.lane === 'jud' ? 'JUD' as const : 'butler' as const } : {}), ...(q ? { butlerReason: q.reason } : {}) });
     else rows.evidence.push({ ...base, bucket: 'evidence', receipt: null, reason: `${mergedPrs.map((pr) => `#${pr}`).join(' ')} merged · no receipt — produce evidence (sim/test/ops world + synthetic events)` });
   }
-  const warnings = sources.history?.shallow ? [`shallow git history (${sources.history.repo}) — merges older than its first commit read as supply`] : [];
+  const warnings = [...(sources.history?.shallow ? [`shallow git history (${sources.history.repo}) — merges older than its first commit read as supply`] : []), ...(sources.butlerQueueNote ? [sources.butlerQueueNote] : [])];
   return { version, counts: { judge: rows.judge.length, evidence: rows.evidence.length, supply: rows.supply.length }, rows, warnings };
 }
 
@@ -120,14 +137,17 @@ export function renderGreenTriage(result: GreenTriageResult, limit = GREEN_TRIAG
     ...result.warnings.map((warning) => `⚠ ${warning}`)];
   for (const bucket of ['judge', 'evidence', 'supply'] as const) {
     const rows = result.rows[bucket];
-    lines.push(`${BUCKET_TITLE[bucket]}: ${rows.length}`);
+    const byJudge = bucket === 'judge' && rows.some((row) => row.judge) ? ` (butler ${rows.filter((row) => row.judge === 'butler').length} · JUD ${rows.filter((row) => row.judge === 'JUD').length})` : '';
+    lines.push(`${BUCKET_TITLE[bucket]}: ${rows.length}${byJudge}`);
     for (const row of rows.slice(0, limit)) lines.push(`  ${row.id} · ${row.mergedPrs.length ? row.mergedPrs.map((pr) => `#${pr}`).join(' ') : '-'} · ${row.reason}${row.owner ? ` · ${row.owner}` : ''}`);
     if (rows.length > limit) lines.push(`  … ${rows.length - limit} more (--json for all)`);
   }
   return lines.join('\n');
 }
 
-export interface GreenTriageReadDeps { gitLog?: () => string; greenLanes?: () => string[]; binding?: () => GreenTriageBinding | undefined }
+export interface GreenTriageReadDeps { gitLog?: () => string; greenLanes?: () => string[]; binding?: () => GreenTriageBinding | undefined;
+  /** JUD-LOOP-SIGN: the butler's last-tick.json (parsed) · default = the live one under the instance root. */
+  butlerTick?: () => unknown }
 /** HQ canonical checkout — used when the current directory is not a full-history clone (a seat cwd, a shallow worker). */
 export const HQ_REPO_DIR = join(homedir(), 'elanous-hq/repo.git');
 
@@ -158,7 +178,14 @@ export function readGreenTriageSources(deps: GreenTriageReadDeps = {}): GreenTri
   const log = deps.gitLog ? deps.gitLog() : (() => { const read = defaultGreenTriageGitLog(); history = { repo: read.repo, shallow: read.shallow }; return read.log; })();
   const greenLanes = deps.greenLanes ?? (() => existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : []);
   const binding = deps.binding ? deps.binding() : liveGreenTriageBinding();
-  return { merged: parseMergeLog(log), greenLanes: greenLanes(), ...(history ? { history } : {}), ...(binding ? { binding } : {}) };
+  const queue = freshButlerQueue((deps.butlerTick ?? liveButlerTick)(), new Date(), loadJudgeQueuePolicy());
+  return { merged: parseMergeLog(log), greenLanes: greenLanes(), ...(history ? { history } : {}), ...(binding ? { binding } : {}), butlerQueue: queue.snapshot, butlerQueueNote: queue.note };
+}
+
+/** The judge butler's last tick (<instance>/loop-agents/judge-butler/last-tick.json) · unreadable → null. */
+export function liveButlerTick(stateRoot?: string): unknown {
+  const root = stateRoot ?? (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
+  try { return JSON.parse(readFileSync(join(root, 'loop-agents', 'judge-butler', 'last-tick.json'), 'utf8')); } catch { return null; }
 }
 
 /** The live binding facts — the judge butler's own: its merged-PR cache ⊕ cell-link.jsonl ⊕ the evidence trail (read-only). */

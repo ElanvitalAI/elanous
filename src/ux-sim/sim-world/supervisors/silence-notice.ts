@@ -5,7 +5,7 @@
 //   cell ledger) → the first tick counts 5 (notices never), settles 3, closes all 10 notices (TC 7 · UX 3) and rings TC once
 //   for its 2 open requests — no bell for UX (notices only); the next tick counts 2. close-notice is undone exactly by
 //   reopen-notice (the ack row goes back to «none»), a reopened notice is never closed again, and a work-block card posted
-//   now is stored needsAck=0 (the post path's shared default). 5 seeds · legacy (tickAgent) + graph (agent.yaml step graph).
+//   now is stored needsAck=0 (the post path's shared default). 5 seeds · legacy (tickAgent) + graph (the demoted graph-body step order · LOOP-AGENT-DEMOTE).
 // Expectations are independent literals (rule 11).
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,10 +13,11 @@ import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { readJournal } from '../../../loop-agent/journal.js';
 import { tickAgent, type AgentPorts, type TickReport } from '../../../loop-agent/runtime.js';
-import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
 import { createBody, ledgerAnswerFrom, liveDeps, type CellEvent, type SilenceDeps } from '../../../loop-agent/bodies/silence-watch.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { GRAPH_BODY_TICK, readGraphBody } from '../../../loop-agent/v3/graph-body.js';
+const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
 const MIN = 60_000;
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
@@ -65,13 +66,14 @@ export const simWorldScenarios: SimWorldScenario[] = [
           post: () => null,
           ledgerAnswer: m => ledgerAnswerFrom(m, history),
         };
-        const card = loadCard('silence-watch');
+        const card = graphCard('silence-watch-agent');
         mkdirSync(root, { recursive: true });
         const memory = fileAgentMemory(root, 'silence-watch', 'OP');
         memory.setLevel('live', 'OP', 'sim: live');
         const ports: AgentPorts = { memory, post: () => null, beat: () => undefined, speak: () => undefined, llm: null };
         const body = createBody({ stateRoot: root, card }, deps);
-        const tick = async (at: number): Promise<TickReport> => (ctx.engine === 'graph' ? (await supervisorTick(card, body, ports, new Date(at))).report : tickAgent(card, body, ports, new Date(at)));
+        // LOOP-AGENT-DEMOTE: the graph engine runs the demoted graph-body step order (src/loop-agent/v3/graph-body.ts GRAPH_BODY_TICK)
+        const tick = async (at: number): Promise<TickReport> => (ctx.engine === 'graph' ? tickAgent(card, body, ports, new Date(at), { graph: GRAPH_BODY_TICK, ...(card.policies ? { policies: card.policies } : {}) }) : tickAgent(card, body, ports, new Date(at)));
         const r1 = await tick(t0);
         const r2 = await tick(t0 + 5 * MIN);
         const store = w.store;

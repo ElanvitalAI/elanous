@@ -46,7 +46,7 @@ describe('CEO channel ingress wiring (JUD hold #121400 mustFix · OP #121505)', 
       const before = provisionCeoIngressDestinations(dir);
       const after = provisionCeoIngressDestinations(dir);
       expect(after.get('OP')?.authSecret).toBe(before.get('OP')?.authSecret);
-      expect(after.get('OP')?.authSecret).not.toBe(after.get('RES')?.authSecret);
+      expect(after.get('OP')?.authSecret).not.toBe(after.get('CLAUDE-OP')?.authSecret);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   test('자격 없으면 관측 줄 하나 + 비활성(undefined) — 아무것도 시작하지 않는다', () => {
@@ -83,7 +83,7 @@ describe('CEO channel ingress wiring (JUD hold #121400 mustFix · OP #121505)', 
     try {
       // ② per-destination provisioning — the OP tab env gets the socket path + THIS tab's secret
       const opEnv = w.envFor('OP');
-      const resEnv = w.envFor('RES');
+      const resEnv = w.envFor('CLAUDE-OP');
       expect(opEnv[ENV_CEO_INGRESS_SOCKET]).toBeTruthy();
       expect(opEnv[ENV_CEO_INGRESS_AUTH]).toBeTruthy();
       expect(opEnv[ENV_CEO_INGRESS_AUTH]).not.toBe(resEnv[ENV_CEO_INGRESS_AUTH]);

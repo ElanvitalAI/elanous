@@ -133,6 +133,9 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
 
   /** Waiting items in seq order (display / recall order); render reads `count` every frame, so it is kept, not scanned. */
   let waiting: MutableItem[] = [];
+  // One physical seat-mail slot holds up to five independent logical items. The logical
+  // items retain their ids and lifecycle; only the waiting-list representation is shared.
+  const mailGroups = new Map<MutableItem, MutableItem[]>();
   let capsulePending: { item: MutableItem; completions: Map<string, { text: string; failed: boolean }>; wake?: boolean } | null = null;
   /**
    * ELN-CAPSULE-RESULT-NO-REPEAT-REPORT (OP 0.3.34 P1-4) — capsule results already absorbed into their original
@@ -153,7 +156,8 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
     }
   };
   const queued = (): MutableItem[] => waiting;
-  const ordered = (): MutableItem[] => [...waiting].sort(deliveryOrder);
+  const logical = (): MutableItem[] => waiting.flatMap((item) => mailGroups.get(item) ?? [item]);
+  const ordered = (): MutableItem[] => logical().sort(deliveryOrder);
   /** Passive rows join the automatic door once the oldest one has waited {@link PASSIVE_RESULT_IDLE_WAKE_MS}. */
   // SEAT-MAIL-COALESCE-NOTICE — an info seat mail (`passive`) waits like a passive result: no turn of its own.
   // RUNSHELL-BG-ENDS-TURN — a promised-wake capsule (A2 shell detach) makes its summary row actionable at once.
@@ -164,10 +168,20 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
    * only while a turn runs: once the seat is idle every waiting passive row is ripe (one digest turn at the next door).
    */
   let seatIdle = false;
-  const passiveRipe = (): boolean => waiting.some((item) => passiveItem(item) && (seatIdle || Date.now() - item.enqueuedAt >= passiveWakeMs(item)));
+  const passiveRipe = (): boolean => logical().some((item) => passiveItem(item) && (seatIdle || Date.now() - item.enqueuedAt >= passiveWakeMs(item)));
   const actionable = (): MutableItem[] => (passiveRipe() ? ordered() : ordered().filter((item) => !passiveItem(item)));
   const leave = (item: MutableItem): void => {
-    waiting = waiting.filter((other) => other !== item);
+    const entry = [...mailGroups.entries()].find(([, members]) => members.includes(item));
+    if (entry) {
+      const [head, members] = entry;
+      const remaining = members.filter((member) => member !== item);
+      mailGroups.delete(head);
+      if (remaining.length) {
+        const next = remaining[0]!;
+        mailGroups.set(next, remaining);
+        if (head !== next) waiting = waiting.map((other) => other === head ? next : other);
+      } else waiting = waiting.filter((other) => other !== head);
+    } else waiting = waiting.filter((other) => other !== item);
     if (capsulePending?.item === item) {
       // ELN-CAPSULE-RESULT-NO-REPEAT-REPORT — the summary row left the queue (delivered or cancelled): every
       // completion it carried has now been reported once, so those capsule ids close (a replay re-reports nothing).
@@ -205,8 +219,10 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
     // JUD-B #39592 producer probe — 상한·가이드는 자리 우편(seat-mail · seat-mail-guide) 전용이다. sidetab·capsule-done·wake 등 다른
     // 생산자는 PR 전 동작 그대로(상한 접힘 없음): 접으면 가이드(비수동 종류)가 수동 결과를 대신해 자동 발사를
     // 만들고, capsule-done 의 capsulePending 이 가이드 항목을 물어 캡슐 제거가 가이드를 취소한다.
+    const group = fields.source === 'seat-mail' && fields.msgId !== undefined
+      ? [...mailGroups.entries()].find(([, members]) => members.length < 5) : undefined;
     if (fields.kind === 'notice' && (fields.source === 'seat-mail' || fields.source === 'seat-mail-guide')) {
-      const waitingNotices = waiting.filter((item) => item.status === 'queued' && item.kind === 'notice' && item.id !== overflowNoticeId);
+      const waitingNotices = logical().filter((item) => item.status === 'queued' && item.kind === 'notice' && item.id !== overflowNoticeId);
       if (waitingNotices.length >= NEXT_TUI_NOTICE_CAP) {
         droppedNotices += 1;
         // A real mail (seat-mail) keeps its content in the digest; a folded guide line only counts.
@@ -255,7 +271,11 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
     const seq = ++lastSeq;
     const item: MutableItem = { id: `q${seq}`, seq, enqueuedAt: Date.now(), status: 'queued', ...fields };
     byId.set(item.id, item);
-    waiting = [...waiting, item];
+    if (group) group[1].push(item);
+    else {
+      waiting = [...waiting, item];
+      if (item.source === 'seat-mail' && item.msgId !== undefined) mailGroups.set(item, [item]);
+    }
     // OBSERVE-TURN-EVENT-LIFECYCLE — accepted(=queued). busy 는 큐가 모른다(entry 의 몫) → 생략.
     try { turnLifeLog('turn-life:event-queued', { itemId: item.id, eventId: item.msgId ?? item.id, kind: item.kind, source: item.source ?? null, delivery: item.delivery, queuedCount: waiting.length }); } catch { /* observability is fail-open */ }
     log('enqueued', {
@@ -318,7 +338,8 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
   };
 
   return {
-    get count(): number { return queued().length; },
+    // Preserve the public count of individual pending records; items exposes physical slots.
+    get count(): number { return logical().length; },
     /** PASSIVE-HOLD-WHILE-BUSY — a seat TUI reports idle/busy; idle makes every waiting passive row actionable. */
     setSeatIdle(idle: boolean): void { seatIdle = idle; },
     /** Result-only notices are visible and open an automatic turn only after {@link PASSIVE_RESULT_IDLE_WAKE_MS}. */
@@ -326,6 +347,9 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
     get pendingTexts(): readonly string[] { return queued().map((item) => item.text); },
     /** Waiting items in seq order — the read model for per-item controls (ITEM-CONTROLS). */
     get items(): readonly NextTuiQueueItem[] { return queued().map(snapshot); },
+    /** Independent mail records, including members hidden inside physical slots. */
+    get logicalItems(): readonly NextTuiQueueItem[] { return logical().map(snapshot); },
+    get mailGroupRoom(): number { return [...mailGroups.values()].reduce((n, members) => n + 5 - members.length, 0); },
     /** Queued items the running turn may still take at its next tool-result boundary. */
     get steerCount(): number { return queued().filter((item) => item.steerId !== undefined).length; },
     get steerIds(): readonly string[] { return queued().flatMap((item) => (item.steerId === undefined ? [] : [item.steerId])); },
@@ -650,7 +674,8 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
           ...(item.triage ? { triage: item.triage } : {}),
           ...(item.foldedMail?.length ? { foldedMail: item.foldedMail } : {}),
         })),
-        remaining: queued().length,
+        // Physical mail groups may contain several independently pending messages.
+        remaining: logical().length,
       };
     },
     /**

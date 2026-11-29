@@ -57,7 +57,7 @@ function rig() {
     startTurnIfIdle: () => ({ opened: true, turnId: 'x' }) as StartTurnIfIdleResult, isEnabled: () => true,
     notify: (line) => notices.push(line), log: () => {},
     // The production wiring (src/tui/entry.ts) — the same three lines.
-    onBlocked: (reason, detail, text) => { bridge.blocked(reason, detail); push.blocked(reason, text || detail); },
+    onBlocked: (reason, detail, text, cause) => { bridge.blocked(reason, detail); push.blocked(reason, text || detail, cause); },
     onUnblocked: () => { bridge.resume(); push.resumed(); },
   });
   const listJson = () => core.list().message;
@@ -67,15 +67,25 @@ function rig() {
   const inbox = (to: string) => store.list(to, 0, 100, { includeAcked: true });
   const fire5m = () => { for (const t of timers.splice(0)) if (t.live && t.ms === 300_000) t.fn(); };
   const done = () => { store.close(); rmSync(dir, { recursive: true, force: true }); };
-  return { bridge, gc, notices, board, sidebar, cliList, inbox, fire5m, logs, done };
+  return { bridge, gc, push, notices, board, sidebar, cliList, inbox, fire5m, logs, done };
 }
 
-function planWire(status: 'blocked' | 'in_progress' | 'completed', reason?: string, code?: string) {
+function planWire(status: 'blocked' | 'in_progress' | 'completed', reason?: string, code?: string, cause?: string) {
   const parsed = parseUpdatePlanArgs({ plan: [{ step: 'land the PR', status: 'completed' },
-    { step: 'take DEMO-GRAPH-POLISH', status, ...(reason ? { reason } : {}), ...(code ? { code } : {}) }] });
+    { step: 'take DEMO-GRAPH-POLISH', status, ...(reason ? { reason } : {}), ...(code ? { code } : {}), ...(cause ? { cause } : {}) }] });
   if (!parsed.ok) throw new Error(parsed.reason);
   return parsePlanWire(JSON.parse(JSON.stringify(planWireFromState({ steps: parsed.args.plan, updatedAt: 1, version: 2 }, 1))));
 }
+
+test('structured environment cause reaches GUARDIAN through the real plan-to-mail chain', async () => {
+  const h = rig();
+  h.gc.noteTurnEnded({ lines: ['stopping'], plan: planWire('blocked', 'isolated slot unavailable', 'OWNER_UNKNOWN', 'slot-isolation') });
+  await h.push.routing();
+  expect(h.inbox('GUARDIAN')).toHaveLength(1);
+  expect(h.inbox('GUARDIAN')[0]?.body).toContain('isolated slot unavailable');
+  expect(h.inbox('TC')).toHaveLength(0);
+  h.done();
+});
 
 test('a hand enters ⏸ Blocked: 1 alert to its coordinator TC within 5 s · els shows ✋ in board, sidebar and els --list', () => {
   const r = rig();

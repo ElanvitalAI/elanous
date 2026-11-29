@@ -7,8 +7,8 @@
 //    drew the top stalled P0 whatever it was — 40 assigns to MK in one day, four after the CEO made MK the docs-P0 owner.
 // C: «judge hands are kingdom-only» was the only role rule (isJudgeHand); nothing said what a coordinator's area is.
 // Q: who is a pool hand, and which cells fit a seat?
-// A: seatTakesCell(seat, cell, policy) — pool: false = never handed a cell · areas present = only cells whose target paths
-//    or id match them · a cell with no area signal = general hands only · the seat's own cell always fits. The answer
+// A: seatTakesCell(seat, cell, policy) — pool: false = never handed a cell · areas present = only cells whose id matches
+//    `areas.cells` OR whose known paths ALL sit in `areas.paths` (SEAT-AREA-GUARD-ALL-PATHS · one path in = not enough) · a cell with no area signal = general hands only · the seat's own cell always fits. The answer
 //    carries the rule it matched («area match: path website/x ~ website/**») so the assignment mail can show it.
 // 세 얼굴: 관측 = the rule string in every SEAT-ASSIGN mail ⊕ the `off-area` refusal code ⊕ `liveSeatRoles().error` ·
 //          판단 근거 = rules only (globs over declared paths / ids · no LLM) · 수복과 인계 = a refused pair falls through to the
@@ -22,8 +22,14 @@ export type SeatKind = 'coordinator' | 'hand' | 'judge';
 const KINDS: readonly SeatKind[] = ['coordinator', 'hand', 'judge'];
 
 export interface SeatAreas { readonly paths: readonly string[]; readonly cells: readonly string[] }
-export interface SeatRule { readonly kind: SeatKind; readonly pool: boolean; readonly areas?: SeatAreas }
-export interface SeatRolesPolicy { readonly fallback: SeatRule; readonly seats: ReadonlyArray<{ readonly key: string; readonly rule: SeatRule }> }
+/** HAND-TAB-ONE-CONTRACT — `scope` (the board the seat pulls from · its ✋ coordinator) is optional; absent = derived
+ *  (kit/seat-area/contract.ts · the federation ladder). */
+export interface SeatRule { readonly kind: SeatKind; readonly pool: boolean; readonly areas?: SeatAreas; readonly scope?: string }
+/** HAND-NAME-GENERAL — how a hand / judge seat is named: `<prefix>-<nn>` (digits wide) · `<prefix>-<n>`. */
+export interface SeatNaming { readonly hand: { readonly prefix: string; readonly digits: number }; readonly judge: { readonly prefix: string } }
+/** Where hands live: the coordinator whose els workspace every hand tab sits in. */
+export interface SeatHands { readonly homeWorkspace: string }
+export interface SeatRolesPolicy { readonly fallback: SeatRule; readonly seats: ReadonlyArray<{ readonly key: string; readonly rule: SeatRule }>; readonly naming?: SeatNaming; readonly hands?: SeatHands }
 
 /** The board before this policy: every seat a pool hand with no areas (what the code did before seat-roles.yaml). */
 export const legacySeatRoles = (): SeatRolesPolicy => ({ fallback: { kind: 'hand', pool: true }, seats: [] });
@@ -36,17 +42,32 @@ const globList = (v: unknown, key: string): string[] => {
   return (v as string[]).map((x) => x.trim());
 };
 
+const SEAT_ID = /^[A-Z][A-Z0-9_-]{0,63}$/u;
+const seatField = (v: unknown, key: string): string | undefined => {
+  if (v === undefined) return undefined;
+  const id = typeof v === 'string' ? v.trim().toUpperCase() : '';
+  if (!SEAT_ID.test(id)) throw new Error(`seat-roles policy: ${key} must be a seat id`);
+  return id;
+};
+
+/** HAND-TAB-ONE-CONTRACT — the optional contract field of a rule (scope). */
+function contractFields(raw: Record<string, unknown>, key: string): Pick<SeatRule, 'scope'> {
+  const scope = seatField(raw.scope, `${key}.scope`);
+  return scope ? { scope } : {};
+}
+
 function parseRule(v: unknown, key: string): SeatRule {
   if (!v || typeof v !== 'object') throw new Error(`seat-roles policy: ${key} must be a mapping`);
   const raw = v as Record<string, unknown>;
   if (!KINDS.includes(raw.kind as SeatKind)) throw new Error(`seat-roles policy: ${key}.kind must be one of ${KINDS.join(' · ')}`);
   if (typeof raw.pool !== 'boolean') throw new Error(`seat-roles policy: ${key}.pool must be true or false`);
-  if (raw.areas === undefined) return { kind: raw.kind as SeatKind, pool: raw.pool };
+  const contract = contractFields(raw, key);
+  if (raw.areas === undefined) return { kind: raw.kind as SeatKind, pool: raw.pool, ...contract };
   if (!raw.areas || typeof raw.areas !== 'object') throw new Error(`seat-roles policy: ${key}.areas must be a mapping`);
   const a = raw.areas as Record<string, unknown>;
   const areas = { paths: globList(a.paths, `${key}.areas.paths`), cells: globList(a.cells, `${key}.areas.cells`) };
   if (!areas.paths.length && !areas.cells.length) throw new Error(`seat-roles policy: ${key}.areas needs paths or cells (drop areas for «any cell»)`);
-  return { kind: raw.kind as SeatKind, pool: raw.pool, areas };
+  return { kind: raw.kind as SeatKind, pool: raw.pool, areas, ...contract };
 }
 
 export function parseSeatRoles(text: string): SeatRolesPolicy {
@@ -58,7 +79,20 @@ export function parseSeatRoles(text: string): SeatRolesPolicy {
   return {
     fallback: raw.default === undefined ? legacySeatRoles().fallback : parseRule(raw.default, 'default'),
     seats: Object.entries(seats as Record<string, unknown>).map(([key, rule]) => ({ key: key.trim().toUpperCase(), rule: parseRule(rule, `seats.${key}`) })),
+    ...(raw.naming === undefined ? {} : { naming: parseNaming(raw.naming) }),
+    ...(raw.hands === undefined ? {} : { hands: { homeWorkspace: seatField((raw.hands as Record<string, unknown> | null)?.home_workspace, 'hands.home_workspace') ?? (() => { throw new Error('seat-roles policy: hands.home_workspace must be a seat id'); })() } }),
   };
+}
+
+function parseNaming(v: unknown): SeatNaming {
+  const n = (v ?? {}) as Record<string, Record<string, unknown> | undefined>;
+  const word = (x: unknown, key: string): string => {
+    if (typeof x !== 'string' || !/^[A-Z][A-Z0-9]*$/u.test(x)) throw new Error(`seat-roles policy: naming.${key} must be an upper-case word`);
+    return x;
+  };
+  const digits = n.hand?.digits;
+  if (!Number.isInteger(digits) || (digits as number) < 1) throw new Error('seat-roles policy: naming.hand.digits must be a positive whole number');
+  return { hand: { prefix: word(n.hand?.prefix, 'hand.prefix'), digits: digits as number }, judge: { prefix: word(n.judge?.prefix, 'judge.prefix') } };
 }
 
 export function loadSeatRoles(path = seatRolesPath()): SeatRolesPolicy {
@@ -113,36 +147,61 @@ export interface AreaCell {
 // A repo-relative path token: a top-level segment ⊕ «/» (website/ · release/next.md · src/els/x.ts).
 const PATH_TOKEN = /(?:^|[\s`'"(«])((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]*)/gu;
 
+/** A free-text token is a repo path only by its shape: a file (`…/x.ts` · `…/0.3.37.md`), a directory (`website/`) or three+
+ *  segments, the first with a letter — never `origin/main` · `3/3` · `and/or` (SEAT-AREA-GUARD-ALL-PATHS: every known path
+ *  must fit, so prose noise must not count as a path). Labelled «대상 경로:» paths always count. */
+export function looksLikeRepoPath(token: string): boolean {
+  const segs = token.replace(/\/+$/u, '').split('/').filter(Boolean);
+  if (!segs.length || !/[A-Za-z]/u.test(segs[0]!)) return false;
+  if (token.endsWith('/')) return true;
+  return segs.length >= 3 || (segs.length === 2 && /\.[A-Za-z][A-Za-z0-9]*$/u.test(segs[1]!));
+}
+
 /** The cell's area signals: the «대상 경로:» line of title/body ⊕ repo-looking paths in title/body/done-when ⊕ given paths.
  *  A labelled fragment may run on into prose («대상 경로: src/tui/entry.ts — 큐 항목별 …»): its first token is the path. */
 export function cellAreaPaths(cell: AreaCell): string[] {
   const out = new Set<string>(cell.paths ?? []);
   for (const text of [cell.title ?? '', cell.body ?? '']) { try { for (const p of parseChecklistTargetPaths(text)) if (p.trim()) out.add(p); } catch { /* no label */ } }
-  for (const text of [cell.title ?? '', cell.body ?? '', cell.doneCriterion ?? '']) for (const m of text.matchAll(PATH_TOKEN)) out.add(m[1]!.replace(/[.,;:)»]+$/u, ''));
+  for (const text of [cell.title ?? '', cell.body ?? '', cell.doneCriterion ?? '']) for (const m of text.matchAll(PATH_TOKEN)) { const t = m[1]!.replace(/[.,;:)»]+$/u, ''); if (looksLikeRepoPath(t)) out.add(t); }
   return [...new Set([...out].map((p) => (p.trim().split(/\s+/u)[0] ?? '').replace(/^`+|`+$/gu, '').replace(/^\.\//u, '').replace(/\/+$/u, '')))].filter((p) => p.length > 1 && !p.includes('..') && !p.startsWith('/') && !/^https?:/iu.test(p));
+}
+
+/** A board row as the area rule sees it — labelled target `paths` ⊕ every named repo path (`areaPaths`) — so a door that
+ *  carries its cells in a slim shape (the hand steward) sees what `eln seat assign` sees (SEAT-AREA-GUARD-ALL-PATHS). */
+export function areaCellOf(c: { readonly id: string; readonly title?: string; readonly owner?: string; readonly paths?: readonly string[]; readonly areaPaths?: readonly string[] }): AreaCell {
+  return { id: c.id, ...(c.title !== undefined ? { title: c.title } : {}), ...(c.owner ? { owner: c.owner } : {}), paths: [...new Set([...(c.paths ?? []), ...(c.areaPaths ?? [])])] };
 }
 
 /** ok ⊕ `area` = the seat fits BY ITS AREA (owner · id namespace · path) — preferred over a general hand for the same cell. */
 export type AreaFit = { readonly ok: true; readonly rule: string; readonly area: boolean } | { readonly ok: false; readonly code: 'not-pool' | 'off-area' | 'no-area'; readonly reason: string };
 
 /** May `seat` be handed `cell`? The answer names the rule (ok) or why not (refusal). Pure. */
+const canonicalOr = (raw: string): string => { if (!raw) return raw; try { return (require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js')).canonicalSeatId(raw); } catch { return raw; } };
+
 export function seatTakesCell(seatRaw: string, cell: AreaCell, policy: SeatRolesPolicy): AreaFit {
-  const seat = seatRaw.trim().toUpperCase();
+  const seat = canonicalOr(seatRaw.trim().toUpperCase());
   const { key, rule } = seatRuleOf(seat, policy);
-  const owner = (cell.owner ?? '').trim().split(/[/:\s]/u)[0]?.toUpperCase() ?? '';
+  const rawOwner = (cell.owner ?? '').trim().split(/[/:\s]/u)[0]?.toUpperCase() ?? '';
+  // HAND-NAME-GENERAL — a cell held under the seat's old name (registry alias) is still its own.
+  const owner = canonicalOr(rawOwner);
   if (owner && owner === seat) return { ok: true, rule: `owner (${seat} holds ${cell.id})`, area: true };
   if (rule.kind === 'judge') return { ok: true, rule: `judge seat (${key}) — maker ≠ judge rules decide`, area: false };
   if (!rule.pool) return { ok: false, code: 'not-pool', reason: `${seat} is a ${rule.kind} seat outside the hand pool (seat-roles.yaml ${key}: pool false)` };
-  if (!rule.areas) return { ok: true, rule: key === 'default' ? 'pool hand (any area)' : `${key} ${rule.kind} (any area)`, area: false };
+  if (!rule.areas) return { ok: true, rule: key === 'default' || rule.kind === 'hand' ? 'pool hand (any area)' : `${key} ${rule.kind} (any area)`, area: false };
   const idGlob = rule.areas.cells.find((g) => globMatch(g, cell.id.toUpperCase(), { segments: false }));
   if (idGlob) return { ok: true, rule: `cell ${cell.id} ~ ${idGlob}`, area: true };
   const paths = cellAreaPaths(cell);
-  for (const p of paths) {
-    const g = rule.areas.paths.find((glob) => globMatch(glob, p));
-    if (g) return { ok: true, rule: `path ${p} ~ ${g}`, area: true };
-  }
   if (!paths.length) return { ok: false, code: 'no-area', reason: `${cell.id} declares no target path and no ${seat} id namespace — general hands only (seat-roles.yaml ${key} areas)` };
-  return { ok: false, code: 'off-area', reason: `${cell.id} paths ${paths.slice(0, 3).join(' · ')} are outside ${seat}'s areas (seat-roles.yaml ${key})` };
+  // SEAT-AREA-GUARD-ALL-PATHS (11-29): EVERY known path must sit inside the areas — one docs path in a code cell's body
+  // (RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337 · «release/public/내부 문서 `0.3.37`» beside integrations/… code) is not MK's cell.
+  const matched = paths.map((p) => ({ p, g: rule.areas!.paths.find((glob) => globMatch(glob, p)) }));
+  const outside = matched.filter((m) => !m.g).map((m) => m.p);
+  if (!outside.length) {
+    const shown = matched.slice(0, 3).map((m) => `${m.p} ~ ${m.g}`).join(' · ');
+    return { ok: true, rule: paths.length === 1 ? `path ${shown}` : `all ${paths.length} paths ${shown}${paths.length > 3 ? ' · …' : ''}`, area: true };
+  }
+  const inside = paths.length - outside.length;
+  return { ok: false, code: 'off-area', reason: `${cell.id} paths ${outside.slice(0, 3).join(' · ')}${outside.length > 3 ? ` (+${outside.length - 3})` : ''} are outside ${seat}'s areas${inside ? ` (${inside} of ${paths.length} inside — every path must fit)` : ''} (seat-roles.yaml ${key})` };
 }
 
 /** The live predicate (shipped policy, else the pre-policy board where every seat fits). Never throws. */

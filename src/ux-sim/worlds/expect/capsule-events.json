@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "capsule-events/C-MAIL-COALESCE": {
+      "expect": "green",
+      "greenSince": "SEAT-MAIL-COALESCE-NOTICE simulation",
+      "reason": "Isolated actual ledger, watcher, queue and adapter: passive mail waits, a mixed burst forms one digest and is acked after response; a failed mail retries once then stays unread. The turn door is synthesized, not a real TUI."
+    },
     "capsule-events/SEAT-STEER-PREEMPT-137": {
       "expect": "green",
       "greenSince": "0.3.33 SEAT-STEER-PREEMPT",

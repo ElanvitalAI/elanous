@@ -35,7 +35,7 @@ interface SendResult { ok: boolean; ids: number[]; note: string; deduped?: true;
 
 interface PendingMail { mail: PostInput; dueMs: number }
 
-interface PostInput { body: string; intent?: string; expiresAt?: string }
+interface PostInput { body: string; intent?: string; expiresAt?: string; kind?: string; refs?: string[] }
 
 interface MailMessage { id: number }
 
@@ -66,6 +66,7 @@ export interface RoundtripDevice {
   wake(side: 'A' | 'B', messageId: number): { result: unknown; reason?: string };
   noteTurnFinished(side: 'A' | 'B', ok: boolean): void;
   postCount(side: 'A' | 'B'): number;
+  causeEvents(side: 'A' | 'B', causeKey: string): Array<{ id: number; causeKey: string; body: string }>;
   addressBook(side: 'A' | 'B'): string | null;
   listOutput(side: 'A' | 'B'): string;
   release(): number;
@@ -125,7 +126,7 @@ const deviceDef: SimWorldDeviceDef<RoundtripDevice> = {
         let last: Record<string, unknown> = {};
         for (let i = 0; i < count; i++) {
           // [#16] dedupe는 송신 입구 옵션(`msg post` ↔ post(input, {dedupe:true})) — 프로그램 생산자는 기본 미적용(#38958 계약).
-          const row = store.post({ from: `seat-${from}`, to: `seat-${to}`, body: mail.body, ...(mail.intent ? { intent: mail.intent } : {}), ...(mail.expiresAt ? { expiresAt: mail.expiresAt } : {}) } as Parameters<MsgStore['post']>[0], { dedupe: opts?.dedupe === true }) as unknown as MailMessage;
+          const row = store.post({ from: `seat-${from}`, to: `seat-${to}`, body: mail.body, ...(mail.intent ? { intent: mail.intent } : {}), ...(mail.expiresAt ? { expiresAt: mail.expiresAt } : {}), ...(mail.kind ? { kind: mail.kind } : {}), ...(mail.refs ? { refs: mail.refs } : {}) } as Parameters<MsgStore['post']>[0], { dedupe: opts?.dedupe === true }) as unknown as MailMessage;
           ids.push(row.id);
           last = row as unknown as Record<string, unknown>;
         }
@@ -181,6 +182,7 @@ const deviceDef: SimWorldDeviceDef<RoundtripDevice> = {
       },
       noteTurnFinished(side, ok) { stations[side].watcher.noteTurnFinished(ok); },
       postCount(side) { return stations[side].store.list(`seat-${side}`, 0, 1000).length; },
+      causeEvents(side, causeKey) { return stations[side].store.listCauseEvents(causeKey); },
       addressBook(side) {
         // [seat-mail #22] 주소록 정본 자리: <home>/elanous-hq/seat-state/OP/tools/seat-panes.tsv (msg-wake.ts 관례)
         const path = join(stations[side].home, 'elanous-hq', 'seat-state', 'OP', 'tools', 'seat-panes.tsv');
@@ -363,6 +365,50 @@ const scenarios: SimWorldScenario[] = [
       return rows === 100 && /\+40 더 · --after \d+/.test(out)
         ? { ok: true }
         : { ok: false, diff: `140 unread should cut at 100 rows + «+40 더 · --after <id>» tail; observed ${observed}`, reason: `R8-list-cut:${observed}` };
+    },
+  },
+
+  {
+    id: 'R9-cause-events',
+    title: '같은 원인의 착지·영수·초록은 사건 3개를 보존하고 우편만 1개로 접는다',
+    devices: ['D-RT'],
+    async run(ctx) {
+      const dev = ctx.device<RoundtripDevice>('D-RT');
+      const bodies = ['착지', '영수', '초록'];
+      const sent = bodies.map(body => dev.send('A', { body, kind: 'status', refs: ['causeRef:R9'] }, { dedupe: true }));
+      const events = dev.causeEvents('B', 'causeRef:R9');
+      const ids = sent.map(s => s.ids[0]);
+      const ok = sent.every(s => s.ok && s.ids.length === 1) && new Set(ids).size === 1 &&
+        sent[1]!.deduped === true && sent[2]!.deduped === true && dev.postCount('B') === 1 &&
+        events.length === 3 && new Set(events.map(e => e.id)).size === 3 &&
+        events.every((e, i) => e.causeKey === 'causeRef:R9' && e.body === bodies[i]) &&
+        dev.causeEvents('A', 'causeRef:R9').length === 0;
+      return ok ? { ok: true } : { ok: false, diff: `expected 3 ordered cause facts and one folded mail; sent=${JSON.stringify(sent)} events=${JSON.stringify(events)} count=${dev.postCount('B')}`, reason: 'R9-cause-events' };
+    },
+  },
+  {
+    id: 'R10-cause-boundaries',
+    title: '다른 원인·불명 원인·보호 알림은 같은 우편으로 접지 않는다',
+    devices: ['D-RT'],
+    async run(ctx) {
+      const dev = ctx.device<RoundtripDevice>('D-RT');
+      const send = (mail: PostInput) => dev.send('A', mail, { dedupe: true });
+      const results = [
+        send({ body: '상태', kind: 'status', refs: ['causeRef:R10-A'] }),
+        send({ body: '상태', kind: 'status', refs: ['causeRef:R10-B'] }),
+        send({ body: '불명', kind: 'status' }),
+        send({ body: '불명', kind: 'status' }),
+        send({ body: '긴급', kind: 'alert', refs: ['causeRef:R10-A'] }),
+        send({ body: '긴급', kind: 'alert', refs: ['causeRef:R10-A'] }),
+      ];
+      const ids = results.map(r => r.ids[0]);
+      const eventsA = dev.causeEvents('B', 'causeRef:R10-A');
+      const eventsB = dev.causeEvents('B', 'causeRef:R10-B');
+      const ok = results.every(r => r.ok && r.ids.length === 1 && !r.deduped) &&
+        new Set(ids).size === 6 && dev.postCount('B') === 6 &&
+        eventsA.length === 3 && eventsA.map(e => e.body).join('|') === '상태|긴급|긴급' &&
+        eventsB.length === 1 && eventsB[0]!.body === '상태' && dev.causeEvents('B', 'causeRef:unknown').length === 0;
+      return ok ? { ok: true } : { ok: false, diff: `cause/unknown/protected boundaries: results=${JSON.stringify(results)} A=${JSON.stringify(eventsA)} B=${JSON.stringify(eventsB)} count=${dev.postCount('B')}`, reason: 'R10-cause-boundaries' };
     },
   },
 ];

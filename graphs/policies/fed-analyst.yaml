@@ -4,7 +4,7 @@
 # fed-topology.py · fed-sim-v2-topology.py) so the loop agent's numbers match the 30-min hand analysis.
 version: 1
 # eigenvector check = max over these (pass board «조율자 고유벡터 ≤ 0.4»)
-coordinators: [OP, TC, JUD, UX, MK, RES, REL]
+coordinators: [OP, TC, JUD, UX, MK]   # KPI-OWNERS (OP 11-29): RES·REL have no reader
 # machine-made mail (fed-chatlog-metrics.py MACHINE) — template bodies ([✋ RESOLVED · [OP · re-ask · [연방 공보 · [pulse ·
 # [행정관 · [BOARD · writer-check) count as machine too
 machine_senders: [ORCHESTRATOR, LAND-GRAPH]

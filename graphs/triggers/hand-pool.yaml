@@ -1,0 +1,46 @@
+# HAND-POOL-LEDGER-SCALE (0.3.40 P0 · 대표 11-29 12:1x «원장을 관리하여 누가 손 탭을 어떻게 쓰는지 지속 관리 · 부족하면 더 늘리기 ·
+# 스케일 관리자 = 수호자»). The hand pool graph: one node folds the usage ledger (fed-state work events ⊕ hand rows), writes the
+# guardian's KPI snapshot, and — live — opens / closes hands through the burst seat door. Numbers: graphs/policies/
+# burst-actuators.yaml hand_pool. Supervisor identity lives only in agent.yaml (CORE D18): this graph points at it —
+# primary = the guardian (graphs/loop-agents/guardian/agent.yaml supervises: hand-pool) · the hand steward writes
+# the demand rows this graph reads (signal only · it never scales).
+graph_id: hand-pool
+version: 1
+# authority = the registry's verb vocabulary (src/self-implement/graph-yaml.ts): repair = grow / shrink the pool through the seat
+# door · cleanup = close a low-use or no-first-turn hand. The hand steward is the demand signal (its rows), not a supervisor here.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, cleanup] }
+loop:
+  title: 수호자 · 손 풀 — 사용 원장 ⊕ KPI ⊕ 압력 규칙으로 늘림/줄임
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 5 min, LLM 0: sessions per hand from the work events (claimed → blocked | pr-opened | done | the ritual's released)
+    with coordinator · runtime · model · cost · result; usage per coordinator and per hand; KPIs (손 가동률 · 준비 칸/쉬는 손 ·
+    첫 턴 실패율) into {stateRoot}/loop-agents/guardian/hand-pool.json; anomalies working-without-cell and cell-multi-writer →
+    one incident mail to the cell's coordinator per window. Scale (live only): the hand steward's demand rows say ready ÷ idle
+    above ready_per_hand_default for sustain_up_min → open `step` hands through the burst seat door (max_hands · the day
+    budget); low use for low_util_window_min → close after the ritual's released row; no first turn in readback_min → close
+    and quarantine. Live from registration (11-29 14:0x «시뮬 월드 엣지 테스트 후 바로 실전»): no legacy path to cut
+    over from, so the registry registers it live — the sim world scenes (HAND-POOL-SCALE) are the evidence before landing.
+  owner: OP # failure cards → OP; the scale's write owner is loop:guardian (L0 RES)
+  trigger:
+    cron: '*/5 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loop-agents/guardian/hand-pool.json'
+  failure:
+    goal_deadline_min: 6
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:hand-pool-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

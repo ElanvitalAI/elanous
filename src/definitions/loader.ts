@@ -5,9 +5,10 @@ import { lintAgentYaml, type LintEnv } from '../loop-agent/v3/agent-yaml.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { DEFAULT_HOSTS } from '../kit/resource-facts/defaults.js';
 import { validateLlmPolicy } from '../policy/llm-policy.js';
+import { loadOpsPolicyPack } from './ops-policy.js';
 import { FEDERATION_API_VERSION, lintFederation } from './federation.js';
 
-export type DefinitionKind = 'agent' | 'graph' | 'policy' | 'federation';
+export type DefinitionKind = 'agent' | 'graph' | 'policy' | 'federation' | 'ops-policy';
 export interface DefinitionIssue { line: number; message: string }
 export interface DefinitionResult { kind?: DefinitionKind; value?: unknown; errors: DefinitionIssue[] }
 export const AGENT_ROOT_KEYS = ['apiVersion', 'manifest', 'identity', 'supervisor', 'goal', 'policies', 'kpis', 'done_when', 'never_auto', 'soul', 'wake', 'body', 'voice', 'memory', 'subs', 'budget', 'levels', 'hooks', 'actions'] as const;
@@ -27,7 +28,7 @@ export function loadDefinition(path: string, env: LintEnv = {}): DefinitionResul
   const policyFile = /^(?:llm|policy)\.ya?ml$/i.test(basename(path));
   const policyKeys = ['default', 'roles', 'fallback', 'accounts', 'credits', 'caps', 'resetCredits', 'alerts'];
   const looksLikePolicy = policyFile || policyKeys.some(k => Object.hasOwn(raw, k));
-  const kind: DefinitionKind | undefined = raw.apiVersion === FEDERATION_API_VERSION ? 'federation' : raw.apiVersion === 'elanous/loop-agent@3' ? 'agent' : typeof raw.graph_id === 'string' ? 'graph' : !Object.hasOwn(raw, 'apiVersion') && looksLikePolicy ? 'policy' : undefined;
+  const kind: DefinitionKind | undefined = raw.apiVersion === 'elanous.ai/ops-policy-v1' ? 'ops-policy' : raw.apiVersion === FEDERATION_API_VERSION ? 'federation' : raw.apiVersion === 'elanous/loop-agent@3' ? 'agent' : typeof raw.graph_id === 'string' ? 'graph' : !Object.hasOwn(raw, 'apiVersion') && looksLikePolicy ? 'policy' : undefined;
   if (!kind) return { errors: [{ line: 1, message: 'unsupported definition kind' }] };
   const locate = (node: unknown): number => {
     const range = (node as { range?: readonly number[] } | null)?.range;
@@ -64,6 +65,10 @@ export function loadDefinition(path: string, env: LintEnv = {}): DefinitionResul
     if (isSeq(node)) for (const item of node.items) visit(item);
   };
   visit(doc.contents);
+  if (kind === 'ops-policy') {
+    try { return { kind, value: loadOpsPolicyPack(path), errors }; }
+    catch (e) { return { kind, errors: [...errors, { line: 1, message: String(e) }] }; }
+  }
   if (kind === 'federation') {
     errors.push(...lintFederation(raw).map(issue => ({ line: lineFor(issue.path), message: issue.message })));
     return { kind, value: errors.length ? undefined : raw, errors };

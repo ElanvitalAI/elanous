@@ -90,7 +90,9 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   const append = deps.append ?? ((ledger: DivertedLedger, entry: DivertedEntry) => appendDiverted(ledger, entry));
   const entry = (seat: string): DivertedEntry => ({ seat, from: env.from, kind: shape.kind, body: env.body, at: now.toISOString(), ...(env.refs?.length ? { refs: [...env.refs] } : {}) });
   // F — self-mail / coach injection leave the mailbox (a failed append keeps it as mail: nothing is dropped).
-  let dest = postDestination({ ...shapeIn, cls: shape.cls, needsReply: shape.needsReply, ...(answersAsk ? { answersReceiverAsk: true } : {}) });
+  const selfPulseBeat = env.from.toUpperCase() === 'OP' && env.to.toUpperCase() === 'OP'
+    && shape.kind === 'beat' && /\[pulse [^\]\s]+\]/.test(env.body);
+  let dest = selfPulseBeat ? 'mailbox' : postDestination({ ...shapeIn, cls: shape.cls, needsReply: shape.needsReply, ...(answersAsk ? { answersReceiverAsk: true } : {}) });
   // CLAUDE-OP-PROXY-LANE — a proxy post of a lane kind is mail on the lane: own budget (answers outside it) ⊕ dedupe.
   let lane: { refs: string[]; line: string; cancel: () => void; commit: () => void } | null = null;
   if (dest === 'mailbox' && isSeatAddress(env.to) && !env.crownDirective && proxyLaneEligible(shapeIn)) {
@@ -135,7 +137,7 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
     } catch (error) { log('msg.pair-loop.failed', { error: String(error).slice(0, 160) }); }
   }
   // G — back-pressure on a saturated seat receiver (a proxy lane post has its own budget above).
-  if (isSeatAddress(env.to) && !urgent && lane === null) {
+  if (isSeatAddress(env.to) && !urgent && lane === null && !selfPulseBeat) {
     let correspondents: number | null = null;
     try { correspondents = deps.correspondentsLastHour ? deps.correspondentsLastHour(env.to) : null; } catch { correspondents = null; }
     const verdict = backpressureVerdict({ urgent, pendingPassive: deps.pendingPassive(env.to), turnsLastHour: deps.turnsLastHour(env.to), correspondentsLastHour: correspondents }, deps.config ?? BACKPRESSURE_DEFAULTS);

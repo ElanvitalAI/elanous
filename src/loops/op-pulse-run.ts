@@ -222,7 +222,7 @@ export function deliverPulseTurn(input: PulsePathsIn & { window: string; stage: 
 }
 
 /** Goal check: beat mails for the window exist in the msg store → the goal line (`eln pulse verify`). */
-export function verifyBeats(input: { ledger: string; window: string; mails: ReadonlyArray<{ id: number; from: string; to: string; body: string }>; now: Date }): { ok: boolean; beats: Array<{ id: number; to: string }> } {
+export function verifyBeats(input: { ledger: string; window: string; mails: ReadonlyArray<{ id: number; from: string; to: string; body: string; kind?: string | null }>; now: Date }): { ok: boolean; beats: Array<{ id: number; to: string }> } {
   const beats = beatsForWindow(input.mails, input.window);
   if (beats.length) appendPulseLedger(input.ledger, { goal: 'met', window: input.window, beats: beats.map(b => `#${b.id}→${b.to}`), at: input.now.toISOString() });
   return { ok: beats.length > 0, beats };

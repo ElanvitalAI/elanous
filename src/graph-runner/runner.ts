@@ -75,17 +75,19 @@ import { applyReleaseOpCommand, emptyReleaseOpState, parseReleaseOpBufferedEvent
 import { openMsgStore } from '../msg/msg-store.js';
 import type { MsgStore } from '../msg/msg-store.js';
 import { consumeWaiverEventFromLedger, gateWaiverEvidence, hasExactWaiverEvidence } from '../release-loop/waiver-events.js';
-import { fanOutGraphSource, nextNode, planHarnessLoopRoute, releaseRouteReachesKnownIssues, topLevelTerminalStatus, type PlannedStep } from './runner-routing.js';
+import { fanOutGraphSource, graphWhenConditionState, nextNode, planHarnessLoopRoute, releaseRouteReachesKnownIssues, selectNextEdge, topLevelTerminalStatus, type PlannedStep } from './runner-routing.js';
 import { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 import { parsePromptOutputSpec, runStructuredPrompt, type PromptOutputSpec } from './prompt-output.js';
 import { declaredHealEdges, graphHealManifest, type DeclaredHealEdge } from './declared-heal-edges.js';
+import { GH_ACTOR_ENV, graphRunActor } from '../kit/gh-governor/index.js';
+import { MAIL_DOOR_ENV } from '../kit/mail-door/index.js';
 import type { GraphGrowthScope, GraphLoopBudgetScope, GraphNodeLifecycleEvent, GraphNodeLifecyclePhase, GraphRun, GraphRunOptions, GraphRunState, S2CorrectionBudget } from './runner-types.js';
 
 /** RELEASE-RESUME-AFTER-CUT-PUSHED: cut node ids live in scripts/release-loop/release-node-ids.ts (plugin layer). */
 function findReleaseCutNode<T extends { nodeId: string }>(nodes: readonly T[]): T | undefined {
   return nodes.find((node) => RELEASE_CUT_NODE_IDS.includes(node.nodeId));
 }
-export { nextNode } from './runner-routing.js';
+export { graphWhenConditionState, nextNode, selectNextEdge, type GraphEdgeChoice } from './runner-routing.js';
 export { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 export { RELEASE_NODE_COMMANDS } from '../../scripts/release-loop/runner-release-node-commands.js';
 export { activeReleaseCloudDeadline } from '../../scripts/release-loop/cloud-lease-deadline.js';
@@ -2298,9 +2300,11 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         const namedOutcome = typeof reported === 'string' ? reported : undefined;
         const branchOutcome = priorEdge?.branches && namedOutcome && Object.hasOwn(priorEdge.branches, namedOutcome)
           ? namedOutcome : priorEdge?.branches && Object.hasOwn(priorEdge.branches, exitOutcome) ? exitOutcome : undefined;
-        const next = branchOutcome !== undefined && priorEdge?.join
-          ? priorEdge.join : nextNode(graph.edges, prior.nodeId, exitOutcome, namedOutcome);
         const priorVisit = state.path.slice(0, i - 1).filter((nodeId) => nodeId === prior.nodeId).length + 1;
+        // GRAPH-WHEN-EVAL: replay the same condition state the run saw (graph input ⊕ the prior node's declared outputs).
+        const next = branchOutcome !== undefined && priorEdge?.join
+          ? priorEdge.join : nextNode(graph.edges, prior.nodeId, exitOutcome, namedOutcome,
+            graphWhenConditionState(state.input, graph.nodes.find((node) => node.nodeId === prior.nodeId), lastJsonObject(prior.output)));
         const declaredHealTransition = (state.healTransitions ?? []).some((item) => item.from === prior.nodeId
           && item.visit === priorVisit && item.to === recorded.nodeId
           && healEdges.some((edge) => edge.edgeRef === item.edgeRef));
@@ -2759,6 +2763,12 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   }
   const visits = new Map<string, number>();
   for (const nodeId of state.path) visits.set(nodeId, (visits.get(nodeId) ?? 0) + 1);
+  // GRAPH-WHEN-EVAL: `when` reads graph input keys plus the just-completed node's declared contract outputs only.
+  const whenConditionState = (nodeId: string): Record<string, unknown> => {
+    if (!graph.edges.some((edge) => edge.from === nodeId && edge.when !== undefined)) return {};
+    const record = state.nodes.at(-1)?.nodeId === nodeId ? state.nodes.at(-1) : undefined;
+    return graphWhenConditionState(state.input, graph.nodes.find((node) => node.nodeId === nodeId), lastJsonObject(record?.output));
+  };
   // GRAPH-UNIT-SPAN-DURATION: visit index per unit within this run, so enter/exit of
   // the same (runId, unit, visit) can be paired. The clock source is monotonic and
   // injectable (fake clock in tests); it never goes backwards in production. The
@@ -3954,6 +3964,11 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       env.ELANOUS_GRAPH_DRY_RUN = state.dryRun ? '1' : '0';
       env.ELANOUS_GRAPH_DIR = dirname(resolve(path));
       env.ELANOUS_RUNTIME_ROOT = resolve(import.meta.dir, '../..');
+      // GH-BUDGET-PER-ACTOR: a cmd child is this graph run's GitHub actor (innermost launcher wins) — the gh governor bills it
+      // by run and gives the land / release graphs their reserved lane (graphs/policies/gh-governor.yaml lanes).
+      env[GH_ACTOR_ENV] = graphRunActor(graphId, runId);
+      // OP-SILENCE-TURN-MAIL — mail a cmd child posts is this graph's automatic door, never a seat turn (kit/mail-door).
+      env[MAIL_DOOR_ENV] = `graph:${graphId}`;
       const ctx = { arguments: '', artifactsDir: dirname(statePath), outputs: {}, resolvedProvider: undefined, resolvedModel: undefined, toolPolicy: {}, env,
         ...(options.signal ? { signal: options.signal } : {}) } as NodeExecContext;
       const cloudDeadlineAt = isReleaseLoop && current === 'gate' ? activeReleaseCloudDeadline(state.nodes) : undefined;
@@ -4530,7 +4545,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     if (releaseGateFailedEvent) await publishLifecycleEvent(releaseGateFailedEvent);
     if (!blockedByPrecondition && postForbidNext.length) {
       const outgoingPostEdge = graph.edges.find(edge => edge.from === current);
-      const natural = nextNode(graph.edges, current, ok ? 'ok' : 'fail', namedOutcome);
+      const natural = nextNode(graph.edges, current, ok ? 'ok' : 'fail', namedOutcome, whenConditionState(current));
       const branch = namedOutcome && outgoingPostEdge?.branches?.[namedOutcome];
       const forbidden = [natural, ...(branch ?? []), branch ? outgoingPostEdge?.join : undefined]
         .find(nodeId => nodeId && postForbidNext.includes(nodeId));
@@ -4645,6 +4660,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       persist();
     }
     const completedNodeId: string = current;
+    let whenRouteFailure: string | undefined;
     // A planned harness loop follows its route directly: `changed-files` edges have no runner condition.
     const edgeOutcome: 'ok' | 'fail' = state.dryRun && !command?.dry_run_command ? 'ok' : ok ? 'ok' : 'fail';
     const outgoing = graph.edges.find((candidate) => candidate.from === current);
@@ -4810,8 +4826,24 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       persist();
       current = outgoing.join;
     } else {
-      current = plannedStep ? plannedStep.to
-        : nextNode(graph.edges, current, edgeOutcome, namedOutcome);
+      if (plannedStep) current = plannedStep.to;
+      else {
+        const choice = selectNextEdge(graph.edges, current, edgeOutcome, namedOutcome, whenConditionState(current));
+        current = choice.to;
+        if (choice.via !== 'edge' && !replayingCompletedRoute) {
+          // GRAPH-WHEN-EVAL: the chosen edge and every evaluated condition go into the run ledger.
+          const visitNo = visits.get(completedNodeId) ?? 0;
+          const row = { from: completedNodeId, visit: visitNo, to: choice.to ?? null, via: choice.via,
+            ...(choice.condition === undefined ? {} : { condition: choice.condition }),
+            checked: choice.checked.map((check) => ({ ...check })) };
+          state.edgeChoices = [...(state.edgeChoices ?? []).filter((item) => item.from !== completedNodeId || item.visit !== visitNo), row];
+          const level = choice.via === 'no-route' || choice.via === 'unevaluable' ? 'warn' : 'info';
+          debug.log('graph.run', 'edge-when', { graphId, runId, ...row }, { level });
+          log('edge-when', { graphId, runId, ...row });
+          if (choice.via === 'no-route') whenRouteFailure = `graph-when-no-route: ${completedNodeId} has no true when edge and no unconditional edge`;
+          if (choice.via === 'unevaluable') whenRouteFailure = `graph-when-unevaluable: ${completedNodeId} cannot compare \`${choice.condition}\``;
+        }
+      }
     }
     if (!replayingCompletedRoute && !plannedStep && healEdges.length) {
       const priorTransition = (state.healTransitions ?? []).find((item) => item.from === completedNodeId
@@ -5014,6 +5046,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       }
       state.pendingSubscriptionActions = [];
       state.status = 'failed';
+      if (whenRouteFailure) state.reason = whenRouteFailure;
       persist();
       if (!state.dryRun && graphId === 'release-loop') {
         recordReleaseRunFailure(state, root, `Graph ${graphId}/${runId} failed after ${fromNodeId} (no outgoing edge)`);

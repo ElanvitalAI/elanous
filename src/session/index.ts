@@ -210,6 +210,11 @@ export interface SessionMeta {
    *  earlier transcript. Mirrors Codex's `forked_from_id` concept but
    *  stays in the local session index schema. */
   forkedFromId?: string;
+  /** SESSION-ROTATE-ON-COMPACT-FAIL — the last rotation of this live session: its record moved to `archiveId`
+   *  and the session restarted from one handoff row (`mode` = how the handoff was written). Read for the cooldown. */
+  rotation?: { at: string; archiveId: string; mode: 'summary' | 'deterministic'; count: number; reason?: string };
+  /** SESSION-ROTATE-ON-COMPACT-FAIL — on an archive session: the live session whose record this is. */
+  rotatedArchiveOf?: string;
   /** 표면 origin(cli/pwa/tg/dc/harness) — source(cli/telegram) 밖의 세밀 라벨. PWA 챗
    *  write-through(elanous-session-N) 세션을 목록에서 "PWA"로 구분하기 위해.
    *  `harness` = 하니스 자식이 만든 세션(기존 칸에 신분 값을 채움). */

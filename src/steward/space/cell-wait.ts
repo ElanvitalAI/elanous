@@ -9,7 +9,7 @@
 //   STEWARD-READY-LANES (11-28 · steward:hq agreement 72% → 11% after #40627): with no open PR left, the green-triage lane
 //   of the cell (`eln release checklist green-triage` · release-loop/green-triage.ts) decides —
 //     · lane a «judge now» (a cited PR merged on origin/main ⊕ a receipt for it) → 'awaiting-judge': JUD signs it (judge-
-//       butler · R3), no hand has a move. 11-28 01:00Z the shadow paired JUDGE-GATE-MISCLASS-FIX / COORD-RIGHTS-INVENTORY.
+//       butler · R3), no hand has a move. 11-28 01:00Z the HQ planner paired JUDGE-GATE-MISCLASS-FIX / COORD-RIGHTS-INVENTORY.
 //     · lane b «produce evidence» (merged, no receipt) is hand work, given ONCE: a hand that got it keeps it for the
 //       steward's stall clock (graphs/policies/steward-hq.yaml stall_min · not the 45-min lease) — 11-28
 //       CAPSULE-A1-POLICY drew 3 hands in 40 min.

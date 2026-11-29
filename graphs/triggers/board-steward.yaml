@@ -1,5 +1,9 @@
 graph_id: board-steward
 version: 1
+# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 쉬는 손 + 준비 칸 → 배정 (idle_hands_with_ready_cells).
+# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
+supervisors:
+  - { ref: 'loop:hand-steward@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: Board Steward (steward:BOARD)
   root: 조율자
@@ -10,7 +14,7 @@ loop:
     and overwritten. (2) pre-cut/release-window → cut list <root>/steward/board/cut-list-<v>.json for the release graph
     L-0 (green ship · yellow waive/defer · critical hold) · L-8 publish → next board (carry-over ⊕ new) ⊕ pulse phase
     reset. (3) health: ready vs idle hands per space (≥2×) · blocked · WIP-1 returns. (4) one digest row per tick ·
-    OP card only on breach (≤3/10 min). Shadow = files under the shadow dir only.
+    OP card only on breach (≤3/10 min).
     Absorbed op-idle-triage (LOOP-AUDIT-APPLY 11-26 · 0 fires in 24 h): health (3) already measures ready vs idle hands
     per space and cards OP on a breach, so the separate idle-with-yellow-cell wake is retired.
   owner: OP
@@ -28,7 +32,6 @@ loop:
   legacy:
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/board-steward'
-  cutover_after: 1
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:

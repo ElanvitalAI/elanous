@@ -57,7 +57,7 @@ function world(ctx: SimWorldScenarioContext, o: { badBuilds: readonly string[]; 
         const bad = o.badBuilds.includes(elsBuild) || flap;
         return res(0, JSON.stringify({ panes: SEATS.map(s => ({ seat: bad ? null : s })) }));
       }
-      if (line.includes('remote get-url origin')) return res(0, 'git@github.com:ElanvitalAI/elanous.git\n');
+      if (line.includes('config --get remote.origin.url')) return res(0, 'git@github.com:ElanvitalAI/elanous.git\n');
       if (line.includes('self-update --rollback')) {
         doors.push(`rollback@${nowMin()}`);
         const cur = install.versionDir; const prev = install.previous;

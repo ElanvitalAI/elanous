@@ -1,0 +1,28 @@
+# kit/smart-merge policy — SMART-MERGE-ONE (대표 11-29 21:3x · 21:4x «스마트 머지를 오늘 안에 하나로»).
+# Read by src/kit/smart-merge/api.ts (loadSmartMergePolicy). Every number of the ladder's cost policy lives here.
+# A missing / malformed file → the LLM step is OFF (fail-closed: the ladder still runs rerere → structural → card).
+schema: smart-merge-policy/1
+
+# (c) LLM step bounds: a conflict over any of these never reaches the LLM — it goes to the card / author case.
+llm_cap:
+  max_hunk_lines: 60      # ours + base + theirs lines of one hunk
+  max_files: 4            # text-conflicted files left after rerere + structural
+  max_hunks: 8            # hunks over all those files
+
+# Who calls the LLM step: the land graph's detached capsule and the triage / train-manager ladder (`refresh` with llm).
+# In-tick callers stay sync (`refreshSync`: rerere + structural only).
+
+# Failure → one author case (kit/incident · this domain · its ladder and clock).
+incident:
+  domain: smart-merge
+  severity: P2
+  by: train-manager
+  # results that are a case for the author (the rest are transient: busy / head-moved retry next tick)
+  case_results: [conflict, guard, needs-force, needs-llm, error]
+  # stale-base-revert hits the ladder judged a GENUINE revert (not the PR's own intent) stay refused → this class
+  genuine_revert_class: stale-base-revert
+
+# Intended-removal lines: a stale-base-revert hit is the PR's own intent when an own non-merge commit deleted the file,
+# or touched it with content that is not any recent main version of the file (a stale copy restores an old blob).
+deletion_lines:
+  history_depth: 30       # main versions of the file a stale copy is compared against

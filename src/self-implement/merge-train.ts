@@ -1,11 +1,11 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
-import { mergeTree } from '../git-smart/merge-tree.js';
+import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { getDefaultLogStore } from '../mss/logging/log-store.js';
 import { planCulpritDriftRepair, type RepairPlan } from '../cli/pr-land-drift-repair.js';
-import { addedLines, checkTheirsLinesKept, collectConflictAnalysis, parseMergeTreeConflictPaths, planConflictRepair, type ConflictRepairPlan } from '../cli/pr-land-conflict-merge.js';
+import { addedLines, checkTheirsLinesKept, collectConflictAnalysis, parseMergeTreeConflictPaths, planConflictRepair, type ConflictRepairPlan } from '../kit/smart-merge/append-merge.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 
 export type TrainCandidate = { number: number; head: string; title?: string; body?: string; files?: string[]; filesUnmeasured?: boolean };

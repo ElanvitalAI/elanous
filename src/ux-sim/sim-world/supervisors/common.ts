@@ -10,6 +10,10 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadCard } from '../../../loop-agent/card.js';
+import { readGraphBody } from '../../../loop-agent/v3/graph-body.js';
+
+/** LOOP-AGENT-DEMOTE: the demoted bodies run under their graph body card (graphs/triggers/<id>-agent.yaml body:). */
+const DEMOTED = new Set(['run-supervisor', 'autopsy', 'macrophage', 'silence-watch', 'watchers-check']);
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { loadBody } from '../../../loop-agent/registry.js';
 import { tickAgent, type AgentBody, type AgentPorts } from '../../../loop-agent/runtime.js';
@@ -22,8 +26,10 @@ import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 
 /** Literal L0 per supervisor (SUPERVISOR-REVIVE-1127 table) — not read from the cards. */
+// LOOP-AGENT-DEMOTE (대표 11-29): run-supervisor · autopsy · macrophage · silence-watch · watchers-check are graph bodies — their
+// subject-lost card goes to the graph's escalation seat (loop.owner · macrophage RES → OP as its registry owner already was).
 const L0: Readonly<Record<string, string>> = {
-  'run-supervisor': 'TC', 'run-doctor': 'TC', autopsy: 'OP', macrophage: 'RES', 'train-manager': 'TC',
+  'run-supervisor': 'TC', 'run-doctor': 'TC', autopsy: 'OP', macrophage: 'OP', 'train-manager': 'TC',
   'release-rocket': 'OP', 'silence-watch': 'OP', 'watchers-check': 'OP', 'hand-steward': 'OP',
 };
 
@@ -37,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         for (const id of Object.keys(L0)) {
           const stateRoot = join(ctx.universeRoot, `s${seed}`, id);
           mkdirSync(stateRoot, { recursive: true });
-          const card = loadCard(id);
+          const card = DEMOTED.has(id) ? readGraphBody(`${id}-agent`).card : loadCard(id);
           const real = await loadBody(id, { stateRoot, card });
           // The subject is gone: the source the body watched returns nothing (KPI unknown · no subject · one fact why).
           const gone: AgentBody = { ...real, observe: () => ({ kpi: null, subjects: [], facts: [`${id} source gone (seed ${seed})`] }) };

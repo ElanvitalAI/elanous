@@ -147,11 +147,11 @@ describe('bulletin-write node', () => {
     expect(receipt.wouldOpenTurn.kind).toBe('bulletin');
   });
 
-  test('coordinators = conversational space leaders under HQ (loop-agent stewards REL · RES skipped)', () => {
+  test('coordinators = conversational space leaders under HQ (loop-agent stewards RELEASE-ROCKET · GUARDIAN skipped)', () => {
     expect(orgCoordinators(DEFAULT_ORG)).toEqual(['TC', 'MK', 'UX', 'JUD']);
     // a seat that becomes a loop agent drops out; one that stops being one comes back — derived, not listed
-    const seats = { ...DEFAULT_ORG.seats, MK: { role: 'steward' as const }, REL: { role: 'leader' as const } };
-    expect(orgCoordinators({ ...DEFAULT_ORG, seats })).toEqual(['TC', 'UX', 'JUD', 'REL']);
+    const seats = { ...DEFAULT_ORG.seats, MK: { role: 'steward' as const }, 'RELEASE-ROCKET': { role: 'leader' as const } };
+    expect(orgCoordinators({ ...DEFAULT_ORG, seats })).toEqual(['TC', 'UX', 'JUD', 'RELEASE-ROCKET']);
   });
 
   test('the op-bulletin graph enters at the write node; the recipe runs trigger-nodes bulletin-write', () => {

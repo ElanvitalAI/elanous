@@ -43,6 +43,8 @@ A recipe is a shell command. If the **last line it prints is a JSON object**, th
 
 ## 3. Try it
 
+Run these commands from the source checkout root. The dry run only previews the route. A real round runs the recipe commands, which query GitHub using `gh` and its current authentication; review the recipes and your `gh` account before running it.
+
 ```bash
 elanous graph run graphs/examples/stale-draft-digest/stale-draft-digest.yaml --dry-run            # path only
 elanous graph run graphs/examples/stale-draft-digest/stale-draft-digest.yaml --input '{"days":3}'  # one real round
@@ -59,6 +61,18 @@ elanous loop start stale-draft-digest          # preview the crontab change
 elanous loop start stale-draft-digest --yes    # apply it
 elanous loop stop stale-draft-digest --yes     # remove it again
 ```
+
+## Inspect a YAML agent definition
+
+A source checkout also includes v3 agent definitions, such as `graphs/loop-agents/land-steward/agent.yaml`. Before changing one, inspect its supported root keys and check the file:
+
+```bash
+elanous def schema agent
+elanous def lint graphs/loop-agents/land-steward/agent.yaml
+elanous def show graphs/loop-agents/land-steward/agent.yaml
+```
+
+`schema agent` describes root keys only, not the complete nested schema. For a supported bundle, `elanous def check-bundle <path>` checks it without installing or starting it; `elanous def install <path> --simulation` installs only into a newly created temporary simulation universe. This does not install or start a production agent.
 
 ## 5. Going further
 

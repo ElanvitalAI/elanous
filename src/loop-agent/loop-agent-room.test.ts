@@ -139,3 +139,28 @@ describe('room', () => {
     expect(introLine(CARD, 'k')).toContain('@loop:toy-watch');
   });
 });
+
+// ELS-ROOM-CHANNEL-NO-LIFETIME-CAP: a line the els server refused (or could not be reached for) is kept in the outbox
+// with its refusal code — 15 h of «cap» refusals were invisible behind a bare .catch.
+describe('speaker records refusals in the outbox', () => {
+  test('refused verdict → its code · non-verdict failure → error · throw → unreachable', async () => {
+    const root = tmp('speak-refused-');
+    try {
+      const answers: Record<string, () => Promise<{ exitCode: number; message?: string }>> = {
+        'loop:toy-watch': async () => ({ exitCode: 1, message: JSON.stringify({ refused: 'cap', message: 'channel holds 200 messages (cap 200)' }) }),
+        'ws:supervisors': async () => { throw new Error('connect ECONNREFUSED'); },
+        'ws:other': async () => ({ exitCode: 1, message: 'loop:toy-watch has no registered voice' }),
+      };
+      const speak = elsSpeaker(root, 'toy-watch', (req) => answers[req.channel as string]!(), ['loop:toy-watch', 'ws:supervisors', 'ws:other']);
+      speak('⚠️ backlog 12');
+      await flushSpeakers();
+      const lines = readFileSync(join(root, 'loop-agents', 'toy-watch', 'speak.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines[0]).toMatchObject({ channel: 'loop:toy-watch', text: '⚠️ backlog 12' });
+      expect(lines.slice(1).map(({ channel, refused, message }) => ({ channel, refused, message })).sort((x, y) => String(x.channel).localeCompare(String(y.channel)))).toEqual([
+        { channel: 'loop:toy-watch', refused: 'cap', message: '{"refused":"cap","message":"channel holds 200 messages (cap 200)"}' },
+        { channel: 'ws:other', refused: 'error', message: 'loop:toy-watch has no registered voice' },
+        { channel: 'ws:supervisors', refused: 'unreachable', message: 'connect ECONNREFUSED' },
+      ]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});

@@ -1,16 +1,67 @@
-# Tick shim for the loop agent supervisor-auditor (YAML-SUPERVISORS-RUNTIME). The trigger — wake (cron) · failure · owner (L0 by
-# duty) · goal — is defined ONLY in graphs/loop-agents/supervisor-auditor/agent.yaml `wake:`; the trigger registry builds it from there
-# (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one tick. Do not add loop.trigger here.
+# 감독 감사관 (supervisor-auditor) — 강등된 루프 그래프 (LOOP-AGENT-DEMOTE · 대표 11-29 10:5x «책임지는 사람이 아무도 없다는 건 많다는 것»).
+# 정체성 없음(D18 — 정체성은 남는 감독의 agent.yaml 한 곳): 영혼·목소리·기억 훅·수준 사다리 0 · 주인 = loop:judge-butler (supervises: supervisor-auditor-agent).
+# 주인 근거: 감사(판정)는 감사 대상 밖의 판정국 집사가 진다 · 수호자가 자기를 감사하지 않게.
+# 남은 것 = 결정적 몸(fleet-audit.observe · src/loop-agent/v3/fleet-audit-kind.ts) ⊕ 그 숫자(body:) — 공용 문 `eln loop body supervisor-auditor-agent tick` (src/loop-agent/v3/graph-body.ts).
+# graph_id 는 옛 등록 행·목표 파일·주인 kpi_rollup 과 이어지도록 그대로 둔다(옛 shim 과 같은 id).
 graph_id: supervisor-auditor-agent
 version: 1
+supervisors:
+  - { ref: 'loop:judge-butler@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  from_agent: supervisor-auditor
+  title: "감독 감사관 (supervisor-auditor) — 강등 그래프 · 주인 judge-butler"
+  managed_by: trigger-registry
+  description: "루프 에이전트 전부를 15분마다 감사 — 보기만 하는 에이전트 0 · 감사 나이 ≤ 70분 (6축 원장 ⊕ 매시 OP 요약)"
+  owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: {"cron":"7,22,37,52 * * * *"}
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/supervisor-auditor/last-tick.json' }
+  failure: {"goal_deadline_min":10,"max_attempts":2,"backoff_sec":[60]}
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: supervisor-auditor   # state home <stateRoot>/loop-agents/supervisor-auditor/ (kept: goal file · cases · the owner's kpi_rollup)
+  kind: fleet-audit.observe
+  address: SUPERVISOR-AUDITOR   # mail «from» of the body's posts (seats.ts)
+  subject: "루프 에이전트 전부 — 정의(graphs/loop-agents) ⊕ 집(state.json · last-tick.json · 교정 일지 · 교훈) ⊕ 트리거 레지스트리 행 (자기 자신 제외 · watchers-check 가 이 감사관의 heartbeat 를 본다)"
+  goal: "보기만 하는 루프 에이전트 0 · 감사 나이 ≤ 70분 — 매 틱 원장 표 ⊕ HQ 상태 줄 · 매시 OP 요약 한 통"
+  kpi: {"name":"watch_only_agents","at_most":0,"unit":"agents"}   # kept by loop:judge-butler (its agent.yaml supervises:)
+  done_when: ["watch_only_agents == 0 한 틱","매시 OP 요약 한 통 ⊕ 원장 표(loop-agents/supervisor-auditor/audit/latest.md)"]
+  rights:
+    actions: ["refire","owner-card","l0-hand","report","notify-red"]
+    never_auto: ["다른 루프 에이전트의 정의·정책·수준(level) 바꾸기 (주인 몫)","프로세스 kill · launchd 재적재 · eln CLI 띄우기 (재기동은 레지스트리 요청만)","같은 에이전트 같은 사건에 사다리 한 칸을 두 번","사람 탭에 키 입력·주입"]
+    max_per_tick: 5
+    cooldown_min: 60
+  heartbeat_every_min: 15
+  escalate_after_min: 180
+  policies:
+    watch_only_agents_max: 0
+    audit_age_max_min: 70
+    max_per_tick: 5
+    cooldown_min: 60
+    escalate_after_min: 180
+    heartbeat_every_min: 15
+    subject_lost_ticks: 3
+    window_min: 60
+    stale_tick_min: 45
+    stale_cadence_x: 2
+    watch_only_breach_min: 120
+    false_green_unacted_min: 3
+    rung_wait_min: 60
+    heal_max_per_tick: 3
+    red_watch_only_min: 2
+    red_after_min: 180
+    summary_lines_max: 6
+    w_outcome: 30
+    w_response: 20
+    w_proactive: 15
+    w_robust: 15
+    w_judgment: 10
+    w_sustain: 10
+    score_partial_pct: 50
+    owners_window_h: 24   # KPI-OWNERS: the detect→act ratio window of the auditor's accountability fact line (kit/supervisor-index/owners)
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:
   - node_id: tick
     kind: agent
-    recipe: 'cmd:supervisor-auditor-agent-tick'
+    recipe: 'cmd:supervisor-auditor-graph-tick'
     max_visits: 1
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }

@@ -418,7 +418,7 @@
     "src/git-fs/retry.ts": 1,
     "src/git-fs/runner.ts": 1,
     "src/git-fs/worktree.ts": 13,
-    "src/git-smart/smart-refresh.ts": 1,
+    "src/kit/smart-merge/smart-refresh.ts": 1,
     "src/github/pr-labels.ts": 4,
     "src/graph-runner/app-build/build-execution.ts": 2,
     "src/graph-runner/app-build/contracts.ts": 4,

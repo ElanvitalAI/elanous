@@ -101,7 +101,8 @@ export function commandResultFromSpawn(input: {
     : input.error ? `${input.error.code ?? 'spawn-error'}: ${input.error.message}` : '';
   const result: CmdResult = {
     ok: !input.error && !input.timedOut && input.status === 0 && !overflow,
-    out: (input.stdout ?? '').trim(),
+    // NUL-delimited output (notably git status --porcelain -z) is byte-sensitive.
+    out: input.stdout?.includes('\0') ? input.stdout : (input.stdout ?? '').trim(),
     err: [(input.stderr ?? '').trim(), spawnError, overflow ? 'output exceeded 256MiB (ENOBUFS)' : ''].filter(Boolean).join('\n'),
   };
   if (typeof input.status === 'number') Object.defineProperty(result, 'rc', { value: input.status, enumerable: false });

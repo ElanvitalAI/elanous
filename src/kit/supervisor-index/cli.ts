@@ -34,3 +34,21 @@ export function registerIndexCommand(loop: Command): void {
       } finally { db.close(); }
     });
 }
+
+/** `eln loop owners` — KPI-OWNERS: unowned KPIs · KPIs with two owners · detectors nobody owns · detect→act ratio (read-only). */
+export function registerOwnersCommand(loop: Command): void {
+  loop.command('owners').description('Accountability: KPIs without an owner supervisor · KPIs with two · detectors nobody owns · detect→act ratio (read-only)')
+    .option('--repo <dir>', 'Repository root', resolve(import.meta.dir, '../../..'))
+    .option('--state-root <dir>', 'State root (case ledger) — default the instance state root')
+    .option('--window-h <n>', 'Detect→act window (hours)', '24').option('--json', 'Print JSON')
+    .action(async (o: { repo: string; stateRoot?: string; windowH: string; json?: boolean }) => {
+      const { elanousStateRoot } = await import('../../autopilot/state-paths.js');
+      const { accountability, detectActRatio, ownersLine } = await import('./owners.js');
+      const a = accountability(o.repo);
+      const r = detectActRatio(o.stateRoot ?? elanousStateRoot(), new Date(), Number(o.windowH) || 24);
+      if (o.json) { console.log(JSON.stringify({ ...a, detectAct: r }, null, 2)); return; }
+      console.log(ownersLine(a, r));
+      for (const k of a.kpis) console.log(`kpi\t${k.kpi}\t${k.owners.join(',') || '—'}\t${k.declaredBy.join(',')}`);
+      for (const d of a.detectors) console.log(`detector\t${d.graph}\t${d.owner ?? '—'}\t${d.ok ? 'ok' : 'UNOWNED'}\t${d.why}`);
+    });
+}

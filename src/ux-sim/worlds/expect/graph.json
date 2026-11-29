@@ -125,6 +125,16 @@
       "expect": "green",
       "greenSince": "LOOP-AGENT-V3-SMART (this PR)",
       "reason": "land-steward 8 ticks (KPI cannot move): v2 16 lines; v3 lines ×3 → L0 card (TC by duty) ×3 → quiet, 4 lessons · judge-butler wrapper: silent TC → escalate-l0 on its 3rd proposal, UX (acts) always mail (seeds 1–5)"
+    },
+    "graph/GRAPH-WHEN-IF-ELSE": {
+      "expect": "green",
+      "greenSince": "GRAPH-WHEN-EVAL (this PR)",
+      "reason": "edge when `score >= 50` → yes, else unconditional default → no: seeds 1–5 (scores 37 · 74 · 11 · 48 · 85) route no · yes · no · no · yes on runGraph (graph) and on the production selector device (legacy)"
+    },
+    "graph/GRAPH-PR-TRIAGE": {
+      "expect": "green",
+      "greenSince": "PR-TRIAGE #40881",
+      "reason": "seed PR mix with every class a–e ⊕ guards: each PR gets its built kind's class (literal oracle) · in-progress cell / held / unreadable board → never closed · head mismatch → stale-head case · conflict → merge-conflict case · run 2 on run 1's world repeats no ready · close · pregate · case mail (seeds 1–5 · runGraph on graphs/triggers/pr-triage.yaml ⊕ the kit)"
     }
   }
 }

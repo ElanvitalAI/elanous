@@ -111,6 +111,16 @@ elanous harness ask 내부 문서 `MY-ASK`                        # a written go
 ```
 
 See the [Quickstart](https://docs.elanous.ai/getting-started/quickstart/).
+## Try the Guardian plugin safely
+
+From a source checkout with Bun and dependencies installed, run this single command. It creates an isolated test universe, runs the Guardian plugin scenario, installs the bundled plugin only if the scenario passes, and displays its trigger registration:
+
+```sh
+( set -e; state="$(mktemp -d)"; printf '{}\n' > "$state/config.json"; echo "Test state: $state"; bun bin/elanous.mjs --test-state-dir "$state" sim world run supervisors --seed 42 --only SUP-PLUGIN-GUARDIAN; bun bin/elanous.mjs --test-state-dir "$state" plugin add plugins/guardian --yes; bun bin/elanous.mjs --test-state-dir "$state" loop trigger list --json )
+```
+
+Look for `SUP-PLUGIN-GUARDIAN` passing and the `guardian` trigger with `"stage":"live"`. The latter is a **live-stage registration in the isolated test universe**, not proof that a daemon is running or that Guardian has acted. This command does not switch your normal installation to live. `--yes` accepts the bundled plugin's permissions for this test; review those permissions before installing into any real environment.
+
 ## How it works
 
 Loop agents and execution graphs carry the work: the graph keeps repeated

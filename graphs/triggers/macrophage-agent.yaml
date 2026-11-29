@@ -1,16 +1,52 @@
-# Tick shim for the loop agent macrophage (YAML-SUPERVISORS-RUNTIME). The trigger — wake (cron | condition) · failure · owner (L0
-# by duty) · goal — is defined ONLY in graphs/loop-agents/macrophage/agent.yaml `wake:`; the trigger registry builds it from there
-# (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one tick. Do not add loop.trigger here.
+# 대식세포 (macrophage) — 강등된 루프 그래프 (LOOP-AGENT-DEMOTE · 대표 11-29 10:5x «책임지는 사람이 아무도 없다는 건 많다는 것»).
+# 정체성 없음(D18 — 정체성은 남는 감독의 agent.yaml 한 곳): 영혼·목소리·기억 훅·수준 사다리 0 · 주인 = loop:guardian (supervises: macrophage-agent).
+# 주인 근거: guardian 대식세포(macrophage) 서브와 중복 인스턴스 · 몸은 수호자 reaper 하나.
+# 남은 것 = 결정적 몸(macrophage.observe · src/loop-agent/bodies/macrophage.ts) ⊕ 그 숫자(body:) — 공용 문 `eln loop body macrophage-agent tick` (src/loop-agent/v3/graph-body.ts).
+# graph_id 는 옛 등록 행·목표 파일·주인 kpi_rollup 과 이어지도록 그대로 둔다(옛 shim 과 같은 id).
 graph_id: macrophage-agent
 version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  from_agent: macrophage
+  title: "대식세포 (macrophage) — 강등 그래프 · 주인 guardian"
+  managed_by: trigger-registry
+  description: "2시간 넘은 고아 시험 우주 0 (수호자 reaper 계획 기준)"
+  owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
+  trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{stateRoot}/loop-agents/guardian/state.json"}]},"cooldown_min":30,"max_wait_min":1440,"on_max_wait":"fire"}}
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/macrophage/last-tick.json' }
+  failure: {"goal_deadline_min":60,"max_attempts":2,"backoff_sec":[60]}
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: macrophage   # state home <stateRoot>/loop-agents/macrophage/ (kept: goal file · cases · the owner's kpi_rollup)
+  kind: macrophage.observe
+  address: MACROPHAGE   # mail «from» of the body's posts (seats.ts)
+  subject: "본부 호스트 고아 — 수호자 reaper 계획(planReap)이 고르는 것 = 등록 TTL 지난 시험 우주 묶음 ⊕ 등록 없이 2시간 넘은 시험 우주 고아(ppid 1)"
+  goal: "2시간 넘은 고아 시험 우주 0 (수호자 reaper 계획 기준)"
+  kpi: {"name":"orphans_over_2h","at_most":0,"unit":"procs"}   # kept by loop:guardian (its agent.yaml supervises:)
+  done_when: ["orphans_over_2h == 0 한 틱","같은 대상에 거두기 1회(수호자 감사 공유)","치운 행동마다 cases 에 undo 줄"]
+  rights:
+    actions: ["reap"]
+    never_auto: ["패턴 kill (pkill · killall)","상주 launchd 서비스(KeepAlive · RunAtLoad · 주기 job) 내리기","더러운 worktree 또는 가지 삭제","stash drop","crontab 편집 (지난 줄은 보고만 → RES)","원격 호스트 프로세스 (수호자 reaper 몫)"]
+    max_per_tick: 3
+    cooldown_min: 30
+  heartbeat_every_min: 1440
+  escalate_after_min: 120
+  policies:
+    orphans_over_2h_max: 0
+    max_per_tick: 3
+    cooldown_min: 30
+    escalate_after_min: 120
+    heartbeat_every_min: 1440
+    subject_lost_ticks: 3
+    stale_worktree_days: 14
+    stale_stash_days: 14
+    oneshot_grace_h: 24
+    recent_reap_min: 30
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:
   - node_id: tick
     kind: agent
-    recipe: 'cmd:macrophage-agent-tick'
+    recipe: 'cmd:macrophage-graph-tick'
     max_visits: 1
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
