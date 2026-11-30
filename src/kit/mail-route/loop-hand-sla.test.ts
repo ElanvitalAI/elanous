@@ -54,7 +54,7 @@ test('#198743 shape: DEPENDENCY_WAIT at GUARDIAN past 10 min → re-routed once 
     expect(fwd.refs).toContain('seat:TC-H-POOL-3');
     expect(fwd.refs).toContain('hand-loop-sla');
     expect(fwd.body).toStartWith('[✋ ESCALATED · GUARDIAN → TC · no outcome in 12m]');
-    expect(fwd.body).toContain('GUARDIAN has no ✋ responder');
+    expect(fwd.body).toContain('GUARDIAN 가 12분 안에 ✋ 결과를 내지 못함(SLA 10분');
     expect(handClosedOn(s, readHandMail(s, h.id)!)).toBe('escalated');
     // idempotent: the next tick (or a second steward) moves nothing
     expect(sweepLoopHandSla(s).moved).toEqual([]);

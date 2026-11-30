@@ -1,8 +1,9 @@
 import type { Command } from 'commander';
 import { detectSeatTui } from '../seat/seat-boot-preamble.js';
+import { seatOfFolder } from '../seat/seat-identity.js';
 import { proxyAwareSender } from '../proxy/proxy-identity.js';
 import { authorizeSeatControl, type SeatControlMode } from '../seat/seat-control.js';
-import { listPtyManifestRows } from '../pty-shell/pty-manifest.js';
+import { listPtyManifestRows, stampPtyManifestSeat } from '../pty-shell/pty-manifest.js';
 import { requestRemotePtyControl, PTY_CONTROL_STALE_MS, type PtyControlResult } from '../pty-shell/pty-control-ipc.js';
 import { spawnSync } from 'node:child_process';
 
@@ -21,6 +22,8 @@ interface SeatControlDeps {
   send(id: string, action: 'seat-stop', payload: { mode: SeatControlMode; sender: string; expected?: SeatControlExpected }, options?: { timeoutMs: number }): Promise<PtyControlResult>;
   /** SEAT-CONTROL-REGISTRY-MISMATCH: the seat a live process runs in (from its working folder), or undefined. */
   seatOfPid?(pid: number): string | undefined;
+  /** SEAT-IDENTITY-WITHOUT-SEAT-STATE: register the seat on a live seatless TUI row (compare-and-set) — true = written. */
+  stampSeat?(id: string, seat: string): boolean;
 }
 
 /**
@@ -37,7 +40,14 @@ export async function runSeatControl(target: string, rawMode: string, deps: Seat
   const sender = deps.sender();
   if (!sender) return { status: 'denied', reason: 'sender-unavailable' };
   if (!authorizeSeatControl({ sender, target, sameHost: true })) return { status: 'denied', reason: 'seat-control-not-authorized' };
-  const matches = deps.rows().filter(row => row.kind === 'tui' && row.alive && row.seat === target);
+  let matches = deps.rows().filter(row => row.kind === 'tui' && row.alive && row.seat === target);
+  if (matches.length === 0 && deps.stampSeat) {
+    // SEAT-IDENTITY-WITHOUT-SEAT-STATE (11-30 HAND-03·04·11·13·16): a TUI that booted with no seat-state folder registered no
+    // seat, so seat control answered «seat-not-running» and the tab kept its old build. Its own folder names the seat (the
+    // identity door, env-free): register that seat on its row, then the request reaches it like any seat.
+    const seatless = deps.rows().filter(row => row.kind === 'tui' && row.alive && !row.seat && !!row.workdir && seatOfFolder(row.workdir) === target);
+    if (seatless.length === 1 && deps.stampSeat(seatless[0]!.id, target)) matches = [{ ...seatless[0]!, seat: target }];
+  }
   if (matches.length === 0) {
     // A live TUI with no seat on its row was started by a build older than seat control (#38714): it never registered a
     // seat and cannot act on seat-stop. Say so — «not running» sent OP looking for a process that was there (RES #100614).
@@ -62,7 +72,9 @@ export function registerSeatControlCommand(command: Command): void {
           sender: proxyAwareSender('seat-control', `${seat.toUpperCase()} ${mode}`, () => detectSeatTui(process.cwd())?.seat ?? null),
           rows: listPtyManifestRows,
           send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options),
-          seatOfPid: (pid) => { const cwd = processCwd(pid); return cwd ? detectSeatTui(cwd)?.seat : undefined; },
+          // Another process is judged by its folder alone (env-free) — this shell's ELANOUS_TRACK is not that process's seat.
+          seatOfPid: (pid) => { const cwd = processCwd(pid); return cwd ? seatOfFolder(cwd) ?? undefined : undefined; },
+          stampSeat: stampPtyManifestSeat,
         });
         if (result.status !== 'success') process.exitCode = 1;
         console.log(JSON.stringify(result));

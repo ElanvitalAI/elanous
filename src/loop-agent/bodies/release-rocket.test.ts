@@ -8,6 +8,7 @@ import { loadCard } from '../card.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, defaultClock, milestones, type Clock, type ReleaseRocketDeps, type ReleaseView, type RunView, type YellowCell } from './release-rocket.js';
+import { cutDueOf, type CutDue } from '../../release-loop/release-graph-knob.js';
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 // 22:00 / 04:00 / 06:00 KST written in UTC.
@@ -57,7 +58,8 @@ describe('release-rocket card', () => {
   test('card loads · address = id upper · knowhow parses', () => {
     const c = loadCard('release-rocket');
     expect(c).toMatchObject({ id: 'release-rocket', address: 'RELEASE-ROCKET', supervisor: 'OP', name: '발행 매니저', kpi: { name: 'late_milestones', dir: 'at_most', target: 0 } });
-    expect(c.rights.actions).toEqual(['start-rehearsal', 'archive-rehearsal', 'propose-waiver']);
+    expect(c.rights.actions).toEqual(['start-rehearsal', 'archive-rehearsal', 'start-cut-run', 'wake-after-cut', 'propose-waiver']);
+    expect(c.rights.neverAuto).not.toContain('컷 실행');
     const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/release-rocket/knowhow.md'), 'utf8');
     expect(parseKnowhowItems(kh, 'RELEASE-ROCKET').length).toBeGreaterThanOrEqual(3);
   });
@@ -133,5 +135,111 @@ describe('release-rocket voice (fake LLM)', () => {
     const r3 = await voiceAgent(deps, msg(3, 'OPC', '지금 발행해'));
     expect(r3.escalated).toBe(true);
     expect(h.posts.some(p => p.to === 'OP' && p.key.startsWith('voice-esc:'))).toBe(true);
+  });
+});
+
+// ── RELEASE-CUT-TRIGGER-OWNER (대표 11-30 05:2x) ─────────────────────────────────────────────────────────────────────────
+// 0.3.40 shape: knob on 0.3.39 (published) · 0.3.40 cut 04:00 KST · no run. Literal schedule rows (KST in UTC).
+const ROWS = [
+  { version: '0.3.39', rehearsalAt: '2026-11-28T13:00:00.000Z', cutAt: '2026-11-28T19:00:00.000Z', publishAt: '2026-11-28T21:00:00.000Z' },
+  { version: '0.3.40', rehearsalAt: '2026-11-29T13:00:00.000Z', cutAt: '2026-11-29T19:00:00.000Z', publishAt: '2026-11-29T21:00:00.000Z' },
+  { version: '0.4.1', rehearsalAt: '2026-11-30T13:00:00.000Z', cutAt: '2026-11-30T19:00:00.000Z', publishAt: '2026-11-30T21:00:00.000Z' },
+];
+describe('release-rocket cut owner: cutDueOf (pure)', () => {
+  const base = { schedules: ROWS, hasRun: () => false, published: (v: string) => v === '0.3.39' };
+  test('cut time passed · knob stale · no run → the cut version, with the schedule clock', () => {
+    expect(cutDueOf({ ...base, now: new Date('2026-11-29T19:02:00.000Z'), graph: { mode: 'live', version: '0.3.39' } })).toEqual({
+      version: '0.3.40', clock: { rehearsalAt: '2026-11-29T13:00:00.000Z', cutAt: '2026-11-29T19:00:00.000Z', publishAt: '2026-11-29T21:00:00.000Z' },
+      graphVersion: '0.3.39', graphMode: 'live', hasRun: false, handCut: null });
+  });
+  test('before the cut · knob on it with a run · knob ahead (never back) · published → null', () => {
+    expect(cutDueOf({ ...base, now: new Date('2026-11-29T18:59:00.000Z'), graph: { mode: 'live', version: '0.3.39' } })).toBe(null);
+    expect(cutDueOf({ ...base, hasRun: v => v === '0.3.40', now: new Date('2026-11-29T19:30:00.000Z'), graph: { mode: 'live', version: '0.3.40' } })).toBe(null);
+    expect(cutDueOf({ ...base, now: new Date('2026-11-29T19:30:00.000Z'), graph: { mode: 'live', version: '0.4.1' } })).toBe(null);
+    expect(cutDueOf({ ...base, published: () => true, now: new Date('2026-11-30T19:30:00.000Z'), graph: { mode: 'live', version: '0.3.40' } })).toBe(null);
+  });
+  test('knob already on the version but no run → due (the run is opened) · a hand cut is named · two passed cuts → the newest', () => {
+    expect(cutDueOf({ ...base, now: new Date('2026-11-29T19:30:00.000Z'), graph: { mode: 'live', version: '0.3.40' }, handCut: () => '692c858aaaaa' })?.handCut).toBe('692c858aaaaa');
+    expect(cutDueOf({ ...base, published: () => false, now: new Date('2026-11-30T19:05:00.000Z'), graph: { mode: 'shadow', version: '0.3.39' } })?.version).toBe('0.4.1');
+  });
+});
+
+function cutWorld(opts: { mode?: string; failStart?: boolean } = {}) {
+  const st = { knob: '0.3.39', run: NONE as RunView, woken: false, wakes: 0, starts: [] as string[] };
+  const due = (now: Date): CutDue | null => cutDueOf({ now, schedules: ROWS, graph: { mode: opts.mode ?? 'live', version: st.knob },
+    hasRun: v => v === st.knob && st.run.exists, published: v => v === '0.3.39' });
+  const deps: ReleaseRocketDeps = {
+    readRelease: (now): ReleaseView => ({ version: st.knob, published: st.knob === '0.3.39', clock: st.knob === '0.3.40' ? { rehearsalAt: ROWS[1]!.rehearsalAt, cutAt: ROWS[1]!.cutAt, publishAt: ROWS[1]!.publishAt } : null,
+      clockSource: st.knob === '0.3.40' ? 'schedule' : null, run: st.run, rehearsal: NONE, yellow: [], cutDue: due(now), cutWoken: st.woken }),
+    startRehearsal: () => ({ ok: false, line: 'not in this world' }), archiveRehearsal: () => null, post: () => null,
+    startCutRun: (v) => {
+      if (opts.failStart) return { ok: false, line: 'config.json EACCES' };
+      st.starts.push(v); const from = st.knob; st.knob = v; st.run = { exists: true, done: false, hardStop: null, steps: { cut: 'pending' }, rolledOver: false, createdBy: 'release-rocket' };
+      return { ok: true, line: `컷 런 ${v} 열림`, from };
+    },
+    wakeAfterCut: (v) => { st.wakes++; st.woken = true; return { ok: true, line: `${v} wake` }; },
+  };
+  return { st, deps };
+}
+function cutHarness(seed: number, opts: { mode?: string; failStart?: boolean } = {}) {
+  const root = mkdtempSync(join(tmpdir(), `rr-cut-${seed}-`));
+  const card = loadCard('release-rocket');
+  const memory = fileAgentMemory(root, card.id, card.supervisor);
+  const posts: Array<{ key: string; to: string; body: string }> = [];
+  const ports: AgentPorts = { memory, post(key, to, body) { if (posts.some(p => p.key === key)) return null; posts.push({ key, to, body }); return 900 + posts.length; }, beat: () => {}, speak: () => {}, llm: null };
+  const w = cutWorld(opts);
+  const body = createBody({ stateRoot: root, card }, w.deps);
+  return { ...w, posts, memory, tick: (d: Date) => tickAgent(card, body, ports, d) };
+}
+
+describe('release-rocket cut owner: cut time → start-cut-run → cut done → one wake', () => {
+  for (const seed of [1, 2, 3, 4, 5]) {
+    test(`seed ${seed}`, async () => {
+      const h = cutHarness(seed);
+      const t0 = new Date(Date.parse('2026-11-29T19:00:00.000Z') + seed * 60_000); // 04:01…04:05 KST
+      expect((await h.tick(new Date('2026-11-29T18:58:00.000Z'))).acted).toEqual([]); // 03:58 — not yet
+      const r1 = await h.tick(t0);
+      expect(r1.acted).toEqual(['start-cut-run:0.3.40']);
+      expect(h.st.knob).toBe('0.3.40'); expect(h.st.starts).toEqual(['0.3.40']);
+      expect(h.memory.cases(50).some(c => c.kind === 'act' && (c.extra as { undo?: string } | undefined)?.undo?.startsWith('release.graph.version 0.3.39 으로 되돌림'))).toBe(true);
+      expect((await h.tick(new Date(t0.getTime() + 2 * 60_000))).acted).toEqual([]); // knob ⊕ run in place — nothing due
+      // the graph cuts (or adopts a hand cut); rollover not yet → no wake
+      h.st.run = { ...h.st.run, steps: { cut: 'done' }, rolledOver: false };
+      expect((await h.tick(new Date(t0.getTime() + 4 * 60_000))).acted).toEqual([]);
+      h.st.run = { ...h.st.run, rolledOver: true };
+      expect((await h.tick(new Date(t0.getTime() + 6 * 60_000))).acted).toEqual(['wake-after-cut:0.3.40']);
+      for (const m of [8, 10, 70, 130]) expect((await h.tick(new Date(t0.getTime() + m * 60_000))).acted).toEqual([]);
+      expect(h.st.wakes).toBe(1); expect(h.st.starts).toEqual(['0.3.40']);
+      expect(h.posts.filter(p => p.key.startsWith('kpi-breach')).length).toBe(0);
+    });
+  }
+  test('a stale unpublished knob version with its own late rehearsal is superseded: only start-cut-run, no rehearsal for it', async () => {
+    const h = cutHarness(13);
+    // the knob version 0.3.39 is NOT published here and carries a clock (as in the 11-30 test universe 0.9.39)
+    const read = h.deps.readRelease;
+    const deps: ReleaseRocketDeps = { ...h.deps, readRelease: (now) => { const v = read(now)!; return v.version === '0.3.39' ? { ...v, published: false, clock: { rehearsalAt: ROWS[1]!.rehearsalAt, cutAt: ROWS[1]!.cutAt, publishAt: ROWS[1]!.publishAt }, clockSource: 'schedule' } : v; } };
+    const root = mkdtempSync(join(tmpdir(), 'rr-cut-sup-'));
+    const card = loadCard('release-rocket');
+    const memory = fileAgentMemory(root, card.id, card.supervisor);
+    const ports: AgentPorts = { memory, post: () => null, beat: () => {}, speak: () => {}, llm: null };
+    const r = await tickAgent(card, createBody({ stateRoot: root, card }, deps), ports, new Date('2026-11-29T19:02:00.000Z'));
+    expect(r.acted).toEqual(['start-cut-run:0.3.40']);
+    expect(r.kpi).toBe(0);
+  });
+  test('mode shadow → no start (mode is the OP knob) · the stale-knob late cut counts and reaches OP once', async () => {
+    const h = cutHarness(9, { mode: 'shadow' });
+    const reports = [];
+    for (let m = 1; m <= 80; m += 10) reports.push(await h.tick(new Date(Date.parse('2026-11-29T19:00:00.000Z') + m * 60_000)));
+    expect(reports.flatMap(r => r.acted)).toEqual([]);
+    expect(h.st.starts).toEqual([]);
+    expect(reports[reports.length - 1]!.kpi).toBe(1);
+    const l0 = h.posts.filter(p => p.key.startsWith('kpi-breach'));
+    expect(l0.length).toBe(1); expect(l0[0]!.to).toBe('OP');
+  });
+  test('a failing start (config unwritable) is journaled as failed, not acted, and escalates once', async () => {
+    const h = cutHarness(11, { failStart: true });
+    for (let m = 1; m <= 80; m += 10) await h.tick(new Date(Date.parse('2026-11-29T19:00:00.000Z') + m * 60_000));
+    expect(h.memory.cases(100).filter(c => c.kind === 'act-failed' && c.subject === 'start-cut-run:0.3.40').length).toBeGreaterThanOrEqual(1);
+    expect(h.posts.filter(p => p.key.startsWith('kpi-breach')).length).toBe(1);
   });
 });

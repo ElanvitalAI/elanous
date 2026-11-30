@@ -43,8 +43,9 @@ export function redVerdict(r: Pick<Receipt, 'red'>): RedVerdict | null {
 /** Stale-base-revert guard error text → refusal class (null = a real stale-base revert). */
 export function guardErrorClass(why: string): RefusalClass | null {
   if (!/^(guard error|fetch failed)/.test(why)) return null;
-  // merge-tree exits 1 on conflicts with an empty stderr («… failed:» and nothing after) — a real conflict with main.
-  if (/merge-tree --write-tree \S+ \S+ failed:\s*$/.test(why)) return 'merge-conflict';
+  // Only a recorded merge-tree exit 1 proves a conflict. Old empty-stderr
+  // messages have no exit status and must remain retryable, not be guessed.
+  if (/^guard error: Error: git merge-tree --write-tree \S+ \S+ failed: exit=1 signal=none(?:\s|$)/.test(why)) return 'merge-conflict';
   return 'gh-error';
 }
 

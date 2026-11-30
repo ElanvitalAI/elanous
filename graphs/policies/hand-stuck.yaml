@@ -1,0 +1,41 @@
+# HAND-STUCK · why hands stay stuck when nobody is deciding anything — STANDING-DECISION-EXPIRY ⊕ SUPPLY-SIGNAL-TO-BRD
+# (대표 11-30 17:4x «온통 손이 들려 있다 · 판집사가 상황 파악 안 되나 · 왜 eln OP 가 스스로 못 푸나 · 항상 구조적인 문제를 고민하고 개선하라»).
+#
+# S: 17:38 — 0.4.1 had almost no cell a hand could pull (done 157 waiting on merge/sign · yellow = writer-held or umbrellas);
+#    an old OP standing decision («0.4.1 명시 배정 전 미래판 WIP 금지» + «JUD 우선 · work next 금지») had no expiry and kept
+#    HAND-29 · HAND-18 forced BLOCKED; BRD (the board's sub-coordinator) read cells only — not «hands idle / blocked on
+#    supply», so the shortage never reached the seat that splits umbrellas or pulls the next board forward.
+# A: ① a decision mail (kind `decision`) gets an expiry when it is posted (`decision.ttl_h`) and a mail that names no expiry
+#      lapses at `decision.max_h` after it was written — on lapse it is withdrawn with ONE line to its reader and to every
+#      hand whose block cites it; every hour OP reads «this decision blocks N hands» and ≥ `decision.review_hands_min` hands
+#      opens ONE OP review card (src/kit/hand-stuck · board-steward tick).
+#    ② «idle hands + hands blocked on supply» > «ready cells of the current board» → ONE supply event per hour to the board
+#      leader (org map `spaces.board.leader` = BRD) with the block reasons counted (the same reading as seat-marks.yaml).
+# Change the numbers here, not in TypeScript.
+version: 1
+
+decision:
+  # A decision posted without --expires/--standing/--no-expiry lapses this long after it is posted — the same window as
+  # `msg post --standing` (src/msg/directive-expiry.ts STANDING_TTL_MS): a standing order is a day long unless reissued.
+  ttl_h: 24
+  # A decision row with no expiry at all (posted before this rule, or --no-expiry) is read as lapsing this long after it
+  # was written. 출처: #13904-class orders stood 3+ days unchanged while the board they spoke of had moved on twice.
+  max_h: 72
+  # Decision rows (kind decision) older than this are not read unless a hand's block cites them.
+  lookback_h: 96
+  # This many hands blocked citing one live decision → ONE OP review card (HOLD-AS-LEDGER used 3 hands: «three hands on
+  # one seat is no longer one cell's question» · src/fed-observe/snapshot.ts HOLD_FREEZE_HANDS).
+  review_hands_min: 3
+  # Senders whose decisions count: the federation ladder depth ≤ this (1 = HQ · 2 = coordinators · 3 = hands).
+  decider_depth_max: 2
+  # The machine address the withdrawal / review / count mail is posted from.
+  sender: ORCHESTRATOR
+
+supply:
+  # Block codes that mean «no cell to work on» (the supply is short, not the hand): seat-marks.yaml wait_reasons that
+  # DSP answers (OWNER_UNKNOWN · NO_WORK) ⊕ DEPENDENCY_WAIT by a hand that holds no open cell.
+  reasons: [OWNER_UNKNOWN, NO_WORK, DEPENDENCY_WAIT]
+  # Fire when starved hands (idle with nothing held ⊕ blocked on supply) exceed ready cells by more than this.
+  margin: 0
+  # The org-map space whose leader gets the supply event (src/org/org-map.ts · board → BRD).
+  space: board

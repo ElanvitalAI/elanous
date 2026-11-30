@@ -22,7 +22,7 @@ import {
 
 export interface NodeContext {
   graphId?: string; runId?: string;
-  input?: { window?: string; stage?: string; reason?: string; vars?: { stateRoot?: string; seatState?: string }; shadowDir?: string };
+  input?: { window?: string; stage?: string; reason?: string; vars?: { stateRoot?: string; seatState?: string; unifiedActuator?: string }; shadowDir?: string };
   nodeInput?: Record<string, unknown>;
 }
 export interface NodeDeps {
@@ -202,6 +202,13 @@ export function leaseRoute(ctx: NodeContext, deps: NodeDeps = {}): Out {
   const due = dueLeases(r, now);
   if (!due.length) return { outcome: 'none' };
   const d = due[0]!;
+  // VM-ACTUATOR-ONE: when unified single-actuator mode (vm-auto) is enabled, res-burst-lease delegates
+  // VM activation instead of competing to start the same lease (res-burst-lease direct activations = 0).
+  const unifiedVmAuto = ctx.nodeInput?.unified_actuator === true || ctx.input?.vars?.unifiedActuator === 'vm-auto';
+  if (d.action === 'activate' && unifiedVmAuto) {
+    receipt(r, { kind: 'lease-delegated', lease: d.lease.id, host: d.lease.host, delegatedTo: 'vm-auto', resBurstLeaseActivations: 0 }, now);
+    return { outcome: 'none', delegatedTo: 'vm-auto', lease: d.lease.id, host: d.lease.host, resBurstLeaseActivations: 0 };
+  }
   if (!live(ctx)) { const s = shadow(ctx, { action: d.action, lease: d.lease.id, host: d.lease.host, ...(d.action === 'drain' ? { why: d.why } : {}) }, now); return { ...s, outcome: 'none' }; }
   saveRun(ctx, { host: d.lease.host, leaseId: d.lease.id, purpose: 'lease', ...(d.action === 'drain' ? { drainWhy: d.why } : {}) });
   return { outcome: d.action, lease: d.lease.id, host: d.lease.host, ...(d.action === 'drain' ? { why: d.why } : {}) };

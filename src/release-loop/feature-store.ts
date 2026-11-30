@@ -36,7 +36,7 @@ const walWait = new Int32Array(new SharedArrayBuffer(4));
 const SCHEMA_COLUMNS: Record<string, readonly string[]> = {
   imported_versions: ['json_hash', 'imported_at'],
   events: ['reason', 'generation'],
-  assignments: ['priority', 'predecessors', 'deadline_version', 'ceo_minutes', 'ceo_date', 'accelerator', 'refs', 'dispatch_kind', 'known_issue', 'body', 'done_criterion', 'source'],
+  assignments: ['priority', 'predecessors', 'deadline_version', 'ceo_minutes', 'ceo_date', 'accelerator', 'refs', 'dispatch_kind', 'known_issue', 'body', 'done_criterion', 'source', 'done_proof'],
   release_schedules: ['freeze_from', 'freeze_until', 'publish_at', 'rehearsal_at'],
 };
 // RELEASE-CHECKLIST-BULK-MOVE: snapshot() read `events WHERE version = ? ORDER BY seq` over ~59k rows with no index and
@@ -89,7 +89,7 @@ function open(root = releaseLedgerRoot()): Database {
       if (!eventColumns.some((column) => column.name === 'generation')) db.exec('ALTER TABLE events ADD COLUMN generation INTEGER');
       db.exec('CREATE TABLE IF NOT EXISTS release_schedules (version TEXT PRIMARY KEY, cut_at TEXT NOT NULL, land_by TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)');
       const assignmentColumns = db.query('PRAGMA table_info(assignments)').all() as Array<{ name: string }>;
-      for (const [name, sql] of [['priority', 'TEXT'], ['predecessors', 'TEXT'], ['deadline_version', 'TEXT'], ['ceo_minutes', 'INTEGER'], ['ceo_date', 'TEXT'], ['accelerator', 'INTEGER'], ['refs', 'TEXT'], ['dispatch_kind', 'TEXT'], ['known_issue', 'TEXT'], ['body', 'TEXT'], ['done_criterion', 'TEXT'], ['source', 'TEXT']] as const) {
+      for (const [name, sql] of [['priority', 'TEXT'], ['predecessors', 'TEXT'], ['deadline_version', 'TEXT'], ['ceo_minutes', 'INTEGER'], ['ceo_date', 'TEXT'], ['accelerator', 'INTEGER'], ['refs', 'TEXT'], ['dispatch_kind', 'TEXT'], ['known_issue', 'TEXT'], ['body', 'TEXT'], ['done_criterion', 'TEXT'], ['source', 'TEXT'], ['done_proof', 'TEXT']] as const) {
         if (!assignmentColumns.some((column) => column.name === name)) db.exec(`ALTER TABLE assignments ADD COLUMN ${name} ${sql}`);
       }
       const scheduleColumns = db.query('PRAGMA table_info(release_schedules)').all() as Array<{ name: string }>;
@@ -188,8 +188,16 @@ function record(db: Database, version: string, entry: ChecklistHistory): void {
 function evidenceRefs(db: Database, version: string, id: string): string[] {
   return (db.query('SELECT ref FROM evidence WHERE feature_id = ? AND version = ? ORDER BY rowid').all(id, version) as Array<{ ref: string }>).map((row) => row.ref);
 }
+/** PRINCIPLES-LINT done_proof column (JSON { universe, command }) — a malformed value reads as absent. */
+function doneProofOf(raw: string | number | null | undefined): ChecklistItem['doneProof'] | undefined {
+  if (typeof raw !== 'string' || !raw) return undefined;
+  try {
+    const v = JSON.parse(raw) as { universe?: unknown; command?: unknown };
+    return typeof v.universe === 'string' && typeof v.command === 'string' ? { universe: v.universe, command: v.command } : undefined;
+  } catch { return undefined; }
+}
 function items(db: Database, version: string): ChecklistItem[] {
-  const rows = db.query(`SELECT f.id, COALESCE(a.title_override, f.title) AS title, a.owner, a.kind, a.dispatch_kind, a.priority, a.predecessors, a.deadline_version, a.ceo_minutes, a.ceo_date, a.accelerator, a.refs, a.status, a.disposition, a.evidence, a.known_issue, a.body, a.done_criterion, a.source, a.updated_at, a.updated_by
+  const rows = db.query(`SELECT f.id, COALESCE(a.title_override, f.title) AS title, a.owner, a.kind, a.dispatch_kind, a.priority, a.predecessors, a.deadline_version, a.ceo_minutes, a.ceo_date, a.accelerator, a.refs, a.status, a.disposition, a.evidence, a.known_issue, a.body, a.done_criterion, a.done_proof, a.source, a.updated_at, a.updated_by
     FROM assignments a JOIN features f ON f.id = a.feature_id WHERE a.version = ? ORDER BY a.rowid`).all(version) as Array<Record<string, string | number | null>>;
   return rows.map((r) => {
     const evidence = [r.evidence, ...evidenceRefs(db, version, r.id as string)].filter((value) => value !== null).join('\n');
@@ -202,7 +210,7 @@ function items(db: Database, version: string): ChecklistItem[] {
       ...(r.accelerator === 1 ? { accelerator: true as const } : {}),
       ...(r.refs !== null && r.refs !== undefined ? { refs: JSON.parse(r.refs as string) as string[] } : {}),
       ...(r.evidence !== null || evidence ? { evidence } : {}), ...(r.known_issue !== null ? { knownIssue: r.known_issue as string } : {}),
-      ...(r.body !== null ? { body: r.body as string } : {}), ...(r.done_criterion !== null ? { doneCriterion: r.done_criterion as string } : {}), ...(r.source !== null ? { source: r.source as string } : {}),
+      ...(r.body !== null ? { body: r.body as string } : {}), ...(r.done_criterion !== null ? { doneCriterion: r.done_criterion as string } : {}), ...(doneProofOf(r.done_proof) ? { doneProof: doneProofOf(r.done_proof)! } : {}), ...(r.source !== null ? { source: r.source as string } : {}),
       ...(r.disposition !== null ? { disposition: r.disposition as ChecklistItem['disposition'] } : {}),
       updatedAt: r.updated_at as string, updatedBy: r.updated_by as string };
   });
@@ -216,9 +224,9 @@ function putItem(db: Database, version: string, item: ChecklistItem): void {
   if (!feature) db.query('INSERT INTO features (id, title, owner, kind, created_at) VALUES (?, ?, ?, ?, ?)').run(item.id, item.title, item.owner ?? null, item.kind ?? null, item.updatedAt);
   // features.owner/kind follow the latest assignment so details() and the checklist never disagree after a set.
   else if (item.owner !== undefined || item.kind !== undefined) db.query('UPDATE features SET owner = COALESCE(?, owner), kind = COALESCE(?, kind) WHERE id = ?').run(item.owner ?? null, item.kind ?? null, item.id);
-  db.query(`INSERT INTO assignments (feature_id, version, status, disposition, evidence, title_override, owner, kind, dispatch_kind, priority, predecessors, deadline_version, ceo_minutes, ceo_date, accelerator, refs, known_issue, body, done_criterion, source, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(feature_id, version) DO UPDATE SET status=excluded.status, disposition=excluded.disposition, evidence=excluded.evidence, owner=excluded.owner, kind=excluded.kind, dispatch_kind=excluded.dispatch_kind, priority=excluded.priority, predecessors=excluded.predecessors, deadline_version=excluded.deadline_version, ceo_minutes=excluded.ceo_minutes, ceo_date=excluded.ceo_date, accelerator=excluded.accelerator, refs=excluded.refs, known_issue=excluded.known_issue, body=excluded.body, done_criterion=excluded.done_criterion, source=excluded.source, updated_at=excluded.updated_at, updated_by=excluded.updated_by`)
-    .run(item.id, version, item.status, item.disposition ?? null, item.evidence ?? null, feature && feature.title !== item.title ? item.title : null, item.owner ?? null, item.kind ?? null, item.dispatchKind ?? null, item.priority ?? null, item.predecessors ? JSON.stringify(item.predecessors) : null, item.deadlineVersion ?? null, item.ceoMinutes ?? null, item.ceoDate ?? null, item.accelerator === true ? 1 : null, item.refs?.length ? JSON.stringify(item.refs) : null, item.knownIssue ?? null, item.body ?? null, item.doneCriterion ?? null, item.source ?? null, item.updatedAt, item.updatedBy);
+  db.query(`INSERT INTO assignments (feature_id, version, status, disposition, evidence, title_override, owner, kind, dispatch_kind, priority, predecessors, deadline_version, ceo_minutes, ceo_date, accelerator, refs, known_issue, body, done_criterion, done_proof, source, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(feature_id, version) DO UPDATE SET status=excluded.status, disposition=excluded.disposition, evidence=excluded.evidence, owner=excluded.owner, kind=excluded.kind, dispatch_kind=excluded.dispatch_kind, priority=excluded.priority, predecessors=excluded.predecessors, deadline_version=excluded.deadline_version, ceo_minutes=excluded.ceo_minutes, ceo_date=excluded.ceo_date, accelerator=excluded.accelerator, refs=excluded.refs, known_issue=excluded.known_issue, body=excluded.body, done_criterion=excluded.done_criterion, done_proof=excluded.done_proof, source=excluded.source, updated_at=excluded.updated_at, updated_by=excluded.updated_by`)
+    .run(item.id, version, item.status, item.disposition ?? null, item.evidence ?? null, feature && feature.title !== item.title ? item.title : null, item.owner ?? null, item.kind ?? null, item.dispatchKind ?? null, item.priority ?? null, item.predecessors ? JSON.stringify(item.predecessors) : null, item.deadlineVersion ?? null, item.ceoMinutes ?? null, item.ceoDate ?? null, item.accelerator === true ? 1 : null, item.refs?.length ? JSON.stringify(item.refs) : null, item.knownIssue ?? null, item.body ?? null, item.doneCriterion ?? null, item.doneProof ? JSON.stringify(item.doneProof) : null, item.source ?? null, item.updatedAt, item.updatedBy);
 }
 function jsonHash(contents: string | Buffer): string { return createHash('sha256').update(contents).digest('hex'); }
 
@@ -490,6 +498,84 @@ export function moveMany(ids: readonly string[], from: string, to: string, by: s
 export function move(id: string, from: string, to: string, by: string, released = releasedVersion(), dev = devVersion(), reason?: string, options: { clearDisposition?: boolean } = {}): Checklist {
   return moveOnLedger([id], from, to, by, released, dev, reason, options, true).snapshot!;
 }
+
+export interface RolloverMoveResult {
+  readonly from: string;
+  readonly to: string;
+  readonly moved: readonly string[];
+  readonly skippedAlreadyInTarget: readonly string[];
+  readonly remainingEligibleInSource: number;
+  readonly preserved: readonly { readonly id: string; readonly evidence: string | null; readonly writer: string | null }[];
+}
+
+/**
+ * RELEASE-ROLLOVER-AT-CUT: atomically move all rollover-eligible yellow cells (excluding signed known-issue verdicts)
+ * from `from` into `to` inside ONE SQLite write transaction (`BEGIN IMMEDIATE`). Preserves cell IDs, evidence refs,
+ * and effective writer boundaries while leaving 0 eligible yellow cells behind in `from`. Competing or retried runs
+ * observe 0 remaining eligible cells and produce 0 duplicates.
+ */
+export function rolloverMoveYellow(from: string, to: string, by: string, reason = `cut-rollover:${from}->${to}`, released = releasedVersion(), dev = devVersion()): RolloverMoveResult {
+  validateVersion(from); validateVersion(to);
+  if (from === to) throw new CliUserError('같은 판으로 이월할 수 없다');
+  const db = open();
+  try {
+    let importedFrom = false; let importedTo = false;
+    const result = transaction(db, () => {
+      importedFrom = importOnDb(db, from); importedTo = importOnDb(db, to);
+      const sourceItems = items(db, from);
+      const targetItems = items(db, to);
+      const targetById = new Map(targetItems.map((row) => [row.id, row] as const));
+      const eligible = sourceItems.filter((item) => item.status === 'yellow' && item.disposition !== 'known-issue');
+      if (!eligible.length) {
+        return { from, to, moved: [], skippedAlreadyInTarget: [], remainingEligibleInSource: 0, preserved: [] };
+      }
+      const marker = `[rollover:${from}]`;
+      const toMove: ChecklistItem[] = [];
+      const skippedAlreadyInTarget: string[] = [];
+      for (const item of eligible) {
+        const existing = targetById.get(item.id);
+        if (!existing) {
+          toMove.push(item);
+          continue;
+        }
+        const sameCell = existing.source?.startsWith(`${marker}\n`)
+          || (existing.title === item.title && (!item.evidence || !existing.evidence || existing.evidence === item.evidence));
+        if (sameCell) {
+          skippedAlreadyInTarget.push(item.id);
+          continue;
+        }
+        throw new CliUserError(`이월 충돌: ${item.id} · ${to}`);
+      }
+      const at = new Date().toISOString();
+      const updateAssignment = db.query('UPDATE assignments SET version = ?, updated_at = ?, updated_by = ? WHERE feature_id = ? AND version = ?');
+      const updateEvidence = db.query('UPDATE evidence SET version = ? WHERE feature_id = ? AND version = ?');
+      const deleteDuplicateSource = db.query('DELETE FROM assignments WHERE feature_id = ? AND version = ?');
+      const lastWriterBoundary = db.query("SELECT * FROM events WHERE version = ? AND feature_id = ? AND field IN ('writer', 'claim', 'status') ORDER BY seq DESC LIMIT 1");
+      const preserved: Array<{ readonly id: string; readonly evidence: string | null; readonly writer: string | null }> = [];
+      for (const item of toMove) {
+        const boundary = lastWriterBoundary.get(from, item.id) as EventRow | null;
+        const writer = boundary?.field === 'writer' ? historyRow(boundary) : null;
+        updateAssignment.run(to, at, by, item.id, from);
+        updateEvidence.run(to, item.id, from);
+        record(db, to, { at, by, id: item.id, field: 'move', from, to, released, dev, reason });
+        record(db, to, { at: writer?.at ?? at, by: writer?.by ?? by, id: item.id, field: 'writer', from: null, to: writer?.to ?? null, released, dev, reason: `carry writer from ${from}` });
+        preserved.push({ id: item.id, evidence: item.evidence ?? null, writer: item.writer?.seat ?? null });
+      }
+      for (const id of skippedAlreadyInTarget) {
+        deleteDuplicateSource.run(id, from);
+        record(db, from, { at, by, id, field: 'remove', from: { id, version: from }, to: null, released, dev, reason: `${reason}:dedup-already-in-${to}` });
+      }
+      const remaining = items(db, from).filter((item) => item.status === 'yellow' && item.disposition !== 'known-issue').length;
+      return { from, to, moved: toMove.map((item) => item.id), skippedAlreadyInTarget, remainingEligibleInSource: remaining, preserved };
+    });
+    if (importedFrom) debug.log('release.features', 'imported', { version: from });
+    if (importedTo) debug.log('release.features', 'imported', { version: to });
+    if (result.moved.length || result.skippedAlreadyInTarget.length) {
+      debug.log('release.features', 'cut-rollover-moved', { from, to, moved: result.moved, skipped: result.skippedAlreadyInTarget, remaining: result.remainingEligibleInSource, by });
+    }
+    return result;
+  } finally { db.close(); }
+}
 function moveOnLedger(ids: readonly string[], from: string, to: string, by: string, released: string, dev: string, reason: string | undefined, options: { clearDisposition?: boolean }, withSnapshot: boolean): { moved: string[]; snapshot?: Checklist } {
   validateVersion(from); validateVersion(to);
   if (from === to) throw new CliUserError('같은 판으로 옮길 수 없다');
@@ -515,11 +601,17 @@ function moveOnLedger(ids: readonly string[], from: string, to: string, by: stri
       const updateAssignment = db.query('UPDATE assignments SET version = ?, updated_at = ?, updated_by = ? WHERE feature_id = ? AND version = ?');
       const clearDisposition = db.query('UPDATE assignments SET disposition = NULL WHERE feature_id = ? AND version = ?');
       const updateEvidence = db.query('UPDATE evidence SET version = ? WHERE feature_id = ? AND version = ?');
+      // A writer is version-scoped history. Carry the last effective event, including a null reset,
+      // rather than reviving stale target history or renewing the original writer's lease timestamp.
+      const lastWriterBoundary = db.query("SELECT * FROM events WHERE version = ? AND feature_id = ? AND field IN ('writer', 'claim', 'status') ORDER BY seq DESC LIMIT 1");
       for (const id of ids) {
+        const boundary = lastWriterBoundary.get(from, id) as EventRow | null;
+        const writer = boundary?.field === 'writer' ? historyRow(boundary) : null;
         updateAssignment.run(to, at, by, id, from);
         if (options.clearDisposition) clearDisposition.run(id, to);
         updateEvidence.run(to, id, from);
         record(db, to, { at, by, id, field: 'move', from, to, released, dev, ...(reason !== undefined ? { reason } : {}) });
+        record(db, to, { at: writer?.at ?? at, by: writer?.by ?? by, id, field: 'writer', from: null, to: writer?.to ?? null, released, dev, reason: `carry writer from ${from}` });
       }
       return { moved: [...ids], ...(withSnapshot ? { snapshot: snapshot(db, to, released, dev) } : {}) };
     });

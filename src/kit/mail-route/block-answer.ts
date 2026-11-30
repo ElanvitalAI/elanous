@@ -11,6 +11,14 @@
 //    and on every steward tick: an answer row bound to the block (kit/work-pull/block-answers) ⊕ release (resume row → pool)
 //    or proceed (the cell comes back to the hand first) ⊕ one mail per hand. Crown stakes (money · security · irreversible ·
 //    scope) and approval/HOLD kinds are never answered here — one wake-now mail to the recipient. No rule → the block waits.
+// BLOCK-ANSWER-RUNNER-STATUS (대표 11-30 09:2x «BRD 가 3개가 블록인데 왜 OP 에게 안 갔나»): 11-30 BRD sat on 3 TC blocks and 1 JUD
+//    block, all «the existing runner's state · coordinates · raw output · receipt path» (27 of 69 ✋ overnight had the same
+//    shape) — answerFor was OP only, so a block on TC/JUD waited for a seat that was itself waiting. Two LOOKUP patterns answer
+//    for ANY recipient (`openPatterns`): E (--about runner) = the run doctor's ledger lookup (open PRs · run ledger · land
+//    ledger · PREGATE-GREEN receipts · the cell's writer → the last runner's PR/run/host/head/receipt and whether it lives ·
+//    none = «기존 수행선 없음 — 새로 실행 허용(재발사 아님)») · F (--about board) = the canonical board (HQ · activeBoardVersion
+//    · the cell's status/owner/writer). The lookup line rides the answer ({@link BlockFacts.detail}); its signer is
+//    `answerBy` (E = RUN-DOCTOR).
 // 세 얼굴: 관측 = block-answers.jsonl (auto: true · pattern) ⊕ the steward report blockAnswers KPI ⊕ log `steward.block.answer` ·
 // 판단 근거 = steward-mail.yaml blockAnswer (rules in order) over {@link BlockFacts} · 수복과 인계 = a failed write leaves the
 // block open (the next tick retries · the block clock still releases it at 90 min); crown → the recipient wakes.
@@ -19,7 +27,7 @@ import { prNamesCell } from '../../steward/space/cell-wait.js';
 
 // ── policy ─────────────────────────────────────────────────────────────────────────────
 
-export type BlockPattern = 'A' | 'B' | 'C' | 'D';
+export type BlockPattern = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
 export type BlockRuleAction = 'release' | 'proceed';
 export type WriterState = 'none' | 'live' | 'stale';
 
@@ -31,9 +39,14 @@ export interface BlockFacts {
   readonly ownPr: boolean;
   readonly otherWriter: WriterState;
   readonly cellPr: boolean;
+  /** BLOCK-ANSWER-RUNNER-STATUS — the runner lookup's verdict (E · `lookups.<about>`) · 'none' when not looked up ·
+   *  'unknown' when the lookup failed (no rule answers on it: the block waits — never «no runner» without the ledgers). */
+  readonly runner?: WriterState | 'unknown';
+  /** The lookup's one line (E · F) — rides the answer text, never matched on. */
+  readonly detail?: string;
 }
-type FactKey = keyof BlockFacts;
-const FACT_KEYS: readonly FactKey[] = ['kind', 'about', 'otherWip', 'ownPr', 'otherWriter', 'cellPr'];
+type FactKey = Exclude<keyof BlockFacts, 'detail'>;
+const FACT_KEYS: readonly FactKey[] = ['kind', 'about', 'otherWip', 'ownPr', 'otherWriter', 'cellPr', 'runner'];
 
 export interface BlockRule { readonly pattern: BlockPattern; readonly when: Readonly<Partial<Record<FactKey, string | boolean>>>; readonly action: BlockRuleAction }
 
@@ -44,9 +57,19 @@ export interface BlockAnswerPolicy {
   readonly escalateKinds: ReadonlySet<string>;
   readonly rules: readonly BlockRule[];
   readonly answers: Readonly<Record<string, string>>;
+  /** BLOCK-ANSWER-RUNNER-STATUS — patterns answered whatever the recipient (a ledger lookup, not the recipient's judgement). */
+  readonly openPatterns: ReadonlySet<string>;
+  /** The answer's signer per pattern (E = RUN-DOCTOR) · absent = the steward's voice. */
+  readonly answerBy: Readonly<Record<string, string>>;
+  /** `--about` topic → lookup id (runner-status · board-canon) — the live facts reader runs it for that topic only. */
+  readonly lookups: Readonly<Record<string, string>>;
+  /** `eln work block` without --about: kinds inferred · topic when another seat writes / an open PR names the cell · else. */
+  readonly inferAbout: { readonly kinds: ReadonlySet<string>; readonly whenHeld: string; readonly otherwise: string };
+  /** The one successor sentence (`eln work who` ⊕ the ✋ DEPENDENCY_WAIT answer). */
+  readonly successor: string;
 }
 
-const PATTERNS = new Set<string>(['A', 'B', 'C', 'D']);
+const PATTERNS = new Set<string>(['A', 'B', 'C', 'D', 'E', 'F']);
 const ACTIONS = new Set<string>(['release', 'proceed']);
 const low = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 const up = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');
@@ -62,7 +85,7 @@ export function parseBlockAnswerPolicy(raw: unknown, problems: string[]): BlockA
     const when = (x.when && typeof x.when === 'object' ? x.when : {}) as Record<string, unknown>;
     const keys = Object.keys(when);
     if (!PATTERNS.has(pattern) || !ACTIONS.has(action) || !keys.length || keys.some((k) => !FACT_KEYS.includes(k as FactKey))) {
-      problems.push(`blockAnswer.rules[${i}]: needs pattern A|B|C|D · action release|proceed · when over ${FACT_KEYS.join('/')}`);
+      problems.push(`blockAnswer.rules[${i}]: needs pattern ${[...PATTERNS].join('|')} · action release|proceed · when over ${FACT_KEYS.join('/')}`);
       continue;
     }
     const w: Partial<Record<FactKey, string | boolean>> = {};
@@ -73,31 +96,53 @@ export function parseBlockAnswerPolicy(raw: unknown, problems: string[]): BlockA
   const a = (doc.answers && typeof doc.answers === 'object' ? doc.answers : {}) as Record<string, unknown>;
   for (const [k, v] of Object.entries(a)) if (typeof v === 'string' && v.trim()) answers[k.trim()] = v.trim();
   for (const r of rules) if (!answers[`${r.pattern}-${r.action}`]) problems.push(`blockAnswer.answers: missing ${r.pattern}-${r.action}`);
+  const map = (raw: unknown, key: (k: string) => string, val: (v: string) => string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const o = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(o)) if (typeof v === 'string' && v.trim() && key(k)) out[key(k)] = val(v);
+    return out;
+  };
   return {
     answerFor: set(doc.answerFor, up), topics: set(doc.topics, low), crownTopics: set(doc.crownTopics, low),
     escalateKinds: set(doc.escalateKinds, low), rules, answers,
+    openPatterns: new Set([...set(doc.openPatterns, up)].filter((x) => PATTERNS.has(x))),
+    answerBy: map(doc.answerBy, up, up), lookups: map(doc.lookups, low, low),
+    inferAbout: (() => {
+      const o = (doc.inferAbout && typeof doc.inferAbout === 'object' ? doc.inferAbout : {}) as Record<string, unknown>;
+      return { kinds: set(o.kinds, low), whenHeld: low(o.whenHeld), otherwise: low(o.otherwise) };
+    })(),
+    successor: typeof doc.successor === 'string' ? doc.successor.trim() : '',
   };
 }
 
 // ── one block ──────────────────────────────────────────────────────────────────────────
 
-export interface OpenBlock { readonly version: string; readonly cell: string; readonly by: string; readonly on: string; readonly at: string; readonly kind?: string; readonly about?: string; readonly reason?: string }
+export interface OpenBlock { readonly version: string; readonly cell: string; readonly by: string; readonly on: string; readonly at: string; readonly kind?: string; readonly about?: string; readonly reason?: string;
+  /** BLOCK-ANSWER-RUNNER-STATUS — `eln work block --ref pr:<n>|run:<id>|cell:<id>` (structured · what the lookup reads). */
+  readonly refs?: readonly string[] }
 
 export type BlockAnswerDecision =
-  | { readonly verdict: 'answer'; readonly pattern: BlockPattern; readonly action: BlockRuleAction; readonly text: string; readonly rule: number }
+  | { readonly verdict: 'answer'; readonly pattern: BlockPattern; readonly action: BlockRuleAction; readonly text: string; readonly rule: number; readonly voice?: string }
   | { readonly verdict: 'crown'; readonly why: string }
   | { readonly verdict: 'wait'; readonly why: 'not-for-steward' | 'no-rule' };
 
-/** The table's answer for one block. Pure: crown stakes / escalate kinds first, then the rules in order. */
+/** The table's answer for one block. Pure: crown stakes / escalate kinds first, then the rules in order. A recipient outside
+ *  answerFor gets only the open (lookup) patterns. */
 export function decideBlockAnswer(block: OpenBlock, facts: BlockFacts, policy: BlockAnswerPolicy): BlockAnswerDecision {
-  if (!policy.answerFor.has(up(block.on))) return { verdict: 'wait', why: 'not-for-steward' };
+  const forSteward = policy.answerFor.has(up(block.on));
+  const open = policy.openPatterns ?? new Set<string>();
+  if (!forSteward && !policy.rules.some((r) => open.has(r.pattern))) return { verdict: 'wait', why: 'not-for-steward' };
   if (facts.about && policy.crownTopics.has(facts.about)) return { verdict: 'crown', why: `about:${facts.about}` };
   if (policy.escalateKinds.has(facts.kind)) return { verdict: 'crown', why: `kind:${facts.kind}` };
   for (const [i, r] of policy.rules.entries()) {
+    if (!forSteward && !open.has(r.pattern)) continue;
     const hit = Object.entries(r.when).every(([k, v]) => facts[k as FactKey] === v);
-    if (hit) return { verdict: 'answer', pattern: r.pattern, action: r.action, text: policy.answers[`${r.pattern}-${r.action}`] ?? '', rule: i };
+    if (!hit) continue;
+    const base = policy.answers[`${r.pattern}-${r.action}`] ?? '';
+    const voice = policy.answerBy?.[r.pattern];
+    return { verdict: 'answer', pattern: r.pattern, action: r.action, text: facts.detail ? `${base} · 조회: ${facts.detail}` : base, rule: i, ...(voice ? { voice } : {}) };
   }
-  return { verdict: 'wait', why: 'no-rule' };
+  return { verdict: 'wait', why: forSteward ? 'no-rule' : 'not-for-steward' };
 }
 
 export interface FactInput {
@@ -108,6 +153,8 @@ export interface FactInput {
   readonly prs: readonly (DoorPr & { readonly draft?: boolean })[];
   readonly nowMs: number;
   readonly pull: Pick<PullPolicy, 'writerLeaseMin' | 'doorPrHoldMin'>;
+  /** BLOCK-ANSWER-RUNNER-STATUS — the lookup result for this block's topic (live: kit/mail-route/runner-status) · absent = none. */
+  readonly lookup?: { readonly state?: WriterState; readonly line: string } | null;
 }
 
 const ownerSeat = (owner: string | undefined): string => up((owner ?? '').split('/')[0]);
@@ -132,6 +179,7 @@ export function blockFacts(input: FactInput): BlockFacts {
   return {
     kind: low(block.kind) || 'question', about: low(block.about), otherWip, ownPr, otherWriter,
     cellPr: prs.some((pr) => prNamesCell(pr, block.cell)),
+    runner: input.lookup === null ? 'unknown' : input.lookup?.state ?? 'none', ...(input.lookup?.line ? { detail: input.lookup.line } : {}),
   };
 }
 
@@ -139,14 +187,14 @@ export function blockFacts(input: FactInput): BlockFacts {
 
 export interface ApplyDeps {
   readonly now: Date;
-  /** The steward's mail address (steward-mail trigger loop.voice). */
+  /** The steward's mail address (graphs/loop-agents/steward-mail identity.address = COS) — also the head of its mail bodies. */
   readonly voice: string;
   /** Write the answer row (idempotent by block) · false = not written. */
   readonly answer: (block: OpenBlock, row: { pattern: string; action: 'proceed' | 'release' | 'escalate'; text: string }) => boolean;
   /** Close the block (resume row) · false = not written. */
   readonly resume: (block: OpenBlock, reason: string) => boolean;
   /** One mail, idempotent by key · id or null. */
-  readonly post: (key: string, input: { to: string; kind: string; intent: string; body: string; refs: string[] }) => number | null;
+  readonly post: (key: string, input: { to: string; kind: string; intent: string; body: string; refs: string[]; from?: string }) => number | null;
 }
 
 export interface Applied { readonly block: OpenBlock; readonly decision: BlockAnswerDecision; readonly written: boolean }
@@ -154,9 +202,9 @@ export interface Applied { readonly block: OpenBlock; readonly decision: BlockAn
 export const blockIdOf = (b: Pick<OpenBlock, 'version' | 'cell' | 'at'>): string => `block:${b.version}:${b.cell}:${b.at}`;
 
 /** The hand's answer mail (one per block · the hand's router opens a turn: an order from the steward). */
-export function handAnswerBody(b: OpenBlock, d: Extract<BlockAnswerDecision, { verdict: 'answer' }>): string {
+export function handAnswerBody(b: OpenBlock, d: Extract<BlockAnswerDecision, { verdict: 'answer' }>, voice: string): string {
   const next = d.action === 'release' ? `칸 ${b.cell} 은 풀로 갔다 — 너는 지금 수행선을 계속하거나 eln work next.` : `칸 ${b.cell} 은 너에게 먼저 돌아간다 — eln work next 로 다시 잡고 진행.`;
-  return `[steward:mail · 자동 답 ${d.pattern} · ${b.version}] ${b.cell} (blocked-on ${up(b.on)}) — ${d.text}\n${next}`;
+  return `[${up(d.voice ?? voice)} · 자동 답 ${d.pattern} · ${b.version}] ${b.cell} (blocked-on ${up(b.on)}) — ${d.text}\n${next}`;
 }
 
 /** Apply the table to one block: answer row ⊕ resume (release) ⊕ the hand's mail · crown → one wake mail to the recipient. */
@@ -165,13 +213,13 @@ export function applyBlockAnswer(b: OpenBlock, d: BlockAnswerDecision, deps: App
   const refs = [`cell:${b.cell}`, `blocked-on:${up(b.on)}`, `block-answer:${blockIdOf(b)}`];
   if (d.verdict === 'crown') {
     const id = deps.post(`steward-block:${blockIdOf(b)}:crown`, { to: up(b.on), kind: 'decision', intent: 'decision',
-      body: `[steward:mail · 결정 필요 · ${d.why}] ${b.cell} (${b.version}) — ${up(b.by)} 가 ${up(b.on)} 의 결정을 기다린다: ${b.reason ?? ''}. 답 = eln work answer ${b.cell} --text "<결정>"`,
+      body: `[${up(deps.voice)} · 결정 필요 · ${d.why}] ${b.cell} (${b.version}) — ${up(b.by)} 가 ${up(b.on)} 의 결정을 기다린다: ${b.reason ?? ''}. 답 = eln work answer ${b.cell} --text "<결정>"`,
       refs: [...refs, 'reason:HUMAN_DECISION'] });
     return { block: b, decision: d, written: id !== null };
   }
   if (!deps.answer(b, { pattern: d.pattern, action: d.action, text: d.text })) return { block: b, decision: d, written: false };
   if (d.action === 'release') deps.resume(b, `auto-answer:${d.pattern}`);
-  deps.post(`steward-block:${blockIdOf(b)}:answer`, { to: up(b.by), kind: 'request', intent: 'request', body: handAnswerBody(b, d), refs });
+  deps.post(`steward-block:${blockIdOf(b)}:answer`, { to: up(b.by), kind: 'request', intent: 'request', body: handAnswerBody(b, d, deps.voice), refs, ...(d.voice ? { from: d.voice } : {}) });
   return { block: b, decision: d, written: true };
 }
 

@@ -1,6 +1,7 @@
 import type { Key } from '../../tui.js';
 import type { InlinePanelSpec } from './inline-panel.js';
 import type { NextTuiQueueItem } from '../core/queue.js';
+import { C } from '../../tui.js';
 
 /**
  * ELN-QUEUE-ITEM-CONTROLS (IMPL-TASK-QUEUE-1117 · contract 내부 문서 `ELN-STEER-AND-TOOL-WATCHDOG` §6).
@@ -8,7 +9,7 @@ import type { NextTuiQueueItem } from '../core/queue.js';
  * reads items and returns intents; entry.ts applies them through the queue (which refuses non-`queued` items).
  */
 /** The ITEM-STATE read model (`queue.items`); only the fields this panel reads. */
-export type QueuePanelItem = Pick<NextTuiQueueItem, 'id' | 'seq' | 'kind' | 'delivery' | 'mode' | 'status' | 'text' | 'replacementCandidateFor'>;
+export type QueuePanelItem = Pick<NextTuiQueueItem, 'id' | 'seq' | 'kind' | 'delivery' | 'mode' | 'status' | 'text' | 'replacementCandidateFor' | 'enqueuedAt'>;
 
 export type QueuePanelAction =
   | { readonly kind: 'moved' | 'closed' }
@@ -64,12 +65,15 @@ export function queuePanelSpec(items: readonly QueuePanelItem[], selected: numbe
  * person reads what waits before ↑ opens this panel. Notices wait on their own surfaces, not here.
  * Screen room first: the rest is counted, not listed (↑ then Enter edit shows any full text).
  */
-export function queueWaitRows(items: readonly QueuePanelItem[], compact: boolean): string[] {
+export function queueWaitRows(items: readonly QueuePanelItem[], compact: boolean, waitedSeconds: number | null = null): string[] {
   const waiting = queuePanelOrder(items).filter((item) => item.kind === 'user');
   if (waiting.length === 0) return [];
   // OP #129544 ②: the head row counts the PERSON utterances waiting (알림·notice counts live on
   // their own surfaces — the alarm's queued count never covers this one).
-  const rows = [`사람 대기 ${waiting.length}개`];
+  // HUMAN-INPUT-FIRST PR-B (대표 11-30): while a turn runs the head row also says how long the oldest line has waited,
+  // where it joins, and the key that sends it now (shown only while person lines wait).
+  const rows = [waitedSeconds === null ? `사람 대기 ${waiting.length}개`
+    : `사람 대기 ${waiting.length}개 · ${waitedSeconds}s · 다음 도구 경계에서 합류 · Ctrl+Enter 지금 끼어들기`];
   // 출처: OP #127947 대기 발화 표시 — 화면 여유 기준: 넓은 화면 최대 3행, 좁은 화면(compact) 2행.
   const max = compact ? 2 : 3;
   rows.push(...waiting.slice(0, max).map((item, index) =>
@@ -196,4 +200,14 @@ export function queuePanelMove(items: readonly QueuePanelItem[], selected: numbe
   const count = queuePanelOrder(items).length;
   if (count === 0) return 0;
   return (selected + (direction === 'up' ? -1 : 1) + count) % count;
+}
+
+/**
+ * HUMAN-INPUT-FIRST PR-B (대표 11-30 11:5x «대기 중인 발화 색이 너무 어둡게») — a waiting person row is never dim: the head
+ * row in bold body text, each «나:» row in the accent (person/keybind blue) — at least as bright as body text. It stays a
+ * plain foreground run, so it never looks like the ACTIVE person turn (that one is the user turn band · OP #130683).
+ * Machine waits (notices · mail) keep their own dim surfaces.
+ */
+export function paintQueueWaitRow(row: string): string {
+  return row.startsWith('사람 대기') ? C.bold(row) : C.accent(row);
 }

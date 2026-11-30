@@ -491,7 +491,7 @@ describe('ops-ledger checklist tools (판)', () => {
     await dispatchChecklistAdd({ id: 'P1', title: 'pred', version: '9.9.9' });
     await dispatchChecklistAdd({ id: 'E1', title: 'edit', version: '9.9.9', owner: 'OP', priority: 'P1' });
     const edits: Array<[string, string]> = [
-      ['priority', 'P0'], ['disposition', 'known-issue'], ['kind', 'postpub'], ['dispatchKind', 'measure'],
+      ['priority', 'P0'], ['disposition', 'known-issue'], ['kind', 'screen'], ['dispatchKind', 'ops'],
       ['deadlineVersion', '9.9.10'], ['predecessors', 'P1'], ['ceoMinutes', '15'], ['ceoDate', '2026-10-15'], ['accelerator', 'true'],
     ];
     for (const [field, value] of edits) {
@@ -501,7 +501,7 @@ describe('ops-ledger checklist tools (판)', () => {
     }
     const cell = listChecklist('9.9.9').items.find(item => item.id === 'E1')!;
     expect(cell).toMatchObject({
-      owner: 'OP', priority: 'P0', disposition: 'known-issue', kind: 'postpub', dispatchKind: 'measure',
+      owner: 'OP', priority: 'P0', disposition: 'known-issue', kind: 'screen', dispatchKind: 'ops',
       deadlineVersion: '9.9.10', predecessors: ['P1'], ceoMinutes: 15, ceoDate: '2026-10-15', accelerator: true,
     });
     await dispatchChecklistEdit({ id: 'E1', version: '9.9.9', field: 'predecessors', value: '' });

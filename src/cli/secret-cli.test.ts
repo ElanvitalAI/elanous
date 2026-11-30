@@ -32,6 +32,10 @@ test('secret set prompts hidden input and never renders or logs the submitted va
   await parse(f, 'secret', 'set', 'exa');
   expect(f.values.get('exa')).toBe('mock-secret-value');
   expect(f.output).toEqual(['saved exa · mock-empty']);
+  expect(f.errors).toEqual([
+    'Paste the value for exa and press Enter (input is hidden)',
+    'Saved exa: moc…ue (17 chars)',
+  ]);
   expect(`${f.output.join('\n')}\n${f.errors.join('\n')}`).not.toContain('mock-secret-value');
   expect(f.exitCodes).toEqual([0]);
 });

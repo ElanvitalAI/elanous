@@ -86,7 +86,7 @@ export const focusedCounts = (f: Focused | null): { pass: number; fail: number }
 
 export type RefusalClass =
   | 'no-receipt' | 'stale-head' | 'focused-unreadable' | 'baseline-failing-focused' | 'no-focused-stage'
-  | 'isolation-gate' | 'test-interference' | 'tsc' | 'merge-conflict' | 'base-not-main' | 'review-disposition'
+  | 'isolation-gate' | 'test-interference' | 'ratchet-preflight' | 'tsc' | 'merge-conflict' | 'base-not-main' | 'review-disposition'
   | 'security-finding' | 'review-required' | 'held' | 'stale-base-revert' | 'head-moved' | 'main-moved-overlap' | 'gh-error' | 'land-error'
   | 'needs-finisher' | 'tsc-timeout' | 'pregate-red';
 
@@ -147,15 +147,16 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
     case 'baseline-failing-focused': return { to: 'author', fix: `focused set has failing tests (${extra}) — if they already fail on main, re-scope focused to the changed files' tests; else fix them, push, re-run pregate` };
     case 'no-focused-stage': return { to: 'author', fix: 'receipt has no focused tests but the PR changes code — add the changed files\' tests to the focused set and re-run pregate' };
     case 'isolation-gate': return { to: 'author', fix: 'isolation gate failed on the merge result — replace homedir()/~ hardcodes with effectiveInstanceRoot()/config-dir paths, push, re-run pregate' };
-    // rc 6 of the land command = the always-ratchets preflight on the merge result (enqueue-ratchet-preflight) — any ratchet,
-    // not only test-interference (11-29: 13 of 17 «test-interference» refusals were resource-facts / policy-constants growth).
-    case 'test-interference': return { to: 'author', fix: `ratchet preflight failed on the merge result${extra ? ` (${extra})` : ''} — fix the named ratchet rows (move hardcoded host / seat / threshold literals to the policy or resource-facts kit), merge origin/main, push, re-run pregate` };
-    case 'tsc': return { to: 'author', fix: 'tsc preflight failed on the merge result — `git merge origin/main`, fix type errors, push, re-run pregate' };
+    // rc 6 of the land command = the always-ratchets preflight on the merge result (enqueue-ratchet-preflight):
+    // separate true test-interference ratchet failures from generic ratchet-preflight failures (resource-facts / policy-constants / gh-door-spawn / rules-contract).
+    case 'test-interference': return { to: 'author', fix: `test-interference ratchet failed on the merge result${extra ? ` (${extra})` : ''} — run \`bun scripts/ratchets/test-interference-patterns.ts\` on changed test files, fix the named pattern, merge origin/main, push, re-run pregate` };
+    case 'ratchet-preflight': return { to: 'author', fix: `ratchet preflight failed on the merge result${extra ? ` (${extra})` : ''} — fix the named ratchet rows (move hardcoded host / seat / model / expiry / path / threshold literals to the policy or resource-facts kit; gh spawns to gh-cli), merge origin/main, push, re-run pregate` };
+    case 'tsc': return { to: 'author', fix: `tsc preflight failed on the merge result${extra ? ` (${extra})` : ''} — \`git merge origin/main\`, fix type errors, push, re-run pregate` };
     case 'merge-conflict': return { to: 'author', fix: 'merge conflict / base moved — `git fetch && git merge origin/main`, resolve, push, re-run pregate' };
     case 'base-not-main': return { to: 'author', fix: `base is ${extra} (stacked PR) — land the base PR first or retarget to main` };
     case 'review-disposition': return { to: 'author', fix: 'Terra same-head findings lack dispositions — answer each finding (fixed-in-this-head / out-of-scope-followup …) in the waiver' };
     case 'security-finding': return { to: 'author', fix: `Terra security-4 finding(s) open: ${extra} — fix them (these bind); other findings stay FU` };
-    case 'review-required': return { to: 'author', fix: `security-4 path changed (${extra}) — needs a Terra PASS/WARN with no security finding on this head: \`elanous self review ${pr.number} --model gpt-6.1-terra\`` };
+    case 'review-required': return { to: 'author', fix: `security-4 path changed (${extra}) — needs a review PASS/WARN with no security finding on this head: \`elanous self review ${pr.number}\` (graphs/policies/review-mix.yaml picks terra | claude-acp)` };
     case 'held': return { to: 'OP', fix: `held: ${extra} — \`eln land unhold ${pr.number}\` when cleared` };
     case 'stale-base-revert': return { to: 'author', fix: `the merge result wipes out recent main commits (${extra}) — \`git fetch && git merge origin/main\`, keep their lines, push, re-run pregate` };
     case 'head-moved': return { to: 'author', fix: 'head moved during the land — the graph re-evaluates the new head after its pregate receipt' };
@@ -255,6 +256,13 @@ export function decide(f: Facts): Decision {
   return { action: 'land', lane, why: `same-head receipt ${f.receipt.dir.split('/').pop()}${reuse} · ${focusedTxt}${terraTxt}` };
 }
 
+/** Preserve bounded, actionable TypeScript diagnostics from the integrated preflight. */
+export function tscCause(text: string): string {
+  const lines = text.split('\n').filter(l => l.startsWith('TSC_ERR '));
+  const errors = [...new Set(lines.map(l => l.slice('TSC_ERR '.length).trim()).filter(Boolean))];
+  return errors.length ? ` · ${errors.slice(0, 3).map(e => e.slice(0, 240)).join(' | ')}${errors.length > 3 ? ` (+${errors.length - 3} more)` : ''}` : '';
+}
+
 /** The ratchet rows behind a preflight STOP (enqueue-ratchet-preflight prints `RATCHET_TEST` lines): failing test titles and
  *  the growth rows («file: kind N > M») — the cause the owner fixes (11-29: only «STOP preflight rc=1» was kept). '' = none. */
 export function ratchetCause(text: string): string {
@@ -265,11 +273,20 @@ export function ratchetCause(text: string): string {
   return parts.length ? ` · ratchet: ${parts.join(' | ')}`.slice(0, 480) : '';
 }
 
+/** True when an rc=6 land-preflight output carries an actual test-interference failure (not another ratchet). */
+export function isTestInterferencePreflight(rawText: string): boolean {
+  const relevant = rawText
+    .split('\n')
+    .filter(l => /^\s*(?:RATCHET_TEST|STOP|REFUSE)\b/.test(l))
+    .join('\n');
+  return /test-interference|test interference|래칫 — 허용 목록|허용 목록 밖 새 위반|\[(?:body-dynamic-import|chdir-without-restore|env-without-restore|bare-unmount-with-window|short-child-timeout)\]/iu.test(relevant);
+}
+
 /** op-direct-land-v2.sh / coach-land.sh exit code + output → refusal class (the STOP lines of 11-25). */
-export function classifyLandExit(rc: number, text: string): RefusalClass | null {
+export function classifyLandExit(rc: number, rawText: string): RefusalClass | null {
   if (rc === 0) return null;
   // Only the STOP/REFUSE lines decide (OK lines of earlier checks mention the same check names).
-  text = text.split('\n').filter(l => /^\s*(STOP|REFUSE)\b/.test(l)).join('\n');
+  const text = rawText.split('\n').filter(l => /^\s*(STOP|REFUSE)\b/.test(l)).join('\n');
   if (/verdict-hold/.test(text)) return 'held';
   if (/STOP 같은 head|pregate 영수 없음/.test(text)) return 'no-receipt';
   if (/STOP focused/.test(text)) return /[1-9]\d* fail/.test(text) ? 'baseline-failing-focused' : 'no-focused-stage';
@@ -278,7 +295,7 @@ export function classifyLandExit(rc: number, text: string): RefusalClass | null 
   switch (rc) {
     case 4: return /REFUSE base=/.test(text) ? 'base-not-main' : 'no-focused-stage';
     case 5: return 'review-disposition';
-    case 6: return 'test-interference';
+    case 6: return isTestInterferencePreflight(rawText) ? 'test-interference' : 'ratchet-preflight';
     case 7: return 'merge-conflict';
     case 8: return 'baseline-failing-focused';
     case 9: return 'isolation-gate';
@@ -414,6 +431,9 @@ export interface LandDeps {
   retargetToMain?(pr: PrInfo): { ok: boolean; why?: string };
   /** STALE-PR-24H reap: the PR's whole diff is already in main (merge-tree of head into main = main's tree). */
   superseded?(pr: PrInfo): boolean;
+  /** LOOP-TICK-ORPHANS (11-30): one fetch per tick for every PR the reap loop will read (origin/main ⊕ their heads) —
+   *  `superseded` then reads locally instead of fetching per PR (≈90 stale PRs × a fetch each kept the tick past 10 min). */
+  prefetchHeads?(prs: readonly PrInfo[]): void;
   closePr?(pr: PrInfo, comment: string): { ok: boolean; why?: string };
   /** LAND-CELL-LINK: the cell of the release in play this PR belongs to · null = none · undefined = no release/checklist (skip). */
   cellLink?(pr: PrInfo): CellMatch | null | undefined;
@@ -607,6 +627,14 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       }
       return out;
     }
+    // Pregate and smart-merge jobs can themselves move a PR head. Reconcile
+    // their durable book before choosing land candidates, then serialize landing
+    // against every still-running job for that PR (including an older head).
+    const finBook = d.finisher ? readBook(d.stateRoot) : null;
+    const finDeps: FinishDeps | null = d.finisher ? { ...d.finisher, now: d.now, hasReceipt: (n, h) => { try { const r = d.receipt(n, h); return r ? { baseline: !!r.focusedBaseline, tscTimeout: !!redVerdict(r)?.tscTimeout } : null; } catch { return null; } } } : null;
+    const currentPrs = new Map(prs.map(p => [p.number, p] as const));
+    const settledFinishes = finBook && finDeps ? settle(finBook, { ...finDeps, headNow: n => currentPrs.get(n)?.head }) : [];
+    const activeFinisherPrs = new Set(finBook ? Object.values(finBook.jobs).filter(j => j.state === 'running' || j.state === 'resolving').map(j => j.pr) : []);
     const holds = readHolds(d.stateRoot);
     const landedPrs = new Set(rows.filter(r => r.event === 'landed').map(r => r.pr));
     const touched = new Set<string>(); let used = 0;
@@ -690,6 +718,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       const inFlight = rows.some(x => x.pr === pr.number && x.head === pr.head && x.event === 'landing')
         && !rows.some(x => x.pr === pr.number && x.head === pr.head && (x.event === 'landed' || x.event === 'refused'));
       if (dec.action === 'land' && inFlight && d.mode === 'live') dec = { action: 'wait', why: 'land in flight' };
+      if (dec.action === 'land' && activeFinisherPrs.has(pr.number)) dec = { action: 'wait', why: 'finisher in flight · retry after it settles' };
       if (dec.action === 'land' && gateRefusal) dec = { action: 'refuse', cls: gateRefusal.cls!, why: `gate refused this head: ${gateRefusal.why ?? ''}` };
       // OUTCOME-DONE-ALARMS: «ready to land» = every gate passes for this head and no gate refusal binds it (before slots /
       // overlap / in-flight waits). 11-29: «ready 19» counted sticky gate refusals too — they are their own number now.
@@ -728,8 +757,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         if (!d.dry && (d.mode === 'live' || d.cardSeat)) for (const to of mailable(d.cardSeat ? [d.cardSeat] : [owner])) d.post(to, `[land-graph · stall] #${pr.number} ready ${STALL_MIN}+ min, not landed: ${dec.why}`);
       }
       if (dec.action !== 'land') continue;
-      used++; pr.files.forEach(f => touched.add(f));
-      if (d.mode === 'shadow' || d.dry) continue;
+      if (d.mode === 'shadow' || d.dry) { used++; pr.files.forEach(f => touched.add(f)); continue; }
 
       // Live: re-check head and hold right before the merge (head moved / JUD hold mid-land).
       const fresh = await d.prNow(pr.number).catch(() => null);
@@ -768,6 +796,9 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         cellRow.action = a.ok ? 'attached' : 'attach-failed';
         if (a.why) cellRow.why = a.why;
       }
+      // Reserve capacity and paths only once all live checks have passed. A stale
+      // snapshot or new hold must not starve the next ready PR in this tick.
+      used++; pr.files.forEach(f => touched.add(f));
       row({ pr: pr.number, head: pr.head, event: 'landing' });
       const ctx = { ...(dec.lane ? { lane: dec.lane } : {}), baselineDiff: facts.baselineDiff ?? null, tscAttempt: tscTries(rows, pr.number, pr.head) };
       let res = await d.land(pr, receipt!, dec.why, ctx).catch(e => ({ rc: 99, text: String(e) }));
@@ -785,7 +816,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       }
       if (cls && after?.state !== 'MERGED') {
         const stop = res.text.split('\n').filter(l => /STOP|REFUSE/.test(l)).pop() ?? `rc=${res.rc}`;
-        row({ pr: pr.number, head: pr.head, event: 'refused', cls, why: cls === 'test-interference' ? `${stop}${ratchetCause(res.text)}` : stop, ctx: ctxNow });
+        const cause = cls === 'test-interference' || cls === 'ratchet-preflight' ? ratchetCause(res.text) : cls === 'tsc' ? tscCause(res.text) : '';
+        row({ pr: pr.number, head: pr.head, event: 'refused', cls, why: `${stop}${cause}`, ctx: ctxNow });
         // SMART-MERGE: a land-time conflict with main is the finisher's — smart refresh this tick (resolved push or a
         // needs-finisher card with the hunks), no author card.
         if ((cls === 'merge-conflict' || cls === 'stale-base-revert') && d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef) {
@@ -793,18 +825,22 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           continue;
         }
         // TSC-TIMEOUT at land time: retried next tick on the next host; the RES card only once the retries are spent.
-        if (cls !== 'tsc-timeout' || tscTries(rows, pr.number, pr.head) >= TSC_LAND_RETRIES) sendCard(pr.number, pr.head, card(cls, pr, `rc=${res.rc}`, d.cardSeat, d.org), cls);
+        if (cls !== 'tsc-timeout' || tscTries(rows, pr.number, pr.head) >= TSC_LAND_RETRIES) sendCard(pr.number, pr.head, card(cls, pr, `rc=${res.rc}${cause}`, d.cardSeat, d.org), cls);
         continue;
       }
       row({ pr: pr.number, head: pr.head, event: 'landed', why: dec.why, doneAt: d.now().toISOString() }); out.landed.push(pr.number);
       notice(pr, dec.why);
     }
+    // STAGE-SLOTS-AUTO ①: the land signal goes out as soon as the lands are decided and run — the finisher pass · incidents ·
+    // stale reap · aging below can hold the tick (and its lock) for 20+ min (11-30 17:03 tick: landed at 17:25, lock held at 17:48),
+    // and a row written only at the very end read as «no signal» to the allocator, which pinned the cap.
+    if (!d.dry && !d.synthetic && d.stageSignal) { try { d.stageSignal(out, rows.slice(firstNewRow), now); } catch { /* fail-open: the allocator keeps its last cap */ } }
     // Finisher pass: settle running pregates, then launch / refresh this tick's candidates (bounded · deduped by head).
-    if (d.finisher) {
-      const book = readBook(d.stateRoot);
-      const fd: FinishDeps = { ...d.finisher, now: d.now, hasReceipt: (n, h) => { try { const r = d.receipt(n, h); return r ? { baseline: !!r.focusedBaseline, tscTimeout: !!redVerdict(r)?.tscTimeout } : null; } catch { return null; } } };
-      const cur = new Map(prs.map(p => [p.number, p] as const));
-      for (const j of settle(book, { ...fd, headNow: n => cur.get(n)?.head })) {
+    if (finBook && finDeps) {
+      const book = finBook;
+      const fd = finDeps;
+      const cur = currentPrs;
+      for (const j of settledFinishes) {
         const p = cur.get(j.pr);
         if (j.state !== 'failed' || !p || p.head !== j.head) continue;
         if (j.kind === 'refresh' || j.kind === 'rebuild') sendCard(p.number, p.head, card('needs-finisher', p, j.why ?? 'LLM capsule failed', d.cardSeat, d.org), 'needs-finisher');
@@ -837,6 +873,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     if (d.reap && d.superseded) {
       out.reaped = [];
       const byNo = new Map(prs.map(p => [p.number, p] as const));
+      try { d.prefetchHeads?.(out.stale.map(s => byNo.get(s.pr)!).filter(Boolean)); } catch { /* fail-open: superseded fetches on its own */ }
       for (const s of out.stale) {
         const p = byNo.get(s.pr)!;
         const sup = (() => { try { return d.superseded!(p); } catch { return false; } })();
@@ -855,8 +892,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         deferred: out.incidents.deferred, ownerActedRatio: out.incidents.ownerActedRatio, acted: out.incidents.acted, expired: out.incidents.expired } } : {}),
       ...(out.aging ? { aging: { drafted: agingBy('drafted'), wouldDraft: agingBy('would-draft'), draftFailed: agingBy('draft-failed'), deferred: agingBy('deferred'),
         closeProposals: [...agingBy('proposed'), ...agingBy('proposed-before'), ...agingBy('would-propose')] } } : {}) }));
-    // STAGE-SLOTS-BY-PRESSURE: one land signal per real tick (waiting · refusals · landed) for the guardian's slot allocator.
-    if (!d.dry && !d.synthetic && d.stageSignal) { try { d.stageSignal(out, rows.slice(firstNewRow), now); } catch { /* fail-open: the allocator keeps its last cap */ } }
+    // STAGE-SLOTS-BY-PRESSURE: one land signal per real tick (waiting · refusals · landed) — written above, right after the lands.
     return out;
   } finally { release(); }
 }

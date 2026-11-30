@@ -10,6 +10,7 @@ import { dueSubAgents, memorySpawnLedger, runSubAgents, worldEvents, type KpiRow
 import { accountEntries, annotateRoutes, judgeFuel, type FuelRoutes, type UsageSnapshot } from './fuel.js';
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
 import { codexAuthMeta, credentialId, packCredentialHomes, refreshAdvanced, refreshDue, reloginCard, unrefreshedSoon, type KeyCard, type KeyRefreshResult } from '../kit/credential-keeper/index.js';
+import { duplicateOwnerAccounts, judgeRemoteMirror, ownerAccountName, type OwnerAccount, type RemoteMirrorVerdict, type RemoteProbe } from '../kit/credential-keeper/remote-mirror.js';
 import { diffWorld, hostEntries, readPulseSnapshot, supervisorEntries, writePulseSnapshot, type SupervisorIn, type WorldChange, type WorldEntry } from './world.js';
 import { gp, guardianDef, type GuardianSub } from './def.js';
 import { mergeLadder, reconcileDetector, type DetectorObs, type LadderResult } from './ladder.js';
@@ -36,6 +37,16 @@ export interface PulseDeps {
   raiseKeyCard?(card: KeyCard, ref: string): string | null;
   /** the existing secret-exposure scan in shadow mode (logs · decisions · context) */
   scanSecrets(): ExposureIn[];
+  /** REMOTE-CRED-MIRROR-FRESH — the remote tab hosts (the els host ledger) · absent = no remote check this install */
+  remoteHosts?(): string[];
+  /** one bounded metadata probe of a remote host's codex mirror ⊕ static lease metas (never a value) · null = not reachable */
+  remoteProbe?(host: string): RemoteProbe | null;
+  /** owner-side `eln codex mirror push <host>` (refresh-free access copies · the owner's single refresh stays home) */
+  mirrorPush?(host: string): { ok: boolean; line: string };
+  /** owner-side `eln secret lease <ENV,…> --to <host> --ttl <h>` (the allow-list decides · values never printed) */
+  leaseRenew?(host: string, envNames: readonly string[]): { ok: boolean; line: string };
+  /** OWNER-ACCOUNT-DISTINCT — a short hash of the account id in one owner CODEX_HOME (never the id) · null = unknown */
+  accountTag?(home: string): string | null;
   supervisors(): SupervisorIn[];
   post(key: string, to: string, body: string): number | null;
   /** the heavy view (process lists per host · supply) — built only when a sub-agent needs it */
@@ -90,7 +101,10 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const phasePorts = d.fuelPhase?.(state.sent, (k, v) => { phaseMarks[k] = v; });
   let fuelLevel = false;
   if (phasePorts) { try { fuelLevel = (require('./fuel-phase-run.js') as typeof import('./fuel-phase-run.js')).fuelPhaseDue(phasePorts); } catch { fuelLevel = false; } }
-  const due = dueSubAgents(worldEvents(world, { fuelLevel }), lastSpawn, nowMs);
+  // REMOTE-CRED-MIRROR-FRESH: an owner home whose last_refresh moved since the last pulse → the 열쇠지기 pushes the mirrors now
+  const prevRefresh = new Map((prev?.world ?? []).filter(e => e.kind === 'credential').map(e => [e.id, e.lastSeen ?? null] as const));
+  const ownerRefreshed = world.some(e => e.kind === 'credential' && !!e.lastSeen && !!prevRefresh.get(e.id) && Date.parse(e.lastSeen) > Date.parse(prevRefresh.get(e.id)!));
+  const due = dueSubAgents(worldEvents(world, { fuelLevel, ownerRefreshed }), lastSpawn, nowMs);
   // ③ the subs (CODE-BODY-TO-KIND): every sub runs on its shared kind (agent.yaml subs[].kind) — kpi-rollup (kit/kpi) or
   // resource-check (src/loop-agent/v3/resource-check.ts). What a sub looks at, what normal is, which card goes to whom with
   // what text and how often, and how its KPI reads are its params block; this body only gives the kinds its sensors (rows)
@@ -113,6 +127,20 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   let exposures: ExposureIn[] | null = null;
   const scan = (): ExposureIn[] => (exposures ??= d.scanSecrets());
   let reapRows: Row[] | null = null;
+  // REMOTE-CRED-MIRROR-FRESH sensors: the owner's own codex homes (names · exp · last_refresh) vs each remote tab host's disk
+  const ownerAccounts = (): OwnerAccount[] => creds.flatMap(c => { const a = ownerAccountName(c.provider); return a ? [{ account: a, expiresAt: c.expiresAt, lastRefresh: c.lastRefresh, connected: c.connected }] : []; });
+  const remotePolicy = () => ({ minLeftH: gp('remote_cred_min_left_h'), lagMin: gp('remote_cred_lag_min'), leaseRenewBeforeH: gp('remote_lease_renew_before_h') });
+  let remote: Map<string, RemoteMirrorVerdict> | null = null;
+  const judgeHost = (host: string): RemoteMirrorVerdict => {
+    let probe: RemoteProbe | null; try { probe = d.remoteProbe!(host); } catch { probe = null; }
+    return judgeRemoteMirror(host, probe, ownerAccounts(), nowMs, remotePolicy());
+  };
+  const remoteRows = (): Row[] | null => {
+    if (!d.remoteHosts || !d.remoteProbe) return null;
+    if (!remote) { let hosts: string[]; try { hosts = d.remoteHosts(); } catch { return null; } remote = new Map(hosts.map(h => [h, judgeHost(h)] as const)); }
+    return [...remote.values()].map(v => ({ kind: 'remote-credential', id: v.host, owner: null, status: v.status,
+      facts: { mirror: v.mirror, lease: v.lease, why: v.why, missing: v.missing, noConfig: v.noConfig, stale: v.stale, refreshLeak: v.refreshLeak, deadLeases: v.deadLeases, minLeftH: v.minLeftH } }));
+  };
   const pctOf = (e: WorldEntry) => (typeof e.facts.used === 'number' ? `${Math.round((e.facts.used as number) * 100)}%` : '?');
   const rows = (kind: string): readonly Row[] | null => {
     if (kind === 'fuel') {
@@ -132,6 +160,13 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     if (kind === 'keys') return [{ kind, id: 'credentials', owner: null, status: 'ok', facts: { value: judgeKeys(world, scan()).value, soon: unrefreshedSoon(creds, nowMs, gp('key_refresh_before_h')).map(credentialId) } }];
     if (kind === 'exposure') return scan().map(x => ({ kind, id: `${x.store}:${x.rowId}`, owner: null, status: 'exposed', facts: { ...x, prefixLen: x.prefix.length } }));
     if (kind === 'reap-host') return reapRows;
+    if (kind === 'remote-credential') return remoteRows();
+    if (kind === 'owner-account') {
+      if (!d.accountTag) return null;
+      const tagged = creds.flatMap(c => { const a = ownerAccountName(c.provider); if (!a || !c.home) return []; let tag: string | null; try { tag = d.accountTag!(c.home); } catch { tag = null; } return [{ account: a, tag }]; });
+      const dups = duplicateOwnerAccounts(tagged);
+      return [{ kind, id: 'owner-homes', owner: null, status: dups.length ? 'duplicate' : 'ok', facts: { dups, homes: tagged.length, unknown: tagged.filter(t => !t.tag).map(t => t.account) } }];
+    }
     return world.filter(e => e.kind === kind);
   };
   // ── action ports (the effects only — when, on what and how often is the sub's params block) ──
@@ -160,6 +195,25 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
         world = [...world.filter(e => e.kind !== 'credential'), ...credentialEntries(creds, nowMs)];
       }
       return { ok, line: r.line, log: `refresh ${row.id} ${ok ? 'ok' : 'failed'}` };
+    } } : {}),
+    // REMOTE-CRED-MIRROR-FRESH: push the owner's access mirrors → re-probe the host → normal only when the disk says so
+    ...(d.mirrorPush && d.remoteProbe ? { 'mirror-push': (row: Row): ActResult => {
+      let r: { ok: boolean; line: string };
+      try { r = d.mirrorPush!(row.id); } catch (e) { r = { ok: false, line: `mirror push threw (${String(e).slice(0, 80)})` }; }
+      const after = judgeHost(row.id); remote?.set(row.id, after);
+      const ok = r.ok && after.mirror !== 'partial' && after.mirror !== 'stale' && after.mirror !== 'unreachable';
+      smart?.record({ action: 'mirror-push', target: row.id, kind: 'credential', ok, line: `${r.line.slice(0, 120)} → ${after.why.slice(0, 80)}`, why: String(row.facts.why) });
+      return { ok, line: `${r.line.slice(0, 120)} → ${after.why}`, log: `mirror-push ${row.id} ${ok ? 'ok' : 'failed'}` };
+    } } : {}),
+    // REMOTE-CRED-MIRROR-FRESH: an expired static lease makes the remote key resolver fail closed (every turn) → renew it
+    ...(d.leaseRenew && d.remoteProbe ? { 'lease-renew': (row: Row): ActResult => {
+      const names = (row.facts.deadLeases as readonly string[] | undefined) ?? [];
+      let r: { ok: boolean; line: string };
+      try { r = d.leaseRenew!(row.id, names); } catch (e) { r = { ok: false, line: `lease renew threw (${String(e).slice(0, 80)})` }; }
+      const after = judgeHost(row.id); remote?.set(row.id, after);
+      const ok = r.ok && after.lease === 'ok';
+      smart?.record({ action: 'lease-renew', target: row.id, kind: 'credential', ok, line: `${names.join(',')} ${r.line.slice(0, 100)}`, why: String(row.facts.why) });
+      return { ok, line: `${names.join(',')} ${r.line.slice(0, 120)} → ${after.why}`, log: `lease-renew ${row.id} ${ok ? 'ok' : 'failed'}` };
     } } : {}),
   };
   const runPorts: Record<string, () => RunResult | null> = {
@@ -356,6 +410,23 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       catch { return []; }
     },
     refreshFuel: () => { require('node:child_process').spawnSync(process.execPath, [process.argv[1]!, 'usage', 'status-cache'], { stdio: 'ignore', timeout: 75_000 }); },
+    // REMOTE-CRED-MIRROR-FRESH: remote tab hosts = the els host ledger · probe = ssh metadata only · push/renew = the owner's own CLI
+    accountTag: (home) => (require('../kit/credential-keeper/remote-mirror.js') as typeof import('../kit/credential-keeper/remote-mirror.js')).codexAccountTag(home),
+    remoteHosts: () => (require('../kit/credential-keeper/remote-mirror.js') as typeof import('../kit/credential-keeper/remote-mirror.js')).remoteTabHosts(stateRoot),
+    remoteProbe: (host) => (require('../kit/credential-keeper/remote-mirror.js') as typeof import('../kit/credential-keeper/remote-mirror.js')).remoteMirrorProbe(host, gp('remote_cred_probe_timeout_sec')),
+    mirrorPush: (host) => {
+      const r = require('node:child_process').spawnSync(process.execPath, [process.argv[1]!, 'agent-mission', 'mirror', 'push', host], { encoding: 'utf8', timeout: gp('remote_cred_push_timeout_sec') * 1000 }) as { status: number | null; stdout?: string; stderr?: string };
+      const last = `${String(r.stdout ?? '')}\n${String(r.stderr ?? '')}`.trim().split('\n').filter(Boolean).pop() ?? '';
+      return { ok: r.status === 0, line: `mirror push rc=${r.status ?? '?'} ${last.slice(0, 160)}` };
+    },
+    leaseRenew: (host, envNames) => {
+      if (!envNames.length) return { ok: false, line: 'no lease named' };
+      const r = require('node:child_process').spawnSync(process.execPath, [process.argv[1]!, 'secret', 'lease', envNames.join(','), '--to', host, '--ttl', `${gp('remote_lease_ttl_h')}h`, '--json'], { encoding: 'utf8', timeout: gp('remote_cred_push_timeout_sec') * 1000 }) as { status: number | null; stdout?: string };
+      // the JSON carries ok/reason per item only (values are never printed by the CLI)
+      const rows = (() => { try { return JSON.parse(String(r.stdout ?? '').trim().split('\n').pop() ?? '[]') as Array<{ ok?: boolean; reason?: string; id?: string }>; } catch { return []; } })();
+      const bad = rows.filter(x => x.ok !== true);
+      return { ok: r.status === 0 && rows.length > 0 && !bad.length, line: `lease renew rc=${r.status ?? '?'}${bad.length ? ` refused ${bad.map(x => `${x.id ?? '?'}:${x.reason ?? '?'}`).join(',')}` : ''}` };
+    },
     supervisors: () => liveSupervisors(stateRoot, now),
     installedSha: () => { try { const { installJsonCommit } = require('../land-graph/rail-watch.js') as typeof import('../land-graph/rail-watch.js'); return installJsonCommit((require('../cli/self-update.js') as typeof import('../cli/self-update.js')).defaultInstallRoot()); } catch { return null; } },
     fuelRoutes: () => liveFuelRoutes(now),

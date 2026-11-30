@@ -44,7 +44,7 @@ export interface LensPolicy {
  *  last row matching `match`). Unhealthy = never ran · its latest finished fire is an exception · older than maxAgeMin. */
 export interface HelperSpec { id: string; trigger?: string; ledger?: string; match?: Record<string, string>; maxAgeMin: number }
 export const DEFAULT_LENS_POLICY: LensPolicy = {
-  staleHours: 24, obsoleteMarkers: ['obsolete', 'superseded', '폐기', '대체됨', '무효'], coordinators: ['OP', 'TC', 'UX', 'MK', 'JUD', 'REL', 'RES'],
+  staleHours: 24, obsoleteMarkers: ['obsolete', 'superseded', '폐기', '대체됨', '무효'], coordinators: ['OP', 'TC', 'UX', 'MK', 'JUD'],
   oldestWarnMin: 60, openPrsCacheMin: 10, staleTickMin: 30, cacheMaxAgeMin: 10, cheat: [], helpers: [],
 };
 export const lensPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'op-world.yaml');

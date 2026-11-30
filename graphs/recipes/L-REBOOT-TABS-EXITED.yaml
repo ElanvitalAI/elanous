@@ -1,0 +1,26 @@
+# L-REBOOT-TABS-EXITED — 재부팅 뒤 자리 탭이 exited — 옛 배치로 되살아남
+schema: recipe/1
+id: L-REBOOT-TABS-EXITED
+title: "재부팅 뒤 자리 탭이 exited — 옛 배치로 되살아남"
+signals:
+  - { source: status-board, match: "exited" }
+  - { source: top-blocker, match: "stalled-pane" }
+  - { source: top-blocker, match: "coordinator-no-pane" }
+  - { source: anomaly, match: "coordinator-no-pane" }
+words: ["재부팅", "reboot", "exited", "복구"]
+check:
+  - "eln federation lint"
+  - "eln federation up --dry-run"
+  - "els status-board"
+device:
+  state: present
+  name: "federation.yaml 한방 복구 — eln federation export · up · lint (FEDERATION-ONE-SHOT-UP)"
+  evidence: "src/cli/federation-cli.ts"
+manual:
+  - "eln federation up (서비스 → 루프 몸 → OP → 조율자 → 나머지) · 운영 보조 = OP 운영 도구 reboot-recover"
+owner: "OP"
+lesson: "재부팅 복구는 옛 배치가 아니라 오늘 조직 — 정본은 federation.yaml 한 장"
+source:
+  date: "2026-11-30"
+  refs: ["#40990"]
+  crown: "11-30 «재부팅 복구 = 오늘 조직으로»"

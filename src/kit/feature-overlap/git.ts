@@ -70,6 +70,21 @@ export function fetchPrHead(git: GitRunner, repo: string, pr: number, timeoutMs:
   return git(repo, ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', `refs/pull/${pr}/head`], timeoutMs).status === 0;
 }
 
+/** LATEST-LOCAL-GIT-SOURCE: read a synced local PR ref (`<prRefPrefix>/<pr>`) without network or gh. */
+export function localPrRefHead(git: GitRunner, repo: string, pr: number, timeoutMs: number, refPrefix = 'refs/remotes/origin/pr'): string | null {
+  const ref = `${refPrefix.replace(/\/+$/, '')}/${pr}`;
+  const r = git(repo, ['rev-parse', '--verify', ref], timeoutMs);
+  const sha = r.status === 0 ? r.out.trim() : '';
+  return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+}
+
+/** LATEST-LOCAL-GIT-SOURCE: changed files of a PR head vs `base` (`git diff --name-only <base>...<rev>`, 0 network/gh). */
+export function localPrDiffFiles(git: GitRunner, repo: string, base: string, rev: string, timeoutMs: number): string[] | null {
+  const r = git(repo, ['diff', '--name-only', `${base}...${rev}`], timeoutMs);
+  if (r.status !== 0) return null;
+  return [...new Set(r.out.split('\n').map(s => s.trim()).filter(Boolean))].sort();
+}
+
 export function commitTimeMs(git: GitRunner, repo: string, rev: string, timeoutMs: number): number | null {
   const r = git(repo, ['log', '-1', '--format=%ct', rev], timeoutMs);
   const s = Number(r.out.trim());

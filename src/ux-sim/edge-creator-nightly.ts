@@ -26,6 +26,7 @@ import {
   type EdgeCreatorScenarioTrace,
 } from './edge-creator.js';
 import { boardVersion } from '../release-loop/board-version.js';
+import { loadGeneratorCaps } from '../kit/generator-caps/index.js';
 
 const DEFAULT_NIGHTLY_AT = '02:00';
 // 출처: src/domains/watch-default-scheduler.ts polls daemon-owned daily work once per minute.
@@ -254,14 +255,17 @@ export async function runEdgeCreatorNightly(deps: EdgeCreatorNightlyDeps = {}): 
   const deferredFailures = failures.filter((failure) => !immediateFailures.some((candidate) => candidate.key === failure.key));
   if (deps.maxNewCellsPerRun !== undefined && (!Number.isSafeInteger(deps.maxNewCellsPerRun) || deps.maxNewCellsPerRun < 0))
     throw new Error('maxNewCellsPerRun must be a non-negative safe integer');
+  // NO-AUTO-PAPER-CELLS ②: the cap is the policy's (graphs/policies/generator-caps.yaml) unless the caller names one — the
+  // scheduler never set it, so the nightly had no cap at all. Same invariant ⊕ code path = one cluster = one cell (below).
+  const maxNewCells = deps.maxNewCellsPerRun ?? loadGeneratorCaps().caps.edgeCreatorNightly.maxNewCellsPerRun;
   const clusters = clusterEdgeCreatorFailures(immediateFailures);
   observe('sim.edge.cluster', 'failures-clustered', { failureCount: failures.length, clusterCount: clusters.length,
-    deferredCount: deferredFailures.length, cap: deps.maxNewCellsPerRun ?? null });
+    deferredCount: deferredFailures.length, cap: maxNewCells });
   for (const [index, cluster] of clusters.entries()) {
     const first = cluster.failures[0]!;
-    if (deps.maxNewCellsPerRun !== undefined && index >= deps.maxNewCellsPerRun) {
+    if (index >= maxNewCells) {
       unrecordedFailures.push(...cluster.failures);
-      observe('sim.edge.budget', 'exhausted', { reason: 'max-new-cells-per-run', cap: deps.maxNewCellsPerRun, deferredClusters: clusters.length - index });
+      observe('sim.edge.budget', 'exhausted', { reason: 'max-new-cells-per-run', cap: maxNewCells, deferredClusters: clusters.length - index });
       continue;
     }
     const id = edgeCreatorFailureCellId(cluster.failures.length === 1 ? first.key : `cluster:${cluster.clusterId}`);
@@ -316,7 +320,7 @@ function ensureChecklistCell(input: Parameters<NonNullable<EdgeCreatorNightlyDep
   if (checklistHistory(input.id).length || listChecklist(input.version).items.some((item) => item.id === input.id)) return true;
   try {
     addItem(input.version, { id: input.id, title: input.title, refs: ['src/ux-sim/edge-creator.ts', 'src/ux-sim/edge-creator-nightly.ts'],
-      owner: input.owner, priority: input.failure.severity === 'S0' ? 'P0' : 'P1', dispatchKind: 'code' });
+      owner: input.owner, priority: input.failure.severity === 'S0' ? 'P0' : 'P1', dispatchKind: 'code', origin: { by: 'generator', generator: 'edge-creator', purpose: 'work' } });
     return true;
   } catch (error) {
     if (checklistHistory(input.id).length || listChecklist(input.version).items.some((item) => item.id === input.id)) return true;

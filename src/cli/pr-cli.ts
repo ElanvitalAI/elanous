@@ -1415,6 +1415,25 @@ export async function verifyPinnedOverlapDecision(input: {
 }): Promise<boolean> {
   const { opts, deps, run, cwd, base, readFile, overlappingLandings, decision, out, refuse } = input;
   if (decision === undefined || decision === 'user-merge') return true;
+  // REVIEW-EXEMPT (graphs/policies/review-exempt.yaml · OP 11-30): a PR that only moves version lines (the release dev bump)
+  // has nothing to review — it passes here before any same-head review is asked for. Anything else falls through unchanged.
+  if (opts.expectedHead) {
+    const vb = require('./pr-land-version-bump.js') as typeof import('./pr-land-version-bump.js');
+    const policy = vb.loadVersionBumpPolicy();
+    let verdict: ReturnType<typeof vb.versionBumpOnly> | null = null;
+    try {
+      if (policy) {
+        const ref = resolveRemoteBranchRef(run, cwd, base);
+        const diff = run('git', ['diff', '-U0', `${ref.remote}/${ref.branch}...${opts.expectedHead}`], { cwd });
+        verdict = diff.ok ? vb.versionBumpOnly(diff.out, policy) : null;
+      }
+    } catch { verdict = null; } // unmeasured = not exempt
+    if (verdict?.ok) {
+      record('version-bump-only', true, { pr: Number(opts.pr), head: opts.expectedHead, files: verdict.files });
+      out.log(`✓ overlap-evidence: version-bump-only — ${verdict.files.join(' · ')} 버전 줄만 바뀜(graphs/policies/review-exempt.yaml) · 리뷰 면제`);
+      return true;
+    }
+  }
   const taskState = await import('../task-agent/task-card-state.js');
   const reviewResultsDir = deps.reviewResultsDir ?? join(dirname(taskState.taskAgentStatePath()), 'review-results');
   let accepted = false;

@@ -52,31 +52,27 @@ describe('detectSeat — cwd /seats/<자리> → COORD_ID', () => {
   });
 });
 
-describe('detectSeatTui — 자리 판정 ⊕ seat-state 실재 (TUI-H1-SEAT-GOALLOOP)', () => {
-  test('seat-state/<자리> 가 있으면 자리, 없으면 null(사람 대화 TUI)', () => {
+describe('detectSeatTui — 자리 판정은 정체성 한 문 · seat-state 폴더는 입력 아님 (SEAT-IDENTITY-WITHOUT-SEAT-STATE)', () => {
+  test('seats/<자리> 폴더가 자리를 이름한다 — seat-state/<자리> 없이도 자리, 자리 폴더가 아니면 null(사람 대화 TUI)', () => {
     const home = mkdtempSync(join(tmpdir(), 'seat-tui-'));
     try {
       mkdirSync(join(home, 'elanous-hq', 'seat-state', 'OPT'), { recursive: true });
       expect(detectSeatTui('/h/elanous-hq/seats/OPT', { home, env: {} })).toEqual({ seat: 'OPT', source: 'cwd' });
-      expect(detectSeatTui('/h/elanous-hq/seats/NOPE', { home, env: {} })).toBeNull();
+      expect(detectSeatTui('/h/elanous-hq/seats/NOPE', { home, env: {} })).toEqual({ seat: 'NOPE', source: 'cwd' });
       expect(detectSeatTui('/h/work/x', { home, env: {} })).toBeNull();
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
-  test('ENOTDIR 는 «자리 아님», 권한 오류 같은 조회 실패는 던진다 (review r2)', () => {
+  test('seat-state 가 파일이거나 없어도 판정은 같다 — 폴더를 읽지 않는다', () => {
     const home = mkdtempSync(join(tmpdir(), 'seat-tui-err-'));
     const hq = join(home, 'elanous-hq');
     try {
       mkdirSync(hq, { recursive: true });
       writeFileSync(join(hq, 'seat-state'), 'not a dir');
-      expect(detectSeatTui('/h/elanous-hq/seats/OPT', { home, env: {} })).toBeNull();
+      expect(detectSeatTui('/h/elanous-hq/seats/OPT', { home, env: {} })).toEqual({ seat: 'OPT', source: 'cwd' });
       rmSync(join(hq, 'seat-state'));
-      // 권한 오류는 stat 주입으로 만든다 — root 에서도 같은 단언이 선다(review r3).
-      const eacces = () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); };
-      expect(() => detectSeatTui('/h/elanous-hq/seats/OPT', { home, env: {}, stat: eacces })).toThrow('EACCES');
-      const enoent = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
-      expect(detectSeatTui('/h/elanous-hq/seats/OPT', { home, env: {}, stat: enoent })).toBeNull();
+      expect(detectSeatTui('/h/elanous-hq/seats/OPT', { home, env: {} })).toEqual({ seat: 'OPT', source: 'cwd' });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

@@ -9,6 +9,8 @@ import { classifySeatMail } from '../queue-finish-first.js';
 import { FEDERATION_WORK_ORDER_NOTE, MAIL_DIGEST_CLOSE, MAIL_DIGEST_NOTE, federationWorkOrderFrame, isOrderMail, neutraliseFrameTags } from '../../chat/interjection.js';
 import { seatMailTrustFor } from '../../msg/seat-mail-trust.js';
 import { liveStewardRoute } from '../../kit/mail-route/steward-mail.js';
+import { COORD_QUESTION_RANK, isLiveCoordQuestion } from '../coord-question-lane.js';
+import { TRIAGE_MERGED_CANCEL_REASON } from '../triage/merged-reason.js';
 
 /**
  * ELN-CHILD-NOTICE-INTO-QUEUE (IMPL-TASK-QUEUE-1117 D칸) — 완료·도착 사건을 입력 큐의
@@ -18,10 +20,12 @@ import { liveStewardRoute } from '../../kit/mail-route/steward-mail.js';
 
 /** 큐에서 생산자가 쓰는 표면만 — 단위시험은 가짜 없이 진짜 큐를 그대로 쓴다. */
 export interface ChildNoticeQueue {
-  enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta?: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta }): NextTuiQueueItem;
+  enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta?: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digestWindowMs?: number; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1 | 2; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta }): NextTuiQueueItem;
   enqueueCapsuleDoneNotice?(text: string, capsuleId: string, status: string, occurredAt?: number, wake?: boolean): NextTuiQueueItem | null;
   readonly items: readonly NextTuiQueueItem[];
   readonly logicalItems?: readonly NextTuiQueueItem[];
+  /** SEAT-QUEUE-PRIORITY-LANES ③ — the steward repeat fold absorbs the older digest row (real queue: cancel by id). */
+  cancel?(id: string, reason?: string): unknown;
 }
 
 /** 사이드탭 미션 결과 한 줄 — 상태와 결과 파일 경로가 있으면 함께. */
@@ -156,6 +160,26 @@ export function seatMessageNoticeParts(message: SeatMessageNoticeInput, declared
  * 중복 알림이 대기열을 채우는 일을 막는다. 내용이 달라지면(예: 안 읽은 수 증가) 별도 항목.
  */
 export function createChildNoticeProducers(queue: ChildNoticeQueue) {
+  /** SEAT-QUEUE-PRIORITY-LANES ③ — the steward repeat keys of each waiting digest row (queue item id → keys). */
+  const digestRepeatKeys = new Map<string, readonly string[]>();
+  /**
+   * 대표 11-30 «같은 칸·같은 출처 중복 합치기» — a digest mail that repeats a still-waiting digest row (same sender ⊕ identical
+   * body, or same sender ⊕ kind ⊕ pr/cell/block subject · steward-mail.yaml duplicates) replaces it: the older row is
+   * absorbed through the triage-merge door (seen · done · acked — its fact is carried by the newer mail), so one subject
+   * is one digest line. Only digest rows fold; a wake-now mail never does.
+   */
+  const foldRepeats = (keys: readonly string[]): void => {
+    if (keys.length === 0 || !queue.cancel) return;
+    const wanted = new Set(keys);
+    for (const item of queue.logicalItems ?? queue.items) {
+      const own = digestRepeatKeys.get(item.id);
+      if (own === undefined) continue;
+      if (item.status !== 'queued') { digestRepeatKeys.delete(item.id); continue; }
+      if (!own.some((key) => wanted.has(key))) continue;
+      digestRepeatKeys.delete(item.id);
+      try { queue.cancel(item.id, TRIAGE_MERGED_CANCEL_REASON); } catch { /* left the queue meanwhile: nothing to fold */ }
+    }
+  };
   const enqueueOnce = (
     text: string,
     source: NextTuiQueueNoticeSource,
@@ -215,22 +239,32 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue) {
         originDelegated: message.origin?.delegatedByCrown === true, fromKind: message.origin?.kind ?? message.fromKind ?? null,
         refs: message.refs ?? [], replyTo: message.replyTo ?? null, doneWhen: message.doneWhen ?? null, deadlineAt: message.deadlineAt ?? null,
         resultState: message.resultState ?? null, body: message.body, replyToOwn: message.replyToOwn ?? null });
-      const passive = steward ? steward.route === 'passive' : routed.route === 'passive';
+      // COORD-QUESTION-LANE (대표 11-30 13:5x) — a sub-coordinator's / loop agent's question to the HQ: its own turn (never the digest)
+      // and the rank right after a person's input (src/tui/coord-question-lane.ts · graphs/policies/coord-question-lane.yaml).
+      const coordQuestion = routed.reason !== 'crown' && routed.reason !== 'human' && routed.reason !== 'proxy'
+        && isLiveCoordQuestion({ from: message.fromSeat ?? message.sender, to: message.recipient ?? null, kind: message.kind ?? null, intent: message.intent ?? null });
+      const passive = coordQuestion ? false : steward ? steward.route === 'passive' : routed.route === 'passive';
       // SEAT-TURN-FOLLOWUPS ② — a delegated result is P1: it joins open work after the 60 s window (several results → one turn).
       const delegatedResult = routed.reason === 'delegated-result';
-      return queue.enqueueNotice(message.handCard ? `${notice.text}\n${message.handCard}` : notice.text, 'seat-mail', {
+      const windowed = passive && steward !== null && steward.reason !== 'routine-request';
+      if (windowed) foldRepeats(steward!.repeatKeys);
+      const item = queue.enqueueNotice(message.handCard ? `${notice.text}\n${message.handCard}` : notice.text, 'seat-mail', {
         msgId: message.id,
         ...(isUrgentSeatMail(message) ? { urgent: true } : {}),
         // SEAT-MAIL-PASSIVE-DEFAULT — only ✋ · crown · question/needs-reply · P0 alert · failed result · an order from above
         // open a turn; every other mail waits for the 10-min digest. Every mail carries its one digest line.
         ...(passive ? { passive: true } : {}),
+        // SEAT-QUEUE-PRIORITY-LANES — a steward digest row ripens on the steward's own window (steward-mail.yaml
+        // `digestMinutes`), not at every one-second pause between two turns of a busy coordinator. A routine request is
+        // the P1 lane instead: it joins the next turn boundary (lanes.p1JoinWithinSeconds), never the 10-min window.
+        ...(windowed ? { digestWindowMs: steward!.digestMs } : {}),
         digest: seatMailDigestLine(message, passive ? SEAT_MAIL_PASSIVE_DIGEST_BODY_CHARS : SEAT_MAIL_DIGEST_BODY_CHARS),
         // QUEUE-FINISH-FIRST — the class rides the item from the structured ledger fields (never the body).
         mailClass: delegatedResult ? 'P1' : classifySeatMail({ intent: message.intent ?? legacyIntent(message.kind), fromKind: message.fromKind ?? null,
           crownDirective: message.crownDirective ?? null, ...(message.origin ? { origin: message.origin } : {}),
           ...(routed.reason === 'proxy' ? { proxyLane: true } : {}) }),
         // CLAUDE-OP-PROXY-LANE — crown / a person first, the proxy right after, then the rest.
-        ...(routed.reason === 'crown' || routed.reason === 'human' ? { mailRank: 0 as const } : routed.reason === 'proxy' ? { mailRank: 1 as const } : {}),
+        ...(routed.reason === 'crown' || routed.reason === 'human' ? { mailRank: 0 as const } : routed.reason === 'proxy' ? { mailRank: 1 as const } : coordQuestion ? { mailRank: COORD_QUESTION_RANK } : {}),
         mailIntent: message.intent ?? legacyIntent(message.kind),
         ...(message.kind ? { mailKind: message.kind } : {}),
         ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
@@ -247,6 +281,8 @@ export function createChildNoticeProducers(queue: ChildNoticeQueue) {
           body: message.body.length <= 300 ? message.body : message.body.slice(0, 300) },
         ...(occurredAt === undefined || Number.isNaN(occurredAt) ? {} : { occurredAt }),
       });
+      if (windowed && steward!.repeatKeys.length > 0) digestRepeatKeys.set(item.id, steward!.repeatKeys);
+      return item;
     },
   };
 }

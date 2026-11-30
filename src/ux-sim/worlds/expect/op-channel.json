@@ -20,6 +20,26 @@
       "expect": "green",
       "greenSince": "2026-11-27 SEAT-MODEL-SURVIVES-MIGRATION (this PR)",
       "reason": "seat /model choice restored after a migration (5 seeds × seats OP·TC·UX·OPT) · an existing session choice kept · corrupt file restores nothing · unwritable store keeps the session choice"
+    },
+    "op-channel/OP-QUEUE-LANES": {
+      "expect": "green",
+      "greenSince": "2026-11-30 SEAT-QUEUE-PRIORITY-LANES (this PR)",
+      "reason": "OP busy chain (5 seeds × 2 engines): crown → steer-now in the same turn and never a second notice turn · request → held mid-turn, first and alone at the next turn boundary · 20 info mails → 0 turns before the 10-min window, then ONE bundle, queue 0 · repeats (same sender ⊕ pr, or identical body) fold to one line"
+    },
+    "op-channel/OP-PLAN-LIMIT": {
+      "expect": "green",
+      "greenSince": "2026-11-30 PLAN-LIMIT-NO-OP-MAIL (this PR)",
+      "reason": "plan-limit ✋ (TUI auto-continue cap) from a hand to OP (5 seeds × 2 engines · 1–5 hits · progress seeded): routed to DSP · hits 1–2 resume · hit ≥3 with the hand's own commit extends once · without → park answer ⊕ one card per ✋ to DSP · OP mail 0"
+    },
+    "op-channel/OP-QUEUE-RESET": {
+      "expect": "green",
+      "greenSince": "2026-11-30 SEAT-QUEUE-RESET (this PR)",
+      "reason": "outside reset of a 100-mail queue (5 seeds × 2 engines · seeded crown/✋/request/decision mix): TUI queue unchanged mid-turn · ledger = kept ⊕ card ⊕ notice · next boundary → only kept seat mail queued · .done.json outcome · in-place carry 0 ledger mail · undo restores exactly the folded ids"
+    },
+    "op-channel/OP-UPWARD-MAIL": {
+      "expect": "green",
+      "greenSince": "2026-11-30 UPWARD-MAIL-CLASSIFY-NOT-COUNT (this PR · was #40953)",
+      "reason": "40 hand ⊕ 20 sub-coordinator (TC·BRD) mails to OP over 30 min (5 seeds × 2 engines · 1–3 urgent seeded · real COS door): every non-urgent hand mail at its coordinator with upward-routed-from:OP · sub (a) decision shape (kind decision · reason:CROSS_SCOPE · decision: · release:) → COS door-tier:important ⊕ upward:decision · (b) the rest → exactly ONE 30-min card «서브 조율자 묶음 (N)», none earlier · (c) status/progress → bus, 0 mail · OP non-urgent direct inbound 0 · urgent at OP at its send time · no count anywhere"
     }
   }
 }

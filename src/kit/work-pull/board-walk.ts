@@ -40,7 +40,7 @@ export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, op
     let d = made.get(v);
     if (!d) {
       const base = boards.depsFor(v);
-      d = i === 0 ? base : { ...base, versionReason: fallthroughReason(versions.slice(0, i)) };
+      d = { ...(i === 0 ? base : { ...base, versionReason: fallthroughReason(versions.slice(0, i)) }), boardIndex: i, walkedVersions: versions };
       if (opts.peek) d = peekDeps(d);
       made.set(v, d);
     }

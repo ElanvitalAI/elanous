@@ -41,8 +41,8 @@ function assertIdentity(wt: HandWorktree, expected: TreeIdentity): void {
   if (now.chain !== expected.chain || now.marker !== expected.marker) throw new Error('worktree identity changed — refused');
 }
 
-const git = (cwd: string, args: readonly string[]): { ok: boolean; out: string; err: string } => {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+const git = (cwd: string, args: readonly string[], timeoutMs?: number): { ok: boolean; out: string; err: string } => {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', ...(timeoutMs ? { timeout: timeoutMs } : {}) });
   return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: String(r.stderr ?? '').trim() };
 };
 const must = (cwd: string, args: readonly string[]): string => {
@@ -56,7 +56,26 @@ export function ritualLedgerPath(stateRoot = elanousStateRoot()): string { retur
 /** Worktrees under `dir`: folders whose `.git` is a FILE (a linked worktree marker), walked a few levels (no node_modules).
  *  Symbolic links are never followed and every hit must really sit inside `dir` (realpath) — a link out of the hand's folder
  *  can never point the ritual at another tree (Terra #40824 must-fix 2). */
-export function findWorktrees(dir: string, depth: number, trustedRoot: string): HandWorktree[] {
+/** Options for readers that never remove a tree (kit/feature-overlap): `branch` picks the trees to read BEFORE any git call
+ *  (the branch comes from the worktree's own HEAD file) · `light` reads head ⊕ branch only (no status · no --ignored · no ahead
+ *  count — dirty / ignored read as true, unpushed as 1: the conservative values) · `timeoutMs` bounds each git call.
+ *  LOOP-TICK-ORPHANS (11-30): the train-manager tick described ~600 hand worktrees × 5 git calls (status --ignored included)
+ *  per claim and never finished inside its 10-minute node timeout. */
+export interface FindWorktreesOpts { readonly branch?: (branch: string) => boolean; readonly light?: boolean; readonly timeoutMs?: number }
+
+/** The branch a linked worktree has checked out, read from its HEAD file (`.git` = `gitdir: <dir>` → `<dir>/HEAD`) — no git
+ *  process. null = detached, unreadable or not a branch. */
+export function worktreeBranchFromFiles(path: string): string | null {
+  try {
+    const marker = readFileSync(join(path, '.git'), 'utf8').trim();
+    if (!marker.startsWith('gitdir:')) return null;
+    const gitdir = resolve(path, marker.slice('gitdir:'.length).trim());
+    const head = readFileSync(join(gitdir, 'HEAD'), 'utf8').trim();
+    return head.startsWith('ref: refs/heads/') ? head.slice('ref: refs/heads/'.length) : null;
+  } catch { return null; }
+}
+
+export function findWorktrees(dir: string, depth: number, trustedRoot: string, opts: FindWorktreesOpts = {}): HandWorktree[] {
   const out: HandWorktree[] = [];
   const realDir = trustedHandDir(dir, trustedRoot);
   const walk = (d: string, left: number): void => {
@@ -72,8 +91,9 @@ export function findWorktrees(dir: string, depth: number, trustedRoot: string): 
       const marker = join(p, '.git');
       let linked = false; try { const m = lstatSync(marker); linked = m.isFile() && !m.isSymbolicLink() && readFileSync(marker, 'utf8').startsWith('gitdir:'); } catch { linked = false; }
       if (linked) {
+        if (opts.branch) { const b = worktreeBranchFromFiles(p); if (!b || !opts.branch(b)) continue; }
         const identity = pathIdentity(dir, trustedRoot, p);
-        const wt = describeWorktree(p);
+        const wt = opts.light ? describeWorktreeLight(p, opts.timeoutMs) : describeWorktree(p, opts.timeoutMs);
         if (wt) { assertIdentity(wt, identity); identities.set(wt, identity); out.push(wt); }
         continue;
       }
@@ -97,13 +117,20 @@ export function trustedHandDir(dir: string, trustedRoot: string): string {
   return real;
 }
 
-function describeWorktree(path: string): HandWorktree | null {
-  const head = git(path, ['rev-parse', 'HEAD']);
+function describeWorktreeLight(path: string, timeoutMs?: number): HandWorktree | null {
+  const head = git(path, ['rev-parse', 'HEAD'], timeoutMs);
   if (!head.ok) return null;
-  const branch = git(path, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const status = git(path, ['status', '--porcelain']);
-  const withIgnored = git(path, ['status', '--porcelain', '--ignored']);
-  const ahead = git(path, ['rev-list', '--count', 'HEAD', '--not', '--remotes']);
+  const branch = git(path, ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs);
+  return { path, branch: branch.ok && branch.out ? branch.out : null, head: head.out, dirty: true, unpushed: 1, ignored: true };
+}
+
+function describeWorktree(path: string, timeoutMs?: number): HandWorktree | null {
+  const head = git(path, ['rev-parse', 'HEAD'], timeoutMs);
+  if (!head.ok) return null;
+  const branch = git(path, ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs);
+  const status = git(path, ['status', '--porcelain'], timeoutMs);
+  const withIgnored = git(path, ['status', '--porcelain', '--ignored'], timeoutMs);
+  const ahead = git(path, ['rev-list', '--count', 'HEAD', '--not', '--remotes'], timeoutMs);
   return { path, branch: branch.ok && branch.out ? branch.out : null, head: head.out, dirty: !status.ok || status.out.length > 0, unpushed: ahead.ok ? Number(ahead.out) || 0 : 1,
     ignored: !withIgnored.ok || withIgnored.out.split('\n').some((l) => l.startsWith('!! ')) };
 }

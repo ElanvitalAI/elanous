@@ -65,6 +65,50 @@ terminal: [done, failed]
   expect(lowerGraphV2(source.replace('read: [instance, template]', 'read: [member-secret]')).errors.length).toBeGreaterThan(0);
 });
 
+test('v2 memory nodes use bound graph input for write and read', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-memory-v2-binding-'));
+  const file = join(root, 'graph.yaml');
+  try {
+    writeFileSync(join(root, 'recipes.yaml'), '{}\n');
+    writeFileSync(file, `apiVersion: elanous.dev/graph/v2
+graph: { id: bound-memory, version: 1.0.0, layer: flow, purpose: bound-input }
+entry: remember
+nodes:
+  - { id: remember, type: memory.write, memory: { write: instance }, with: { key: lesson, text: '$input.text' } }
+  - { id: recall, type: memory.read, memory: { read: [instance] }, with: { query: '$input.query' } }
+edges:
+  - { from: remember, to: recall }
+  - { from: recall, to: done }
+terminal: [done, failed]
+`);
+    const state = await runGraph(file, { input: { text: 'bound memory lesson', query: 'bound memory' },
+      quiet: true, deps: { root, memoryIdentity: identity('member-a') } });
+    expect(state.status).toBe('done');
+    expect(resultItems(state).some(item => item.text === 'bound memory lesson')).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, MEMORY_SIM_TIMEOUT_MS);
+
+test('v2 memory lookup failure does not write an unresolved reference', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-memory-v2-unbound-'));
+  const file = join(root, 'graph.yaml');
+  try {
+    writeFileSync(join(root, 'recipes.yaml'), '{}\n');
+    writeFileSync(file, `apiVersion: elanous.dev/graph/v2
+graph: { id: unbound-memory, version: 1.0.0, layer: flow, purpose: bound-input }
+entry: remember
+nodes:
+  - { id: remember, type: memory.write, memory: { write: instance }, with: { key: lesson, text: '$input.missing' } }
+edges:
+  - { from: remember, to: done }
+terminal: [done, failed]
+`);
+    const state = await runGraph(file, { input: {}, quiet: true,
+      deps: { root, memoryIdentity: identity('member-a') } });
+    expect(state.status).toBe('failed');
+    expect(JSON.stringify(state.nodes)).toContain('unbound graph input reference');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, MEMORY_SIM_TIMEOUT_MS);
+
 test('release graph reuses verified failure recipe only within member, universe and template', async () => {
   const root = mkdtempSync(join(tmpdir(), 'graph-memory-release-'));
   const file = join(root, 'graph.yaml');

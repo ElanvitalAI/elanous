@@ -23,7 +23,7 @@ export interface SubAgentSpec {
   readonly events: readonly WorldEventKind[];
   readonly ttlMin: number;
 }
-export type WorldEventKind = 'host-overload' | 'host-unreachable' | 'supervisor-dead' | 'supervisor-bad' | 'fuel-90' | 'fuel-level' | 'credential-expiring' | 'orphans';
+export type WorldEventKind = 'host-overload' | 'host-unreachable' | 'supervisor-dead' | 'supervisor-bad' | 'fuel-90' | 'fuel-level' | 'credential-expiring' | 'owner-credential-refreshed' | 'orphans';
 
 /** The seven — GUARDIAN-SUBS: defined ONLY in graphs/loop-agents/guardian/agent.yaml `subs:` (duty · rights · KPI · cadence ·
  *  TTL · events · detectors · src/guardian-agent/def.ts). This is a live view of that table for callers that iterate it. */
@@ -35,7 +35,7 @@ export interface SubAgentResult { readonly kpi: { readonly value: string; readon
 export type SubAgentRunner = () => SubAgentResult;
 
 /** Pure: world events from the aggregate. */
-export function worldEvents(world: readonly WorldEntry[], extra: { orphans?: number; fuelLevel?: boolean } = {}): Set<WorldEventKind> {
+export function worldEvents(world: readonly WorldEntry[], extra: { orphans?: number; fuelLevel?: boolean; ownerRefreshed?: boolean } = {}): Set<WorldEventKind> {
   const ev = new Set<WorldEventKind>();
   for (const e of world) {
     if (e.kind === 'host' && e.status === 'overloaded') ev.add('host-overload');
@@ -49,6 +49,8 @@ export function worldEvents(world: readonly WorldEntry[], extra: { orphans?: num
   if ((extra.orphans ?? 0) > 0) ev.add('orphans');
   // LLM-PHASE-BY-GUARDIAN: a level / phase / floor override would change (the body's LLM-0 probe) → the 연료관 now.
   if (extra.fuelLevel) ev.add('fuel-level');
+  // REMOTE-CRED-MIRROR-FRESH: an owner codex home refreshed since the last pulse → the 열쇠지기 now (push the new access token)
+  if (extra.ownerRefreshed) ev.add('owner-credential-refreshed');
   return ev;
 }
 

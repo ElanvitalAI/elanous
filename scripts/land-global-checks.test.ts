@@ -140,3 +140,79 @@ test('게이트(기본 러너): 실제 spawn 으로 끌려온 시험만 넘기�
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('SIM-AT-LAND-NOT-RAIL: land-global-checks skips unrelated PRs, reuses valid same-head receipts for supervisor/sim PRs, and blocks missing receipts', () => {
+  const head = 'b'.repeat(40);
+  const base = 'a'.repeat(40);
+  const pack = [{ schema: 1 as const, world: 'supervisors' as const, scenarios: [{ id: 'SUP-1', module: 'src/ux-sim/sim-world/supervisors/flow.ts' }] }];
+
+  // 1) Non-trigger PR → skips sim completely
+  const skipLogs: string[] = [];
+  expect(runLandGlobalChecksGate({
+    changedFiles: ['src/flow/cards.ts'],
+    cwd: '/repo',
+    log: (m) => skipLogs.push(m),
+    error: () => {},
+    runTests: () => ({ status: 0, output: '' }),
+    simContext: { pr: 41050, head, base, basePacks: pack, headPacks: pack, summaries: [] },
+  })).toBe(true);
+  expect(skipLogs.join('\n')).toContain('[sim-at-land] skip');
+
+  // 2) Supervisor/sim PR with complete same-head seed 1..5 both-engine receipts → PASS with verbatim receipt line
+  const summaries = [1, 2, 3, 4, 5].map(seed => ({
+    schema: 'sim-world.summary/1' as const,
+    runId: `41050-${head.slice(0, 12)}-s${seed}-SUP-1`,
+    seed,
+    engine: 'both' as const,
+    only: 'SUP-1',
+    worlds: ['supervisors' as const],
+    mainSha: base,
+    sourceHead: head,
+    expectBase: null,
+    counts: {
+      pass: 2, xfail: 0, promoted: 0, 'promote-required': 0, regression: 0, 'ratchet-violation': 0,
+      'infra-error': 0, unlisted: 0, 'wrong-reason-red': 0, unmeasured: 0, malformed: 0, 'contract-violation': 0,
+    },
+    scenarios: (['legacy', 'graph'] as const).map(engine => ({
+      world: 'supervisors' as const,
+      scenario: 'SUP-1',
+      engine,
+      seed,
+      expected: 'green' as const,
+      actual: 'pass' as const,
+      verdict: 'pass' as const,
+      diffFirstLine: null,
+      observedReason: null,
+      dir: `supervisors/SUP-1/${engine}`,
+      wallMs: 1,
+    })),
+    worldWallMs: { supervisors: 2 },
+    replay: null,
+    events: [],
+    ok: true,
+  }));
+  const passLogs: string[] = [];
+  expect(runLandGlobalChecksGate({
+    changedFiles: ['src/ux-sim/sim-world/supervisors/flow.ts'],
+    cwd: '/repo',
+    log: (m) => passLogs.push(m),
+    error: () => {},
+    runTests: () => ({ status: 0, output: '' }),
+    simContext: { pr: 41050, head, base, basePacks: pack, headPacks: pack, summaries },
+  })).toBe(true);
+  expect(passLogs.join('\n')).toContain('[sim-at-land] PASS');
+  expect(passLogs.join('\n')).toContain('reusedExisting=true');
+
+  // 3) Supervisor/sim PR missing receipts → blocks landing with exact missing entries
+  const failErrors: string[] = [];
+  expect(runLandGlobalChecksGate({
+    changedFiles: ['src/ux-sim/sim-world/supervisors/flow.ts'],
+    cwd: '/repo',
+    log: () => {},
+    error: (m) => failErrors.push(m),
+    runTests: () => ({ status: 0, output: '' }),
+    simContext: { pr: 41050, head, base, basePacks: pack, headPacks: pack, summaries: [] },
+  })).toBe(false);
+  expect(failErrors.join('\n')).toContain('[sim-at-land] FAIL');
+  expect(failErrors.join('\n')).toContain('supervisors/SUP-1 seed=1 engine=legacy');
+});

@@ -72,11 +72,20 @@ export function opDigestUrgent(m: DigestCandidate): boolean {
   return (m.refs ?? []).some((r) => { const v = r.trim().toLowerCase(); return URGENT_REF_PREFIXES.some((p) => v === p || v.startsWith(`${p}:`)); });
 }
 
+/** UPWARD-MAIL (kit/mail-route/upward-mail.ts) — a sub-coordinator's non-decision, non-status mail to OP: the next 30-min card only. */
+export const UPWARD_FOLD = 'upward:fold';
+const upwardFolded = (refs: readonly string[] | null | undefined): boolean => (refs ?? []).includes(UPWARD_FOLD);
+
 /** Does this mail wait for the OP digest instead of landing in OP's inbox? */
 export function opDigestFolds(m: DigestCandidate): boolean {
   if (m.to !== OP_DIGEST_RECIPIENT) return false;
-  if (!isMachineSender(m.from) && reroutedFrom(m.refs) === null) return false;
+  if (!isMachineSender(m.from) && reroutedFrom(m.refs) === null && !upwardFolded(m.refs)) return false;
   if (typeof m.replyTo === 'number') return false; // a reply to OP's own ask is an answer, not noise
+  // LOOP-TAB-PARITY step 2: a ✋ a loop agent escalates (block: ⊕ hand-escalated-from:) is a ladder item, not machine noise — parked
+  // 30 min it was invisible to the ladder (handClosedOn saw no escalation · the 10-min timer then beaconed it again). Same rule as
+  // upward-mail.yaml `decision.hand_raise`: a ✋ is never parked in a digest.
+  const refs = m.refs ?? [];
+  if (refs.some((r) => r.startsWith('block:')) && refs.some((r) => r.startsWith('hand-escalated-from:'))) return false;
   return !opDigestUrgent(m);
 }
 
@@ -123,6 +132,9 @@ export function renderOpDigest(items: readonly ParkedItem[]): string {
     `잠든 수신처 (no live tab · ${dormant.length}): ${[...byDormant.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([a, n]) => `${a} ${n}`).join(' · ')}`,
     ...dormant.slice().sort((a, b) => b.id - a.id).slice(0, OP_DIGEST_TOP).map((i) => `  - ${i.sender} → ${reroutedFrom(i.refs)}: ${oneLine(i.body.replace(/^\[rerouted from [^\]]*\] /u, ''))}`),
   ] : [];
+  // UPWARD-MAIL (b) — sub-coordinator mail that is neither a decision nor status: one ❓ (asks something) / ✅ (news) line each, oldest first.
+  const upward = items.filter((i) => upwardFolded(i.refs)).sort((a, b) => a.id - b.id);
+  const upwardLines = upward.length ? [`서브 조율자 묶음 (${upward.length}):`, ...upward.map((i) => `  ${needsDecision(i) ? '❓' : '✅'} ${i.sender}${i.kind ? `/${i.kind}` : ''} #p${i.id}: ${oneLine(i.body)}`)] : [];
   const journal = items.filter((i) => i.sender === JOURNAL_ROLLUP_SENDER).sort((a, b) => a.id - b.id);
   const journalLines = journal.length ? [`Supervisor corrections (${journal.length}):`, ...journal.map((i) => `  - ${oneLine(i.body)}`)] : [];
   const exceptions = new Map<string, { pr: string; reason: string; count: number }>();
@@ -139,6 +151,7 @@ export function renderOpDigest(items: readonly ParkedItem[]): string {
     ...(top.length ? ['Needs your decision:', ...top.map((i, n) => `  ${n + 1}. ${i.sender}${i.kind ? `/${i.kind}` : ''} — ${oneLine(i.body)}`)] : ['No item needs a decision — status only.']),
     ...(decisions.length > top.length ? [`  … ${decisions.length - top.length} more decision items`] : []),
     ...dormantLines,
+    ...upwardLines,
     ...journalLines,
     ...(exceptions.size ? [`LAND-GRAPH 예외: ${[...exceptions.values()].map((e) => `#${e.pr} · ${e.reason} · ${e.count}건`).join(' / ')}`] : []),
     'Bodies are kept in the msg ledger (msg_op_digest_pending · flushed_into = this mail) · 🚨 mail never waits for this digest.',

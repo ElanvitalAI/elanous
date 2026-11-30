@@ -34,6 +34,8 @@ export function isSecretPath(rel: string): boolean {
 // ① canonical — small, consistency matters. `survival` = also kept on cloud-vm and the ops bucket.
 const CORE_FILES: Array<[string, boolean]> = [
   ['release/features.sqlite', true], ['schedules.db', true], ['tasks/tasks.db', false], ['directives/directives.db', true],
+  // Durable seat mail and acknowledgement cursors must follow the standby; never include them in survival/cloud copies.
+  ['msg/messages.db', false],
   ['scheduler/scheduler.db', false], ['task-cards/index.db', false], ['knowledge.db', false], ['memory/knowledge.db', false],
   ['config.json', false],
 ];
@@ -123,22 +125,14 @@ export function generationId(now = new Date()): string {
   return now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 }
 
-/** Build one generation in `out`. SQLite files whose source is unchanged since `previous` are reused (hard link target). */
+/** Build one generation in `out`. Always snapshot SQLite: the main-file mtime does not track committed WAL writes. */
 export function buildGeneration(opts: { root: string; out: string; tier: Tier; previous?: Manifest | null; previousDir?: string; host?: string; now?: Date; sqlite3?: string }): Manifest {
   const { root, out, tier } = opts;
   mkdirSync(out, { recursive: true });
   const entries: ManifestEntry[] = [];
-  const prev = new Map((opts.previous?.entries ?? []).map(e => [e.path, e]));
-  const prevAt = opts.previous ? Date.parse(opts.previous.createdAt) : NaN;
   for (const item of planSnapshot(root, tier)) {
-    const old = prev.get(item.rel);
-    const mtime = statSync(join(root, item.rel)).mtimeMs;
-    if (item.kind === 'sqlite' && old && opts.previousDir && Number.isFinite(prevAt) && mtime < prevAt && existsSync(join(opts.previousDir, item.rel))) {
-      mkdirSync(dirname(join(out, item.rel)), { recursive: true });
-      cpSync(join(opts.previousDir, item.rel), join(out, item.rel));
-      entries.push({ ...old, reused: true });
-      continue;
-    }
+    // Checking for a WAL is also racy: a writer can create one after the check.
+    // VACUUM INTO reads a consistent SQLite transaction including committed WAL pages.
     snapshotItem(root, out, item, opts.sqlite3);
     const dest = join(out, item.rel);
     entries.push({ path: item.rel, bytes: statSync(dest).size, sha256: sha256(dest), kind: item.kind });

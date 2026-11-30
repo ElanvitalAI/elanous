@@ -25,7 +25,7 @@ describe('INCIDENT-ONE-OWNER-CLOCK policy', () => {
     const p = loadIncidentPolicy()!;
     expect(resolveOwner({ body: 'x\n작성: mk\n', headRef: 'tc/a' }, p)).toEqual({ seat: 'MK', basis: 'pr-body' });
     expect(resolveOwner({ headRef: 'tc-h-pool-3/b' }, p)).toEqual({ seat: hand('TC', 'H', 'POOL', '3'), basis: 'branch' });
-    expect(resolveOwner({ headRef: 'res-infra/c' }, p)).toEqual({ seat: 'RES-INFRA', basis: 'branch' });
+    expect(resolveOwner({ headRef: 'res-infra/c' }, p)).toEqual({ seat: 'TC', basis: 'branch' });
     expect(resolveOwner({ headRef: 'loop-agent-v3-evolve' }, p)).toEqual({ seat: 'TC', basis: 'coordinator' });
   });
   test('coordinator: seat family above a hand seat · never the owner itself', () => {

@@ -3,6 +3,7 @@
 //   hand sweep [--seat <seat>]                                      = auto-escalate open ✋ older than 10 min one level
 //   hand board                                                      = open ✋ per level with age (Federation Board line)
 //   hand list [--seat <seat>]                                       = the open ✋ mails
+//   hand memory [show|seed|learn]                                   = ✋ 답 = 기억 (HAND-ANSWER-MEMORY · cards · promotion candidates)
 //   hand advise [--space TC] [--advisor TC-ADV] [--shadow]          = SPACE-ADVISOR tick (learn · steward · precedent · card · digest)
 //   hand advisor [--space TC] [--advisor TC-ADV]                    = advisor board line (30m metrics ⊕ coordinator ✋ load)
 // The ladder module is loaded inside the actions only — `msg post` / `msg ack` stay light.
@@ -69,7 +70,9 @@ export function registerMsgHandCommands(msg: Command, deps: MsgHandCliDeps): voi
           return;
         }
         if (target === 'sweep') {
-          const done = ladderModule.sweepHandRaises(store, { ...ladderDeps, ...(opts.seat ? { involving: opts.seat } : {}) });
+          // UPWARD-MAIL ③ — a sub-coordinator's held ✋ climbs to upward-mail.yaml after_sub_coordinator (COS), not the HQ.
+          const { upwardHandLadder } = await import('../kit/mail-route/upward-mail.js');
+          const done = ladderModule.sweepHandRaises(store, { ...ladderDeps, ladder: deps.ladder ? ladder : upwardHandLadder(ladder), ...(opts.seat ? { involving: opts.seat } : {}) });
           if (opts.json) out.log(JSON.stringify(done));
           else if (done.length === 0) out.log('No ✋ waiting past 10 minutes.');
           else for (const d of done) out.log(`✋ #${d.msgId} ${d.from} → ${d.to} (waited ${d.waitedMin}m)`);
@@ -88,6 +91,31 @@ export function registerMsgHandCommands(msg: Command, deps: MsgHandCliDeps): voi
           else { out.log(loopSla.line); out.log(ladderModule.beaconLine(report)); for (const f of report.fired) out.log(`beacon ✋ #${f.leadId} ${f.seat}@${f.leader} → #${f.cardId}: ${f.why}`); out.log(dormant.line); }
           return;
         }
+        if (target === 'memory') {
+          // HAND-ANSWER-MEMORY — ✋ 답 = 기억: cards ⊕ promotion candidates · `memory seed` = the 11-28 ledger · `memory learn` = the window's resolved ✋
+          const hm = await import('../kit/hand-memory/live.js');
+          const { readHandMemoryPolicy } = await import('../kit/hand-memory/index.js');
+          const policy = readHandMemoryPolicy();
+          const ledger = hm.decisionLedgerPort(policy);
+          const verb = (action ?? 'show').trim().toLowerCase();
+          if (verb === 'seed') {
+            const { seatStateRoot } = await import('../seat/seat-identity.js');
+            const r = hm.seedFromFile(ledger, policy, process.env.ELANOUS_SEAT_STATE ?? seatStateRoot());
+            out.log(opts.json ? JSON.stringify(r) : `hand memory seed: ${r.read} rows · ${r.cards} cards · ${r.written} new`);
+            return;
+          }
+          if (verb === 'learn') {
+            const n = hm.rememberCards(ledger, hm.resolvedHandCards(store, policy, now()), policy);
+            out.log(opts.json ? JSON.stringify({ written: n }) : `hand memory learn: ${n} new cards`);
+            return;
+          }
+          if (verb !== 'show') throw new Error('hand memory: action must be show, seed or learn');
+          const r = hm.memoryReport(ledger, policy);
+          if (opts.json) { out.log(JSON.stringify(r)); return; }
+          out.log(`✋ 답 기억: 카드 ${r.cards} · 지문 ${r.scopes} · 자동답 ${r.autoAnswers} · 승격 후보 ${r.promotions.length}`);
+          for (const p of r.promotions) out.log(`승격 후보 ${p.scope} · ${p.count}회 (${p.answerers.join(' ')}) · «${p.answer.slice(0, 160)}»`);
+          return;
+        }
         if (target === 'board') {
           const levels = ladderModule.handBoardLevels(store, { now: now(), ladder });
           out.log(opts.json ? JSON.stringify(levels) : ladderModule.handBoardLine(levels));
@@ -101,7 +129,7 @@ export function registerMsgHandCommands(msg: Command, deps: MsgHandCliDeps): voi
           return;
         }
         const msgId = Number(target);
-        if (!Number.isSafeInteger(msgId) || msgId < 1) throw new Error(`hand: <target> must be a message ID, sweep, board or list (got ${target})`);
+        if (!Number.isSafeInteger(msgId) || msgId < 1) throw new Error(`hand: <target> must be a message ID, sweep, board, list or memory (got ${target})`);
         const verb = (action ?? '').trim().toLowerCase();
         if (!ladderModule.HAND_ACTIONS.includes(verb as never)) throw new Error('hand: action must be resolve, reject or escalate');
         const result = ladderModule.applyHandOutcome(store, { msgId, action: verb as import('../msg/hand-raise-ladder.js').HandAction, text: (textParts ?? []).join(' '), via: 'cli',

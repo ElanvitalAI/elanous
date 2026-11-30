@@ -1,0 +1,22 @@
+{"type":"notification","method":"thread/started","params":{"thread":{"id":"thread-1d"}}}
+{"type":"notification","method":"thread/status/changed","params":{"threadId":"thread-1d","status":"running"}}
+{"type":"notification","method":"turn/started","params":{"threadId":"thread-1d","turn":{"id":"turn-1","status":"inProgress"}}}
+{"type":"notification","method":"item/agentMessage/delta","params":{"threadId":"thread-1d","turnId":"turn-1","itemId":"msg-1","delta":"working"}}
+{"type":"notification","method":"item/started","params":{"threadId":"thread-1d","turnId":"turn-1","item":{"type":"agentMessage","id":"msg-1"}}}
+{"type":"notification","method":"item/started","params":{"threadId":"thread-1d","turnId":"turn-1","item":{"type":"commandExecution","id":"cmd-1","command":"git status"}}}
+{"type":"notification","method":"item/commandExecution/outputDelta","params":{"threadId":"thread-1d","turnId":"turn-1","itemId":"cmd-1","delta":"On branch main\n"}}
+{"type":"requestOpened","id":101,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1d","turnId":"turn-1","itemId":"cmd-1"}}
+{"type":"requestResolved","id":101,"method":"item/commandExecution/requestApproval","response":{"decision":"accept"}}
+{"type":"notification","method":"item/completed","params":{"threadId":"thread-1d","turnId":"turn-1","item":{"type":"commandExecution","id":"cmd-1","status":"completed"}}}
+{"type":"notification","method":"item/fileChange/outputDelta","params":{"threadId":"thread-1d","turnId":"turn-1","itemId":"fc-1","delta":"+line"}}
+{"type":"requestOpened","id":102,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1d","turnId":"turn-1","itemId":"fc-1"}}
+{"type":"requestResolved","id":102,"method":"item/fileChange/requestApproval","response":{"decision":"accept"}}
+{"type":"requestOpened","id":103,"method":"item/permissions/requestApproval","params":{"threadId":"thread-1d","turnId":"turn-1"}}
+{"type":"requestResolved","id":103,"method":"item/permissions/requestApproval","response":{"decision":"decline"}}
+{"type":"requestOpened","id":104,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1d","turnId":"turn-1","question":"proceed?"}}
+{"type":"requestResolved","id":104,"method":"item/tool/requestUserInput","response":{"answer":"yes"}}
+{"type":"notification","method":"turn/plan/updated","params":{"threadId":"thread-1d","turnId":"turn-1","plan":[{"step":"verify","status":"in_progress"}]}}
+{"type":"notification","method":"item/plan/delta","params":{"threadId":"thread-1d","turnId":"turn-1","itemId":"plan-1","delta":"- step 1"}}
+{"type":"notification","method":"thread/tokenUsage/updated","params":{"threadId":"thread-1d","turnId":"turn-1","tokenUsage":{"total":{"inputTokens":12,"outputTokens":8}}}}
+{"type":"notification","method":"account/rateLimits/updated","params":{"threadId":"thread-1d","rateLimits":{"fiveHour":{"utilization":0.25,"resetAt":"2026-12-01T06:00:00.000Z"}}}}
+{"type":"notification","method":"turn/completed","params":{"threadId":"thread-1d","turn":{"id":"turn-1","status":"completed"}}}

@@ -75,15 +75,30 @@ test('tonight: one beacon tick → one OP card per group (with TC last reply + c
   expect(beaconLine(r)).toBe('✋ open 2 · oldest 0m · escalated 2 · leader SLA: median – · with-owner 0% (0/0) · HOLD refused 1');
 });
 
-test('OP unresolved 10 min: non-CEO category goes to CLAUDE-OP coach, no CEO card', () => {
+test('OP unresolved 10 min: non-CEO category goes to the HQ next rung COS (hand-routes.yaml hqNext · 대행 0), no CEO card · no CLAUDE-OP', () => {
   const w = world();
   tonight(w);
   w.at(mins(2));
   beaconHands(w.store, w.deps);
   w.at(mins(13));
   const done = sweepHandRaises(w.store, w.deps);
-  expect(done.map((d) => d.to)).toEqual(['CLAUDE-OP', 'CLAUDE-OP']);
+  expect(done.map((d) => d.to)).toEqual(['COS', 'COS']);
+  expect(w.toSeat('CLAUDE-OP')).toEqual([]);
   expect(w.cards).toEqual([]);
+});
+
+test('HQ-NEXT-RUNG: a chain that already passed COS stays with OP (never bounced back to COS · never CLAUDE-OP)', () => {
+  const w = world();
+  tonight(w);
+  w.at(mins(2));
+  beaconHands(w.store, w.deps);
+  w.at(mins(13));
+  const first = sweepHandRaises(w.store, w.deps);
+  // COS gives its first response: it escalates each ✋ back up (to OP) with its judgment
+  for (const d of first) applyHandOutcome(w.store, { msgId: d.mailId!, action: 'escalate', actor: 'COS', text: '[COS · 1차 응답] 판단: OP 결정' }, w.deps);
+  w.at(mins(40));
+  expect(sweepHandRaises(w.store, w.deps)).toEqual([]);
+  expect(w.toSeat('CLAUDE-OP')).toEqual([]);
 });
 
 test('edge: leader resolves properly (owner + deadline) → no escalation', () => {

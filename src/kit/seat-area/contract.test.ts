@@ -24,10 +24,11 @@ describe('scope resolution (work next home board)', () => {
     expect(workScopeOf('OP', shipped, ladder)).toEqual({ scope: 'OP', source: 'coordinator' });
   });
   test('declared scope wins over the pane workspace · undeclared seats keep the ladder', () => {
-    expect(workScopeOf('TC-H-11', shipped, ladder)).toEqual({ scope: 'TC', source: 'declared' });
-    expect(workScopeOf('tc-h-pool-4', shipped, ladder)).toEqual({ scope: 'TC', source: 'declared' });
-    expect(workScopeOf('HAND-TUI-E', shipped, ladder)).toEqual({ scope: 'TC', source: 'declared' });
-    expect(workScopeOf('MVP-B', shipped, ladder)).toEqual({ scope: 'TC', source: 'declared' });
+    // DSP-DISPATCHER (대표 11-30 10:0x): TC-H-* · HAND-TUI-* · MVP-B are the shared HND pool now (no scope · DSP assigns)
+    expect(workScopeOf('TC-H-11', shipped, ladder)).toEqual({ scope: 'OP', source: 'ladder' });
+    expect(workScopeOf('tc-h-pool-4', shipped, ladder)).toEqual({ scope: 'OP', source: 'ladder' });
+    expect(workScopeOf('HAND-TUI-E', shipped, ladder)).toEqual({ scope: 'OP', source: 'ladder' });
+    expect(workScopeOf('MVP-B', shipped, ladder)).toEqual({ scope: 'OP', source: 'ladder' });
     expect(workScopeOf('JUD-3', shipped, ladder)).toEqual({ scope: 'JUD', source: 'declared' });
     expect(workScopeOf('REVIEW-1', shipped, ladder)).toEqual({ scope: 'JUD', source: 'declared' });
     expect(workScopeOf('JUD', shipped, ladder)).toEqual({ scope: 'JUD', source: 'coordinator' });
@@ -51,21 +52,21 @@ describe('wake path by runtime', () => {
 });
 
 describe('registry row → boot card', () => {
-  test('a codex hand in a herdr pane outside the TC workspace', () => {
+  test('a codex hand in a herdr pane outside the TC workspace (DSP-DISPATCHER: a shared-pool hand · ✋ to the cell owner)', () => {
     const binding: SeatBindingRow = { address: 'TC-H-11', host: 'local', target: 'w8:p3', wake: 'herdr', runtime: 'codex' };
     const c = seatContract('TC-H-11', { ...base, binding });
     expect(contractCardRows(c)).toEqual([
       '등록: seat-roles.yaml TC-H-* · kind hand · pool true',
       'runtime: codex · host local · 결속 herdr w8:p3',
       'cwd (관례 · 관측 아님): /home/u/hq/seats/TC-H-11',
-      '범위(work next): TC (seat-roles.yaml scope) — 일 받기 = `eln work next`',
+      '범위(work next): 공용 풀 — 모든 조율자 판에서 영역·스킬로 당김 (집 보드 OP 먼저 · 현재 판 먼저) — 일 받기 = `eln work next`',
       '영역: any cell',
       '점유: 45 분 (work-pull.yaml writer.lease_min)',
       '깨움: mail-request (mail waits in the box — read at the next turn)',
-      '✋: TC (연방 사다리 부모) — 막힘 = `eln work block <칸> --on <기다리는 자리> --reason "<한 줄>"`',
+      '✋: 그 칸 주인 조율자 (주인 없는 칸 = OP) — 막힘 = `eln work block <칸> --on <기다리는 자리> --reason "<한 줄>"` (칸은 주인 보드로 돌아감)',
       '⚠ legacy-name: TC-H-11: not a general name (hand HAND-nn · judge JUD-<n> — no space, runtime or use in a name) — `eln seat rename TC-H-11 <new>` keeps TC-H-11 as an alias',
     ]);
-    expect(contractLine(c)).toBe('TC-H-11 · TC-H-* hand · scope TC (declared) · runtime codex · wake mail-request · ✋ TC · lease 45m · ⚠ legacy-name');
+    expect(contractLine(c)).toBe('TC-H-11 · TC-H-* hand · scope OP (ladder) · runtime codex · wake mail-request · ✋ OP · lease 45m · ⚠ legacy-name');
   });
 
   test('UX: coordinator card · ✋ goes up the ladder · areas listed', () => {
@@ -99,7 +100,7 @@ describe('unregistered hands are anomalies', () => {
       { address: 'TC-H-08', host: 'local', target: 'w5:p2', wake: 'herdr' },
     ];
     const { contracts, anomalies } = auditSeatContracts(bindings, base);
-    expect(contracts.map((c) => [c.seat, c.registered, c.scope])).toEqual([['TC-H-01', true, 'TC'], ['RES-H1-SCRAPS-STATUS', false, 'OP'], ['TC-H-08', true, 'TC']]);
+    expect(contracts.map((c) => [c.seat, c.registered, c.scope])).toEqual([['TC-H-01', true, 'TC'], ['RES-H1-SCRAPS-STATUS', false, 'OP'], ['TC-H-08', true, 'OP']]);
     expect(anomalies.map((a) => [a.seat, a.kind])).toEqual([['TC-H-01', 'legacy-name'], ['RES-H1-SCRAPS-STATUS', 'unregistered'], ['RES-H1-SCRAPS-STATUS', 'no-runtime'], ['TC-H-08', 'legacy-name'], ['TC-H-08', 'no-runtime']]);
     expect(contractCardRows(contracts[1]!).at(-2)).toBe('⚠ unregistered: RES-H1-SCRAPS-STATUS has no seat-roles.yaml row (default rule) — declare its kind · scope (graphs/policies/seat-roles.yaml)');
   });
@@ -116,12 +117,12 @@ describe('work next uses the caller home scope', () => {
     expect(workNext('UX', deps(workScopeOf('UX', shipped, ladder).scope)).line).toBe('일감 0 — no READY cell in UX or the pool (9.9.9)');
     expect(workNext('UX', deps(undefined)).line).toBe('일감 0 — no READY cell in OP or the pool (9.9.9)');
   });
-  test('a TC hand outside the TC workspace takes TC board cells as home, not as a borrow', () => {
+  test('DSP-DISPATCHER: a TC-H-* hand is a shared-pool hand — TC board cells are a borrow from its OP home, like any HAND-<nn>', () => {
     cells.splice(0, cells.length, { id: 'TC-BOARD-1', title: 'tc board cell', status: 'yellow', owner: 'TC', priority: 'P1', updatedAt: '2026-11-29T00:00:00.000Z' });
     const rows: Record<string, unknown>[] = [];
     const home = workNext('TC-H-11', { ...deps(workScopeOf('TC-H-11', shipped, ladder).scope), record: (r) => { rows.push(r); } });
     const borrowed = workNext('TC-H-11', { ...deps(undefined), record: (r) => { rows.push(r); } });
     expect([home.code, borrowed.code]).toEqual([0, 0]);
-    expect(rows.map((r) => [r.scope, r.tier])).toEqual([['TC', 'home'], ['OP', 'borrow']]);
+    expect(rows.map((r) => [r.scope, r.tier])).toEqual([['OP', 'borrow'], ['OP', 'borrow']]);
   });
 });

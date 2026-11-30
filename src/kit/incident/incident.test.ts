@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkReadbacks, coordinatorOf, incidentStats, loadIncidentPolicy, parseIncidentPolicy, POLICY_PATH, raise, readback, readIncidents, resolve, tick, type IncidentIo, type IncidentNotice } from './index.js';
+import { checkReadbacks, coordinatorOf, incidentStats, loadIncidentPolicy, parseIncidentPolicy, POLICY_PATH, raise, readback, readIncidents, readReadbacks, resolve, tick, type IncidentIo, type IncidentNotice } from './index.js';
 
 const T0 = Date.parse('2026-11-29T07:00:00Z');
 const at = (m: number) => new Date(T0 + m * 60_000);
@@ -66,6 +66,27 @@ describe('kit/incident readback', () => {
     const f = checkReadbacks(w, at(60), probe);
     expect([f.failed.map(r => r.ref), f.incidents.map(i => `${i.outcome}:${i.incident?.key}:${i.incident?.owner}`)]).toEqual([['msg:2'], ['opened:readback:request:HAND-02:msg:2:HAND-STEWARD']]);
     expect(checkReadbacks(w, at(61), probe)).toMatchObject({ met: [], retry: [], failed: [], waiting: 0 }); // closed rows are not walked again
+  });
+
+  test('OUTCOME-CHECK-ONE: unknown at the last deadline = unmeasured:<id> · the 2nd failure of one action·target → coordinator · where filters', () => {
+    const w = io();
+    // an unreadable confirmation (probe null) is its own incident — never folded into «not met»
+    readback(w, { action: 'wake', target: 'TC-H-AX-1', by: 'SILENCE-WATCH', ref: 'msg:7', checker: 'auditor', expect: { receipt: { mail: 'msg:7', state: 'seen' } } }, at(0));
+    expect(readReadbacks(w.stateRoot)[0]).toMatchObject({ checker: 'auditor', expect: { receipt: { mail: 'msg:7', state: 'seen' } } });
+    expect(checkReadbacks(w, at(1), () => null, { where: rb => rb.checker === 'nobody' }).waiting).toBe(0);  // filtered out
+    checkReadbacks(w, at(5), () => null);                                                                   // wake deadline 5 → retry
+    const u = checkReadbacks(w, at(10), () => null);
+    expect(u.failed.map(r => `${r.id}:${r.unmeasured}`)).toEqual(['wake:TC-H-AX-1:msg:7:true']);
+    expect(u.incidents.map(i => `${i.incident?.key}:${i.incident?.owner}`)).toEqual(['unmeasured:wake:TC-H-AX-1:msg:7:SILENCE-WATCH']);
+    // the same wake on the same seat fails again (not met) → the second one goes to SILENCE-WATCH's coordinator (OP)
+    readback(w, { action: 'wake', target: 'TC-H-AX-1', by: 'SILENCE-WATCH', ref: 'msg:8' }, at(10));
+    checkReadbacks(w, at(15), () => false);
+    const r = checkReadbacks(w, at(20), () => false);
+    expect(r.incidents.map(i => `${i.incident?.key}:${i.incident?.owner}`)).toEqual(['readback:wake:TC-H-AX-1:msg:8:OP']);
+    // another seat's first failure stays with the issuer
+    readback(w, { action: 'wake', target: 'UX-H-BX-1', by: 'SILENCE-WATCH', ref: 'msg:9' }, at(20));
+    checkReadbacks(w, at(25), () => false);
+    expect(checkReadbacks(w, at(30), () => false).incidents.map(i => i.incident?.owner)).toEqual(['SILENCE-WATCH']);
   });
 });
 

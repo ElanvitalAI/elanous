@@ -7,6 +7,7 @@ import { debug } from '../debug/log.js';
 import { buildSeatMemoryIndexSystemMessages, resolveSessionMemoryStore, seatMemoryIndexSnapshot, seatMemoryIndexStaleness, type SeatBootDeps } from '../seat/seat-boot-preamble.js';
 import { listSeatMemories, readSeatMemoryIndex, recallSeatMemoriesForTurn, seatMemoryUpdatedAtMs } from './seat-memory.js';
 import { traceMemoryRecall } from './memory-trace.js';
+import { seatRole } from '../seat/seat-role.js';
 
 export interface SeatMemoryLayers { index: LLMMessage[]; recall: LLMMessage[] }
 
@@ -28,8 +29,13 @@ const clipChars = (s: string, n: number): string => { const f = s.replace(/\s+/g
  */
 export function crownTurnTail(opts: { seat: string; dir: string; nowMs: number; snapshot: string | null }, caps: CrownTailCaps): CrownTail | null {
   const { expiryOfDescription } = require('../kit/crown-directive/index.js') as typeof import('../kit/crown-directive/index.js');
-  const live = listSeatMemories(opts.dir).filter((e) => e.name.startsWith(caps.prefix) && !e.triage?.supersededBy)
-    .filter((e) => { const exp = expiryOfDescription(e.description); return exp === null || exp > opts.nowMs; })
+  const active = listSeatMemories(opts.dir).filter((e) => e.name.startsWith(caps.prefix) && !e.triage?.supersededBy)
+    .filter((e) => { const exp = expiryOfDescription(e.description); return exp === null || exp > opts.nowMs; });
+  const replaced = new Set<string>();
+  for (const entry of active) {
+    for (const match of entry.body.matchAll(/(?:대체|supersedes)\s*:\s*(crown-[\w-]+)/giu)) replaced.add(match[1]!);
+  }
+  const live = active.filter((e) => !replaced.has(e.name))
     .map((e) => ({ e, at: seatMemoryUpdatedAtMs(opts.dir, e.file) }))
     .sort((a, b) => Number(!!b.e.pinned) - Number(!!a.e.pinned) || b.at - a.at || a.e.name.localeCompare(b.e.name));
   const cards: string[] = []; const chunks: string[] = []; let used = 0;
@@ -57,6 +63,30 @@ export function crownTurnTail(opts: { seat: string; dir: string; nowMs: number; 
   return { text: parts.join('\n\n'), cards, updates: updates.length };
 }
 
+/** Subscribe only to explicitly addressed, live directive cards in the shared store.
+ * Never inspect a different seat's private store. Unknown roles/targets fail closed. */
+function sharedRoleTail(seat: string, dir: string, nowMs: number): string | null {
+  const role = seatRole(seat);
+  if (!role) return null;
+  const kit = require('../kit/crown-directive/index.js') as typeof import('../kit/crown-directive/index.js');
+  const policy = kit.loadCrownDirectivePolicy();
+  const accepted = role === 'hand' ? new Set(['HAND', 'HANDS', '손', 'ALL', '전체']) : new Set(['COORDINATOR', 'COORDINATORS', '조율자', 'ALL', '전체']);
+  const lines: string[] = [];
+  let used = 0;
+  for (const e of listSeatMemories(dir)) {
+    if (!e.name.startsWith(kit.CROWN_CARD_PREFIX) || e.triage?.scope !== 'role' || e.triage?.supersededBy) continue;
+    const expiry = kit.expiryOfDescription(e.description);
+    if (expiry !== null && expiry <= nowMs) continue;
+    const target = e.description.match(/(?:^|[·;])\s*대상\s+역할\s+([^·;]+)/u)?.[1];
+    if (!target || !target.split(/[,\s/]+/u).some(value => accepted.has(value.toUpperCase()))) continue;
+    const line = `- ${e.name} — ${clipChars(e.description, policy.turnCardChars)}`;
+    if (used + line.length + 1 > policy.turnMaxChars) continue;
+    lines.push(line); used += line.length + 1;
+    if (lines.length >= policy.turnMaxCards) break;
+  }
+  return lines.length ? `## ${CROWN} 공통 지시 카드 — ${seat} (${role} 구독)\n${lines.join('\n')}` : null;
+}
+
 /** The live tail: caps from graphs/policies/crown-directives.yaml · S1 only when MEMORY-OBSERVABILITY says the session-start index
  *  is stale (seatMemoryIndexStaleness · #40723) — then the snapshot = this conversation's cached index text. Fail-soft (null). */
 function liveCrownTail(seat: string, dir: string, cwd: string, stale: boolean): string | null {
@@ -75,8 +105,9 @@ function liveCrownTail(seat: string, dir: string, cwd: string, stale: boolean): 
 
 /** One turn / task of a seat session. `memory: 'off'` = «do not use memory for this task» (MEMORY-CONTRACT E-9) — a structured
  *  input from the task, never guessed from its words. It holds for this call only: the store is untouched and the next task
- *  without it recalls again. */
-export interface SeatMemoryTurnCtx { cwd: string; userText: string; sessionId?: string; memory?: 'on' | 'off' }
+ *  without it recalls again. `modelKey` scopes turn-recall dedup to the active provider/model so a model switch inside a live
+ *  session re-delivers relevant memories to the new model instead of skipping them as already-shown. */
+export interface SeatMemoryTurnCtx { cwd: string; userText: string; sessionId?: string; modelKey?: string; memory?: 'on' | 'off' }
 
 /** 턴 회상 블록 문면(없으면 null) — REPL 은 이것을 사용자 역할 텍스트 블록으로 싣는다. ELN-OP-CROWN-MEMORY: 회상 ⊕ 지시 카드 꼬리.
  *  MEMORY-NO-USE-FLAG-PER-TASK — `memory: 'off'` = 회상 0 · 꼬리 0 · 저장소는 그대로 · memory.recall turn reason=off. */
@@ -90,13 +121,19 @@ export function seatMemoryRecallText(ctx: SeatMemoryTurnCtx, deps: SeatBootDeps 
     }
     // MEMORY-OBSERVABILITY — say on every turn whether the session-start index is older than the store.
     const staleness = seatMemoryIndexStaleness(ctx.cwd);
+    const sessionKey = ctx.sessionId !== undefined
+      ? (ctx.modelKey ? `${target.seat}:${ctx.sessionId}:${ctx.modelKey}` : `${target.seat}:${ctx.sessionId}`)
+      : undefined;
     const recall = recallSeatMemoriesForTurn({
       seat: target.seat, dir: target.dir, text: ctx.userText,
-      ...(ctx.sessionId !== undefined ? { sessionKey: `${target.seat}:${ctx.sessionId}` } : {}),
+      ...(sessionKey !== undefined ? { sessionKey } : {}),
       trace: { session: ctx.sessionId ?? null, ...(staleness ?? {}) },
     })?.block ?? null;
     const tail = liveCrownTail(target.seat, target.dir, ctx.cwd, staleness?.staleIndex === true);
-    const parts = [recall, tail].filter((p): p is string => !!p);
+    let shared: string | null = null;
+    try { if (target.commonDir) shared = sharedRoleTail(target.seat, target.commonDir, Date.now()); }
+    catch (error) { debug.log('memory', 'shared-role-tail-failed', { seat: target.seat, error: error instanceof Error ? error.message : String(error) }); }
+    const parts = [recall, tail, shared].filter((p): p is string => !!p);
     return parts.length ? parts.join('\n\n') : null;
   } catch (error) {
     debug.log('memory', 'recall-failed', { error: error instanceof Error ? error.message : String(error) });

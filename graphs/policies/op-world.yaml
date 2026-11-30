@@ -9,7 +9,9 @@ board:
   obsolete_markers: [obsolete, superseded, "폐기", "대체됨", "무효"]
 mail:
   # Coordinators whose unacked backlog the card shows (hands are not listed — their inbox is their pull).
-  coordinators: [OP, TC, UX, MK, JUD, REL, RES]
+  # RES · REL are not here: no seat answers them (src/kit/mail-door/addresses.yaml → GUARDIAN · RELEASE-ROCKET).
+  # BRD (대표 11-30 · 판·피처 서브 조율자 · was BOARD) reads the HQ bus as a coordinator, so its backlog is shown too.
+  coordinators: [OP, TC, UX, MK, JUD, BRD]
   # A backlog older than this is flagged ⚠ on the card.
   oldest_warn_min: 60
 land:
@@ -53,6 +55,7 @@ cheat:
 # Rank = weight (higher first), then count. `handler` = the door/supervisor that already prescribes this kind: when it
 # has a result in the same run the route is AUTO (the line carries the result · OP does nothing). No handler, no result,
 # or an AUTO episode older than auto_grace_min → OP (the turn's first action). KPI = blockers closed with every row AUTO.
+# `owner` = the party that does the work today (`eln loop owners` KPI/detector owner) — never RES/REL/RES-INFRA (no seat · 11-30).
 top_blocker:
   recheck_min: 10            # the pulse saves a snapshot every 5 min — two ticks
   auto_grace_min: 120        # block clock releases at 90 min (work-pull.yaml) ⊕ two pulse ticks of slack
@@ -63,24 +66,24 @@ top_blocker:
   kinds:
     landing-freeze:           { weight: 100, owner: OP }
     turn-lost:                { weight: 95, owner: OP }        # request-size turn loss (OP-CONTEXT-AUDIT §2)
-    land-dead:                { weight: 90, owner: RES, handler: "throughput:land-dead" }
+    land-dead:                { weight: 90, owner: TRAIN-MANAGER, handler: "throughput:land-dead" }   # land graph lands 0/60m · KPI lands_per_hour · detector land-graph
     hold-freeze:              { weight: 85, owner: OP }
     waiting-on-missing-party: { weight: 80, owner: OP, handler: waiting-cases }
     open-blocks:              { weight: 75, owner: OP, handler: block-clock }
     green-judge:              { weight: 70, owner: JUD, handler: "throughput:green-judge" }
     hot-file-churn:           { weight: 68, owner: TC, handler: "throughput:hot-file-churn" }
-    pregate-blind:            { weight: 66, owner: RES, handler: "throughput:pregate-blind" }
-    pregate-wait:             { weight: 64, owner: RES, handler: "throughput:pregate-wait" }
+    pregate-blind:            { weight: 66, owner: GUARDIAN, handler: "throughput:pregate-blind" }   # OOM/kill tsc = host fault · re-run elsewhere = lease (pregate-host-balance)
+    pregate-wait:             { weight: 64, owner: GUARDIAN, handler: "throughput:pregate-wait" }    # least-used host routing = lease (pregate-host-balance)
     hands-frozen:             { weight: 62, owner: OP }
     hand-unanswered:          { weight: 60, owner: OP }
-    ready-drought:            { weight: 58, owner: OP }
+    ready-drought:            { weight: 58, owner: BRD }    # L-SUPPLY · BRD = 판·피처 서브 조율자 (대표 11-30)
     land-slots:               { weight: 50, owner: OP }
     green-linkage:            { weight: 45, owner: OP }
     idle-with-work:           { weight: 40, owner: OP }
     judge-queue:              { weight: 38, owner: JUD, handler: "throughput:green-judge" }
     stalled-pane:             { weight: 35, owner: OP }
     coordinator-no-pane:      { weight: 34, owner: OP }
-    land-stale:               { weight: 30, owner: RES }
+    land-stale:               { weight: 30, owner: TRAIN-MANAGER }   # land graph last row stale · detector land-graph
     loops-failing:            { weight: 25, owner: OP }
     commitments-overdue:      { weight: 20, owner: OP }
     mail-backlog:             { weight: 10, owner: OP }

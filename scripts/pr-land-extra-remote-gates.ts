@@ -1,13 +1,14 @@
 #!/usr/bin/env bun
 /** Extra landing gates on the pinned head/main integration tree. */
 import { spawnSync } from 'node:child_process';
-import { runLandGlobalChecksGate } from './land-global-checks.js';
+import { runLandGlobalChecksGate, type LandSimContext } from './land-global-checks.js';
 import { runTestInterferenceGate } from './ci-test-interference-gate.js';
 
 export interface PrLandExtraGateDeps {
   changedFiles?: (base: string, cwd: string) => string[];
-  runGlobal?: (files: readonly string[], cwd: string) => boolean;
+  runGlobal?: (files: readonly string[], cwd: string, simContext?: LandSimContext) => boolean;
   runInterference?: (files: readonly string[], cwd: string, log: (message: string) => void) => Promise<number>;
+  simContext?: LandSimContext;
 }
 
 function changedFiles(base: string, cwd: string): string[] {
@@ -19,10 +20,26 @@ function changedFiles(base: string, cwd: string): string[] {
   return diff.stdout.toString('utf8').split('\0').filter(Boolean);
 }
 
+/** Read PR landing context from env when invoked by `pr-land-heavy-remote` (SIM-AT-LAND-NOT-RAIL). */
+export function simContextFromEnv(base: string, env: Readonly<Record<string, string | undefined>> = process.env): LandSimContext | undefined {
+  const pr = Number(env.ELANOUS_LAND_PR ?? '');
+  const head = (env.ELANOUS_LAND_HEAD ?? '').trim();
+  if (!Number.isSafeInteger(pr) || pr <= 0 || !/^[a-f0-9]{40}$/i.test(head)) return undefined;
+  return {
+    pr,
+    head,
+    base,
+    ...(env.ELANOUS_LAND_SIM_RECEIPTS ? { receiptDirs: [env.ELANOUS_LAND_SIM_RECEIPTS] } : {}),
+  };
+}
+
 export async function runPrLandExtraRemoteGates(base: string, cwd = process.cwd(), deps: PrLandExtraGateDeps = {}): Promise<number> {
   if (!/^[a-f0-9]{40}$/i.test(base)) throw new Error('invalid pinned base');
   const files = (deps.changedFiles ?? changedFiles)(base, cwd);
-  const globalOk = (deps.runGlobal ?? ((paths, root) => runLandGlobalChecksGate({ changedFiles: paths, cwd: root, log: console.log, error: console.error })))(files, cwd);
+  const simContext = deps.simContext ?? simContextFromEnv(base);
+  const globalOk = (deps.runGlobal ?? ((paths, root, sim) => runLandGlobalChecksGate({
+    changedFiles: paths, cwd: root, log: console.log, error: console.error, ...(sim ? { simContext: sim } : {}),
+  })))(files, cwd, simContext);
   if (!globalOk) return 1;
   let interferenceMeasured = true;
   const interferenceLog = (message: string): void => {

@@ -77,7 +77,7 @@ export function rescanProxyLessons(db: Database): number {
       if (recordProxyLesson(db, { id: row.id, from: row.sender, body: row.body, createdAt: row.created_at })) inserted++;
     }
     return inserted;
-  })();
+  }).immediate();
 }
 
 /** Save an explicitly judged lesson; the signal is a literal future mail substring, not an inferred outcome. */
@@ -100,7 +100,7 @@ export function proxyLessonReport(db: Database, now = new Date()): string[] {
   const recent = rows.filter(r => r.created_at >= since && r.created_at <= now.toISOString()).length;
   return [`- 대행 KPI: 최근 1시간 ${recent}건 · 누적 ${rows.length}건`, ...rows.map(r => {
     const after = /^after:\d+$/.test(r.outcome ?? '') ? Number(r.outcome.slice(6)) : null;
-    const hit = after !== null && r.next_signal ? db.query(`SELECT id FROM msg_messages WHERE id > ? AND recipient IN ('OP', 'ALL') AND instr(body, ?) > 0 ORDER BY id LIMIT 1`).get(after, r.next_signal) as { id: number } | null : null;
+    const hit = after !== null && r.next_signal ? db.query(`SELECT id FROM msg_messages WHERE id > ? AND recipient IN ('OP', 'ALL') AND created_at <= ? AND instr(body, ?) > 0 ORDER BY id LIMIT 1`).get(after, now.toISOString(), r.next_signal) as { id: number } | null : null;
     const labelled = (label: string): string | undefined => {
       const sources = [String(r.body)];
       for (const match of String(r.evidence).matchAll(/\bmsg:(\d+)\b/g)) {

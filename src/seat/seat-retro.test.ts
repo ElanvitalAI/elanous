@@ -377,27 +377,20 @@ describe('next TUI factory', () => {
 });
 
 describe('which TUI may run a retro', () => {
-  const noFolder = () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); };
-  const folder = () => ({ isDirectory: () => true });
   const seatCwd = '/Users/x/elanous-hq/seats/JUD';
 
-  test('a seat TUI with its state directory qualifies; the seat comes from the working directory', () => {
-    expect(resolveSeatRetroSeat(seatCwd, {}, { instanceKind: () => 'prod', stat: folder })).toBe('JUD');
+  test('SEAT-IDENTITY-WITHOUT-SEAT-STATE: the seat folder names the seat — no state directory is consulted', () => {
+    expect(resolveSeatRetroSeat(seatCwd, {}, { instanceKind: () => 'prod', home: '/nonexistent-home' })).toBe('JUD');
   });
 
-  test('a bare COORD_ID without a state directory does not make a human TUI a seat (and nothing creates the directory)', () => {
-    expect(resolveSeatRetroSeat('/Users/x/work', { COORD_ID: 'JUD' }, { instanceKind: () => 'prod', stat: noFolder })).toBeNull();
-    expect(resolveSeatRetroSeat(seatCwd, {}, { instanceKind: () => 'prod', stat: noFolder })).toBeNull();
+  test('outside a seat folder only the identity env names a seat (top-level process) · a nested child never', () => {
+    expect(resolveSeatRetroSeat('/Users/x/work', {}, { instanceKind: () => 'prod', home: '/nonexistent-home' })).toBeNull();
+    expect(resolveSeatRetroSeat('/Users/x/work', { COORD_ID: 'JUD' }, { instanceKind: () => 'prod', home: '/nonexistent-home' })).toBe('JUD');
+    expect(resolveSeatRetroSeat('/Users/x/work', { COORD_ID: 'JUD', ELANOUS_NEST_DEPTH: '1' }, { instanceKind: () => 'prod', home: '/nonexistent-home' })).toBeNull();
   });
 
   test('a test-universe run never uses the production HQ state', () => {
-    expect(resolveSeatRetroSeat(seatCwd, {}, { instanceKind: () => 'test', stat: folder })).toBeNull();
-  });
-
-  test('a lookup failure (permission) or a non-directory means no retro', () => {
-    const denied = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
-    expect(resolveSeatRetroSeat(seatCwd, {}, { instanceKind: () => 'prod', stat: denied })).toBeNull();
-    expect(resolveSeatRetroSeat(seatCwd, {}, { instanceKind: () => 'prod', stat: () => ({ isDirectory: () => false }) })).toBeNull();
+    expect(resolveSeatRetroSeat(seatCwd, {}, { instanceKind: () => 'test' })).toBeNull();
   });
 });
 

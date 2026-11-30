@@ -60,7 +60,7 @@ describe('seat assign door — single writer', () => {
 
   test('--force passes a writer hold (logged) · an open-PR or writer-event hold refuses like a block', async () => {
     const forced = harness(BLOCK);
-    expect((await seatAssign({ seat: 'HAND-A1', cellId: 'ONE-WRITER-CELL', actor: 'OP', force: true }, forced.deps)).ok).toBe(true);
+    expect((await seatAssign({ seat: 'HAND-A1', cellId: 'ONE-WRITER-CELL', actor: 'OP', force: true, why: 'OP: writer silent' }, forced.deps)).ok).toBe(true);
     expect(forced.calls.logs.map((l) => l.event)).toEqual(['seat.assign.force-past-single-writer', 'seat.assign']);
     for (const hold of [{ holder: 'HAND-W', signal: 'open-pr', ref: '#40761' }, { holder: 'HAND-W', signal: 'writer', ref: 'writer:HAND-W' }] as const) {
       const h = harness(hold);

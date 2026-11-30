@@ -1,14 +1,16 @@
 import { classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute } from '../kit/requirement-judge/index.js';
-import { loadSimEvidencePolicy, readSimSummaries, simEvidenceRunRoot } from '../kit/requirement-judge/sim-evidence.js';
+import { loadSimEvidencePolicy, readSimSummaries, simEvidenceRunRoot, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 // 판정 집사 — live I/O: the view from the real ledgers, the ports onto the real doors, the mail voice inbox, the configured LLM.
 // Every reader fails open into «unknown» (never «0»): an unknown PR fact keeps the cell unsigned, it never signs it.
 import { spawnSync } from 'node:child_process';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { homedir } from 'node:os';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { loadRestrictionSnapshot, type RestrictionSnapshot } from '../kit/restriction-policy/restrictions.js';
 import { dirname, join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
-import { carryProofAt, ownChangeLines, prDelta } from '../kit/smart-merge/delta.js';
+import { runGhCliWithResult } from '../git-fs/gh-cli.js';
+import { carryProofAt, landedIn, ownChangeLines, prDelta } from '../kit/smart-merge/delta.js';
 import { runNamedScene } from '../kit/requirement-judge/sim-run.js';
 import { readReleaseGraphVersion, resolveCurrentVersion } from '../ops-dashboard/current-version.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -76,6 +78,7 @@ export function liveContext(now: Date = new Date()): LiveContext {
     },
     olderReceiptHead: (pr, head) => landDeps.olderReceiptHead(pr, head),
     security: (pr, head) => landDeps.security(pr, head),
+    ...(landDeps.terra ? { terra: (pr: number, head: string) => landDeps.terra!(pr, head) } : {}),
   };
   const prFacts = collectPrFacts(prs, collectorDeps);
   const store = openMsgStore(defaultMsgStorePath());
@@ -83,8 +86,10 @@ export function liveContext(now: Date = new Date()): LiveContext {
   const hands: HandIn[] = openHands(store, { now: now.getTime(), ladder, windowMs: 24 * 3_600_000 }).map(h => ({
     id: h.id, rootId: h.rootId, sender: h.sender, receiver: h.receiver, blockedSeat: h.blockedSeat, cell: refValue(h.refs, 'cell:') ?? h.blockId, reason: h.reason,
     refs: h.refs ?? [], createdAtMs: h.createdAtMs, body: h.body,
-  })).filter(h => inJudgeDomain(h) && h.sender.toUpperCase() !== BUTLER_SEAT);
-  const view: ButlerView = { now, version, actable: target.actable, targetWhy: target.why, build: installedBuildSha(join(import.meta.dir, '..', '..')), cells, prFacts, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
+  })).filter(inJudgeDomain);
+  let restrictionSnapshot: RestrictionSnapshot | null = null;
+  try { restrictionSnapshot = loadRestrictionSnapshot(join(import.meta.dir, '../../graphs/policies/judging.yaml')); } catch { /* unknown is fail-closed for signing */ }
+  const view: ButlerView = { now, version, actable: target.actable, targetWhy: target.why, build: installedBuildSha(join(import.meta.dir, '..', '..')), cells, prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
   const memory = fileMemory(stateRoot);
   const post = (key: string, to: string, body: string, kind = 'request'): number | null => {
     const w = appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, body, kind, intent: kind === 'status' || kind === 'info' ? 'info' : 'decision', refs: [key] }));
@@ -100,16 +105,8 @@ export function liveContext(now: Date = new Date()): LiveContext {
     decomposeCriterion: (cellId, criterion) => decomposeDoneCriterion(cellId, criterion),
     judgeModel: (() => { try { const r = judgeLlmRoute(); return r.ok ? `${r.provider}/${r.model}` : `unavailable: ${r.why}`; } catch (e) { return `unavailable: ${String(e).slice(0, 80)}`; } })(),
     expireHolds: (by, unlockFacts) => expireDue(stateRoot, { by, unlockFacts }),
-    // GREEN-DEFINITION-ONE: one FU cell «<cell>-E4» (P2) — BUTLER-E4-FU-UNOWNED: unowned, so it lands on the board pool
-    // (`eln work next`) instead of refilling OP's queue (11-27: +4 OP cells right after cleanup · hands' claims bounced to OP).
-    addFollowUp: (id, title) => {
-      if (listChecklist(version).items.some(i => i.id === id)) return true;
-      try { addItem(version, { id, title, priority: 'P2', source: 'judge-butler · GREEN-DEFINITION-ONE (E4 = FU)' }); return true; } catch { return false; }
-    },
     // JUDGE-SIM-RECEIPT: the sim world summaries under judging.yaml sim_evidence.roots (runIds bound «<pr>-<head12>…»)
     simSummaries: () => readSimSummaries(),
-    // FU-FLOOD (JUDGE-NOT-OVERSTRICT): one line onto a FU cell's evidence — snapshot-guarded, idempotent on the exact line
-    appendEvidence: (id, line) => appendEvidenceLine(version, id, line, BUTLER_SEAT),
     // SIM-RECEIPT-CARRY: a receipt of an older head of the same PR stands for the landed head when the carry rule says so
     // (src/kit/smart-merge/delta.ts carryProofAt on the HQ repo · the land graph's own door for pregate receipts)
     simCarries: (oldHead, pr, head) => {
@@ -118,6 +115,12 @@ export function liveContext(now: Date = new Date()): LiveContext {
       const c = carryProofAt(HQ_REPO_DIR, oldHead, head);
       return c.ok ? { ok: true } : { ok: false, reason: c.reason };
     },
+    // JUDGE-MAIN-RED-NOT-BLOCKING: a main baseline run counts only on a commit of origin/main that does not carry the PR
+    simMainIndependent: (main12, pr, head) => mainIndependentLive(main12, pr, head),
+    // JUDGE-MAIN-RED-NOT-BLOCKING ③: the PR's comments ⊕ body (sim world summary JSON blocks) — one gh call per PR per 30 min
+    prSimSummaries: pr => prSimSummariesLive(pr, butlerHome(stateRoot), now),
+    // JUDGE-MAIN-RED-NOT-BLOCKING ②: one «main 빨강» cell per scene on this release (merged when it exists)
+    openMainRed: (red, fromCell) => openMainRedLive(version, red, fromCell),
     // SUPERVISORS-EXECUTE-NOT-PROPOSE · SIM-RECEIPT-CARRY: the named scene, as judging.yaml sim_evidence.request.scene spells it
     // (every seed · both engines · runIds <pr>-<head12>-s<seed>-<scene>) — only on a build that carries the landed PR
     // (src/kit/requirement-judge/sim-run.ts · squash landings included · a sim of other code is no receipt).
@@ -161,6 +164,59 @@ export function liveContext(now: Date = new Date()): LiveContext {
     },
   };
   return { view, ports, inbox: mailVoiceInbox(store), store, stateRoot, close: () => store.close() };
+}
+
+/** JUDGE-MAIN-RED-NOT-BLOCKING: `main12` is a commit of origin/main (HQ repo) and does not carry PR `pr`@`head` (landedIn) —
+ *  any unknown (unreadable commit · not on main · head unfetchable) is «not independent» (the baseline does not count). */
+function mainIndependentLive(main12: string, pr: number, head: string): boolean {
+  const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+  if (g(['cat-file', '-e', `${main12}^{commit}`]).status !== 0) return false;
+  if (g(['merge-base', '--is-ancestor', main12, 'origin/main']).status !== 0) return false;
+  if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
+  if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) return false;
+  const c = landedIn(g, pr, head, main12);
+  return !c.ok && !/unreadable/u.test(c.reason);
+}
+
+/** JUDGE-MAIN-RED-NOT-BLOCKING ③: sim world summaries in the PR's body ⊕ comments (gh pr view · cached 30 min per PR). */
+function prSimSummariesLive(pr: number, home: string, now: Date): SimSummaryIn[] {
+  const path = join(home, 'pr-sim-comments.json');
+  let cache: Record<string, { at: string; summaries: SimSummaryIn[] }> = {};
+  try { cache = JSON.parse(readFileSync(path, 'utf8')) as typeof cache; } catch { cache = {}; }
+  const row = cache[String(pr)];
+  if (row && now.getTime() - Date.parse(row.at) < 30 * 60_000) return row.summaries;
+  const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'body,comments'], { cwd: HQ_REPO_DIR, timeoutMs: 30_000 }); // the one gh door (governor)
+  if (r.exitCode !== 0) return row?.summaries ?? [];
+  let summaries: SimSummaryIn[] = [];
+  try {
+    const j = JSON.parse(r.stdout.toString('utf8')) as { body?: string | null; comments?: Array<{ body?: string | null }> };
+    summaries = [j.body ?? '', ...(j.comments ?? []).map(c => c.body ?? '')].flatMap(t => simSummariesInText(t));
+  } catch { summaries = []; }
+  cache[String(pr)] = { at: now.toISOString(), summaries };
+  try { mkdirSync(home, { recursive: true }); writeFileSync(path, JSON.stringify(cache)); } catch { /* cache only */ }
+  return summaries;
+}
+
+/** JUDGE-MAIN-RED-NOT-BLOCKING ②: «MAIN-RED-<scene>» on the release — merged (one evidence line) when it exists, else added with
+ *  owner = the seat owning the cell of the PR that last changed the scene (git log -G <scene> on origin/main · src/ux-sim) · OP when none. */
+function openMainRedLive(version: string, red: MainRedScene, fromCell: string): string | null {
+  const id = `MAIN-RED-${red.scene}`.toUpperCase().replace(/[^A-Z0-9-]+/gu, '-');
+  const line = `main 기존 빨강 ${new Date().toISOString().slice(0, 16)}Z — 장면 ${red.world ?? '?'}/${red.scene} ${red.verdicts.join('·')}${red.reasons.length ? ` (${red.reasons.slice(0, 2).join(' · ')})` : ''} · 기준 ${red.basis.join('·')} · ${fromCell} 의 PR ${red.pr}@${red.head.slice(0, 12)} 새 실패 0 (판정 집사)`;
+  const items = listChecklist(version).items;
+  if (items.some(i => i.id === id)) return appendEvidenceLine(version, id, line, BUTLER_SEAT) ? id : null;
+  const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+  const subject = g(['log', '-1', '--format=%s', 'origin/main', '-G', red.scene, '--', 'src/ux-sim']).stdout.trim();
+  const lastPr = Number(/\(#(\d+)\)\s*$/u.exec(subject)?.[1] ?? 0);
+  const owner = (lastPr ? items.find(i => evidencePrRefs(i.evidence ?? '').includes(lastPr))?.owner : undefined) ?? 'OP';
+  try {
+    addItem(version, { id, title: `main 빨강: 장면 ${red.scene} ${red.verdicts.join('·')} — main 에서도 같은 꼴`, owner, dispatchKind: 'code', priority: 'P1',
+      body: `판정 집사가 ${fromCell} 를 서명하며 분리한 main 기존 빨강 — 최근 수정 ${lastPr ? `PR ${lastPr}` : '(찾지 못함)'}${subject ? ` «${subject.slice(0, 100)}»` : ''}`,
+      doneCriterion: `origin/main 에서 장면 ${red.scene} 이 seed 1~5 × legacy/graph 초록(또는 expect red 등록 + redReason 일치 = xfail)`,
+      doneProof: { universe: 'sim', command: `eln --test sim world run ${red.world ?? '<world>'} --seed 1 --engine both --only ${red.scene}` },
+      source: `judge-butler JUDGE-MAIN-RED-NOT-BLOCKING · ${fromCell}`, origin: { by: 'generator', generator: 'judge-butler', purpose: 'work' } });
+    appendEvidenceLine(version, id, line, BUTLER_SEAT);
+    return id;
+  } catch { return null; }
 }
 
 /** Voice input adapter — mail. Messages to JUDGE-BUTLER (alias loop:judge-butler) that are not ✋ and not yet answered. */

@@ -1,0 +1,83 @@
+// kit/liaison live ports — LIAISON-MAP (B)·(C): the pulse's throughput run writes the ONE situation file every turn reads, and
+// turns its «land graph landed 0 · PRs ready» constraint into the land-stall incident (opened while it holds · resolved when it
+// clears) so the liaison-map subscribers hear it. Fail-open everywhere: a broken read leaves the previous file / no incident.
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { eventOf, loadLiaisonMap, situationFrom, SITUATION_FILE, type Situation } from './index.js';
+
+type TpSnap = Parameters<typeof situationFrom>[0];
+
+/** The fed snapshots dir (`eln fed snapshot` latest.json lives here) — the situation file sits next to it. */
+export function situationDir(): string {
+  const { snapshotDir } = require('../../fed-observe/fed-observe-cli.js') as typeof import('../../fed-observe/fed-observe-cli.js');
+  return snapshotDir();
+}
+
+/** Build ⊕ write `<snapshots>/situation.json` (atomic). Returns the situation (null = write failed). */
+export function writeSituation(stateRoot: string, tp: TpSnap, dir: string = situationDir(), options: { reviewCap?: () => number | null } = {}): Situation | null {
+  try {
+    let openBlocks: Record<string, number> | null = null; let judgeWaitMin: number | null = null;
+    try {
+      const fed = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8')) as { openBlocks?: { byOn?: Record<string, number> } | null; judge?: { medianWaitMin?: number | null } | null };
+      openBlocks = fed.openBlocks?.byOn ?? null; judgeWaitMin = fed.judge?.medianWaitMin ?? null;
+    } catch { /* no fed snapshot yet → those numbers read «?» */ }
+    let openIncidents: number | null = null;
+    try {
+      const k = require('../incident/index.js') as typeof import('../incident/index.js');
+      const { policy } = k.loadIncidentPolicy();
+      if (policy) openIncidents = k.readIncidents({ stateRoot, policy }).filter(i => i.state !== 'resolved').length;
+    } catch { openIncidents = null; }
+    let reviewWaiting: number | null = null; let reviewSlots: number | null = null;
+    try {
+      const { ReviewSlotLedger } = require('../../agent-substrate/review-runner-guard.js') as typeof import('../../agent-substrate/review-runner-guard.js');
+      const { homedir, hostname } = require('node:os') as typeof import('node:os');
+      const capOverride = () => { try { return (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveReviewSlots()?.cap ?? null; } catch { return null; } };
+      const cap = new ReviewSlotLedger({ root: process.env.ELANOUS_REVIEW_SLOT_ROOT ?? join(homedir(), 'elanous-hq/seat-state/OP/review-acp-slots'), capFile: process.env.ELANOUS_REVIEW_CAP_FILE ?? join(homedir(), 'elanous-hq/seat-state/K-EAST/tools/heavy-slot-review-cap.txt'), capOverride, now: () => Date.now(), host: hostname(), pid: process.pid, pidAlive: pid => { try { process.kill(pid, 0); return true; } catch { return false; } } }).cap();
+      reviewSlots = options.reviewCap ? options.reviewCap() : 'cap' in cap ? cap.cap : null;
+    } catch { /* unknown cap */ }
+    // REVIEW-STAGE-ONE-LEDGER (SITUATION-REVIEW-QUEUE): read review queue counts from the ONE review stage ledger first;
+    // fall back to land-graph/ledger.jsonl only when the review stage ledger has not been created yet.
+    let reviewQueue: Situation['reviewQueue'] = null;
+    try {
+      const rl = require('../stage-ledger/review-live.js') as typeof import('../stage-ledger/review-live.js');
+      reviewQueue = rl.readSituationReviewQueueLive(stateRoot, reviewSlots);
+      if (reviewQueue) reviewWaiting = reviewQueue.waiting;
+    } catch { reviewQueue = null; }
+    if (reviewWaiting === null) {
+      try {
+        const { reviewWaitsFromLedger } = require('../review-loop/index.js') as typeof import('../review-loop/index.js');
+        const rows = readFileSync(join(stateRoot, 'land-graph', 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+        reviewWaiting = reviewWaitsFromLedger(rows).length;
+      } catch { /* unknown ledger is not zero */ }
+    }
+    // RAIL-ACTOR-LEDGER: «마지막 설치 · 행위자» from the rail stage ledger (fail-open: unread → no line)
+    let lastInstall: Situation['lastInstall'] = null;
+    try {
+      const sl = require('../stage-ledger/rail.js') as typeof import('../stage-ledger/rail.js');
+      const { policy } = sl.loadRailPolicy();
+      const e = policy ? sl.lastInstall(policy, sl.projectRail(sl.readRailRows(stateRoot))) : null;
+      if (e) lastInstall = { at: e.requestedAt, host: e.host, kind: e.kind, outcome: e.outcome, actor: e.actor, target: e.target };
+    } catch { lastInstall = null; }
+    const s = { ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue };
+    mkdirSync(dir, { recursive: true });
+    const tmp = join(dir, `${SITUATION_FILE}.${process.pid}.tmp`);
+    writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, join(dir, SITUATION_FILE));
+    return s;
+  } catch { return null; }
+}
+
+export const LAND_STALL_KEY = 'land-stall';
+/** The land-stall incident follows the throughput verdict: active `land-dead` → raise (merge while it holds) · gone → resolve. */
+export function syncLandStall(stateRoot: string, stall: { signal: string } | null, now: Date): 'opened' | 'merged' | 'resolved' | 'none' {
+  try {
+    const k = require('../incident/index.js') as typeof import('../incident/index.js');
+    const live = require('../incident/live.js') as typeof import('../incident/live.js');
+    const io = live.liveIncidentIo(stateRoot, live.msgStoreMail('THROUGHPUT'));
+    if (!io) return 'none';
+    if (!stall) return k.resolve(io, LAND_STALL_KEY, { by: 'THROUGHPUT', why: '착지 다시 흐름(처리량 판정에 land-dead 없음)' }, now) ? 'resolved' : 'none';
+    const map = loadLiaisonMap();
+    const owner = (map && eventOf(map, LAND_STALL_KEY)?.owner) || 'TRAIN-MANAGER';
+    const r = k.raise(io, { key: LAND_STALL_KEY, owner, by: 'THROUGHPUT', severity: 'P0', detail: `착지 정지 — ${stall.signal}` }, now);
+    return r.outcome === 'opened' ? 'opened' : r.outcome === 'merged' ? 'merged' : 'none';
+  } catch { return 'none'; }
+}

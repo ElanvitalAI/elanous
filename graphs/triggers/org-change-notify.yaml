@@ -1,0 +1,63 @@
+# 보직·배치 변경 → OP (org-change-notify) — ORG-CHANGE-ALWAYS-TO-OP (대표 11-30 11:0x «주요 보직 변경 등은 OP 가 무조건 알게» ·
+# «배치도 그렇고요 els»). A graph body on the shared kind org-change.observe (src/loop-agent/v3/org-change-kind.ts ⊕
+# src/kit/org-change · graphs/policies/org-change.yaml · no per-agent TS). Owner = AUD (SUP 공간 대표 · 결과 계약 — the same unit
+# as the SUP 상태 보고): the body speaks as AUD and AUD owns the incident when OP never sees a card. Its supervisor is
+# loop:judge-butler — the same owner as AUD's audit graph (supervisor-auditor-agent) — whose agent.yaml supervises: lists this
+# graph with KPI org_change_unseen. Identity lives only in that agent.yaml (D18).
+# Observe: main's first-parent landings that changed a 보직 key (seat-roles · org-map DEFAULT_ORG · agent.yaml address/space/L0/
+# KPI/supervises · 주소록 · ✋ 사다리) · the ops ledgers (seat-registry · 주소 덮어쓰기) · the els journal (spaces · seat /
+# sub-coordinator / loop-view tabs) with the server's layout audit → one OP card per PR / per command / per actor's batch
+# (COS 문 ① 긴급 · kind urgent) ⊕ one HQ bus decision → OP's pinned memory card org-current regenerated from the canon →
+# not seen in renotify_after_min → one re-notify → an incident owned by AUD. Hand tabs go to DSP's ledger only.
+graph_id: org-change-notify
+version: 1
+supervisors:
+  - { ref: 'loop:judge-butler@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: "보직·배치 변경 → OP (org-change-notify) — 그래프 몸 · 주인 AUD"
+  managed_by: trigger-registry
+  description: "보직·배치 변경은 OP 가 무조건 안다 — 착지 1건(PR) = OP 카드 1(COS ①) ⊕ 버스 1 · 배치 = 명령 주체별 묶음 1 · 고정 기억 카드 재생성 · 안 보면 재알림 1 → 사건(AUD)"
+  owner: OP   # exception cards (no tick · goal missed) and the KPI breach card
+  voice: AUD  # the machine address its mail speaks as (kit/mail-route system-senders — a declared unit, never «unknown-sender»)
+  trigger: { cron: '*/5 * * * *' }
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/org-change-notify/last-tick.json' }
+  failure: { goal_deadline_min: 8, max_attempts: 2, backoff_sec: [60] }
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: org-change-notify   # state home <stateRoot>/loop-agents/org-change-notify/ (org-change.json · cases · last-tick.json)
+  kind: org-change.observe
+  address: AUD   # mail «from» = the owner (SUP 대표)
+  subject: "보직 정본(seat-roles · org-map · agent.yaml · 주소록 · ✋ 사다리)의 착지 ⊕ 운영 원장(seat-registry · 주소 덮어쓰기) ⊕ els 배치(공간 · 자리/서브 조율자/루프 보기 탭)"
+  goal: "보직·배치 변경마다 OP 카드 1 · OP 가 안 본 카드 0(재알림 뒤 사건)"
+  kpi: {"name":"org_change_unseen","at_most":0,"unit":"안 본 카드"}   # kept by loop:judge-butler (its agent.yaml supervises:)
+  done_when: ["착지·명령·배치 묶음마다 OP 카드 1 ⊕ HQ 버스 1","OP 고정 기억 카드 org-current = 정본 @ref","안 본 카드는 재알림 1회 → 사건(주인 AUD)"]
+  rights:
+    actions: ["org-card","org-current"]
+    never_auto: ["정본(seat-roles · org-map · agent.yaml · 주소록) 고치기","자리 탭 옮기기·닫기·열기","손 탭 변경을 OP 카드로 보내기(DSP 원장만)","같은 PR 을 카드 두 장으로"]
+    max_per_tick: 8
+    cooldown_min: 1
+  heartbeat_every_min: 5
+  escalate_after_min: 60
+  policies:
+    org_change_unseen_max: 0
+    max_per_tick: 8
+    cooldown_min: 1
+    escalate_after_min: 60
+    heartbeat_every_min: 5
+    subject_lost_ticks: 3
+    layout_batch_min: 3          # 한 명령 주체가 3분 조용하면 그 사이 배치 변경을 한 장으로 (대표 «몇 분 안 여러 번 = 한 장»)
+    renotify_after_min: 30       # OP 가 30분 안 보면 재알림 1회 → 다시 30분 → 사건(AUD)
+    cards_per_tick: 6            # 한 틱 OP 카드 최대 (나머지는 다음 틱 — 대기열은 원장에)
+    lines_per_card: 8            # 카드 한 장의 변경 줄 (나머지 «외 N건»)
+    commits_per_tick: 30         # 한 틱에 읽는 착지 커밋 (커서는 마지막 읽은 것)
+    state_keep_h: 24             # 보낸 카드 기억(같은 커밋 다시 읽어도 두 번 안 보냄)
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:org-change-notify-graph-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

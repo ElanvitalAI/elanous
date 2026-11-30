@@ -85,7 +85,9 @@ export function ownerOf(pr: Pick<PrInfo, 'body' | 'headRef'>, p: AutoCellPolicy)
 }
 
 export type AutoCellPlan =
-  | { kind: 'register'; input: ChecklistAddInput; fallbackId: string; idFrom: 'named' | 'branch' | 'title' | 'pr'; ownerFrom: 'body' | 'branch' | 'default' }
+  | { kind: 'register'; input: ChecklistAddInput; fallbackId: string; idFrom: 'named' | 'branch' | 'title' | 'pr'; ownerFrom: 'body' | 'branch' | 'default';
+      /** NO-AUTO-PAPER-CELLS ②: the id this PR would take was already on the board (→ `input.id` is the «<id>-<PR>» form). */
+      sameShape?: string }
   | { kind: 'skip'; why: string };
 
 /**
@@ -108,7 +110,8 @@ export function planAutoCell(pr: PrInfo, items: readonly Pick<ChecklistItem, 'id
   if (!id) { const s = slugId(stripConventional(pr.title), max); if (s.length >= min) { id = s; idFrom = 'title'; } }
   if (!id) id = `PR-${pr.number}`;
   const suffixed = (base: string) => { const sfx = `-${pr.number}`; return base.endsWith(sfx) ? base : `${base.slice(0, max - sfx.length).replace(/-+$/u, '')}${sfx}`; };
-  if (items.some(i => i.id === id)) id = suffixed(id);
+  let sameShape: string | undefined;
+  if (items.some(i => i.id === id)) { sameShape = id; id = suffixed(id); }
   const owner = ownerOf(pr, p);
   const files = pr.files.slice(0, p.cell.maxTargetPaths);
   const body = [
@@ -116,7 +119,7 @@ export function planAutoCell(pr: PrInfo, items: readonly Pick<ChecklistItem, 'id
     `Auto-registered by the land steward (CELLLESS-PR-AUTO-CELL): #${pr.number} merged to main with no cell of this release.`,
   ].join('\n');
   return {
-    kind: 'register', idFrom, ownerFrom: owner.from, fallbackId: suffixed(id),
+    kind: 'register', idFrom, ownerFrom: owner.from, fallbackId: suffixed(id), ...(sameShape ? { sameShape } : {}),
     input: { id, title: pr.title.trim() || `PR #${pr.number}`, owner: owner.seat, priority: p.cell.priority, dispatchKind: p.cell.dispatchKind, body,
       doneCriterion: `#${pr.number} merged to main · same-head receipt + focused exit 0 (판정 집사)`, source: `PR #${pr.number}` },
   };

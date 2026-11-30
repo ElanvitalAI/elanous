@@ -1,0 +1,26 @@
+# L-SUPPLY-ZERO-BRD — 공급 0 — 부족 사건이 BRD 에 닿지 않음
+schema: recipe/1
+id: L-SUPPLY-ZERO-BRD
+title: "공급 0 — 부족 사건이 BRD 에 닿지 않음"
+signals:
+  - { source: status-board, match: "NO_WORK" }
+  - { source: pulse, match: "ready-drought" }
+  - { source: top-blocker, match: "ready-drought" }
+  - { source: log, match: "work next exit 3" }
+words: ["공급 0", "일감 0", "BRD", "supply"]
+check:
+  - "eln work next"
+  - "eln pulse throughput"
+device:
+  state: pending
+  name: "공급 부족 사건 → BRD (HAND-STUCK)"
+  pr: 40999
+manual:
+  - "BRD 에 공급 부족 한 줄(준비 칸 수 · 쉬는 손 수) — 칸 쪼개기는 BRD 몫"
+owner: "BRD"
+lesson: "«일감 0» 은 손의 끝이 아니라 공급 주인에게 가는 사건"
+source:
+  date: "2026-11-30"
+  refs: ["#40999"]
+  crown: "11-30 «BRD = 피처 조정 메인»"
+related: [L-SUPPLY]

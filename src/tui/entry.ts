@@ -1,4 +1,5 @@
 import { recordHandActivity, recordTurnStart } from '../fed-state/turn-writer.js';
+import { createIdleSidetabTickGate } from '../kit/tui-idle-cpu/index.js';
 import { updateToolActivity, toolActivityLines, interleavedTurnLines, runningToolLabel, isToolRunLine, isToolActivityLine, TOOL_RUNNING_GLYPH, type ToolActivityRow } from './chat/tool-activity.js';
 import { keepBottomStatus } from './core/bottom-status.js';
 import { emitTurnLife } from '../debug/turn-life.js';
@@ -37,6 +38,7 @@ import { seatMailBundleText } from './seat-mail-digest.js';
 import { triageBundleText, triageHumanText } from './triage/bulk-triage-hook.js';
 import { replacementCandidateContextLine, replacementCandidateScreenLine } from '../chat/queue-supersede.js';
 import { isTurnTypeaheadSteerable } from '../chat/turn-typeahead.js';
+import { bootGuardHolds, isInterruptSubmitKey, oldestWaitSeconds, personQueueFile, personYieldDue, readHumanInputFirstPolicy, personQueueLeftReason, takePersonQueue, writePersonQueue } from './human-input-first.js';
 import { agentDisplayLine, agentDisplayLines, applyAgentEvent, reconcileAgentOutputStatuses, reconcileNestedAgentSnapshot, type AgentDisplay } from './core/agents.js';
 import { englishFooterText, nextTuiElapsedMs, nextTuiTurnIsPhase } from './chat/status-line.js';
 import { decideNextTuiAutoContinue, startNextTuiTurn } from './core/turn.js';
@@ -75,7 +77,7 @@ import { updatePtyManifestSession } from '../pty-shell/pty-manifest.js';
 import { agentTurnBanner, continueBanner } from './chat/continue-banner.js';
 import { createNextTuiCoreInput } from './core/input.js';
 import { formatInlinePanel } from './input/inline-panel.js';
-import { QUEUE_PANEL_HINT, queueFullTextView, queuePanelKey, queuePanelMove, queuePanelOrder, queuePanelSpec, queueWaitRows, type QueuePanelAction, type QueuePanelViewing } from './input/queue-panel.js';
+import { QUEUE_PANEL_HINT, paintQueueWaitRow, queueFullTextView, queuePanelKey, queuePanelMove, queuePanelOrder, queuePanelSpec, queueWaitRows, type QueuePanelAction, type QueuePanelViewing } from './input/queue-panel.js';
 import { NextTuiQueueConflictError } from './core/queue.js';
 import { createChildNoticeProducers } from './core/notice-producers.js'; // #38031 CHILD-NOTICE
 import { createNeedsHumanPush } from './needs-human-push.js';
@@ -97,7 +99,10 @@ import { offerSeatMailSteer, type SeatMailMidTurnEvent } from './seat-mail-midtu
 import { isNextTuiSlashCommandDraft } from './slash/during-turn.js'; // TUI-SLASH-DURING-TURN
 import { enqueueMidTurnEvent } from '../session/mid-turn-events.js';
 // OP-EVENT-WATCH-WAKE: event-watch-runner 는 동적 import (entry 는 훅만).
-import { createLedgerReceiptWriter, readSeatMailMessages } from './seat-message-receipts.js'; // SEAT-INBOX B1-C 메시지 단위 notice ⊕ 영수증
+import { createLedgerReceiptWriter, readAckedSeatMailIds, readSeatMailMessages } from './seat-message-receipts.js'; // SEAT-INBOX B1-C 메시지 단위 notice ⊕ 영수증
+import { queuedNoticesMatching } from './core/queued-notice-match.js';
+import { readQueueResetSignal, writeQueueResetDone } from '../msg/seat-queue-reset.js';
+import { readStewardMailPolicy } from '../kit/mail-route/steward-mail.js';
 import { nextSlashCandidates } from './input/slash-complete.js';
 import { createPromptHistoryStore, mergePromptHistory, moveEditorLine, upDownTarget } from './input/prompt-history.js';
 import { nextFirstScreenLines } from './branches/first-screen.js';
@@ -128,6 +133,7 @@ import { foldExpandedIndexes, queueNoticeMeta, seatMailNoticeParts, toggleNotice
 import { chatRowsOnScreen, createTranscriptVanishDetector, vanishPreview } from './core/transcript-vanish.js';
 import { logViewLines } from './chat/log-view.js';
 import { joinedSteerRows, liveSteerStatus } from './core/steer-status.js';
+import { hideLiveJoinedSteers, liveJoinedSteerIndexes, settledToolParts, steerJoinedFlowLines, type SteerJoinMark } from './core/steer-join-flow.js';
 // The common dispatch verdict lives in its own leaf so the entry chain can
 // use it even when the wire leaf import failed (#38443 r4).
 import { noticeOneDispatch } from './external-event-one-verdict.js';
@@ -402,15 +408,19 @@ export function pendingEchoSettled(messages: readonly SerializedMessage[], from:
   return false;
 }
 
-export function createNextTuiPublicHistoryView(): (visible: readonly SerializedMessage[], busy: boolean, turnStartedAt?: number) => readonly SerializedMessage[] {
-  let cache: { source: readonly SerializedMessage[]; length: number; busy: boolean; since: number | undefined;
+export function createNextTuiPublicHistoryView(): (visible: readonly SerializedMessage[], busy: boolean, turnStartedAt?: number, steersInFlow?: boolean) => readonly SerializedMessage[] {
+  let cache: { source: readonly SerializedMessage[]; length: number; busy: boolean; since: number | undefined; steersInFlow: boolean;
     last: SerializedMessage | undefined; view: readonly SerializedMessage[] } | null = null;
-  return (visible, busy, turnStartedAt) => {
+  return (visible, busy, turnStartedAt, steersInFlow = false) => {
     const since = busy ? turnStartedAt : undefined;
-    if (!cache || cache.source !== visible || cache.length !== visible.length || cache.last !== visible.at(-1) || cache.busy !== busy || cache.since !== since) {
-      cache = { source: visible, length: visible.length, busy, since, last: visible.at(-1),
+    if (!cache || cache.source !== visible || cache.length !== visible.length || cache.last !== visible.at(-1) || cache.busy !== busy || cache.since !== since
+      || cache.steersInFlow !== steersInFlow) {
+      // TUI-STEER-ECHO-BELOW-LATEST-TOOL — the running turn's joined person rows are drawn in the live flow at their join
+      // point (steer-join-flow.ts), so the transcript keeps their index but not the row while the turn runs.
+      const source = steersInFlow && since !== undefined ? hideLiveJoinedSteers(visible, since) : visible;
+      cache = { source: visible, length: visible.length, busy, since, steersInFlow, last: visible.at(-1),
         // A running turn hides only ITS OWN saved answer (the live preview shows it); an earlier answer stays.
-        view: nextTuiPublicHistory(visible, busy && since !== undefined ? { since } : busy).map((message) => message.role === 'assistant' && message.content.includes('\t')
+        view: nextTuiPublicHistory(source, busy && since !== undefined ? { since } : busy).map((message) => message.role === 'assistant' && message.content.includes('\t')
           ? tabbedReplyRow(message) : message) };
     }
     return cache.view;
@@ -561,9 +571,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   };
   const finishFirst = createQueueFinishFirst({ log: (category, event, data) => { debug.log(category, event, data); }, holdOnlyWhileBusy: seatPassiveFlush,
     // OP-INBOX-PULSE-BATCH (대표 11-26) — the OP seat (same resolution as the seat-mail bell) batches non-P0 mail to the pulse.
-    opBatch: detectSeat(process.cwd())?.seat === 'OP' });
+    opBatch: detectSeat(process.cwd())?.seat === 'OP',
+    // SEAT-QUEUE-PRIORITY-LANES — P1 joins at the next turn boundary (steward-mail.yaml lanes.p1JoinWithinSeconds).
+    ...(() => { try { return { opBatchActionMaxMs: readStewardMailPolicy().lanes.p1JoinWithinMs }; } catch { return {}; } })() });
   // RESOURCE-OPT-STEWARD — a non-HQ seat's turn end is a seat-idle event for the HQ steward (throttled file write).
   let seatIdleSignal: (() => boolean) | null = null;
+  // HUMAN-INPUT-FIRST ② — set once the person-queue mirror exists (below); called when a turn starts.
+  let personLineInFlightClear: (() => void) | null = null;
   // PULL-KNOCK-HAND-GATE: any turn (mail · notice · internal) that ended since boot opens the pull/boot-wake gate.
   let turnCompletedSinceBoot = false;
   // backgroundJobs is built later in boot — read lazily; before it exists (or unreadable) = 0.
@@ -573,6 +587,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (busy === next) return;
     busy = next;
     if (!next) turnCompletedSinceBoot = true;
+    // HUMAN-INPUT-FIRST ② — the handed-off person line is in the running turn now; the restart mirror lets it go.
+    if (next && personLineInFlightClear) personLineInFlightClear();
     // IDLE-WITH-WORK-CLAIM-FOR — an idle fact carries the running background tasks (the KPI skips a hand whose capsule runs).
     try { recordHandActivity(next, undefined, next ? 0 : backgroundRunning()); } catch { /* fed-state fail-open */ }
     // PASSIVE-HOLD-WHILE-BUSY — a seat holds passive mail only while busy; idle = the held digest is due now.
@@ -676,6 +692,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   let refreshWorkspaceInputRows: typeof import('./sidetab/workspace-input-controller.js').refreshWorkspaceInputRows | null = null;
   let workspaceBroadcast: ReturnType<typeof import('./sidetab/workspace-broadcast.js').createWorkspaceBroadcast> | null = null;
   let pendingSidetabSwitch: string | null = null;
+  const sidetabIdleGate = createIdleSidetabTickGate();
   let sidetabRefreshTimer: ReturnType<typeof setInterval> | null = null;
   let paintingCoordinatorFrame = false;
   const mouseResidue = new MouseResidueGuard();
@@ -749,6 +766,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const activeShellCalls = new Map<string, NextTuiActiveShellCall>();
   const activeToolCalls = new Map<string, string>();
   let visibleToolActivity: ToolActivityRow[] = [];
+  /** TUI-STEER-ECHO-BELOW-LATEST-TOOL — the running turn's joined person lines and what the flow showed when each joined. */
+  let steerJoinMarks: SteerJoinMark[] = [];
+  /** Log view: where the running turn's next MessageBlocks anchor — the turn start, then each joined person row. */
+  let turnBlockAnchor: number | null = null;
   // NEXT-TUI-TOOL-LOG-NOT-PINNED: reply-text offset at each tool start, and the settled turn's
   // tool rows anchored after its user message so they stay above the final answer.
   const toolTextOffsets = new Map<string, number>();
@@ -1063,7 +1084,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         busy: () => busy, capsulesActive: () => activeShellCapsules.size > 0,
         draft: () => input.editor.text, setDraft: (text) => { input.setText(text); },
         lastHumanKeyAt: () => tuiLastHumanKeyAt(),
-        queueItems: () => queue.items.map((item) => ({ kind: item.kind, text: item.text, ...(item.source ? { source: item.source } : {}) })),
+        // SEAT-QUEUE-PRIORITY-LANES ⑥ — every logical item with its msgId (a ledger seat mail is left to the ledger).
+        queueItems: () => (queue.logicalItems ?? queue.items).map((item) => ({ kind: item.kind, text: item.text, ...(item.source ? { source: item.source } : {}),
+          ...(typeof item.msgId === 'number' ? { msgId: item.msgId } : {}) })),
         enqueuePerson: (text) => { queue.enqueue(text); },
         enqueueNotice: (text, source) => { queue.enqueueNotice(text, source as Parameters<typeof queue.enqueueNotice>[1], { occurredAt: Date.now() }); },
         provider: (sessionId) => getSessionProvider(sessionId),
@@ -1133,6 +1156,41 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // person-first gate alone kept it idle forever. The gate also opens after any finished turn, or — hand seats
   // only — once 90 s pass after ready with no person key. Leader/OP/human-led seats keep the person-first rule.
   const seatGateReadyAt = Date.now();
+  // HUMAN-INPUT-FIRST ① (대표 P0 11-30): the person-first steer hold is a BOOT-WINDOW rule only — after it a person's line
+  // steers the running auto turn (live 11:51: the hold never lifted on the auto-driven OP seat and lines waited minutes).
+  const personSteerHeldByBoot = (): boolean => bootGuardHolds({ personTurnStarted, turnCompletedSinceBoot,
+    readyAt: seatGateReadyAt, now: Date.now() });
+  // HUMAN-INPUT-FIRST ② — the queued person lines (and the one handed to the next turn until that turn starts) are
+  // mirrored per pid, so a loop hard-stall restart (execve · same pid · --resume) re-queues them instead of losing them.
+  const personQueuePath = personQueueFile(elanousStateRoot(), process.pid);
+  let personLineInFlight: string | null = null;
+  // Waiting person lines go out TOGETHER after an automatic turn (or after boot/restart) — the person waited behind machine
+  // work. After the person's own turn they keep the FIFO one-turn-each contract (OP #129544 ③).
+  let bundleWaitingPersonLines = true;
+  let personMirrorEmpty = true;
+  const mirrorPersonQueue = (): void => {
+    const queued = queue.items.filter((item) => item.kind === 'user').map((item) => item.text);
+    const texts = personLineInFlight === null ? queued : [personLineInFlight, ...queued];
+    // Notices enqueue far more often than people type: an empty mirror stays untouched (no fs call per mail).
+    if (texts.length === 0 && personMirrorEmpty) return;
+    personMirrorEmpty = texts.length === 0;
+    writePersonQueue(personQueuePath, id ?? '', texts);
+  };
+  {
+    const restored = id ? takePersonQueue(personQueuePath, id) : [];
+    for (const text of restored) queue.enqueue(text);
+    if (restored.length > 0) {
+      debug.log('tui.next', 'person-queue-restored', { count: restored.length, lengths: restored.map((text) => text.length) }, { level: 'warn' });
+      mirrorPersonQueue();
+    }
+  }
+  personLineInFlightClear = () => { if (personLineInFlight !== null) { personLineInFlight = null; mirrorPersonQueue(); } };
+  queue.onEnqueued(() => { mirrorPersonQueue(); });
+  queue.onTransition((item) => {
+    if (item.kind !== 'user' || item.status === 'queued') return;
+    debug.log('tui.next', 'person-queue-left', { id: item.id, reason: personQueueLeftReason(item), length: item.text.length });
+    mirrorPersonQueue();
+  });
   const seatGateHand = (() => {
     try {
       const seat = detectSeat(process.cwd())?.seat ?? null;
@@ -1200,9 +1258,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // (같은 msgId 는 세션 동안 한 번 · fail-open: 이미 떠난 항목은 조용히 넘어간다).
   const removeQueuedNotice = (match: { source: string; msgId?: number; text?: string; capsuleId?: string; reason?: string }): number => {
     if (match.source === 'capsule-done' && match.capsuleId) return queue.removeCapsuleDoneNotice(match.capsuleId) ? 1 : 0;
-    const wanted = queue.items.filter((item) =>
-      item.kind === 'notice' && item.source === match.source &&
-      (match.msgId !== undefined ? item.msgId === match.msgId : match.text !== undefined && item.text === match.text));
+    // SEAT-QUEUE-PRIORITY-LANES ① — every logical mail, not only the physical slot heads (a steered mail inside a
+    // five-mail slot was never cancelled and opened a second turn: OP 20 of 37 · 11-30).
+    const wanted = queuedNoticesMatching(queue, match);
     let removed = 0;
     for (const item of wanted) {
       try { queue.cancel(item.id, match.reason ?? 'mid-turn-carried'); removed += 1; } catch { /* fail-open */ }
@@ -1268,6 +1326,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     },
   }, { surfaceAfterMs: 10 * 60_000, bulk: false, eventPrefix: 'msg.question',
     surfaceLine: (sender, waitedMs, msgId) => (require('../msg/msg-wait-contract.js') as typeof import('../msg/msg-wait-contract.js')).questionResurfaceLine(sender, waitedMs, msgId) });
+  let lastBlockAnswerId = 0; // HAND-RAISE-SEMANTICS ② — the last ledger answer that resumed this seat (one answer resumes once)
   let handLadder: { at: number; ladder: import('../msg/hand-raise-ladder.js').FederationLadder; humanLead?: import('../msg/hand-raise-ladder.js').HumanLeadPort } | null = null;
   const handRaiseTick = setInterval(() => {
     try { handRaiseGate.tick(); } catch { /* fail-open: the gate logs its own failures */ }
@@ -1279,6 +1338,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const { resolveSeatId } = require('./seat-mail-boot.js') as typeof import('./seat-mail-boot.js');
       const seat = resolveSeatId(process.cwd());
       if (!seat) return;
+      // COORD-QUESTION-LANE — on the HQ seat only: a coordinator question unanswered past sla_min → one «OP 가 아직 못 봄» reply
+      // to its asker (graphs/policies/coord-question-lane.yaml · never COS · not an incident).
+      try {
+        const lane = require('./coord-question-lane.js') as typeof import('./coord-question-lane.js');
+        const lanePolicy = lane.readCoordQuestionPolicy();
+        if (lanePolicy && lanePolicy.hq === seat.trim().toUpperCase()) withLedger((store) => lane.sweepCoordQuestionSla(store, seat, Date.now(), { policy: lanePolicy, log: (event, data) => { debug.log('tui', event, data); } }));
+      } catch (error) { debug.log('tui', 'coord-question.sla-failed', { error: String(error).slice(0, 200) }); }
       const ladderModule = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
       const now = Date.now();
       // The federation map changes rarely: re-read it at most every 5 minutes.
@@ -1290,7 +1356,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       }
       const ladder = handLadder.ladder;
       const humanLead = handLadder.humanLead;
-      withLedger((store) => ladderModule.sweepHandRaises(store, { ladder, now: () => now, involving: seat, ...(humanLead ? { humanLead } : {}),
+      // UPWARD-MAIL ③ — a sub-coordinator's held ✋ climbs to graphs/policies/upward-mail.yaml after_sub_coordinator (COS), not the HQ.
+      const sweepLadder = (require('../kit/mail-route/upward-mail.js') as typeof import('../kit/mail-route/upward-mail.js')).upwardHandLadder(ladder);
+      withLedger((store) => ladderModule.sweepHandRaises(store, { ladder: sweepLadder, now: () => now, involving: seat, ...(humanLead ? { humanLead } : {}),
         raiseDecision: ladderModule.spawnHandDecision, log: (event, data) => { debug.log('needhuman', event, data); } }));
       // HAND-ROUTE-GUARDIAN-MISROUTE — ✋ at a loop-agent address (GUARDIAN · no ✋ responder) past hand-routes.yaml
       // loopHands.slaMinutes go to the hand's coordinator from here too: the steward graph was the only carrier and died at R1
@@ -1299,6 +1367,26 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         const { sweepLoopHandSla } = require('../kit/mail-route/dormant-watch.js') as typeof import('../kit/mail-route/dormant-watch.js');
         withLedger((store) => sweepLoopHandSla(store, { nowMs: now, hq: ladder.hq, parentOf: ladder.parentOf, involving: seat, log: (event, data) => { debug.log('msg', event, data); } }));
       } catch (error) { debug.log('msg', 'msg.loop-hand-sla', { phase: 'tui-sweep-failed', error: String(error).slice(0, 200) }); }
+      // HAND-RAISE-SEMANTICS ② (대표 11-30 16:3x) — a latched block whose ✋ the ledger shows answered (resolved · rejected · replied
+      // on any row of its chain) resumes the seat here and the answer goes in through the seat-mail door. HAND-02 11-30: RESOLVED by
+      // TC · COS, the seat still «⏸ Blocked» — the in-memory reply match was the only door back. One answer resumes once.
+      try {
+        const latch = agentEvents.latched();
+        if (latch) {
+          const br = require('./blocked-resume.js') as typeof import('./blocked-resume.js');
+          const answer = withLedger((store) => br.answerToBlockedSeat(store, { seat, mailIds: needsHuman.activeMailIds(), sinceMs: latch.at, notBeforeId: lastBlockAnswerId }));
+          if (answer) {
+            lastBlockAnswerId = answer.answerId;
+            needsHuman.resumed(); agentEvents.resume(); goalContinue?.noteHumanTurn();
+            const line = br.blockAnswerLine(answer);
+            queue.enqueueNotice(line, 'seat-mail', { urgent: true, mailClass: 'P0', mailIntent: 'decision' });
+            pushNotice(line);
+            if (!busy) idleWakeDoor.knock('seat-mail');
+            debug.log('needhuman', 'needhuman.resumed-by-ledger', { seat, handId: answer.handId, answerId: answer.answerId, by: answer.by, closedBy: answer.closedBy, reason: latch.reason, detail: latch.detail ?? null, blockedMs: Date.now() - latch.at });
+            render();
+          }
+        }
+      } catch (error) { debug.log('needhuman', 'needhuman.resume-check-failed', { error: String(error).slice(0, 200) }); }
       // MSG-WAIT-CONTRACT ③ — reply waits this seat asked or is asked (msg ask · MsgAsk): reminder at 10m, cancel at 15m.
       const waitContract = require('../msg/msg-wait-contract.js') as typeof import('../msg/msg-wait-contract.js');
       withLedger((store) => waitContract.sweepWaitContracts(store, { now, involving: seat, parentOf: ladder.parentOf }));
@@ -1452,7 +1540,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       removeQueuedNotice,
     })),
     turnLifeLog: emitTurnLife,
-    messages: { read: (cwd, afterId) => readSeatMailMessages(cwd, afterId), receipts: createLedgerReceiptWriter() },
+    messages: { read: (cwd, afterId) => readSeatMailMessages(cwd, afterId), receipts: createLedgerReceiptWriter(),
+      // SEAT-QUEUE-PRIORITY-LANES ⑤ — a mail acked by id (msg clear · fold card) leaves the TUI queue at the next boundary.
+      ackedIds: (seat, ids) => readAckedSeatMailIds(seat, ids),
+      // SEAT-QUEUE-RESET ③ — `eln seat queue reset <seat>` from outside: applied at this TUI's next turn boundary.
+      queueReset: {
+        read: (seat) => readQueueResetSignal(effectiveInstanceRoot(), seat),
+        done: (seat, counts) => { const signal = readQueueResetSignal(effectiveInstanceRoot(), seat); if (signal) writeQueueResetDone(effectiveInstanceRoot(), signal, { appliedAt: new Date().toISOString(), ...counts }); },
+      } },
     ...(seatMailAdapter ? { mailAdapter: seatMailAdapter } : {}),
   });
   // Project the actual watcher's health alongside the existing plan in every header render.
@@ -2153,7 +2248,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       // ELS P0 (OP #127947 · #127912): each utterance waiting out the running turn gets its own dim row
       // above the input — the original text, the «나:» identity and the «대기 i/n» waiting mark — before
       // ↑ opens the queue panel; the panel's Enter edit is the full-text path for what a narrow row cut.
-      ...queueWaitRows(queue.items, rows <= compactHeight).map((row) => C.dim(fitLogLine(row, chatColumns))),
+      // HUMAN-INPUT-FIRST PR-B — bright (bold head · accent rows, never dim) · «Ns · joins at the next tool boundary ·
+      // Ctrl+Enter» while a turn runs. Machine waits keep their dim surfaces.
+      ...queueWaitRows(queue.items, rows <= compactHeight,
+        busy ? oldestWaitSeconds(queue.items.filter((item) => item.kind === 'user'), Date.now()) : null)
+        .map((row) => paintQueueWaitRow(fitLogLine(row, chatColumns))),
       ...(busy && graphFooterLine && graphViewShowsHint(graphViewMode) ? [fitLogLine(englishFooterText(graphFooterLine), chatColumns)] : []),
       ...(rows > compactHeight && welcomePending ? [fitLogLine('Enter send · Esc cancel · Ctrl+Q quit', chatColumns)] : []),
       ...(statusRow !== undefined && !statusAtBottom ? [statusRow] : []),
@@ -2283,7 +2382,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const visibleMessages = pendingEcho ? echoView!.view : messages;
     const basicChat = focus === 'input';
     let displayedMessages: readonly SerializedMessage[] = visibleMessages;
-    if (basicChat) displayedMessages = publicHistoryView(visibleMessages, busy, runningTurnStartedAt);
+    if (basicChat) displayedMessages = publicHistoryView(visibleMessages, busy, runningTurnStartedAt, steerJoinMarks.length > 0);
     // NOTICE-FOLD-1LINE — mark the open mails of notice rows (display only); the same array while none is open.
     const openKey = [...expandedNoticeRows].sort().join('\u0000');
     if (openKey.includes('#')) {
@@ -2306,10 +2405,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       ...(backgroundJobs.taskLines?.() ?? []).map(safeStatusText),
     ] : [];
     // NEXT-TUI-TOOL-LOG-NOT-PINNED: tool rows and streamed text form one chronological flow.
+    // TUI-STEER-ECHO-BELOW-LATEST-TOOL — in the chat view a joined person line sits in this flow at its join point.
+    const flowMarks = basicChat && busy ? steerJoinMarks : [];
     const displayActivity = withNodeLivenessToolRow(streamingReply
-      ? [...agentLines, ...interleavedTurnLines(liveToolRows, toolTextOffsets, previewText!, performance.now(),
-        (chunk) => streamReplyLines(chunk, chatColumns), { expanded: toolRunsExpanded })]
-      : [...toolActivityLines(liveToolRows, performance.now(), { expanded: toolRunsExpanded }), ...agentLines, ...activity],
+      ? [...agentLines, ...steerJoinedFlowLines(liveToolRows, toolTextOffsets, previewText!, flowMarks, (partRows, partOffsets, partText) =>
+        interleavedTurnLines(partRows, partOffsets, partText, performance.now(), (chunk) => streamReplyLines(chunk, chatColumns), { expanded: toolRunsExpanded }))]
+      : [...steerJoinedFlowLines(liveToolRows, toolTextOffsets, '', flowMarks, (partRows) =>
+        toolActivityLines(partRows, performance.now(), { expanded: toolRunsExpanded })), ...agentLines, ...activity],
     TOOL_RUNNING_GLYPH, livenessView, Date.now());
     // GRAPH-VIEW-TRIGGER: the live block sits under the turn's flow and above the working row, updated in place.
     if (busy && id === telemetrySessionId && graphViewShowsBlock(graphViewMode) && graphView.events.length > 0) {
@@ -2580,24 +2682,25 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     sidetabSelected = next.selected;
     sidetabMode = 'list';
     if (sidetabOpen && sidetabRefreshTimer === null) {
+      sidetabIdleGate.reset();
       void tickElsSidetab();
       if (process.env.ELANOUS_REMOTE_SIDETAB === '1') void refreshRemoteSidetabRows();
       sidetabRefreshTimer = setInterval(() => {
         if (!sidetabOpen || !sidetabApi) return;
-        refreshSidetabRows();
-        refreshRichView();
+        const changed = refreshSidetabRows();
         void tickElsSidetab();
         if (process.env.ELANOUS_REMOTE_SIDETAB === '1') void refreshRemoteSidetabRows();
-        render();
+        if (changed) render();
       }, 1000);
     } else if (!sidetabOpen && sidetabRefreshTimer !== null) {
       clearInterval(sidetabRefreshTimer);
       sidetabRefreshTimer = null;
+      sidetabIdleGate.reset();
       stopElsFeed();
     }
   };
 
-  const refreshSidetabRows = (): void => {
+  const refreshSidetabRows = (): boolean => {
     if (sidetabApi) {
       const selectedId = sidetabRows[sidetabSelected]?.id;
       sidetabRows = [...sidetabApi.loadSidetabRows(getSidetabViewMode() === 'all', undefined, sidetabScope()), ...remoteSidetabRows, ...elsSidetabRows];
@@ -2615,6 +2718,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     // Follow the row list. No local tab clears an automatic binding and returns.
     if (workspaceInput && refreshWorkspaceInputRows) refreshWorkspaceInputRows(workspaceInput);
     refreshRichView();
+    const signature = JSON.stringify({
+      selected: sidetabSelected,
+      rows: sidetabRows,
+      rich: richView ? { view: richView, selected: richSelectedIndex } : null,
+    });
+    return sidetabIdleGate.shouldRender(signature, busy);
   };
   const toggleWorkspaceRow = (row: { id: string; kind: string }): boolean => {
     if (sidetabViewMode !== 'workspaces' || row.kind !== 'workspace') return false;
@@ -2825,6 +2934,57 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     return true;
   };
 
+  // HUMAN-INPUT-FIRST ③ ⑤ — the one «interrupt now» path: Ctrl+Enter / Alt+Enter / empty Enter (key) and the automatic
+  // yield after `yieldAfterSeconds` behind an auto turn (yield). The draft ⊕ every waiting person chat line go as ONE urgent
+  // steer: the model stream stops now, finished tool results stay, the person's words are the next model request.
+  // No steer channel → the push-now probe (cut when safe). Returns what happened.
+  const urgentPersonIds = new Set<string>();
+  const interruptWithPersonLines = (draft: string, trigger: 'key' | 'yield'): 'sent' | 'push-now' | 'none' => {
+    const draftSteerable = draft.length > 0 && isTurnTypeaheadSteerable(draft);
+    const waiting = queue.items.filter((item) => item.kind === 'user' && item.mode === 'chat');
+    if (!draftSteerable && waiting.length === 0) return 'none';
+    if (pushNowCommitting()) {
+      status = '지금 제출 중 · 응답 전환 뒤 입력 가능';
+      return 'push-now';
+    }
+    const candidate = `steer-${++steerSerial}`;
+    const expandedDraft = draftSteerable
+      ? input.expandSubmission(draft, [input.editor.text, ...queue.pendingTexts, draft]).trim() : '';
+    const steerText = [...waiting.map((item) => item.text), ...(expandedDraft ? [expandedDraft] : [])].join('\n\n');
+    const earlier = waiting.flatMap((item) => (item.steerId === undefined ? [] : [item.steerId]));
+    if (earlier.length > 0) steerRetract.current?.(earlier);
+    const sent = steerRequest.current?.(candidate, steerText, true, undefined, steerAttachmentsFor(steerText)) === true;
+    for (const item of waiting) {
+      try { queue.changeDelivery(item.id, sent ? 'steer' : 'queue', sent ? candidate : undefined); } catch { /* already left */ }
+      if (sent) urgentPersonIds.add(item.id);
+    }
+    if (draftSteerable) {
+      rememberPrompt(draft);
+      resetScroll('submit');
+      atFileInput.current?.close();
+      const row = queue.enqueue(draft, sent ? candidate : undefined);
+      if (sent) urgentPersonIds.add(row.id);
+      input.setText('');
+    }
+    debug.log('tui.next', trigger === 'key' ? 'human-interrupt-steer' : 'auto-turn-yield-to-person',
+      { lines: waiting.length + (draftSteerable ? 1 : 0), length: steerText.length, sent });
+    try { emitTurnLife('turn-life:event-while-busy', { source: 'human', action: sent ? `interrupt-steer:${trigger}` : 'push-now' }); } catch { /* observability is fail-open */ }
+    if (sent) {
+      status = trigger === 'key'
+        ? `⚡ 지금 끼어들기 · 사람 ${waiting.length + (draftSteerable ? 1 : 0)}줄 · 다음 도구 경계에서 합류`
+        : `⚡ 사람 입력 먼저 · 자동 턴이 양보 · 다음 도구 경계에서 합류`;
+      return 'sent';
+    }
+    if (!pushNowSnapshotPending) {
+      const requestId = `push-${++pushNowRequestSerial}`;
+      pushNowSnapshotPending = pushNowRequest.current?.(requestId) === true;
+      pushNowRequestId = pushNowSnapshotPending ? requestId : null;
+      pushNowPhase = pushNowSnapshotPending ? 'checking' : null;
+      status = pushNowSnapshotPending ? '도구 실행 상태 확인 중 · 대기 입력 유지' : '도구 상태 확인 불가 · 대기 입력 유지';
+    }
+    return 'push-now';
+  };
+
   const refreshSlashPicker = async (): Promise<void> => {
     const draft = input.editor.text;
     if (draft !== dismissedSlashDraft) dismissedSlashDraft = '';
@@ -2941,7 +3101,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
    * continuation). It opens through {@link startContinuationTurn}; if nothing opens, the door is knocked again and the
    * leaf releases the held mail (continuation-not-started).
    */
-  const queuedForFinishFirst = () => queue.items.filter((item) => item.status === 'queued');
+  // SEAT-QUEUE-PRIORITY-LANES — every logical mail (a request inside a five-mail slot is visible to the P1 rule, and the
+  // held ids the bundle keeps are the same ids drainNotices walks), not only the physical slot heads.
+  const queuedForFinishFirst = () => (queue.logicalItems ?? queue.items).filter((item) => item.status === 'queued');
   /**
    * QUEUE-FINISH-FIRST — every continuation (goal · requirement) opens here: while mail is held the turn carries
    * (A) the held-mail headline block (peek — every held mail is seen within one turn, bodies deferred) and
@@ -3294,7 +3456,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     }
     // QUEUE-FINISH-FIRST — while the seat's own work is open, the continuation goes before ordinary (P1/P2) mail.
     // The verdict is the leaf's (decideIdleQueue); here it is only followed. A person's line / P0 still starts now.
-    const finishVerdict = heldNotices.length === 0 ? finishFirst.decide(queuedForFinishFirst()) : { kind: 'pass' as const };
+    // HUMAN-INPUT-FIRST (대표 11-30) — a person's line at the head starts now: no continuation or held digest goes first.
+    const personHead = queue.peekActionableKind() === 'user';
+    const finishVerdict = heldNotices.length === 0 && !personHead ? finishFirst.decide(queuedForFinishFirst()) : { kind: 'pass' as const };
     if (finishVerdict.kind === 'hold') { render(); return; }
     if (finishVerdict.kind === 'continue') { render(); runContinuationFirst(); return; }
     // QUEUE-P1-3MIN — deliver-p1: the due P1s leave now (P2 and not-yet-due P1 stay held); open work pauses and resumes.
@@ -3376,20 +3540,27 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     finishFirst.noteHumanTurn();
     noteAutopilotHuman();
     personTurnStarted = true;
+    // OBSERVE-TURN-EVENT-LIFECYCLE — 재생하는 대기 사용자 줄의 문 라벨(replay Enter → startChatTurn 이 읽는다).
+    // HUMAN-INPUT-FIRST — after an automatic turn (or a boot/restart) every other person chat line still waiting goes with
+    // this one (one turn, typed order); until that turn starts the text stays in the restart mirror (never only in memory).
+    const followers = bundleWaitingPersonLines && isTurnTypeaheadSteerable(handoff.text) ? queue.takePersonChatFollowers() : [];
+    const personTurnText = [handoff.text, ...followers.map((item) => item.text)].join('\n\n');
+    personLineInFlight = personTurnText;
+    mirrorPersonQueue();
+    if (followers.length > 0) debug.log('tui.next', 'person-lines-bundled', { count: followers.length + 1, length: personTurnText.length });
     const candidate = queue.replacementCandidate(handoff.id);
     const candidateOld = candidate ? queue.get(candidate.candidateFor) : undefined;
     // The old item's status at dispatch decides the wording (queued vs already delivered); cancelled → no line.
     const candidateLine = candidate && candidateOld
       ? replacementCandidateContextLine(candidate, candidateOld.text, candidateOld.status)
       : null;
-    replacementContextFor = candidateLine ? { text: handoff.text.trim(), line: candidateLine } : null;
-    // OBSERVE-TURN-EVENT-LIFECYCLE — 재생하는 대기 사용자 줄의 문 라벨(replay Enter → startChatTurn 이 읽는다).
-    turnStartLabel = { door: 'queue-user', text: handoff.text, itemId: handoff.id, eventId: handoff.msgId ?? handoff.id }; // 출처: #38804 — eventId = msgId ?? id(itemId 는 #92565 규칙 그대로 · OP msg:93180)
+    replacementContextFor = candidateLine ? { text: personTurnText.trim(), line: candidateLine } : null;
+    turnStartLabel = { door: 'queue-user', text: personTurnText.trim(), itemId: handoff.id, eventId: handoff.msgId ?? handoff.id }; // 출처: #38804 — eventId = msgId ?? id(itemId 는 #92565 규칙 그대로 · OP msg:93180)
     restoreDraft = input.editor.text;
-    input.setText(handoff.text);
+    input.setText(personTurnText);
     focus = 'input';
     input.clearHistory();
-    debug.log('tui.next', 'queue-dispatched', { length: handoff.text.length, remaining: handoff.remaining });
+    debug.log('tui.next', 'queue-dispatched', { length: personTurnText.length, remaining: handoff.remaining - followers.length });
     replay.push(syntheticEnterKey);
   };
 
@@ -3447,6 +3618,23 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   /** One chat turn on the shared REPL child — a person's submit, or an internal turn the door opened (banner). */
   // MSG-SOURCE-HIERARCHY: who sent the running turn (absent = a person at the keyboard).
   let turnFrom: import('../session/index.js').MessageSource | undefined;
+  // HUMAN-INPUT-FIRST PR-B ⑤ — a person's line waiting `yieldAfterSeconds` behind an AUTOMATIC turn (a turn not opened by
+  // the person's own submit — `{kind:'human'}` is passed explicitly there, so absent = auto) makes it yield through the
+  // same urgent-steer path as Ctrl+Enter; while lines wait the frame repaints each second for the «Ns» mark.
+  const humanFirstPolicy = readHumanInputFirstPolicy();
+  const personYieldTimer = setInterval(() => {
+    if (!busy || tuiClosed) return;
+    const waiting = queue.items.filter((item) => item.kind === 'user' && item.mode === 'chat');
+    if (waiting.length === 0) return;
+    const due = personYieldDue({ autoTurnRunning: turnFrom?.kind !== 'human', waiting, urgentIds: urgentPersonIds,
+      now: Date.now(), yieldAfterMs: humanFirstPolicy.yieldAfterMs });
+    if (due.length > 0) {
+      interruptWithPersonLines('', 'yield');
+      for (const itemId of due) urgentPersonIds.add(itemId); // one yield per line, even when it fell back to push-now
+    }
+    render();
+  }, 1000);
+  personYieldTimer.unref?.();
   // CAPSULE-C2 (flag on): no turn without the door's reservation — two openers can never run two turns.
   // CAPSULE-C2-FU: a throw before setBusy(true) ends the door ('failed') instead of locking it forever.
   // JUD hold #123230 — return runDoorTurn's boolean: false = the door REFUSED the reservation (body
@@ -3457,6 +3645,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const turnRunId = randomUUID();
     activeTurnRunId = turnRunId;
     turnFrom = from;
+    // HUMAN-INPUT-FIRST — a person submit passes {kind:'human'} explicitly; anything else is an automatic turn.
+    bundleWaitingPersonLines = from?.kind !== 'human';
     // SESSION-AUTOPILOT — the running turn's origin: goal writes in an autonomous turn become proposal cards.
     try { autopilot?.noteTurnStart(from?.kind === 'human' ? 'human' : 'auto', from?.kind === 'human' ? turnText : undefined); } catch { /* fail-open */ }
     // SCHEDULE-WAKEUP-TURN-CAP: every real turn start gets its own gate turn id (notice/mail/queue turns skip the gate's open paths).
@@ -3474,6 +3664,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     activeShellCalls.clear();
     activeToolCalls.clear();
     visibleToolActivity = [];
+    steerJoinMarks = [];
+    turnBlockAnchor = null;
     toolTextOffsets.clear();
     stopConfirmationSelection = null;
     stopConfirmationKind = null;
@@ -3595,6 +3787,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             // tool results, above the next answer) and saved, so the next turn's history carries them too.
             const joinedLines = joinedSteerRows(queue.items, steerIds, () => new Date().toISOString());
             const applied = queue.markSteered(steerIds);
+            // TUI-STEER-ECHO-BELOW-LATEST-TOOL — the line shows under the tool rows and streamed text the model already
+            // produced, above everything after it (chat view: live flow · log view: later blocks anchor below the row).
+            const textAt = streamPreview?.sessionId === turnSessionId ? streamPreview.text.length : 0;
+            for (const row of joinedLines)
+              steerJoinMarks = [...steerJoinMarks, { text: stripQueueModelContext(row.content), toolIds: visibleToolActivity.map((tool) => tool.id), textAt }];
             for (const row of joinedLines) {
               const persisted = appendMessage(sessionId, row);
               debug.log('tui.transcript', 'steer-echo', { sessionId, chars: row.content.length });
@@ -3605,6 +3802,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               session = loadSession(sessionId);
               vanishReload ??= 'session-reload';
               messages = session ? displayAfterReload(sessionId, session.messages, 'steer') : messages;
+              const joinedAt = liveJoinedSteerIndexes(messages, runningTurnStartedAt ?? 0).at(-1);
+              if (joinedAt !== undefined) turnBlockAnchor = joinedAt;
+              debug.log('tui.transcript', 'steer-echo-placed', { sessionId, tools: visibleToolActivity.length, textAt, rowIndex: joinedAt ?? -1 });
             }
             let mailApplied = 0;
             for (const steerId of steerIds) {
@@ -3614,6 +3814,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               removeQueuedNotice({ source: 'seat-mail', msgId });
               mailApplied += 1;
               debug.log('tui.next', 'seat-mail-steer-applied', { msgId, steerId });
+              // SEAT-QUEUE-PRIORITY-LANES ② — the model has the mail in this request: that is «seen» on the ledger now, not
+              // at the end of a later notice turn (OP 11-30: a crown steered in 1 s stayed unread 8–20 min, the 60-s safety
+              // net knocked a busy pane, and the sender read «not confirmed» and posted again).
+              try {
+                const seat = detectSeat(process.cwd())?.seat;
+                if (seat) withLedger((store) => store.recordReceipt({ messageId: msgId, recipient: seat, state: 'seen', source: 'tui-queue', evidence: `steer:${steerId}` }));
+              } catch (error) { debug.log('msg.receipt-writer', 'record-failed', { msgId, state: 'seen', via: 'steer', error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
             }
             if (applied + mailApplied === 0) return;
             pushNotice('Steer applied');
@@ -3732,6 +3939,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       onPreview: (preview, replace, source) => {
         // A replaced reply restarts the text; earlier tools now precede all of it.
         if (replace) for (const callId of toolTextOffsets.keys()) toolTextOffsets.set(callId, 0);
+        if (replace && steerJoinMarks.length > 0) steerJoinMarks = steerJoinMarks.map((mark) => ({ ...mark, textAt: 0 }));
         // TUI-KEEP-TRANSCRIPT-ON-COMPACT ② — a replaced preview stays on screen as one folded «previous attempt» line.
         if (replace && streamPreview?.sessionId === turnSessionId) {
           const shown = streamPreview.assistantText ? nextAssistantPreviewText(streamPreview.text) : streamPreview.text;
@@ -3785,7 +3993,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       onMessageBlock: (block) => {
         turnStallWatch.touch();
         const state = messageBlockSessions.restore(turnSessionId);
-        upsertMessageBlock(state, block, Math.max(0, messagesAtTurnStart));
+        upsertMessageBlock(state, block, Math.max(0, turnBlockAnchor ?? messagesAtTurnStart));
         messageBlockSessions.save(turnSessionId, state);
         if (id === turnSessionId) {
           // TUI-LONG-PASTE-SPIN — blocks stream every ~170 ms; the store (8.7 MB on the OP seat) is reloaded and merged
@@ -3906,11 +4114,21 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           let anchor = -1;
           for (let index = messages.length - 1; index >= 0 && anchor < 0; index -= 1)
             if (messages[index]!.role === 'user' && stripQueueModelContext(messages[index]!.content) === turnText) anchor = index;
-          if (anchor >= 0) settledTurnTools.set(turnSessionId, [...(settledTurnTools.get(turnSessionId) ?? [])
-            .filter((entry) => entry.anchor !== anchor), { anchor, userContent: publicUserText(messages[anchor]!.content), rows: visibleToolActivity,
-              ...(graphView.events.length > 0 ? { graph: [...graphView.events] } : {}) }]);
+          if (anchor >= 0) {
+            // TUI-STEER-ECHO-BELOW-LATEST-TOOL — tool rows split at each joined person row: the ones before it stay under
+            // the turn's line, the ones after it sit under that person row.
+            const parts = settledToolParts(visibleToolActivity, anchor, liveJoinedSteerIndexes(messages, turnStartedWallAt), steerJoinMarks);
+            const entries = parts.map((part, index) => ({ anchor: part.anchor,
+              userContent: index === 0 ? publicUserText(messages[part.anchor]!.content) : stripQueueModelContext(messages[part.anchor]!.content),
+              rows: [...part.rows], ...(index === 0 && graphView.events.length > 0 ? { graph: [...graphView.events] } : {}) }));
+            const taken = new Set(entries.map((entry) => entry.anchor));
+            settledTurnTools.set(turnSessionId, [...(settledTurnTools.get(turnSessionId) ?? [])
+              .filter((entry) => !taken.has(entry.anchor)), ...entries]);
+          }
         }
         visibleToolActivity = [];
+        steerJoinMarks = [];
+        turnBlockAnchor = null;
         turnAbort = null;
         // TUI-STICKY-SCROLLBACK: a turn end (often a notice turn) never moves a scrolled view; the person's submit/End does.
         resetScroll('turn-end');
@@ -4064,13 +4282,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     sidetabRows = sidetabApi.loadSidetabRows(getSidetabViewMode() === 'all', undefined, sidetabScope());
     // The side list is remembered as open across sessions, so this branch is the COMMON start: the els rows (this host's
     // panes, ⇄herdr, registered hosts) must be read here too, not only after a toggle.
+    sidetabIdleGate.reset();
     void tickElsSidetab();
     sidetabRefreshTimer = setInterval(() => {
       if (!sidetabApi || !sidetabOpen) return;
-      refreshSidetabRows();
-      refreshRichView();
+      const changed = refreshSidetabRows();
       void tickElsSidetab();
-      render();
+      if (changed) render();
     }, 1_000);
   }
   // Load the route table before accepting Enter so the first echo has no import wait.
@@ -4184,6 +4402,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           // late-wake fold swallowed OP's 18:xx·19:xx retros on 11-25. Refused (busy · typing · cap) = retried next tick.
           openRetroTurn: (prompt) => wakeup?.gate.startTurnIfIdle(prompt, { origin: 'retro', reason: 'graph retro (op-retro)' }).opened ?? false,
           // RAIL30 ② — a post G folded is still an arrival for the Q9 flood rule.
+          // PROXY-LANE-P0-EXEMPT — queued proxy info posts become ONE digest mail row (every body) when this seat's turn starts.
+          flushProxyDigest: () => withLedger((store) => (require('../msg/proxy-lane.js') as typeof import('../msg/proxy-lane.js'))
+            .flushProxyDigest((row) => store.post(row, { dedupe: false }), feedSeat, (require('../msg/post-gate.js') as typeof import('../msg/post-gate.js')).divertedRootForStore(store.storePath))),
           ...(seatFloodMeter ? { onFoldedArrivals: (entries) => { seatFloodMeter.noteFolded(entries.map((e) => Date.parse(e.at)), Date.now()); } } : {}) });
         const surgeModule = require('../msg/seat-surge-live.js') as typeof import('../msg/seat-surge-live.js');
         let lastSurgeStatus = '';
@@ -5109,6 +5330,27 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         && input.editor.text.trim().startsWith('/')
         && isNextTuiSlashCommandDraft(input.editor.text, await loadNextTuiRouteRegistry());
       if (busy && !slashCommandEnter) {
+        // HUMAN-INPUT-FIRST ③ (대표 11-30 «Ctrl+Enter = 인터럽트 and 입력 · Claude Code 방식») — while a turn runs,
+        // Ctrl+Enter (or Alt+Enter — kitty CSI-u / modifyOtherKeys) sends the draft ⊕ every waiting person chat line as
+        // ONE urgent steer: the model stream stops now, finished tool results stay in the session, and the person's
+        // words are the next model request. A terminal that cannot tell Ctrl+Enter from Enter (legacy: Ctrl+Enter = CR ·
+        // Alt+Enter = ESC CR = Shift+Enter) uses the existing «empty Enter = push now» — it takes the same urgent steer
+        // when person lines wait. No steer channel → the push-now probe (cut when safe). Idle keeps Ctrl/Alt+Enter =
+        // newline; Shift+Enter · Ctrl+J stay newline always.
+        const emptyEnterWithPersonLines = (key.name === 'enter' || key.name === 'return') && !key.shift && !key.ctrl && !key.alt
+          && input.editor.text.trim().length === 0 && queue.items.some((item) => item.kind === 'user' && item.mode === 'chat');
+        if (isInterruptSubmitKey(key) || emptyEnterWithPersonLines) {
+          const draft = input.editor.text.trim();
+          if (draft.length > 0 && !isTurnTypeaheadSteerable(draft)) {
+            status = 'Command lines wait for the turn · Enter queues it';
+            render();
+            continue;
+          }
+          if (interruptWithPersonLines(draft, 'key') !== 'none') {
+            render();
+            continue;
+          }
+        }
         if (key.name === 'up' && key.ctrl && !key.alt && !key.shift && !key.meta) {
           if (pushNowCommitting()) {
             status = '지금 제출 중 · 응답 전환 뒤 입력 가능';
@@ -5213,14 +5455,16 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           const replacementPreview = queue.previewReplacementCandidate(pending.submitted);
           const replacementOld = replacementPreview.kind === 'candidate' ? queue.get(replacementPreview.candidateFor) : undefined;
           let steerId: string | undefined;
-          if (steerRequest.current && !personTurnStarted && isTurnTypeaheadSteerable(pending.submitted)) {
-            // SEAT-NOTICE-BOOT-RACE: no own turn yet, so the running turn is an
-            // auto-started one — the person's first words must not steer into it.
+          // HUMAN-INPUT-FIRST ① — the SEAT-NOTICE-BOOT-RACE hold applies inside the boot window only.
+          const heldByBoot = personSteerHeldByBoot();
+          if (steerRequest.current && heldByBoot && isTurnTypeaheadSteerable(pending.submitted)) {
+            // SEAT-NOTICE-BOOT-RACE: right after boot the running turn is the auto-started notice turn
+            // — the person's first words must not steer into it.
             debug.log('tui.next', 'person-first-queued-not-steered', {
               length: pending.submitted.length, count: queue.count,
             });
           }
-          if (steerRequest.current && personTurnStarted && isTurnTypeaheadSteerable(pending.submitted)) {
+          if (steerRequest.current && !heldByBoot && isTurnTypeaheadSteerable(pending.submitted)) {
             const candidate = `steer-${++steerSerial}`;
             const expanded = input.expandSubmission(pending.submitted,
               [input.editor.text, ...queue.pendingTexts, pending.submitted]).trim();
@@ -5902,6 +6146,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         noteAutopilotHuman();
         humanTurnKeyAt = tuiLastHumanKeyAt();
         personTurnStarted = true;
+        // HUMAN-INPUT-FIRST ② — the replayed line is accepted here (a turn, or the seat-stop queue below): off the mirror.
+        personLineInFlightClear?.();
         // OBSERVE-TURN-EVENT-LIFECYCLE — 한가 자리에 사람 턴 도착.
         try { emitTurnLife('turn-life:event-arrived', { source: 'human', busy: false, arrivedAt: Date.now() }); } catch { /* observability is fail-open */ }
         // JUD #38658 ⓑ: the seat is stopping — the person's line waits in the queue, no new turn.
@@ -5924,6 +6170,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (messageBlockReloadTimer !== null) clearTimeout(messageBlockReloadTimer);
     if (turnElapsedTimer !== null) clearInterval(turnElapsedTimer);
     if (queueIdleTimer !== null) clearInterval(queueIdleTimer);
+    clearInterval(personYieldTimer);
     if (autopilotTick !== null) clearInterval(autopilotTick);
     if (divertedFeedTick !== null) clearInterval(divertedFeedTick);
     clearInterval(handRaiseTick);

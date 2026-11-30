@@ -8,7 +8,10 @@
 // A: the set is read from where the units declare themselves — no names in this file or in the policy:
 //      cards = every YAML under the card dirs (graphs/loop-agents · graphs/triggers · graphs/steward): `identity.address`
 //              ⊕ `identity.voices` ⊕ a top-level `address` ⊕ a graph's `loop.voice` (the machine address its mail speaks as
-//              — land-graph.yaml LAND-GRAPH · steward/space.yaml ORCHESTRATOR)
+//              — land-graph.yaml LAND-GRAPH · steward/space.yaml ORCHESTRATOR) ⊕ a demoted graph body's `body.address` ⊕
+//              `body.aliases` (AUD-SUP-REPRESENTATIVE · 대표 11-30 10:3x: the question retro found SUPERVISOR-AUDITOR → COS decision
+//              requests 11/11 unanswered — its body.address was never read here, so machine requests read as a person's question;
+//              the same gap held FED-ANALYST · AUTOPSY · MACROPHAGE · RUN-SUPERVISOR · SILENCE-WATCH · WATCHERS-CHECK)
 //      doors = every YAML under the door dirs (graphs/policies · src/fed-state): each scalar `sender:` key at any depth
 //              (work-pull.yaml block.clock.sender = BLOCK-CLOCK · waiting-missing.yaml sender = FED-SNAPSHOT)
 //    The dirs and the cache window come from steward-mail.yaml `systemSenders`. An unreadable file declares nothing (fail closed).
@@ -44,7 +47,8 @@ function yamlFiles(dir: string, depth = 2): string[] {
 
 function readYaml(path: string): unknown { try { return parseYaml(readFileSync(path, 'utf8')) as unknown; } catch { return null; } }
 
-/** Addresses a loop card declares: identity.address ⊕ identity.voices[] ⊕ a top-level address ⊕ loop.voice. Pure. */
+/** Addresses a loop card declares: identity.address ⊕ identity.voices[] ⊕ a top-level address ⊕ loop.voice ⊕ a graph body's
+ *  body.address ⊕ body.aliases[] (the demoted bodies' machine voice and its old address). Pure. */
 export function cardAddresses(doc: unknown): string[] {
   if (!isObj(doc)) return [];
   const out: string[] = [];
@@ -55,6 +59,10 @@ export function cardAddresses(doc: unknown): string[] {
   }
   push(doc.address);
   if (isObj(doc.loop)) push(doc.loop.voice);
+  if (isObj(doc.body)) {
+    push(doc.body.address);
+    if (Array.isArray(doc.body.aliases)) for (const v of doc.body.aliases) push(v);
+  }
   return out;
 }
 

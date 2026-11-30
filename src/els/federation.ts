@@ -46,7 +46,7 @@ export function hostRoute(host: FederatedHost): HostRouteKind {
   return host.route ?? 'ssh';
 }
 
-interface RemotePane { ws: string; tab: string; pane: string; title: string; cwd: string; state: string; model?: string; size?: { cols: number; rows: number }; seat?: string | null; spaceCoordinator?: boolean; activityState?: string; kind?: string; build?: unknown; role?: 'coordinator';
+interface RemotePane { ws: string; tab: string; pane: string; title: string; cwd: string; state: string; model?: string; workspace?: string; size?: { cols: number; rows: number }; seat?: string | null; spaceCoordinator?: boolean; activityState?: string; kind?: string; build?: unknown; role?: 'coordinator';
   /** ELS-TAB-STATE-BADGE: decided once at the origin server; absent when that server is older (state then reads as before). */
   badge?: string; badgeLabel?: string; stalled?: boolean; lastEventAtMs?: number;
   /** SEAT-STATE-ENUM: the origin server's status codes, validated. */
@@ -71,7 +71,8 @@ function remotePanes(body: unknown, hostName: string): RemotePane[] | undefined 
       ...(typeof pane.model === 'string' ? { model: pane.model } : {}),
       ...(pane.size && typeof pane.size === 'object' && Number.isInteger((pane.size as { cols?: unknown }).cols) && Number.isInteger((pane.size as { rows?: unknown }).rows)
         ? { size: { cols: (pane.size as { cols: number }).cols, rows: (pane.size as { rows: number }).rows } } : {}),
-      ...(pane.seat === null || (typeof pane.seat === 'string' && /^[A-Z][A-Z0-9_-]{0,63}$/.test(pane.seat)) ? { seat: pane.seat } : {}),
+      ...(typeof pane.workspace === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(pane.workspace) ? { workspace: pane.workspace } : {}),
+      ...remoteSeatOf(pane),
       ...(typeof pane.kind === 'string' && ['eln', 'codex', 'claude', 'grok', 'shell', 'other'].includes(pane.kind) ? { kind: pane.kind } : {}),
       ...(pane.role === 'coordinator' ? { role: 'coordinator' } : {}),
       ...(pane.spaceCoordinator === true ? { spaceCoordinator: true } : {}),
@@ -83,6 +84,22 @@ function remotePanes(body: unknown, hostName: string): RemotePane[] | undefined 
       ...(typeof pane.lastEventAtMs === 'number' && Number.isFinite(pane.lastEventAtMs) ? { lastEventAtMs: pane.lastEventAtMs } : {}) });
   }
   return rows;
+}
+
+const REMOTE_SEAT = /^[A-Z][A-Z0-9_-]{0,63}$/;
+const AGENT_KINDS = new Set(['eln', 'codex', 'claude', 'grok']);
+
+/**
+ * REMOTE-HAND-HND-POOL (대표 11-30 09:4x «원격 탭도 … HND 풀 안으로»): the seat of a remote row. The origin's own seat wins; an
+ * origin that lists none (an older server, or a hand opened through `zsh -lc '… exec eln'` — the remote hand door) gives the
+ * seat of an agent pane whose cwd IS a seat folder (`…/seats/<SEAT>`, the same rule as the origin's cwd fallback and the hand
+ * pool's paneSeatOf). Without it 14 remote hands read as «no pane» in the fed snapshot and the hand tab health never saw them.
+ */
+export function remoteSeatOf(pane: Record<string, unknown>): { seat?: string | null } {
+  if (typeof pane.seat === 'string' && REMOTE_SEAT.test(pane.seat)) return { seat: pane.seat };
+  const folder = typeof pane.cwd === 'string' ? /\/seats\/([^/]+)\/?$/.exec(pane.cwd)?.[1]?.toUpperCase() : undefined;
+  if (folder && REMOTE_SEAT.test(folder) && typeof pane.kind === 'string' && AGENT_KINDS.has(pane.kind)) return { seat: folder };
+  return pane.seat === null ? { seat: null } : {};
 }
 
 export function createFederation(deps: FederationDeps) {

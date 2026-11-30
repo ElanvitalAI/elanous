@@ -24,7 +24,9 @@ describe('judge-butler sim — seeds 1–5 reproduce 00:44 and close it', () => 
       expect(s.notSignedFirstTick['EQ-09']).toContain('focused exit 0 (40 pass 2 fail · baseline new 1 (x > breaks on head))');
       expect(s.frozenSeries[0]).toBeGreaterThanOrEqual(16); // the 00:44 freeze is there at t0
       expect(s.signedFirstTick).toBeGreaterThanOrEqual(27);
-      expect(s.fuE4).toBe(s.signedTotal + 1); // every green (incl. the one JUD vetoed afterwards) carries one «<cell>-E4» FU
+      // NO-AUTO-PAPER-CELLS: every green (incl. the one JUD vetoed afterwards) carries one «E4 대기» line — and no new cell
+      expect(s.e4Wait).toBe(s.signedTotal + 1);
+      expect(s.newCells).toBe(0);
       expect(s.violations).toEqual([]); // nothing signed without done-when
       expect(s.vetoed).not.toBeNull(); expect(s.resignsAfterVeto).toBe(0); // BUTLER-RESPECT-VETO: a revert after sign is never re-signed
       expect(s.securitySigned).toEqual([]); // security-4 never auto-signed
@@ -55,7 +57,7 @@ describe('done-when — evidence only, never security-4', () => {
     expect(judgeCell(cell(`#40324\n${e4}`), facts({ receipt: { head: h, dir: 'd', focusedFiles: 1, focused: { pass: 3, fail: 1 } } })).why).toContain('focused exit 0');
     expect(judgeCell(cell(`#40324\n${e4}`), facts({ receipt: { head: h, dir: 'd', focusedFiles: 1, focused: { exit: 0 } } })).kind).toBe('sign');
     // GREEN-DEFINITION-ONE: E4 is not required — same-head receipt + focused exit 0 is green; a missing/failed E4 only marks e4 null (→ FU)
-    expect(judgeCell(cell('#40324'), facts())).toMatchObject({ kind: 'sign', e4: null, why: expect.stringContaining('E4 없음 → FU') });
+    expect(judgeCell(cell('#40324'), facts())).toMatchObject({ kind: 'sign', e4: null, why: expect.stringContaining('E4 없음 → E4 대기') });
     expect(judgeCell(cell(`#40324\n${e4.replace('rc 0', 'rc 1')}`), facts())).toMatchObject({ kind: 'sign', e4: null });
     expect(judgeCell(cell(`#40324\n${e4.replace('칸 C-1', '칸 C-10')}`), facts())).toMatchObject({ kind: 'sign', e4: null });
     expect(judgeCell(cell(`#40324\n${e4}`), facts())).toMatchObject({ kind: 'sign', e4: 'r1' });

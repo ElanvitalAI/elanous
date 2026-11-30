@@ -22,6 +22,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ChecklistAddInput, ChecklistItem } from '../release-loop/checklist.js';
+import { loadGeneratorCaps, type GeneratorCaps } from '../kit/generator-caps/index.js';
 import { planAutoCell, type AutoCellPolicy } from './auto-cell.js';
 import { matchMerged, type MergedLink } from './cell-link.js';
 import { landHome, type PrInfo } from './land-graph.js';
@@ -44,6 +45,8 @@ export interface SweepDeps {
   register?(version: string, input: ChecklistAddInput): void;
   /** The auto-cell policy (graphs/loop-agents/land-steward/cell-auto.yaml). Throws → the sweep falls back to the OP line. */
   autoCellPolicy?(): AutoCellPolicy;
+  /** NO-AUTO-PAPER-CELLS ② — the auto-cell caps (graphs/policies/generator-caps.yaml · absent = that file). */
+  generatorCaps?(): GeneratorCaps['celllessAutoCell'];
   dry?: boolean;
   /** First run without a cursor looks back this far (default 60 min). */
   lookbackMin?: number;
@@ -86,6 +89,11 @@ export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
   const unmatched: SweepRow[] = [];
   let policy: AutoCellPolicy | null = null; let policyError: string | undefined;
   if (d.register && d.autoCellPolicy) { try { policy = d.autoCellPolicy(); } catch (e) { policyError = String(e instanceof Error ? e.message : e).slice(0, 160); } }
+  // NO-AUTO-PAPER-CELLS ② — at most caps.perDay NEW auto-cells in any rolling 24 h (rows with a registration basis) · a PR whose
+  // cell id is already an open auto-cell of this release is cited there (same shape) instead of a new «<id>-<PR>» cell
+  const caps = d.generatorCaps ? d.generatorCaps() : loadGeneratorCaps().caps.celllessAutoCell;
+  const dayAgo = now.getTime() - 24 * 3_600_000;
+  let autoNew = policy ? readSweepRows(d.stateRoot).filter(r => r.action === 'auto-cell' && !!r.basis && !r.basis.startsWith('same-shape') && Date.parse(r.at) >= dayAgo).length : 0;
   for (const pr of merged) {
     const seen = !!st.done[String(pr.number)];
     if (!d.since && seen) continue; // the cursor overlap re-lists: one row per PR, ever
@@ -112,10 +120,14 @@ export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
       // CELLLESS-PR-AUTO-CELL — idempotent on the PR number: a cell this PR already auto-registered (source «PR #N») is reused.
       const mine = items.find(i => i.source === `PR #${pr.number}`);
       const plan = mine ? null : planAutoCell(pr, items, policy, m.unknown);
-      if (mine || plan?.kind === 'register') {
-        let id = mine?.id ?? (plan as Extract<typeof plan, { kind: 'register' }>).input.id;
+      const same = !mine && plan?.kind === 'register' && caps.mergeSameShape && plan.sameShape
+        ? items.find(i => i.id === plan.sameShape && i.status === 'yellow' && /^PR #\d+$/u.test(i.source ?? '')) : undefined;
+      const overCap = !mine && !same && plan?.kind === 'register' && autoNew >= caps.perDay;
+      if (overCap) row.why = `auto-cell cap ${caps.perDay}/24h reached (graphs/policies/generator-caps.yaml) — no cell · OP line`;
+      else if (mine || plan?.kind === 'register') {
+        let id = mine?.id ?? same?.id ?? (plan as Extract<typeof plan, { kind: 'register' }>).input.id;
         const why: string[] = [];
-        if (!d.dry && !mine && plan?.kind === 'register') {
+        if (!d.dry && !mine && !same && plan?.kind === 'register') {
           try { d.register(cl.version, plan.input); } catch (e1) {
             try { d.register(cl.version, { ...plan.input, id: plan.fallbackId }); id = plan.fallbackId; } catch (e2) { why.push(`register refused: ${String(e1).slice(0, 80)} · ${String(e2).slice(0, 80)}`); }
           }
@@ -124,9 +136,10 @@ export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
         if (!why.length && !d.dry) { try { d.attach(cl.version, id, pr.number); } catch (e) { why.push(`attach: ${String(e).slice(0, 80)}`); } }
         if (!why.length) {
           row.action = 'auto-cell'; row.cells = [id];
-          if (plan?.kind === 'register') row.basis = `${plan.idFrom},owner:${plan.ownerFrom}`;
+          if (same) row.basis = `same-shape:${same.id}`;
+          else if (plan?.kind === 'register') { row.basis = `${plan.idFrom},owner:${plan.ownerFrom}`; autoNew++; }
           items = items.map(i => (i.id === id ? { ...i, evidence: `${i.evidence ? `${i.evidence}\n` : ''}#${pr.number}` } : i));
-          if (!mine && plan?.kind === 'register') {
+          if (!mine && !same && plan?.kind === 'register') {
             const line = `[land-graph · auto-cell] #${pr.number} «${pr.title.slice(0, 70)}» had no ${cl.version} cell → registered ${id} (owner ${plan.input.owner} · ${plan.input.priority} · evidence #${pr.number}) — 판정 집사 signs it on its next wake`;
             if (!d.dry) d.post(policy.digest.to, line);
             posted.push(`${policy.digest.to} ${line}`);

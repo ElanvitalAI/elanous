@@ -40,6 +40,7 @@
 
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../chat/internal-turn-contract.js';
 import type { NextTuiQueueItem } from './core/queue-contract.js';
+import { digestRowWaiting } from './core/queued-notice-match.js';
 
 export type QueueHoldClass = 'P0' | 'related' | 'P1' | 'P2';
 export type SeatMailClass = 'P0' | 'P1' | 'P2';
@@ -120,13 +121,15 @@ export interface QueueClassItem {
   readonly msgId?: number;
   readonly urgent?: boolean;
   readonly passive?: boolean;
+  /** SEAT-QUEUE-PRIORITY-LANES — a steward digest row's window (queue-contract.ts digestWindowMs). */
+  readonly digestWindowMs?: number;
   readonly capsuleFailed?: number;
   readonly enqueuedAt?: number;
   readonly occurredAt?: number;
   readonly digest?: string;
   readonly mailClass?: SeatMailClass;
   /** CLAUDE-OP-PROXY-LANE — 0 = crown / a person · 1 = the CEO's proxy · absent = the rest (order inside a class). */
-  readonly mailRank?: 0 | 1;
+  readonly mailRank?: 0 | 1 | 2;
   readonly mailIntent?: string;
   /** The ledger `kind` of a seat mail (structured; `release-stop` is P0 in the OP batch). */
   readonly mailKind?: string;
@@ -240,6 +243,8 @@ export interface IdleQueueInput {
   readonly opBatch?: boolean;
   /** OP-INBOX-PULSE-BATCH: a pulse turn opened since the last release — the batch goes now. */
   readonly pulseDue?: boolean;
+  /** SEAT-QUEUE-PRIORITY-LANES — OP batch P1 cap (steward-mail.yaml lanes.p1JoinWithinSeconds) · absent = OP_BATCH_ACTION_MAX_MS. */
+  readonly opBatchActionMaxMs?: number;
   readonly now: number;
 }
 
@@ -258,7 +263,7 @@ export interface IdleQueueInput {
  */
 export function decideIdleQueue(input: IdleQueueInput): IdleQueueDecision {
   if (input.opBatch) return decideOpBatch(input);
-  const classed = input.items.map((item) => ({ item, cls: classifyQueueItem(item, input.waits) }));
+  const classed = input.items.filter((item) => !digestRowWaiting(item, input.now)).map((item) => ({ item, cls: classifyQueueItem(item, input.waits) }));
   const held = classed.filter((c) => isHoldable(c.cls));
   if (held.length === 0) return { kind: 'pass' };
   const heldIds = held.map((c) => c.item.id);
@@ -300,7 +305,7 @@ export function decideIdleQueue(input: IdleQueueInput): IdleQueueDecision {
  * continue (peek) · else hold.
  */
 function decideOpBatch(input: IdleQueueInput): IdleQueueDecision {
-  const classed = input.items.map((item) => ({ item, cls: classifyOpBatchItem(item, input.waits) }));
+  const classed = input.items.filter((item) => !digestRowWaiting(item, input.now)).map((item) => ({ item, cls: classifyOpBatchItem(item, input.waits) }));
   const held = classed.filter((c) => isHoldable(c.cls));
   if (held.length === 0) return { kind: 'pass' };
   const heldIds = held.map((c) => c.item.id);
@@ -313,7 +318,8 @@ function decideOpBatch(input: IdleQueueInput): IdleQueueDecision {
   const actionWait = held.filter(({ item }) => opBatchActionable(item, input.waits)).reduce((max, { item }) => Math.max(max, waited(item)), -1);
   const openWorkHasTurn = input.workInProgress && input.awaitingStartSince === null && !input.continuationTried;
   // Actionable mail: 60 s on an idle OP (no open work, or the continuation had its try); 3 min cap even with open work.
-  if (actionWait >= OP_BATCH_ACTION_MAX_MS || (actionWait >= OP_BATCH_ACTION_IDLE_MS && !openWorkHasTurn)) return { kind: 'release', reason: 'action-due' };
+  const actionMax = input.opBatchActionMaxMs ?? OP_BATCH_ACTION_MAX_MS;
+  if (actionWait >= actionMax || (actionWait >= Math.min(OP_BATCH_ACTION_IDLE_MS, actionMax) && !openWorkHasTurn)) return { kind: 'release', reason: 'action-due' };
   if (openWorkHasTurn) return { kind: 'continue', heldIds };
   return { kind: 'hold', heldIds, reason: 'pulse-batch' };
 }
@@ -342,7 +348,7 @@ export function personQueuedCount(items: readonly Pick<QueueClassItem, 'kind'>[]
 export function orderReleased<T extends QueueClassItem>(items: readonly T[], waits: WorkWaits = NO_WAITS, opBatch = false): T[] {
   const classOf = opBatch ? classifyOpBatchItem : classifyQueueItem;
   const rank = (c: QueueHoldClass): number => (c === 'P0' ? 0 : c === 'related' ? 1 : c === 'P1' ? 2 : 3);
-  const sub = (item: T): number => (item.kind === 'user' || item.source === 'ceo-ingress' ? 0 : item.mailRank ?? 2);
+  const sub = (item: T): number => (item.kind === 'user' || item.source === 'ceo-ingress' ? 0 : item.mailRank ?? 3);
   return items.map((item, index) => ({ item, index, r: rank(classOf(item, waits)), s: sub(item) }))
     .sort((a, b) => a.r - b.r || a.s - b.s || a.index - b.index)
     .map((x) => x.item);
@@ -429,7 +435,7 @@ export interface QueueFinishFirstLog {
  * The per-TUI state around {@link decideIdleQueue}: work-in-progress from the last turn end, continuation accounting,
  * the waits of the current work, and once-per-item `held` logs.
  */
-export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFinishFirstLog; holdOnlyWhileBusy?: boolean; opBatch?: boolean } = {}) {
+export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFinishFirstLog; holdOnlyWhileBusy?: boolean; opBatch?: boolean; opBatchActionMaxMs?: number } = {}) {
   const opBatch = deps.opBatch === true;
   const classOf = (item: QueueClassItem, w: WorkWaits): QueueHoldClass => (opBatch ? classifyOpBatchItem(item, w) : classifyQueueItem(item, w));
   let pulseDue = false;
@@ -453,7 +459,8 @@ export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFi
   let forcedRelease = false;
   const input = (items: readonly QueueClassItem[]): IdleQueueInput =>
     ({ items, waits, workInProgress, continuationsWhileHolding, awaitingStartSince, continuationTried, lastMailTurnAt,
-      ...(deps.holdOnlyWhileBusy ? { holdOnlyWhileBusy: true } : {}), ...(opBatch ? { opBatch: true, pulseDue } : {}), now: now() });
+      ...(deps.holdOnlyWhileBusy ? { holdOnlyWhileBusy: true } : {}), ...(opBatch ? { opBatch: true, pulseDue } : {}),
+      ...(opBatch && deps.opBatchActionMaxMs !== undefined ? { opBatchActionMaxMs: deps.opBatchActionMaxMs } : {}), now: now() });
 
   const markHeld = (items: readonly QueueClassItem[], ids: readonly string[], reason: string): void => {
     heldNow = ids.length;

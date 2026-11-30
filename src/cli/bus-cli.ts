@@ -24,6 +24,9 @@ export interface BusCliDeps {
   readonly remember?: (entry: import('../op-context-bus/bus.js').BusEntry) => void;
   /** CONTEXT-BUS-FEDERATION — the federation org map (default: loadOrgMap · the workspace declaration over DEFAULT_ORG). */
   readonly org?: () => OrgMap;
+  /** BRD-RENAME — a renamed seat's old name → its seat (seat-registry.json aliases · msg-store canonicalSeatId), so `--space BOARD`
+   *  and `--owner BOARD` reach BRD exactly as mail does. Default canonicalSeatId; an id it refuses stays as given. */
+  readonly canonicalSeat?: (seat: string) => string;
 }
 
 const PROXY = 'CLAUDE-OP';
@@ -68,7 +71,11 @@ export function registerBusCommands(program: Command, deps: BusCliDeps = {}): vo
   const fail = (line: string, code = 2) => { err(line); exit(code); };
   const org = (): OrgMap => deps.org?.() ?? (require('../org/org-map.js') as typeof import('../org/org-map.js')).loadOrgMap().org;
   // CONTEXT-BUS-FEDERATION — `--space` defaults to the seat's own space (OP for eln OP and Claude OP, as before).
-  const spaceOf = (given: string | undefined, seat: string | null): string => (given?.trim() ? given.trim().toUpperCase() : seat ? busOwnSpace(seat) : BUS_DEFAULT_SPACE);
+  const renamed = (id: string): string => {
+    const s = id.trim().toUpperCase();
+    try { return (deps.canonicalSeat ?? (require('../msg/msg-store.js') as typeof import('../msg/msg-store.js')).canonicalSeatId)(s); } catch { return s; }
+  };
+  const spaceOf = (given: string | undefined, seat: string | null): string => (given?.trim() ? renamed(given) : seat ? busOwnSpace(seat) : BUS_DEFAULT_SPACE);
   const readerSpace = (given: string | undefined): string => { try { return spaceOf(given, callerSeat()); } catch { return spaceOf(given, null); } };
 
   const bus = program.command('bus').description('OP context bus — one typed append-only stream Claude OP and eln OP both read and write (ceo-request · decision · commitment · status · handoff · opinion · consult)');
@@ -92,7 +99,7 @@ export function registerBusCommands(program: Command, deps: BusCliDeps = {}): vo
       if (!known) { fail(`bus post: no seat reads space ${space} — use ${BUS_HQ_SPACE} (every coordinator), your own space, or a seat id (\`eln bus spaces --for <seat>\`)`); return; }
       try {
         const r = busPost(stateRoot(), { type: o.type as BusType, from: c.seat, body: body.join(' '), ...(o.ref?.length ? { refs: o.ref } : {}),
-          ...(o.source ? { source: o.source } : {}), ...(o.owner ? { owner: o.owner } : {}), ...(o.due ? { due: o.due } : {}), ...(o.doneWhen ? { doneWhen: o.doneWhen } : {}) },
+          ...(o.source ? { source: o.source } : {}), ...(o.owner ? { owner: renamed(o.owner) } : {}), ...(o.due ? { due: o.due } : {}), ...(o.doneWhen ? { doneWhen: o.doneWhen } : {}) },
           { space, ...(deps.now ? { now: deps.now() } : {}) });
         // BUS-SEAT-TURN ③ — the CEO's words stay recallable (`eln self recall` · `eln self utterances`) · text-deduped.
         if (r.kind === 'posted' && r.entry.type === 'ceo-request') { try { (deps.remember ?? ((e) => { recordCeoRequestMemory(e); }))(r.entry); } catch { /* fail-open */ } }

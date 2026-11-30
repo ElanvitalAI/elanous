@@ -309,6 +309,14 @@ const registerCatalogCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'catalog
 const registerBusCommands = (INDEX_FAST_ROOT
   ? (() => undefined)
   : (require('./cli/bus-cli.js') as typeof import('./cli/bus-cli.js')).registerBusCommands) as typeof import('./cli/bus-cli.js').registerBusCommands;
+// FEDERATION-ONE-SHOT-UP — `eln federation export|up|lint` (not a fast root: the full tree registers it).
+const registerFederationCommands = (INDEX_FAST_ROOT
+  ? (() => undefined)
+  : (require('./cli/federation-cli.js') as typeof import('./cli/federation-cli.js')).registerFederationCommands) as typeof import('./cli/federation-cli.js').registerFederationCommands;
+// RNR-MAP-ONE-SOURCE — `eln rnr show` (not a fast root: the full tree registers it).
+const registerRnrCommands = (INDEX_FAST_ROOT
+  ? (() => undefined)
+  : (require('./cli/rnr-cli.js') as typeof import('./cli/rnr-cli.js')).registerRnrCommands) as typeof import('./cli/rnr-cli.js').registerRnrCommands;
 const registerOrgCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'org'
   ? (() => undefined)
   : (require('./cli/org-cli.js') as typeof import('./cli/org-cli.js')).registerOrgCommands) as typeof import('./cli/org-cli.js').registerOrgCommands;
@@ -1554,6 +1562,8 @@ hqCmd.command('fence').description('이 호스트가 임대를 쥐었을 때만 
 const seatCmd = program.command('seat').description('분배된 자리의 하루 루프와 보고');
 registerSeatBootCommands(seatCmd);
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') (require('./cli/seat-control-cli.js') as typeof import('./cli/seat-control-cli.js')).registerSeatControlCommand(seatCmd);
+// SEAT-QUEUE-RESET (대표 11-30 06:0x) — `eln seat queue reset <seat>`: the outside door for a blocked seat mail queue.
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') (require('./cli/seat-queue-reset-cli.js') as typeof import('./cli/seat-queue-reset-cli.js')).registerSeatQueueCommand(seatCmd);
 registerSeatRequestsCommands(seatCmd);
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'seat') {
   // ELS-PEEK-WATCH: `eln seat peek|watch` = `els peek|watch` (same runners, same read-only doors).
@@ -1807,6 +1817,26 @@ workCmd.command('next').description('Claim the next READY cell from the federati
   .action(async (opts: { scope?: string; seat?: string; version?: string; json?: boolean }) => {
     process.exitCode = await (await import('./steward/space/work-next-cli.js')).runWorkNextCli(opts);
   });
+workCmd.command('claim <cell>').description('Claim ONE named cell — a request at DSP\'s assign door (the same rules as `work next`: WIP 1 first · ready · single writer · area) · never a different cell · an umbrella/decision cell is refused (not work) · exit 0 claimed · 4 continue your own cell · 3 not claimable (why) · 2/5 refused')
+  .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
+  .option('--version <v>', 'checklist version (default: the first walked board that carries the cell)')
+  .option('--scope <space>', 'coordinator scope (default: your seat\'s coordinator)')
+  .option('--json', 'JSON result')
+  .action(async (cell: string, opts: { seat?: string; version?: string; scope?: string; json?: boolean }) => {
+    process.exitCode = await (await import('./kit/stage-ledger/work-claim-cli.js')).runWorkClaimCli(cell, opts);
+  });
+workCmd.command('hq-tool <runtime>').description('(internal) REMOTE-HAND-HQ-STATE: run one ledger tool here for a remote hand reached through its wrapper — one JSON answer line')
+  .requiredOption('--args-b64 <b64>', 'tool arguments: base64 of a JSON object')
+  .option('--surface <surface>', 'the calling surface (tui · skill · chat · dashboard · mcp)', 'tui')
+  .option('--request-id <id>', 'a write\'s request id: the same id again returns the first answer (no second write)')
+  .action(async (runtime: string, opts: { argsB64: string; surface?: string; requestId?: string }) => {
+    const { runHqToolDoor } = await import('./kit/remote-hand/hq-tool-door.js');
+    const { formatHqDoorAnswer } = await import('./kit/remote-hand/hq-ledger.js');
+    const { answer, exit } = await runHqToolDoor(runtime, { argsB64: opts.argsB64, ...(opts.surface ? { surface: opts.surface } : {}), ...(opts.requestId ? { requestId: opts.requestId } : {}) });
+    const { writeStdoutJson } = await import('./cli/stdout-json.js');
+    await writeStdoutJson(formatHqDoorAnswer(answer));
+    process.exitCode = exit;
+  });
 workCmd.command('priority [entries...]').description('Show or set federation.priorityOrder — the OP pulse ranking of pool P0 work (cell ids or id/title substrings, e.g. demo main-red land)')
   .option('--clear', 'Back to the default (P0 by version then age)')
   .option('--by <seat>', 'who set it (default: ELANOUS_TRACK or OP)')
@@ -1825,17 +1855,33 @@ workCmd.command('block <cell>').description('My cell waits on another seat (appr
   .requiredOption('--on <seat>', 'the seat the cell waits on (e.g. RES)')
   .requiredOption('--reason <text>', 'one line: what it waits for')
   .option('--kind <kind>', 'what it waits for: question (default) · approval · decision · receipt · hold — a return (wip-return · not-mine · assign-check) is refused: use `eln work release <cell>`')
-  .option('--about <topic>', 'what the wait is about (mail steward table): assign · receipt · writer · launch-path · money · security · irreversible · scope · other — money/security/irreversible/scope go to the awaited seat as a decision; the rest are answered at once by the table when it can')
+  .option('--about <topic>', 'what the wait is about (mail steward table): assign · receipt · writer · launch-path · runner · board · money · security · irreversible · scope · other — runner (the existing runner\'s state · coordinates · raw output · receipt) and board (which board / owner is canonical) are answered at once from the ledgers whatever the awaited seat; money/security/irreversible/scope go to the awaited seat as a decision; the rest are answered by the table when it can')
+  .option('--ref <ref>', 'what the wait is about, structured (repeatable): pr:<n> · run:<id> · cell:<id> — the runner lookup reads it', (v: string, acc: string[] = []) => [...acc, v])
   .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
   .option('--version <v>', 'checklist version (default: current dev)')
   .option('--json', 'JSON result')
-  .action(async (cell: string, opts: { on?: string; reason?: string; kind?: string; about?: string; seat?: string; version?: string; json?: boolean }) => {
+  .action(async (cell: string, opts: { on?: string; reason?: string; kind?: string; about?: string; ref?: string[]; seat?: string; version?: string; json?: boolean }) => {
     process.exitCode = await (await import('./steward/space/work-next-cli.js')).runWorkBlockCli(cell, opts);
   });
+// QA-WRITER-STATE-DOOR (BLOCK-ANSWER-RUNNER-STATUS · 11-30 qa-retro) — «who writes this cell now · HEAD · raw output · may I take over».
+workCmd.command('who <cell>').description('Who runs this cell now: the writer and its lease age · open PRs · landed PRs · PREGATE-GREEN receipts (head · host · path) · runs (--ref run:<id>) → live / stale / none and the successor rule — the same lookup the run doctor answers `--about runner` blocks with')
+  .option('--version <v>', 'checklist version (default: current working board)')
+  .option('--ref <ref>', 'also read pr:<n> · run:<id> (repeatable)', (v: string, acc: string[] = []) => [...acc, v])
+  .option('--seat <seat>', 'asking seat (its own writer claim is not «another runner»)')
+  .option('--json', 'JSON output')
+  .action(async (cell: string, opts: { version?: string; ref?: string[]; seat?: string; json?: boolean }) => {
+    const { liveWorkWho } = await import('./kit/mail-route/block-answer-live.js');
+    const { liveWorkingVersion } = await import('./release-loop/working-version.js');
+    const version = opts.version ?? liveWorkingVersion().version;
+    const r = liveWorkWho(cell, { version, ...(opts.seat ?? process.env.ELANOUS_TRACK ? { by: opts.seat ?? process.env.ELANOUS_TRACK } : {}), ...(opts.ref?.length ? { refs: opts.ref } : {}) });
+    if (opts.json) console.log(JSON.stringify({ cell, version, state: r.state, evidence: r.ev, lines: r.lines }));
+    else for (const l of r.lines) console.log(l);
+    process.exitCode = r.state === 'unknown' ? 5 : 0;
+  });
 // BLOCK-AUTO-ANSWER ③ — the awaited seat answers its open blocks in a batch (the mail steward's table by pattern) or one by one.
-workCmd.command('answer [cells...]').description('Answer the open `work block` rows waiting on me: no args = list them by pattern (A WIP · B receipt · C writer · D launch path · the rest = real decisions) · --pattern <A|B|C|D> --all = answer every block of that pattern by the mail steward table · <cell…> --text "<answer>" = my own answer (a ledger row bound to the block — it survives later cell changes)')
+workCmd.command('answer [cells...]').description('Answer the open `work block` rows waiting on me: no args = list them by pattern (A WIP · B receipt · C writer · D launch path · E runner status · F canonical board · the rest = real decisions) · --pattern <A–F> --all = answer every block of that pattern by the mail steward table · <cell…> --text "<answer>" = my own answer (a ledger row bound to the block — it survives later cell changes)')
   .option('--to-me', 'blocks waiting on my seat (the default)')
-  .option('--pattern <p>', 'A · B · C · D (the steward table pattern)')
+  .option('--pattern <p>', 'A · B · C · D · E · F (the steward table pattern)')
   .option('--all', 'with --pattern: answer every matching block')
   .option('--text <answer>', 'with <cell…>: the answer text sent to the hand')
   .option('--release', 'with <cell…> --text: the cell goes to the pool (default: back to the hand first)')
@@ -1877,6 +1923,7 @@ workReviewCmd.command('scan').description('first-pregate scan (graphs/triggers/d
   });
 // OP-PULSE — `eln pulse status|verify|burst …` (structural pulse that replaces OP's pinned standing goal).
 (await import('./loops/op-pulse-cli.js')).registerPulseCommands(program);
+(await import('./cli/recipe-cli.js')).registerRecipeCommands(program);
 // COACH-CONTEXT-AUTO-INJECT — `eln coach act|list` · `eln op world [--write]`.
 (await import('./op-world/op-world-cli.js')).registerOpWorldCommands(program);
 // WORLD-REGISTRY — `eln world ls|show|anomalies|sweep|register|update|summary` (one ledger of every actor · CEO 11-27).
@@ -1889,6 +1936,8 @@ workReviewCmd.command('scan').description('first-pregate scan (graphs/triggers/d
 (await import('./allocation/alloc-cli.js')).registerAllocCommands(program);
 // HOLD-AS-LEDGER-OBJECT (D1 · 0.3.38) — `eln hold add|ls|narrow|lift|expire`.
 (await import('./hold-ledger/hold-cli.js')).registerHoldCommands(program);
+// QA-LEDGER-3H-RETRO (대표 11-30 09:3x) — `eln qa ledger|retro`: the question ⊕ answer ledger (a view over ✋ · blocks · mail · judge · land).
+(await import('./kit/qa-ledger/qa-cli.js')).registerQaCommands(program);
 const fedCmd = program.command('fed').description('Federation state ledger (fed-state) — state answers without mail');
 fedCmd.command('record <type>').description('Append one typed fact (land|green|cell|hand|judge|slot|mail|turn|beat|phase|steward|work) — fail-open, for scripts')
   .option('--seat <seat>').option('--cell <id>').option('--state <s>').option('--from <seat>').option('--to <seat>').option('--kind <k>').option('--ref <ref>')
@@ -2023,6 +2072,9 @@ pythonCmd.command('setup').description('elanous venv(~/.local/share/elanous/pyth
   const { runPythonSetup } = await import('./cli/python-cli.js'); process.exitCode = runPythonSetup(o);
 });
 
+// RAIL-ACTOR-LEDGER — `eln rail ledger [--host]` · `eln rail run -- <rail command>` (kit/stage-ledger · stage = rail).
+(require('./cli/rail-ledger-cli.js') as typeof import('./cli/rail-ledger-cli.js')).registerRailLedgerCommand(program);
+
 program.command('self-update')
   .alias('update')
   .description('설치본은 릴리스로, 체크아웃은 깨끗한 체크아웃으로 갱신 · --auto 는 캐너리 자동 판단, --auto on|off|status 는 기존 자동 갱신 서비스 관리')
@@ -2049,11 +2101,12 @@ program.command('self-update')
       process.exitCode = (await runAutoUpdate(opts.auto as 'on' | 'off' | 'status', {}, opts.catchUp ? { seat: opts.seat ?? '' } : undefined)).exitCode;
       return;
     }
-    const { runUpdateForInstallation } = await import('./cli/self-update.js');
+    const { runUpdateThroughRailLedger } = await import('./cli/self-update.js');
     // ⭐ 한 번 도는 CLI 는 logs.db 싱크를 스스로 붙여야 `debug.log('self-update', …)` 가 저장된다(없으면 조용히 사라진다 · 09-24 실측).
     if (!opts.dryRun) try { const { registerStandaloneLogSink } = await import('./domains/standalone-log-sink.js'); await registerStandaloneLogSink('self-update'); } catch { /* 관측 실패가 갱신을 막지 않는다 */ }
     const keep = Number.parseInt(opts.keep ?? '3', 10);
-    const result = await runUpdateForInstallation({ ...opts, auto: opts.auto === true, quietWindow: opts.quietWindow === true, skipPwaBuild: opts.skipPwaBuild, keep: Number.isFinite(keep) ? keep : 3 }, { cliRoot: REPOSITORY_ROOT });
+    // RAIL-ACTOR-LEDGER: every install / rollback is a request to the rail stage ledger (actor · why · host) — no actor = refused ⊕ incident.
+    const result = await runUpdateThroughRailLedger({ ...opts, auto: opts.auto === true, quietWindow: opts.quietWindow === true, skipPwaBuild: opts.skipPwaBuild, keep: Number.isFinite(keep) ? keep : 3 }, { cliRoot: REPOSITORY_ROOT });
     process.exitCode = result.exitCode;
   });
 
@@ -7335,6 +7388,8 @@ registerOpsCommands(program);
 registerCatalogCommands(program);
 registerHostsCommands(program);
 registerOrgCommands(program);
+registerRnrCommands(program);
+registerFederationCommands(program);
 registerBusCommands(program);
 registerProxyCommands(program);
 registerAppCommands(program);

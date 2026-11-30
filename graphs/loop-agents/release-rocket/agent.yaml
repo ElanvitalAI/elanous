@@ -27,20 +27,22 @@ supervisor:
 # v2 card fields that live only here — graphs/loop-agents/release-rocket/goal.yaml is GENERATED from this file (eln loop agent gen release-rocket)
 card:
   name: 발행 매니저
-  role: &purpose 지금 판의 이정표(예행 22:00 · 컷 04:00 · 발행 06:00)를 시각에 맞춘다 — 예행을 열고, 면제를 제안하고, 늦으면 OP 에 올린다
+  role: &purpose 지금 판의 이정표(예행 22:00 · 컷 04:00 · 발행 06:00)를 시각에 맞춘다 — 예행을 열고, 컷 시각에 컷 런을 열고(버전 손잡이), 컷이 끝나면 손을 다음 판으로 한 번 깨우고, 면제를 제안하고, 늦으면 OP 에 올린다
   temperament: &voice 카운트다운처럼 말한다. 시각·단계·판 번호를 늘 붙인다
   values: &values
     - 늦은 이정표 0 — 예행은 먼저(22:00), 컷은 늦게(04:00)
     - 크리티컬 아닌 노랑은 면제하고 정시 발행 — 다만 면제는 OP 가 정한다(나는 제안만)
-    - 컷·발행·NO-GO 는 내가 하지 않는다
-  subject: 지금 판의 발행 — release.graph.version(→ plan → 일정) · release-graph 런 상태(발행 런 ⊕ 예행 런) · 체크리스트 노랑 칸
+    - 컷 시각이 오면 내가 컷 런을 연다(release.graph.version → 그 판 · 퀵 서저리 · 손 컷이 있으면 그래프가 이어받는다) — 발행·NO-GO 는 내가 하지 않는다
+  subject: 지금 판의 발행 — release.graph.version(→ plan → 일정) · 일정의 컷 시각이 온 판 · release-graph 런 상태(발행 런 ⊕ 예행 런) · 체크리스트 노랑 칸
   actions:
     - start-rehearsal
     - archive-rehearsal
+    - start-cut-run
+    - wake-after-cut
     - propose-waiver
   wake_events:
     - 예행 시각 22:15
-    - 컷 시각 04:15
+    - 컷 시각 04:00(컷 런 열기) · 04:15
     - 발행 시각 06:15
     - 발행 2시간 전 04:00
     - release-graph 런 상태 변경
@@ -73,12 +75,14 @@ kpis:
 done_when:
   - "판 발행 완료(release.json publishedAt)"
   - "late_milestones == 0 for one tick"
+# RELEASE-CUT-TRIGGER-OWNER (대표 11-30 05:2x): «컷 실행»·«release.graph.version 바꾸기» moved to the rights above (start-cut-run ·
+# forward only · mode stays OP's knob) — publish · NO-GO · waivers stay out of reach.
 never_auto: &never
-  - "컷 실행"
   - "발행 실행"
   - "NO-GO·hard stop"
   - "면제 기록(checklist disposition 쓰기)"
-  - "release.graph.version 바꾸기"
+  - "release.graph.mode 바꾸기"
+  - "release.graph.version 되돌리기(앞으로만 · 컷 시각이 온 판으로만)"
   - "발행 런 삭제"
 soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice load it · aliases = one definition with the card
   purpose: *purpose
@@ -93,6 +97,7 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
 supervises:
   - { graph: release-rocket, file: release-rocket/release-rocket.yaml, kpis: [late_milestones] }
   - { graph: rail-canary-agent, kpis: [canary_fail_to_rollback_minutes, false_rollbacks] }   # KPI-OWNERS · 레일 캐너리(설치 빌드 회귀 → 되돌림) — 발행국 한 주인
+  - { graph: outcome-cut-run-absent, kpis: [late_milestones] }   # OUTCOME-CHECK-ONE · 컷 시각 +10분 컷 런 없음 (②) → kit/incident
 wake:
   registered_as: release-rocket-agent
   trigger:
@@ -125,6 +130,8 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
 actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: start-rehearsal, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act, default: true }
   - { id: archive-rehearsal, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }
+  - { id: start-cut-run, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }   # RELEASE-CUT-TRIGGER-OWNER ①
+  - { id: wake-after-cut, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }  # ④c · one pass of idle-with-work-wake
   - { id: propose-waiver, channel: self, target: self, serves: [late_milestones], cost: $policies.cost_act }
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget
   channel: loop:release-rocket

@@ -2,6 +2,9 @@
 trigger-wake:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" wake'
   timeout_ms: 60000 # One msg post (or one shadow receipt) — a stuck post must not hold the tick.
+trigger-outcome-incident:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" outcome-incident'
+  timeout_ms: 60000 # OUTCOME-CHECK-ONE: one kit/incident raise (ledger lock ≤ 3 s) ⊕ one ladder mail — a stuck store must not hold the tick.
 trigger-idle-probe:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" idle-probe'
   timeout_ms: 30000 # A few stat() calls and one ledger append.
@@ -146,6 +149,22 @@ run-doctor-agent-tick:
 autopsy-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body autopsy-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
+# HAND-TAB-NORMALIZE: hand tab health is a supervised graph body (graphs/triggers/hand-tab-health.yaml · kind tab-health.observe · owner hand-steward) — the shared door
+hand-tab-health-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body hand-tab-health tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 420000 # one tick: fed sources (els ls · logs · transcripts · mail) + ≤3 same-session restarts (seat-control ≤25 s · els new ≤60 s) + wakes.
+# QA-LEDGER-3H-RETRO: the question retro is a supervised graph body (graphs/triggers/qa-retro.yaml · kind qa-retro.observe · owner steward-mail) — the shared door
+qa-retro-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body qa-retro tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 300000 # one tick: the ledger view (msg store read-only ⊕ four jsonl tails · ~3 s/24h) + ≤1 LLM sentence call + ≤3 mails.
+# TA-LAND-NORMALIZE: TA land rate is a supervised graph body (graphs/triggers/ta-land-rate.yaml · kind ta-land.observe · owner run-doctor) — the shared door
+ta-land-rate-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body ta-land-rate tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 600000 # one tick: measureFinish (run ledgers ⊕ three gh PR lists ≤60 s each) + autopsy ledger + ≤8 registry requests / cell adds.
+# ORG-CHANGE-ALWAYS-TO-OP: 보직·배치 변경 → OP is a supervised graph body (graphs/triggers/org-change-notify.yaml · kind org-change.observe · owner AUD · supervisor judge-butler) — the shared door
+org-change-notify-graph-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body org-change-notify tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 300000 # one tick: git log/show over ≤commits_per_tick landings + canon ls-tree + ≤cards_per_tick posts.
 # LOOP-AGENT-DEMOTE: fed-analyst is a supervised graph body (graphs/triggers/fed-analyst-agent.yaml body: · no identity) — the shared door
 fed-analyst-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body fed-analyst-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -157,14 +176,20 @@ supervisor-auditor-graph-tick:
 rail-canary-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent rail-canary tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe (install.json ⊕ 5 probes ≤ 20 s each ⊕ ≤ 1 confirm re-read 60 s apart) + ≤2 actions (rollback door ⊕ 2 restarts ≤ 120 s each · git fetch/log · mail).
+admin-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent admin tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 120000 # one v2 tick: observe (instance setting ⊕ one ledger read ⊕ link) + ≤12 cards (local mail only · LLM 0).
+review-loop-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent review-loop tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 300000 # one v2 tick: observe (land ledger tail ⊕ slot ledger ⊕ review-mix decision · ≤1 Claude fuel probe per account) + ≤8 acts (detached review spawn · slot release · one mail).
 # WORLD-REGISTRY (src/resource-ledger/world-*.ts) — the guardian's world-ledger sweep (LLM 0 · writes as loop:guardian).
 world-sweep-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" world sweep --by loop:guardian --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # One probe per host (ssh ≤ 25 s each, 6 hosts) + listAllLoops + one els pane list (≤ 15 s).
-# steward:mail shadow (src/kit/mail-route/steward-mail-shadow.ts · STEWARD-MAIL). Read-only mail ledger · ≤ 30 Jev calls.
-trigger-steward-mail-shadow:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/mail-route/steward-mail-shadow.ts"'
-  timeout_ms: 150000 # One window query + up to 30 Jev calls (4 at a time · 8 s timeout each) + one jsonl append.
+# OP-CHIEF-OF-STAFF: the mail steward is a loop agent (graphs/loop-agents/steward-mail · kind mail-queue.observe) — the shared door
+steward-mail-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent steward-mail tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 600000 # one tick: the sorting tick (≤30 Jev · 150 s) + the queue (≤12 Jev · 8 s each) + ≤40 acts (≤6 upper-model lines · 30 s each).
 # GH-PROXY-LAYER ② (src/kit/gh-proxy/mirror-node.ts · graphs/triggers/gh-mirror.yaml). LLM 0 · prints its own outcome line.
 gh-mirror-refresh:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/gh-proxy/mirror-node.ts" refresh'

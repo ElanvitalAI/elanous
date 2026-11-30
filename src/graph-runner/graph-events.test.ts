@@ -5,8 +5,10 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dispatchHookInGraphTrigger, hookInGraphEventEnvelope, HOOK_IN_EVENT_TYPE, type GraphExternalTriggerDispatchResult } from './graph-events.js';
-import { listGraphRuns } from './runner.js';
+import { createGraphEventBus, dispatchHookInGraphTrigger, hookInGraphEventEnvelope, HOOK_IN_EVENT_TYPE, type GraphExternalTriggerDispatchResult } from './graph-events.js';
+import { listGraphRuns, runGraph } from './runner.js';
+import { openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerTickDeps } from '../loops/trigger-registry.js';
+import type { ConditionProbes } from '../loops/trigger-conditions.js';
 import { routeElsHook, signHook, type HookConfig, type HookDeps } from '../els/webhook-in.js';
 
 const dirs: string[] = [];
@@ -58,6 +60,53 @@ const signedRequest = (nonce: string, body = JSON.stringify({ status: 'green', r
   name: 'ci', body, timestamp: String(NOW / 1000), nonce,
   signature: signHook(SECRET, 'ci', String(NOW / 1000), nonce, body),
   source: '127.0.0.1',
+});
+
+test('condition rechecks deliver one real graph run; expiry prevents a late edge', async () => {
+  const live = graphFixture('condition-live');
+  const expired = graphFixture('condition-expired');
+  const db = openTriggerRegistry(live.root);
+  let clock = new Date('2026-11-25T09:00:00Z');
+  let met = false;
+  const events: string[] = [];
+  const bus = createGraphEventBus();
+  bus.subscribe(event => { events.push(`${event.graphId}:${event.type}`); });
+  const probes: ConditionProbes = {
+    now: () => clock, watch: async () => met ? 'ready' : null, mtimeMs: () => null,
+    readJson: () => undefined, readLines: () => [], cells: async () => [], idleSeats: async () => [],
+    landedCount: async () => 0, handsUpCount: async () => 0, publishedVersions: async () => [], installedVersion: async () => null,
+  };
+  const decl = (graphId: string, file: string, expiresAt: string): TriggerDecl => ({
+    graphId, file, owner: 'SIM', condition: { predicate: { kind: 'watch', watch: 'pr-merged:42' }, edgeRecheckMin: 1, expiresAt, cooldownMin: 0, onMaxWait: 'card' },
+    goal: { kind: 'ledger-line', path: '{stateRoot}/absent', contains: 'done' }, goalDeadlineMin: 30,
+    maxAttempts: 1, backoffSec: [60], cutoverAfter: 0, staleAfterMin: 30,
+  });
+  registerTrigger(db, decl('condition-live', live.file, '2026-11-25T09:10:00Z'), { now: clock });
+  registerTrigger(db, decl('condition-expired', expired.file, new Date(clock.getTime() + 60_000).toISOString()), { now: clock });
+  const deps: TriggerTickDeps = {
+    now: () => clock, probes, vars: { seatState: live.root, stateRoot: live.root },
+    runGraph: async (d, input, runId) => {
+      const state = await runGraph(d.file, { runId, input, quiet: true, eventBus: bus, routeGraphEvents: false, deps: { root: live.root } });
+      return { status: state.status, runId };
+    },
+    postCard: async () => 'sim-card', scheduleAction: async () => {},
+  };
+  try {
+    await tickTriggers(db, deps);
+    expect(listGraphRuns(live.root).runs).toHaveLength(0);
+    met = true;
+    clock = new Date('2026-11-25T09:02:00Z');
+    await tickTriggers(db, deps);
+    await tickTriggers(db, deps);
+    clock = new Date('2026-11-25T09:04:00Z');
+    await tickTriggers(db, deps);
+    const runs = listGraphRuns(live.root).runs;
+    expect(runs.filter(run => run.graphId === 'condition-live')).toHaveLength(1);
+    expect(runs.filter(run => run.graphId === 'condition-expired')).toHaveLength(0);
+    expect(runs.find(run => run.graphId === 'condition-live')?.status).toBe('done');
+    expect(events.some(event => event.startsWith('condition-live:'))).toBe(true);
+    expect(events.some(event => event.startsWith('condition-expired:'))).toBe(false);
+  } finally { db.close(); }
 });
 
 test('a verified HOOK-IN envelope becomes a graph event envelope with the hook dedupe key (§1-1 ④)', () => {

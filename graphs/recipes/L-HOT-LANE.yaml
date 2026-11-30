@@ -1,0 +1,27 @@
+# L-HOT-LANE — 핫 파일 경합 — 같은 파일 PR 들이 서로 낡게 만듦
+schema: recipe/1
+id: L-HOT-LANE
+title: "핫 파일 경합 — 같은 파일 PR 들이 서로 낡게 만듦"
+signals:
+  - { source: pulse, match: "hot-file-churn" }
+  - { source: top-blocker, match: "hot-file-churn" }
+  - { source: log, match: "merge-conflict" }
+  - { source: log, match: "stale-base-revert" }
+  - { source: log, match: "main-moved-overlap" }
+words: ["경합", "충돌", "hot file", "conflict"]
+check:
+  - "eln pulse throughput"
+device:
+  state: present
+  name: "throughput-controller L-HOT-LANE ⊕ land-graph lane-order(landOrder)"
+  evidence: "src/land-graph/lane-order.ts"
+manual:
+  - "레인의 열린 PR 마다 «git fetch && git merge origin/main → pregate light» · 그 파일에 새 PR 금지"
+  - "착지 순서 = 경합 피해 PR 먼저"
+owner: "작성자 · 착지 그래프"
+lesson: "파일 하나에 쓰는 사람 하나 · pregate 직전에 main 병합"
+source:
+  date: "2026-11-26"
+  refs: ["#40321", "11-26 els 요소 PR 15개 30분 손실"]
+  absorbed: "FEATURE-SHIP-ACCELERATION §1d"
+related: [L-SERIAL-SAME-FILE]

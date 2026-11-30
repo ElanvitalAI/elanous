@@ -21,8 +21,21 @@
 // 수복과 인계 = expiry auto-lifts with an audit row; an unregistered broadcast HOLD older than 30 min becomes one OP card.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 import { DIRECTIVE_TTL_MS, STANDING_TTL_MS } from '../msg/directive-expiry.js';
 
+/** Pack path is resolved relative to the source module, not the caller's working directory. */
+export const JUDGING_POLICY_PATH = fileURLToPath(new URL('../../graphs/policies/judging.yaml', import.meta.url));
+export function holdDefaultTtlMs(policyPath = JUDGING_POLICY_PATH): number {
+  const policy: unknown = parse(readFileSync(policyPath, 'utf8'));
+  const ttlMinutes = (policy as { hold?: { ttl_min?: unknown } } | null)?.hold?.ttl_min;
+  if (typeof ttlMinutes !== 'number' || !Number.isFinite(ttlMinutes) || !(ttlMinutes > 0) || ttlMinutes * 60_000 > STANDING_TTL_MS) {
+    throw new Error(`invalid hold.ttl_min in ${policyPath}`);
+  }
+  return ttlMinutes * 60_000;
+}
+/** Legacy compatibility constant; new holds read the policy dynamically. */
 export const HOLD_DEFAULT_TTL_MS = DIRECTIVE_TTL_MS;
 /** A wildcard scope froze 16 hands on 11-26 — it may live at most one directive window. */
 export const HOLD_WILDCARD_MAX_MS = DIRECTIVE_TTL_MS;
@@ -44,6 +57,9 @@ export interface Hold {
   readonly state: HoldState;
   /** The mail that first said it (a registered broadcast). */
   readonly sourceMsg?: number;
+  /** JUD-LOOP-STANDARDS: the policy row a loop agent added it under (graphs/policies/judge-standards.yaml veto) — only such a
+   *  HOLD may be added and lifted by a propose-only loop agent, and only by the agent that added it. */
+  readonly policy?: string;
   readonly narrowed: number;
   readonly closedAt?: string;
   readonly closedBy?: string;
@@ -51,7 +67,7 @@ export interface Hold {
 }
 
 export type HoldEvent =
-  | { readonly at: string; readonly by: string; readonly op: 'add'; readonly id: string; readonly owner: string; readonly cells: readonly string[]; readonly reason: string; readonly unlock: string; readonly expiresAt: string; readonly sourceMsg?: number }
+  | { readonly at: string; readonly by: string; readonly op: 'add'; readonly id: string; readonly owner: string; readonly cells: readonly string[]; readonly reason: string; readonly unlock: string; readonly expiresAt: string; readonly sourceMsg?: number; readonly policy?: string }
   | { readonly at: string; readonly by: string; readonly op: 'narrow'; readonly id: string; readonly cells?: readonly string[]; readonly expiresAt?: string; readonly reason?: string }
   | { readonly at: string; readonly by: string; readonly op: 'lift' | 'expire'; readonly id: string; readonly reason: string };
 
@@ -68,7 +84,7 @@ export function foldHolds(events: readonly HoldEvent[], now?: Date): Hold[] {
     if (e.op === 'add') {
       if (byId.has(e.id)) continue;
       byId.set(e.id, { id: e.id, owner: up(e.owner), cells: normCells(e.cells), reason: e.reason, unlock: e.unlock, createdAt: e.at, createdBy: up(e.by),
-        expiresAt: e.expiresAt, state: 'active', narrowed: 0, ...(e.sourceMsg ? { sourceMsg: e.sourceMsg } : {}) });
+        expiresAt: e.expiresAt, state: 'active', narrowed: 0, ...(e.sourceMsg ? { sourceMsg: e.sourceMsg } : {}), ...(e.policy ? { policy: e.policy } : {}) });
       continue;
     }
     const h = byId.get(e.id);
@@ -195,6 +211,8 @@ function defaultFact(e: HoldEvent): void {
 
 export interface HoldWriteOpts {
   now?: Date; fact?: ((e: HoldEvent) => void) | null;
+  /** Override for an isolated policy pack, e.g. simulation. */
+  judgingPolicyPath?: string;
   /** COORD-RIGHTS: the coordinators whose scope holds this owner seat (default: the live federation ladder). */
   coordinatorsOf?: (owner: string) => readonly string[];
 }
@@ -214,10 +232,12 @@ const factOf = (o: HoldWriteOpts) => (o.fact === null ? undefined : o.fact ?? de
 
 /** Seats that may change a HOLD they do not own (the L0 judge, HQ, the CEO copy). The judge-butler is NOT one — it only proposes and expires. */
 export const HOLD_L0 = new Set(['JUD', 'OP', 'CLAUDE-OP', 'CEO']);
-/** Loop agents that only propose and expire — never add, narrow or lift (checked BEFORE ownership: owning a HOLD grants nothing). */
+/** Loop agents that only propose and expire — never add, narrow or lift (checked BEFORE ownership: owning a HOLD grants nothing).
+ *  JUD-LOOP-STANDARDS: the one exception is a HOLD it added under a named policy row (`policy`) — that one it may lift itself. */
 export const HOLD_PROPOSE_ONLY = new Set(['JUDGE-BUTLER']);
-export const mayChange = (hold: Hold, by: string, coordinatorsOf?: (owner: string) => readonly string[]): boolean => !HOLD_PROPOSE_ONLY.has(up(by))
-  && (up(by) === hold.owner || HOLD_L0.has(up(by)) || inScope(hold, by, coordinatorsOf));
+export const mayChange = (hold: Hold, by: string, coordinatorsOf?: (owner: string) => readonly string[]): boolean => HOLD_PROPOSE_ONLY.has(up(by))
+  ? Boolean(hold.policy) && hold.createdBy === up(by)
+  : (up(by) === hold.owner || HOLD_L0.has(up(by)) || inScope(hold, by, coordinatorsOf));
 function inScope(hold: Hold, by: string, coordinatorsOf?: (owner: string) => readonly string[]): boolean {
   if (!coordinatorsOf) return false;
   try { return coordinatorsOf(hold.owner).map(up).includes(up(by)); } catch { return false; }
@@ -229,7 +249,9 @@ export function parseTtl(raw: string): number {
   return Math.round(Number(m[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]!.toLowerCase() as 'm' | 'h' | 'd']);
 }
 
-export interface AddInput { owner: string; cells: readonly string[]; reason: string; unlock: string; ttlMs?: number; sourceMsg?: number; by: string }
+export interface AddInput { owner: string; cells: readonly string[]; reason: string; unlock: string; ttlMs?: number; sourceMsg?: number; by: string;
+  /** JUD-LOOP-STANDARDS: the policy row (file#row) a propose-only loop agent adds it under — required for that agent, never a wildcard. */
+  policy?: string }
 export function addHold(stateRoot: string, input: AddInput, opts: HoldWriteOpts = {}): Hold {
   const now = opts.now ?? new Date();
   const cells = normCells(input.cells);
@@ -237,8 +259,9 @@ export function addHold(stateRoot: string, input: AddInput, opts: HoldWriteOpts 
   if (!input.reason.trim()) throw new Error('a HOLD needs --reason');
   if (!input.unlock.trim()) throw new Error('a HOLD needs --unlock (merged:#N · green:CELL · or one line saying what lifts it)');
   if (!up(input.owner)) throw new Error('a HOLD needs --owner');
-  if (HOLD_PROPOSE_ONLY.has(up(input.by)) || HOLD_PROPOSE_ONLY.has(up(input.owner))) throw new Error(`${up(input.by)} only proposes and expires HOLDs — the owner or JUD adds them`);
-  const want = input.ttlMs ?? HOLD_DEFAULT_TTL_MS;
+  if (HOLD_PROPOSE_ONLY.has(up(input.owner))) throw new Error(`${up(input.owner)} only proposes and expires HOLDs — it never owns one`);
+  if (HOLD_PROPOSE_ONLY.has(up(input.by)) && (!input.policy?.trim() || cells.includes(WILDCARD))) throw new Error(`${up(input.by)} only proposes and expires HOLDs — the owner or JUD adds them (a named policy row on named cells is the one exception)`);
+  const want = input.ttlMs ?? holdDefaultTtlMs(opts.judgingPolicyPath);
   if (!(want > 0)) throw new Error('expiry must be positive');
   const ttl = Math.min(want, cells.includes(WILDCARD) ? HOLD_WILDCARD_MAX_MS : HOLD_MAX_TTL_MS);
   return withLock(stateRoot, () => {
@@ -246,7 +269,7 @@ export function addHold(stateRoot: string, input: AddInput, opts: HoldWriteOpts 
     const n = events.filter(e => e.op === 'add').length + 1;
     const id = `H-${n}`;
     const e: HoldEvent = { at: now.toISOString(), by: up(input.by), op: 'add', id, owner: up(input.owner), cells, reason: input.reason.trim(), unlock: input.unlock.trim(),
-      expiresAt: new Date(now.getTime() + ttl).toISOString(), ...(input.sourceMsg ? { sourceMsg: input.sourceMsg } : {}) };
+      expiresAt: new Date(now.getTime() + ttl).toISOString(), ...(input.sourceMsg ? { sourceMsg: input.sourceMsg } : {}), ...(input.policy?.trim() ? { policy: input.policy.trim() } : {}) };
     append(stateRoot, e, factOf(opts));
     return foldHolds([...events, e], now).find(h => h.id === id)!;
   });

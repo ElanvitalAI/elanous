@@ -48,22 +48,22 @@ const check = (w: ReturnType<typeof world>, landing: string) => {
 describe('land authority follows the org map (seeds 1..3)', () => {
   for (const seed of [1, 2, 3]) test(`seed ${seed}: default → move landing TC → rollback`, async () => {
     const w = world(seed);
-    check(w, 'JUD');
+    check(w, 'TRAIN-MANAGER');
     expect(await w.run('org', 'move', 'landing', '--to', 'TC')).toBe(0);
     check(w, 'TC');
     // (d) rollback restores routing
     expect(await w.run('org', 'rollback')).toBe(0);
-    check(w, 'JUD');
+    check(w, 'TRAIN-MANAGER');
   });
 
-  test('(e) fallback: no map and unreadable map keep today (JUD)', () => {
+  test('(e) fallback: no map and unreadable map keep the default (landing TRAIN-MANAGER · veto JUD)', () => {
     const none = mkdtempSync(join(tmpdir(), 'land-auth-none-'));
-    expect(landingOwner({ cwd: none, home: none })).toBe('JUD');
+    expect(landingOwner({ cwd: none, home: none })).toBe('TRAIN-MANAGER');
     expect(vetoOwner({ cwd: none, home: none })).toBe('JUD');
     const bad = mkdtempSync(join(tmpdir(), 'land-auth-bad-'));
     mkdirSync(join(bad, '.elanous'), { recursive: true });
     writeFileSync(join(bad, '.elanous', 'federation.yaml'), 'version: 1\norg: [ : : broken\n');
-    expect(landRefusalRecipient({ cwd: bad, home: join(bad, 'home') })).toBe('JUD');
+    expect(landRefusalRecipient({ cwd: bad, home: join(bad, 'home') })).toBe('TRAIN-MANAGER');
     expect(evaluateLandVetoes([{ seat: 'JUD', kind: 'hold' }], { cwd: bad, home: join(bad, 'home') }).blocked).toBe(true);
     expect(evaluateLandVetoes([{ seat: 'TC', kind: 'hold' }], { cwd: bad, home: join(bad, 'home') }).blocked).toBe(false);
   });

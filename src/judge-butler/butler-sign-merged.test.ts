@@ -42,7 +42,7 @@ describe('judgeCell — the 11-27 live refusals', () => {
   test('doc-only PR with an L0 receipt (focused stage skipped) → sign «doc-only»', () => {
     const v = judgeCell(cell(40494), facts({ head: H, dir, focusedFiles: 1, focused: null, grade: 'L0', focusedExit: null }, { files: ['docs/conductor/CTO-ORG-DESIGN.md'] }));
     expect(v).toMatchObject({ kind: 'sign', e4: null });
-    expect(v.why).toBe(`#40494@${H.slice(0, 12)} 40494-${H.slice(0, 12)}-minim5 doc-only · E4 없음 → FU`);
+    expect(v.why).toBe(`#40494@${H.slice(0, 12)} 40494-${H.slice(0, 12)}-minim5 doc-only · E4 없음 → E4 대기`);
   });
   test('L0 receipt on a code PR → refused with the reason', () => {
     expect(judgeCell(cell(40494), facts({ head: H, dir, focusedFiles: 1, focused: null, grade: 'L0', focusedExit: null })).why)
@@ -51,7 +51,7 @@ describe('judgeCell — the 11-27 live refusals', () => {
   test('one focused failure that also fails on main → sign · a head-only failure → refused naming it', () => {
     const fx = { focused: { pass: 87, fail: 1 }, grade: 'L3', focusedExit: 1 } as const;
     expect(judgeCell(cell(40494), facts({ head: H, dir, focusedFiles: 5, ...fx, focusedBaseline: { mine: 1, onMain: 1, newFailures: [] } })).why)
-      .toBe(`#40494@${H.slice(0, 12)} 40494-${H.slice(0, 12)}-minim5 focused 87/1 preexisting-only (new 0 · 1 also red on main) · E4 없음 → FU`);
+      .toBe(`#40494@${H.slice(0, 12)} 40494-${H.slice(0, 12)}-minim5 focused 87/1 preexisting-only (new 0 · 1 also red on main) · E4 없음 → E4 대기`);
     expect(judgeCell(cell(40494), facts({ head: H, dir, focusedFiles: 5, ...fx, focusedBaseline: { mine: 1, onMain: 0, newFailures: ['router > picks tier'] } })).why)
       .toBe('#40494 focused exit 0 (87 pass 1 fail · baseline new 1 (router > picks tier))');
     expect(judgeCell(cell(40494), facts({ head: H, dir, focusedFiles: 5, ...fx })).why).toBe('#40494 focused exit 0 (87 pass 1 fail)');
@@ -132,7 +132,7 @@ describe('merged-after-squash — #40358 patch-id reuse through the collector', 
     expect(patchIdOf(d, h2)).toBe(patchIdOf(d, h1)); // still equal after the squash landed and main moved on
     const v = judgeCell({ id: 'SQ-1', status: 'yellow', evidence: '#40009' }, run(h2));
     expect(v.kind).toBe('sign');
-    expect(v.why).toBe(`#40009@${h2.slice(0, 12)} 40009-${h1.slice(0, 12)}-node-b focused 4/0 (receipt of ${h1.slice(0, 12)} · PR-own patch-id equal) · E4 없음 → FU`);
+    expect(v.why).toBe(`#40009@${h2.slice(0, 12)} 40009-${h1.slice(0, 12)}-node-b focused 4/0 (receipt of ${h1.slice(0, 12)} · PR-own patch-id equal) · E4 없음 → E4 대기`);
   });
   test('genuinely different PR-own delta → refused with the reason', () => {
     const v = judgeCell({ id: 'SQ-2', status: 'yellow', evidence: '#40009' }, run(h3));
@@ -165,34 +165,55 @@ describe('runTick — a refusal is never silent', () => {
 });
 
 describe('doneCriterion at the signing boundary', () => {
-  test('structured classifier, completeness, edges and restart', async () => {
+  // NO-AUTO-PAPER-CELLS (대표 11-29 17:0x): a sign never creates a cell — the board here holds ONE cell and readCell answers
+  // only for it; the ports have no way to add one. What the sign did not verify is a line on the signed cell.
+  test('structured classifier, completeness, edges and restart — edges are lines, no cell', async () => {
     const memoryDir = mkdtempSync(join(tmpdir(), 'criterion-'));
     let c: any = { ...cell(40494, 'CR-1'), title: 'criterion', doneCriterion: '[must] core works\n[edge] retry\n[edge] display', updatedAt: '2026-11-27T08:00:00Z' };
-    const pf = facts({ head: H, dir, focusedFiles: 1, focused: { pass: 3, fail: 0 }, focusedExit: 0 });
-    const fu = new Set<string>(); const mail: string[] = []; let mode = 'pass';
-    const ports: ButlerPorts = { memory: fileMemory(memoryDir), merged: new Set([40494]), freshFacts: () => pf, readCell: id => (id === 'CR-1' ? c : null),
+    // a data-loss PR (judging.yaml same_pr_fix): the cited «must-fail» blocks here — on an ordinary PR it is a rejected finding (below)
+    const pf = facts({ head: H, dir, focusedFiles: 1, focused: { pass: 3, fail: 0 }, focusedExit: 0 }, { files: ['src/release-loop/checklist-cr1.ts'] });
+    const asked: string[] = []; const mail: string[] = []; let mode = 'pass';
+    const ports: ButlerPorts = { memory: fileMemory(memoryDir), merged: new Set([40494]), freshFacts: () => pf, readCell: id => { asked.push(id); return id === 'CR-1' ? c : null; },
       sign: (_id, evidence, expected) => { expect(expected.doneCriterion).toBe(c.doneCriterion); c = { ...c, status: 'green', evidence, updatedBy: 'JUDGE-BUTLER' }; },
       decomposeCriterion: async () => ({ trusted: true, policyVersion: '1', requirements: [{ id: 'R1', text: 'core works', classification: 'must' }, { id: 'R2', text: 'retry', classification: 'edge' }, { id: 'R3', text: 'display', classification: 'edge' }] }),
       // JUDGE-NOT-OVERSTRICT: «must-fail» = a cited contradiction (verbatim clause ⊕ the contradicting evidence id) — the one refusal
       judgeCriterion: input => classifyBoardRequirements(input, { callLLM: async () => JSON.stringify({ requirements: input.requirements.map((r, i) => ({ id: r.id, classification: r.classification, fulfilled: i === 0 && mode !== 'must-fail',
         evidenceIds: i === 0 ? [input.evidence[0]!.id] : [], reason: i === 0 && mode === 'must-fail' ? 'PR files never touch the core path' : 'fixture',
         gap: i === 0 && mode === 'must-fail' ? 'contradicted' : i === 0 ? 'none' : 'not-shown', clause: i === 0 && mode === 'must-fail' ? 'core works' : '' })) }) }),
-      addFollowUp: id => { fu.add(id); return true; }, expireHolds: () => [], post: (_k, _to, body) => { mail.push(body); return 1; }, answerHand: () => null, escalateHand: () => null };
+      expireHolds: () => [], post: (_k, _to, body) => { mail.push(body); return 1; }, answerHand: () => null, escalateHand: () => null };
     const tick = (tickPorts: ButlerPorts = ports) => runTick({ now: new Date('2026-11-27T08:10:00Z'), version: '0.3.38', cells: [c], prFacts: pf, holds: [], blocks: [], hands: [] }, tickPorts);
     mode = 'must-fail'; const refused = await tick(); expect(refused.signed).toEqual([]); expect(c.status).toBe('yellow');
     expect(refused.signRefused).toEqual([{ cell: 'CR-1', why: '필수 미충족 — «core works» · 반대 근거 PR-40494: PR files never touch the core path' }]);
-    expect(mail).toEqual(['[판정 집사 → JUD] CR-1: 필수 미충족 — «core works» · 반대 근거 PR-40494: PR files never touch the core path. 서명하지 않음.']);
-    expect(fu.size).toBe(0);
-    mode = 'pass'; expect((await tick()).signed).toEqual(['CR-1']); expect(fu.size).toBe(3); // 2 independent edges plus E4
-    const edgeIds = [...fu].filter(id => id.startsWith('CR-1-FU-')); expect(edgeIds).toHaveLength(2);
-    await tick({ ...ports, memory: fileMemory(memoryDir) }); expect([...fu].filter(id => id.startsWith('CR-1-FU-'))).toEqual(edgeIds);
+    // JUD-LOOP-STANDARDS must_unmet: the must goes back to the cell owner (no owner on this cell → the L0, OP) — never a judge tab
+    expect(mail).toEqual(['[판정 집사 · 필수 반송] CR-1: 필수 1 반송: 필수 미충족 — «core works» · 반대 근거 PR-40494: PR files never touch the core path. 서명하지 않음 — 채우면 다음 틱에 다시 판정.']);
+    mode = 'pass'; const signed = await tick(); expect(signed.signed).toEqual(['CR-1']);
+    expect(c.evidence).toContain('엣지 미확인(칸 없음): retry · 엣지 미확인(칸 없음): display');
+    expect(c.evidence.split('\n').filter((l: string) => l.startsWith('E4 대기 — '))).toEqual(['E4 대기 — E4 증거 명령 없음(제목·완료 조건) · 판정 집사가 E4 를 스스로 돌려 이 칸에 붙인다(새 칸 없음)']);
+    expect(signed.e4.waiting).toBe(1);
+    expect(asked.filter(id => id !== 'CR-1')).toEqual([]); // no FU / E4 id was ever looked up — none is made
+    const before = c.evidence; await tick({ ...ports, memory: fileMemory(memoryDir) }); expect(c.evidence).toBe(before); // green · restart adds nothing
   });
-  test('changed criterion during judgment creates no follow-up and does not sign', async () => {
+  test('JUDGE-REVIEW-ONE-LINE: the same cited «must-fail» on an ordinary PR signs with «리젝된 지적 1» · no JUD mail', async () => {
+    let c: any = { ...cell(40494, 'CR-1'), title: 'criterion', doneCriterion: '[must] core works', updatedAt: '2026-11-27T08:00:00Z' };
+    const pf = facts({ head: H, dir, focusedFiles: 1, focused: { pass: 3, fail: 0 }, focusedExit: 0 });
+    const mail: string[] = [];
+    const ports: ButlerPorts = { memory: fileMemory(mkdtempSync(join(tmpdir(), 'criterion-rej-'))), merged: new Set([40494]), freshFacts: () => pf, readCell: id => (id === 'CR-1' ? c : null),
+      sign: (_id, evidence) => { c = { ...c, status: 'green', evidence, updatedBy: 'JUDGE-BUTLER' }; },
+      decomposeCriterion: async () => ({ trusted: true, policyVersion: '1', requirements: [{ id: 'R1', text: 'core works', classification: 'must' }] }),
+      judgeCriterion: input => classifyBoardRequirements(input, { callLLM: async () => JSON.stringify({ requirements: [{ id: 'R1', classification: 'must', fulfilled: false,
+        evidenceIds: [input.evidence[0]!.id], reason: 'PR files never touch the core path', gap: 'contradicted', clause: 'core works' }] }) }),
+      expireHolds: () => [], post: (_k, _to, body) => { mail.push(body); return 1; }, answerHand: () => null, escalateHand: () => null };
+    const r = await runTick({ now: new Date('2026-11-27T08:10:00Z'), version: '0.3.38', cells: [c], prFacts: pf, holds: [], blocks: [], hands: [] }, ports);
+    expect(r.signed).toEqual(['CR-1']);
+    expect(c.evidence).toContain('리젝된 지적: «core works» — PR files never touch the core path (보안 4종·데이터 손실·돈 실결함 아님)');
+    expect(c.evidence).toContain('리젝된 지적 1');
+    expect(mail.filter(b => b.startsWith('[판정 집사 · 필수 반송]'))).toEqual([]);
+  });
+  test('changed criterion during judgment does not sign', async () => {
     const memory = fileMemory(mkdtempSync(join(tmpdir(), 'criterion-stale-')));
     let c = { ...cell(40494, 'CR-STALE'), title: 'criterion', doneCriterion: '[must] core\n[edge] retry' };
     const original = c;
     const pf = facts({ head: H, dir, focusedFiles: 1, focused: { pass: 3, fail: 0 }, focusedExit: 0 });
-    const followUps: string[] = [];
     const ports: ButlerPorts = { memory, merged: new Set([40494]), freshFacts: () => pf, readCell: () => c,
       sign: () => { throw Error('unexpected sign'); },
       decomposeCriterion: async () => ({ trusted: true, policyVersion: '1', requirements: [{ id: 'R1', text: 'core', classification: 'must' }, { id: 'R2', text: 'retry', classification: 'edge' }] }),
@@ -200,35 +221,35 @@ describe('doneCriterion at the signing boundary', () => {
         c = { ...c, doneCriterion: '[must] changed' };
         return { trusted: true, policyVersion: '1', requirements: input.requirements.map((r, i) => ({ id: r.id, classification: i === 0 ? 'must' : 'edge', fulfilled: i === 0, evidenceIds: i === 0 ? [input.evidence[0]!.id] : [], reason: 'fixture' })) };
       },
-      addFollowUp: id => { followUps.push(id); return true; }, expireHolds: () => [], post: () => 1, answerHand: () => null, escalateHand: () => null };
+      expireHolds: () => [], post: () => 1, answerHand: () => null, escalateHand: () => null };
     const result = await runTick({ now: new Date('2026-11-27T08:10:00Z'), version: '0.3.38', cells: [original], prFacts: pf, holds: [], blocks: [], hands: [] }, ports);
     expect(result.signed).toEqual([]);
-    expect(followUps).toEqual([]);
+    expect(result.signRefused.map(x => x.why)).toEqual(['판단 중 칸 또는 PR 근거 변경']);
   });
-  // JUDGE-NOT-OVERSTRICT (대표 §판정·증거 11-22 · §33·§35 11-21): an empty criterion · an uncertain/unavailable LLM layer · an
-  // uncited «unmet» signs on the baseline (same-head receipt ⊕ focused exit 0) with ONE «<cell>-FU»; a FU that cannot be filed refuses.
+  // JUDGE-NOT-OVERSTRICT (대표 §판정·증거 11-22 · §33·§35 11-21) ⊕ NO-AUTO-PAPER-CELLS: an empty criterion · an uncertain/unavailable
+  // LLM layer · an uncited «unmet» signs on the baseline (same-head receipt ⊕ focused exit 0) with ONE line on the signed cell.
   const baselineWorld = (id: string, over: Partial<ButlerPorts>, criterion: string | null = '[must] core works') => {
     let c: any = { ...cell(40494, id), title: id, ...(criterion !== null ? { doneCriterion: criterion } : {}) };
     const pf = facts({ head: H, dir, focusedFiles: 1, focused: { pass: 3, fail: 0 }, focusedExit: 0 }, { binding: { declared: [id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] } });
-    const fu = new Map<string, string>(); const lines = new Map<string, string[]>(); const mail: string[] = [];
+    const mail: string[] = []; const others: string[] = [];
     const ports: ButlerPorts = { memory: fileMemory(mkdtempSync(join(tmpdir(), `criterion-${id}-`))), merged: new Set([40494]), freshFacts: () => pf,
-      readCell: rid => (rid === id ? c : fu.has(rid) ? { id: rid, title: fu.get(rid)!, status: 'yellow', evidence: (lines.get(rid) ?? []).join('\n') } : null),
+      readCell: rid => { if (rid === id) return c; others.push(rid); return null; },
       sign: (_id, evidence) => { c = { ...c, status: 'green', evidence, updatedBy: 'JUDGE-BUTLER' }; },
       judgeCriterion: async () => { throw Error('judge not reached in this case'); },
-      appendEvidence: (fid, line) => { if (!fu.has(fid)) return false; const l = lines.get(fid) ?? []; if (!l.includes(line)) l.push(line); lines.set(fid, l); return true; },
-      addFollowUp: (fid, title) => { if (!fu.has(fid)) fu.set(fid, title); return true; }, expireHolds: () => [], post: (_k, _to, body) => { mail.push(body); return 1; }, answerHand: () => null, escalateHand: () => null, ...over };
+      expireHolds: () => [], post: (_k, _to, body) => { mail.push(body); return 1; }, answerHand: () => null, escalateHand: () => null, ...over };
     const run = () => runTick({ now: new Date('2026-11-27T08:10:00Z'), version: '0.3.38', cells: [c], prFacts: pf, holds: [], blocks: [], hands: [] }, ports);
-    return { run, fu, lines, mail, get cell() { return c; } };
+    return { run, mail, others, get cell() { return c; } };
   };
-  test('empty criterion → green on the baseline + «<cell>-FU» doneCriterion 채우기 (no LLM call)', async () => {
+  test('empty criterion → green on the baseline + one line on the cell (no LLM call · no cell)', async () => {
     let calls = 0;
     const w = baselineWorld('CR-2', { decomposeCriterion: async () => { calls++; throw Error('must not be called'); } }, null);
     const r = await w.run();
-    expect(r.signed).toEqual(['CR-2']); expect(calls).toBe(0); expect(w.mail.filter(b => b.startsWith('[판정 집사 → JUD'))).toEqual([]); // only the OP digest
-    expect(w.fu.get('CR-2-FU')).toBe('CR-2 — doneCriterion 채우기 (판정 집사가 같은 head 영수 + focused exit 0 으로 서명 · 기준이 비어 있었다)');
-    expect(w.cell.evidence).toContain('doneCriterion policy 1: baseline (same-head receipt + focused exit 0) · doneCriterion 비어 있음 → FU CR-2-FU');
+    expect(r.signed).toEqual(['CR-2']); expect(calls).toBe(0); expect(w.mail.filter(b => b.startsWith('[판정 집사 · 필수 반송') || b.startsWith('[판정 집사 → OP · 정책 밖'))).toEqual([]); // only the OP digest
+    expect(w.cell.evidence).toContain('doneCriterion policy 1: baseline (same-head receipt + focused exit 0) · doneCriterion 비어 있음 → 근거 줄');
+    expect(w.cell.evidence).toContain('판정 미확인 — doneCriterion 비어 있음 (서명 근거 = same-head receipt + focused exit 0 · 미재현 추론 = 근거 줄 · 새 칸 없음)');
+    expect(w.others).toEqual([]);
   });
-  test('LLM down · decomposition uncertain · untrusted · uncited «unmet» → green + «<cell>-FU» naming the reason', async () => {
+  test('LLM down · decomposition uncertain · untrusted · uncited «unmet» → green + one line naming the reason (no cell)', async () => {
     const decompose = async () => ({ trusted: true as const, requirements: [{ id: 'R1', text: 'core works', classification: 'must' as const }] });
     const cases: Array<[string, Partial<ButlerPorts>, string]> = [
       ['CR-DOWN', { decomposeCriterion: async () => { throw Error('codex 429 quota'); } }, '판정 LLM 불가 (codex 429 quota)'],
@@ -240,35 +261,15 @@ describe('doneCriterion at the signing boundary', () => {
       ['CR-FAKECITE', { decomposeCriterion: decompose, judgeCriterion: input => classifyBoardRequirements(input, { callLLM: async () => JSON.stringify({ requirements: [{ id: 'R1', classification: 'must', fulfilled: false, evidenceIds: [input.evidence[0]!.id], reason: 'not in PR', gap: 'contradicted', clause: 'retry is idempotent' }] }) }) },
         '필수 미충족 주장에 기준 구절·반대 근거 인용 없음 («core works»: not in PR)'],
     ];
-    // FU-FLOOD: uncertain split · uncited «unmet» → one line on «<cell>-E4» · LLM down · untrusted → «<cell>-FU»
-    const folded = new Set(['CR-UNSURE', 'CR-UNCITED', 'CR-FAKECITE']);
     for (const [id, over, why] of cases) {
       const w = baselineWorld(id, over);
       const r = await w.run();
       expect({ id, signed: r.signed, refused: r.signRefused }).toEqual({ id, signed: [id], refused: [] });
-      if (folded.has(id)) {
-        expect({ id, fu: [...w.fu.keys()], lines: w.lines.get(`${id}-E4`) }).toEqual({ id, fu: [`${id}-E4`],
-          lines: [`판정 미확인 — ${why} (서명 근거 = same-head receipt + focused exit 0 · 미재현 추론 = FU)`] });
-        expect(w.cell.evidence).toContain(`doneCriterion policy 1: baseline (same-head receipt + focused exit 0) · ${why} → E4 칸 ${id}-E4 근거 한 줄`);
-        const again = await w.run(); // the cell is green now · nothing more is filed
-        expect({ id, signed: again.signed, fu: w.fu.size, lines: w.lines.get(`${id}-E4`)!.length }).toEqual({ id, signed: [], fu: 1, lines: 1 });
-      } else {
-        expect({ id, fu: w.fu.get(`${id}-FU`) }).toEqual({ id, fu: `${id} — 판정 미확인 부분 검증: ${why} (서명 근거 = 같은 head 영수 + focused exit 0 · 미재현 추론 = FU)` });
-        expect(w.cell.evidence).toContain(`doneCriterion policy 1: baseline (same-head receipt + focused exit 0) · ${why} → FU ${id}-FU`);
-      }
+      expect(w.cell.evidence).toContain(`doneCriterion policy 1: baseline (same-head receipt + focused exit 0) · ${why} → 근거 줄`);
+      expect(w.cell.evidence).toContain(`판정 미확인 — ${why} (서명 근거 = same-head receipt + focused exit 0 · 미재현 추론 = 근거 줄 · 새 칸 없음)`);
+      expect({ id, others: w.others }).toEqual({ id, others: [] });
+      const again = await w.run(); // the cell is green now · nothing more is written
+      expect({ id, signed: again.signed }).toEqual({ id, signed: [] });
     }
-  });
-  test('a FU that cannot be filed refuses the sign (nothing unverified is lost)', async () => {
-    const w = baselineWorld('CR-NOFU', { addFollowUp: () => false }, null);
-    const r = await w.run();
-    expect(r.signed).toEqual([]); expect(r.signRefused).toEqual([{ cell: 'CR-NOFU', why: '판정 FU 생성 실패: CR-NOFU-FU' }]);
-  });
-  test('an E4 line that cannot be written rides on the sign line (SUPERVISORS-EXECUTE-NOT-PROPOSE · never a refused sign)', async () => {
-    const decompose = async () => ({ trusted: true as const, requirements: [{ id: 'R1', text: 'core works', classification: 'must' as const }] });
-    const w = baselineWorld('CR-NOLINE', { decomposeCriterion: decompose, appendEvidence: () => false,
-      judgeCriterion: input => classifyBoardRequirements(input, { callLLM: async () => JSON.stringify({ requirements: [{ id: 'R1', classification: 'must', fulfilled: false, evidenceIds: [], reason: 'not shown', gap: 'not-shown', clause: '' }] }) }) });
-    const r = await w.run();
-    expect(r.signed).toEqual(['CR-NOLINE']); expect(r.signRefused).toEqual([]);
-    expect(w.cell.evidence).toContain('FU CR-NOLINE-E4: 판정 미확인 — ');
   });
 });

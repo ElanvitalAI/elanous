@@ -1,5 +1,6 @@
 import { isProxySeat } from '../../msg/proxy-lane.js';
 import { routeAtEntrance } from '../../kit/mail-route/entrance.js';
+import { postUpwardStatus, readUpwardMailPolicy } from '../../kit/mail-route/upward-mail.js';
 import { handAskReference } from '../../kit/mail-route/hand-dedupe.js';
 import { randomUUID } from 'node:crypto';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
@@ -49,7 +50,7 @@ import { parseApplyField, recordAnnounceApply } from '../../msg/announce.js';
 // message bodies or evidence text), the native-call timing and audit line.
 
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { ackDigestInputs, recordAckDigest, type AckDigestInput, type AckDigestPorts } from '../../msg/msg-ack-digest.js';
 import { canonicalMessageAddress, canonicalSeatId, openMsgStore, validateMessageEnvelope, type Message, type MsgStore } from '../../msg/msg-store.js';
@@ -353,7 +354,7 @@ export interface MsgPostResult extends Record<string, unknown> {
   ok: true;
   /** The stored row — absent when MAIL-ANTI-FLOOD diverted the post (self-wake · coach-note · folded). */
   message?: Message;
-  diverted?: 'self-wake' | 'coach-note' | 'folded' | 'retro-turn';
+  diverted?: 'self-wake' | 'coach-note' | 'folded' | 'retro-turn' | 'proxy-digest';
   followUp?: { commitmentId: string; wakerId: string; condition: string; merged: boolean; watch?: boolean } | { error: string };
   /** COND-WATCH — a watch the structured fields suggest when none was given (the reply-wait stays armed). */
   suggestedWatch?: string;
@@ -390,13 +391,26 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
   if (watch !== undefined) envelope.body = withWatchFooter(envelope.body, watch);
   // DORMANT-ADDRESS REROUTE — an address with no live tab (RES · REL · REVIEW-2 · JUD-2 · ORCHESTRATOR) → its live reader.
   // KIT mail-route entrance — ✋ hand routing by root, then dormant reroute with the live probe (LA-R2 · #191271).
-  const moves = await routeAtEntrance(envelope);
-  for (const move of moves) {
-    try { debug.log(move.kind === 'hand-route' ? 'msg.hand-route' : 'msg.dormant-reroute', 'rerouted', { from: envelope.from, to: move.to, into: move.into, ...(move.digest === undefined ? {} : { digest: move.digest }), ...(move.root ? { root: move.root } : {}) }); } catch { /* fail-open */ }
-  }
   // #38516 r2 MF3: recovery names THIS attempt's commit by its token — never an older identical row.
   const attemptToken = randomUUID();
   const store = deps.openStore?.() ?? openMsgStore();
+  // KIT mail-route entrance — ✋ owner route · upward-mail rule (graphs/policies/upward-mail.yaml) · dormant reroute.
+  let moves: Awaited<ReturnType<typeof routeAtEntrance>>;
+  try { moves = await routeAtEntrance(envelope); }
+  catch (error) { try { store.close(); } catch { /* report the routing error */ } throw error; }
+  for (const move of moves) {
+    try { debug.log(move.kind === 'hand-route' ? 'msg.hand-route' : move.kind === 'dormant-reroute' ? 'msg.dormant-reroute' : 'msg.upward', 'rerouted', { from: envelope.from, to: move.to, into: move.into, kind: move.kind, ...(move.digest === undefined ? {} : { digest: move.digest }), ...(move.root ? { root: move.root } : {}) }); } catch { /* fail-open */ }
+  }
+  // UPWARD-MAIL ② — a sub-coordinator's status to the HQ is one bus status line in its own space (a refusal mails it as addressed).
+  const busMove = moves.find((m) => m.kind === 'upward-bus');
+  const upwardPolicy = busMove ? readUpwardMailPolicy() : null;
+  if (busMove?.busSpace && upwardPolicy) {
+    try {
+      const id = postUpwardStatus(dirname(dirname(store.storePath)), upwardPolicy, envelope, busMove.busSpace);
+      try { store.close(); } catch { /* the bus line is written */ }
+      return { output: `MsgPost ${envelope.from} → bus status ${id} in space ${busMove.busSpace} (not mailed to ${envelope.to}) · ${busMove.note}`, ok: true };
+    } catch (error) { try { debug.log('msg.upward', 'bus-refused', { from: envelope.from, error: String(error).slice(0, 200) }, { level: 'warn' }); } catch { /* fail-open */ } }
+  }
   let posted: Message;
   let applyNote = '';
   try {
@@ -684,6 +698,7 @@ export async function dispatchChecklistAdd(rawArgs: Record<string, unknown>, dep
   const denial = (deps.fence ?? ledgerWriteDenial)('release checklist add', ledgerRoot);
   if (denial) return { output: `ChecklistAdd ${id} 거부`, ok: false, error: denial, version };
   const snapshot = addItem(version, {
+    origin: { by: 'hand' }, // an agent's tool call on the board = a hand at the door (PRINCIPLES-LINT)
     id,
     title,
     ...(refs !== undefined ? { refs } : {}),

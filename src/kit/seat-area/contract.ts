@@ -56,6 +56,8 @@ export interface SeatContract {
   readonly kind: SeatKind;
   readonly pool: boolean;
   readonly areas?: SeatAreas;
+  /** WORK-STIMULUS-PULL — optional per-area response thresholds declared on this seat's contract row. */
+  readonly thresholds?: Readonly<Record<string, number>>;
   readonly runtime: ContractRuntime | null;
   readonly host: string | null;
   readonly binding: { readonly wake: string; readonly target: string | null } | null;
@@ -127,6 +129,16 @@ export function generalName(seatRaw: string, policy: SeatRolesPolicy): GeneralNa
   return { ok: false, reason: `not a general name (hand ${naming.hand.prefix}-${'n'.repeat(naming.hand.digits)} · judge ${naming.judge.prefix}-<n> — no space, runtime or use in a name)` };
 }
 
+/** BRD-RENAME (대표 11-30) — may `eln seat rename` give a seat this name? A general name, or a named seat seat-roles.yaml declares
+ *  by its exact key (ADMIN · BRD — a non-pool seat with its own role card; never a glob row). Structured, no pattern text. */
+export function renameTargetName(seatRaw: string, policy: SeatRolesPolicy): GeneralName | { readonly ok: true; readonly kind: 'declared' } {
+  const general = generalName(seatRaw, policy);
+  if (general.ok) return general;
+  const seat = up(seatRaw);
+  if (policy.seats.some((s) => s.key === seat && !s.key.includes('*'))) return { ok: true, kind: 'declared' };
+  return { ok: false, reason: `${general.reason} · or a seat seat-roles.yaml declares by name` };
+}
+
 /** The smallest unused general hand name (`taken` = every registry address ⊕ alias ⊕ live pane seat, upper-case). */
 export function nextGeneralHandName(taken: ReadonlySet<string>, policy: SeatRolesPolicy): string | null {
   const naming = policy.naming;
@@ -188,12 +200,19 @@ export function pickBurstHands(input: { bindings: readonly SeatBindingRow[]; pol
   for (const b of [...input.bindings].sort((x, y) => x.address.localeCompare(y.address))) {
     if (picks.length >= input.count) break;
     const seat = up(b.address);
-    // A row bound to another host is that host's hand (its pane is not in this host's list) — never reopened here.
-    if (!isHand(seat) || liveSeats.has(seat) || (b.host !== 'local' && b.host !== 'unknown')) continue;
+    // A quarantined hand is never reopened (it used to reopen and be closed at once by the pool — FU HAND-POOL-DOOR-EXCLUDE).
+    if (!isHand(seat) || liveSeats.has(seat) || input.quarantined?.has(seat)) continue;
+    // A row bound to another host is that host's hand while its pane may live there (unknown liveness = it may) — never
+    // reopened here. A dead remote row (the federated list knows every host and has no pane of it) is a free name for the
+    // next remote place (HAND-NAME-REUSE · 11-30 05:3x: 82 closed minim5 rows held HAND-18…99 · the mint found no free name
+    // and every scale step since 11-29 23:30 opened 0).
+    const remoteRow = b.host !== 'local' && b.host !== 'unknown';
+    if (remoteRow && (!input.remoteLive || input.remoteLive.has(seat))) continue;
     const { rule } = seatRuleOf(seat, input.policy);
     if (!(rule.kind === 'hand' && rule.pool)) continue;
     const host = where();
     if (host === null) { skipped.push('placement full (local_max · every remote host at remote_max)'); break; }
+    if (remoteRow && host === undefined) continue; // a dead remote row reopens only as a remote tab (the remote door rebinds its row)
     picks.push({ seat, ws, mint: false, ...(host ? { host } : {}) });
     if (host) remoteHands.set(host, (remoteHands.get(host) ?? 0) + 1); else localHands++;
   }
@@ -258,6 +277,7 @@ export function seatContract(seatRaw: string, input: { policy: SeatRolesPolicy; 
   }
   return {
     seat, ruleKey: key, registered: key !== 'default', kind: rule.kind, pool: rule.pool, ...(rule.areas ? { areas: rule.areas } : {}),
+    ...(rule.thresholds ? { thresholds: rule.thresholds } : {}),
     runtime, host: binding?.host ?? null, binding: binding ? { wake: binding.wake, target: binding.target ?? null } : null,
     cwd: `${input.seatsRoot.replace(/\/+$/u, '')}/seats/${seat}`,
     scope, scopeSource: source,

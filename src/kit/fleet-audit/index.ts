@@ -189,8 +189,10 @@ export interface AuditMemory {
   /** agent → the ladder it climbs for its current episode */
   ladder: Record<string, LadderStep>;
   redSince: string | null; redNotified: string | null; lastSummaryHour: string | null;
+  /** AUD-SUP-REPRESENTATIVE: the last «SUP 한 장» slot written (kit/fleet-audit/sup-report · one page ⊕ one card per slot) */
+  lastSupSlot: string | null;
 }
-export const emptyAuditMemory = (): AuditMemory => ({ lastAuditAt: null, baseHour: null, baseScores: {}, curHour: null, curScores: {}, ladder: {}, redSince: null, redNotified: null, lastSummaryHour: null });
+export const emptyAuditMemory = (): AuditMemory => ({ lastAuditAt: null, baseHour: null, baseScores: {}, curHour: null, curScores: {}, ladder: {}, redSince: null, redNotified: null, lastSummaryHour: null, lastSupSlot: null });
 const memPath = (home: string) => join(home, 'fleet-audit.json');
 export function readAuditMemory(home: string): AuditMemory { return { ...emptyAuditMemory(), ...(readJson<Partial<AuditMemory>>(memPath(home)) ?? {}) }; }
 export function writeAuditMemory(home: string, m: AuditMemory): void {

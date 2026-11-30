@@ -1,0 +1,56 @@
+# REVIEW-MIX-CLAUDE-ACP-HALF (대표 11-30 08:0x «codex 구독이 여유롭지 않다 · 리뷰도 Claude ACP 리뷰를 이제 반은 섞어서 돌게» ⊕
+# 08:1x «claude-acp 쪽은 계정 하나가 아니라 Claude 계정 풀 · 리셋이 가장 가까운 계정부터 · 95%+·overage 면 다음»).
+# ONE reader: src/kit/review-mix/index.ts (pure decision) ⊕ src/kit/review-mix/live.ts (signals). Every review caller asks it:
+# `eln self review <PR>` without reviewer flags (task agent · graph wizard · github shadow · harvest · draft claim) and
+# `eln review <PR>` (the guardian router) — the two used to carry their own mixes (sol/claude/glm lanes · terra→claude→grok order).
+#
+# S: reviews ran on Terra (codex) first; Claude ACP only when Terra was down. C: the codex subscription has no headroom while three
+#    Claude subscriptions reset unused. Q: how do reviews split half/half, stay on the same reviewer for a PR's re-reviews, move off a
+#    reviewer that is at its limit, and never touch GLM? A: this file — weights, the sticky key, the block signals, the fallback.
+#
+# 세 얼굴: 관측 = the decision's one line (reviewer · slot · blocked · account) on stderr ⊕ `reviewer=` and `reviewerFingerprint` in
+#          every saved result · 판단 근거 = PR number ⊕ these weights ⊕ codex levels ⊕ Claude rate_limit_event samples ⊕ grok usage ·
+#          수복과 인계 = a blocked reviewer → the other half · both blocked → grok (CEO 11-11 rule) · grok out too → no review (waiver
+#          path), never GLM.
+version: 1
+
+# Weights (percent-like, any positive integers). The sticky key below decides the PR's own reviewer: weights are reduced by their gcd
+# (50:50 → 1:1) and the PR number mod the reduced total picks the slot, so consecutive PRs alternate exactly and every re-review of the
+# same PR (any head) lands on the same reviewer.
+review_mix:
+  terra: 50
+  claude-acp: 50
+
+# The key the slot is computed from. pr = the PR number only (head SHA is ignored on purpose: a re-review keeps its reviewer).
+sticky: pr
+
+# How each reviewer runs under `eln self review`: the model = the resource-facts LLM route of `engine` (src/kit/resource-facts · the one
+# place model ids live) · acp_backend = run it over ACP (`--acp --acp-backend <id> --acp-model <model>`). The ACP model is always
+# explicit: a claude session left on «default» reports no model, and the engine check refuses an unmeasured responder (11-30 measured).
+reviewers:
+  terra: { engine: terra }
+  claude-acp: { engine: claude-acp, acp_backend: claude }
+  grok: { engine: grok }
+
+# When a reviewer counts as blocked (then the PR goes to the other half):
+#   terra       every openai-codex account at or above this level (graphs/policies/llm-accounts.yaml levels · guardian ledger)
+#   claude-acp  every review account in graphs/policies/claude-hands.yaml (the one Claude account table) is not logged in, or its
+#               latest rate_limit_event says rejected / overage / seven_day utilization ≥ claude-hands.yaml fuel.stop_at (0.95)
+blocked:
+  terra: { codex_level_at_or_above: L3 }
+
+# Claude account pool (accounts · homes · stop_at · never_overage come from claude-hands.yaml — not copied here):
+#   order       reset-nearest = the account whose seven_day window resets soonest first (unused share expires first);
+#               reset time = the account's own sample resetsAt (canonical) · else its reset_hint weekday · else last
+#   probe       a sample older than probe_max_age_min is re-read with one cheap CLI call per logged-in account before deciding
+claude_pool:
+  order: reset-nearest
+  probe_max_age_min: 15
+  probe_model: haiku
+
+# Both halves blocked → this reviewer (CEO 11-11: grok, only while its weekly usage is under graphs/policies/llm-accounts.yaml
+# grok.weekly_cap_percent). Out too → no reviewer (waiver path).
+when_both_blocked: grok
+
+# Never a reviewer, in any slot or fallback (CEO 11-01 22:4x). The parser refuses this file if any reviewer name matches.
+forbid: [glm, zai, z-ai, zhipu]

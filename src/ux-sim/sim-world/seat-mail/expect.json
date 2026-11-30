@@ -118,12 +118,12 @@
     },
     "seat-mail/MR15": {
       "expect": "green",
-      "reason": "HAND-RAISE-DOMAIN-ROUTING (0.3.38 P0) · HOLD → JUDGE-BUTLER · cell-scope → cell owner · design/own cell → TC fallback · routing table = hand-routes.yaml",
+      "reason": "HAND-RAISE-DOMAIN-ROUTING (0.3.38 P0) · HOLD → JUDGE-BUTLER · cell-scope → cell owner (own / unknown cell → DSP · DSP-DISPATCHER 11-30) · design → TC fallback · routing table = hand-routes.yaml",
       "greenSince": "2026-11-27"
     },
     "seat-mail/MR16": {
       "expect": "green",
-      "reason": "HAND-RAISE-DOMAIN-ROUTING · 2130 window (11-27 12:00–12:30Z) replay of the 13 real ✋ to TC · Jev down → TC 11 · GUARDIAN 1 (+1 folded) · recorded live Jev answers (231–234 ms) → TC 6 (2 plan-limit = auto-continue, resumed by the 행정관) · JUDGE-BUTLER 3 · GUARDIAN 2 · 2 folded by reference",
+      "reason": "HAND-RAISE-DOMAIN-ROUTING · 2130 window (11-27 12:00–12:30Z) replay of the 13 real ✋ to TC · Jev down → TC 11 · GUARDIAN 1 (+1 folded) · recorded live Jev answers (231–234 ms) → TC 3 · DSP 3 (2 plan-limit = auto-continue ⊕ 1 own-cell scope, routed to the dispatcher DSP itself · PLAN-LIMIT-NO-OP-MAIL 11-30) · JUDGE-BUTLER 3 · GUARDIAN 2 · 2 folded by reference",
       "greenSince": "2026-11-27"
     },
     "seat-mail/DA1": {
@@ -150,6 +150,11 @@
       "expect": "green",
       "reason": "MAIL-DEAD-ADDRESS-GUARD (CEO 11-29 16:0x «RES 가 없지 않나요?») · address book refuse/forward at the store write path ⊕ waiting-on-missing-party anomaly/case",
       "greenSince": "2026-11-29"
+    },
+    "seat-mail/MLK1": {
+      "expect": "green",
+      "reason": "MSG-LEDGER-LOCK-CONTENTION (CEO 11-30 13:5x) · messages.db rollback journal → WAL · write flood (3..6 writer processes) while the steward loop reads SIM-OP/SIM-COS — 0 failed reads, every post lands",
+      "greenSince": "2026-11-30"
     }
   }
 }

@@ -8,3 +8,6 @@ scenarios:
   - { id: E-SEAT-STEER-BUSY-SHELL, module: src/ux-sim/sim-world/els/steer-preempt.ts }
   - { id: E-LIVE-CWD-OSC7, module: src/ux-sim/sim-world/els/live-cwd.ts }
   - { id: E-SHORTCUTS-POPUP, module: src/ux-sim/sim-world/els/shortcuts-popup.ts }
+  - { id: E-REMOTE-SEATLESS-MIGRATE, module: src/ux-sim/sim-world/els/remote-transport.ts }
+  - { id: E-REMOTE-FAIL-INCIDENT, module: src/ux-sim/sim-world/els/remote-transport.ts }
+  - { id: E-REMOTE-CATCHUP-ACTOR, module: src/ux-sim/sim-world/els/remote-transport.ts }

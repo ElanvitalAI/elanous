@@ -1,8 +1,9 @@
 // SIM-WORLD supervisors — the cases every v2 supervisor shares (CEO 11-27 11:5x «감독자들도 일을 제대로 만드는 계획을 오늘 안에
 // 세우고 집행하고 시뮬월드에서 만들어라»). Per-supervisor wake → work → KPI → escalation scenarios live beside this file
 // (run-lifecycle.ts · hygiene.ts · flow.ts); here:
-//   SUP-SUBJECT-LOST  — «환자를 잃은 의사»: every supervisor whose subject cannot be read 3 ticks in a row proposes a reattach
-//                       to its L0 once (never idle), says it in its channel, and keeps the KPI unknown (not 0).
+//   SUP-SUBJECT-LOST  — «환자를 잃은 의사»: every supervisor whose subject cannot be read 3 ticks in a row raises ONE read-failure
+//                       incident to GUARDIAN (LOOP-READ-INCIDENT · never a question to its L0), says it in its channel, and keeps
+//                       the KPI unknown (not 0).
 //   SUP-GUARDIAN-PULSE — the guardian's resident pulse (src/guardian-agent/pulse.ts · #40362): dead supervisor → counted in the
 //                       맥박 KPI only (the trigger registry refires and cards · P1) · bad 90 min → reattach proposal to its owner
 //                       (never retire) · healthy untouched.
@@ -36,7 +37,7 @@ const L0: Readonly<Record<string, string>> = {
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'SUP-SUBJECT-LOST',
-    title: 'every supervisor: subject unreadable 3 ticks → one reattach proposal to its L0 (not idle) · KPI stays unknown · reading again resets',
+    title: 'every supervisor: subject unreadable 3 ticks → one read-failure incident to GUARDIAN (not a question to its L0) · KPI stays unknown · reading again resets',
     async run(ctx) {
       const rows: Array<{ id: string; seed: number; lostAt: number[]; posts: string[]; spoke: number; kpis: Array<number | null> }> = [];
       for (const seed of [ctx.seed, ctx.seed + 1, ctx.seed + 2]) {
@@ -59,7 +60,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           }
           rows.push({ id, seed, lostAt, posts: posts.map(p => `${p.key.split(':')[0]}→${p.to}`), spoke, kpis });
           if (JSON.stringify(lostAt) !== '[3]') return fail('reattach-not-proposed', `${id} seed ${seed}: subjectLost on ticks ${JSON.stringify(lostAt)} (want [3])`);
-          if (JSON.stringify(posts.map(p => `${p.key.split(':')[0]}→${p.to}`)) !== JSON.stringify([`subject-lost→${L0[id]}`])) return fail('wrong-escalation', `${id} seed ${seed}: posts ${JSON.stringify(posts)} (want one subject-lost to ${L0[id]})`);
+          // LOOP-READ-INCIDENT (대표 11-30 13:5x): a read failure is an incident owned by GUARDIAN — never a question to the L0
+          if (JSON.stringify(posts.map(p => `${p.key.split(':')[0]}→${p.to}`)) !== JSON.stringify(['subject-lost→GUARDIAN'])) return fail('wrong-escalation', `${id} seed ${seed}: posts ${JSON.stringify(posts)} (want one subject-lost incident to GUARDIAN · L0 ${L0[id]} gets none)`);
           if (spoke !== 1) return fail('silent', `${id} seed ${seed}: spoke ${spoke} lines (want 1)`);
           if (kpis.some(k => k !== null)) return fail('unknown-read-as-zero', `${id} seed ${seed}: KPI ${JSON.stringify(kpis)} (want all null)`);
         }

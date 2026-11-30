@@ -24,12 +24,19 @@ const KINDS: readonly SeatKind[] = ['coordinator', 'hand', 'judge'];
 export interface SeatAreas { readonly paths: readonly string[]; readonly cells: readonly string[] }
 /** HAND-TAB-ONE-CONTRACT — `scope` (the board the seat pulls from · its ✋ coordinator) is optional; absent = derived
  *  (kit/seat-area/contract.ts · the federation ladder). */
-export interface SeatRule { readonly kind: SeatKind; readonly pool: boolean; readonly areas?: SeatAreas; readonly scope?: string }
+export interface SeatRule { readonly kind: SeatKind; readonly pool: boolean; readonly areas?: SeatAreas; readonly scope?: string;
+  /** DSP-DISPATCHER (대표 11-30 10:1x) — the els workspace the seat's own tab sits in when not its own name (TC → OP). */
+  readonly homeWorkspace?: string;
+  /** WORK-STIMULUS-PULL — optional per-area response thresholds (area → positive number, `*` = default for this seat). */
+  readonly thresholds?: Readonly<Record<string, number>> }
 /** HAND-NAME-GENERAL — how a hand / judge seat is named: `<prefix>-<nn>` (digits wide) · `<prefix>-<n>`. */
 export interface SeatNaming { readonly hand: { readonly prefix: string; readonly digits: number }; readonly judge: { readonly prefix: string } }
 /** Where hands live: the coordinator whose els workspace every hand tab sits in. */
 export interface SeatHands { readonly homeWorkspace: string }
-export interface SeatRolesPolicy { readonly fallback: SeatRule; readonly seats: ReadonlyArray<{ readonly key: string; readonly rule: SeatRule }>; readonly naming?: SeatNaming; readonly hands?: SeatHands }
+/** REMOTE-HAND-HND-POOL — how a seat reads on the operator screens (display only · the id stays the identity). Templates over
+ *  `{seat}` and `{host}`: a general hand here and on another host · any other seat on another host. */
+export interface SeatDisplay { readonly hand: { readonly local: string; readonly remote: string }; readonly remoteSeat?: string }
+export interface SeatRolesPolicy { readonly fallback: SeatRule; readonly seats: ReadonlyArray<{ readonly key: string; readonly rule: SeatRule }>; readonly naming?: SeatNaming; readonly hands?: SeatHands; readonly display?: SeatDisplay }
 
 /** The board before this policy: every seat a pool hand with no areas (what the code did before seat-roles.yaml). */
 export const legacySeatRoles = (): SeatRolesPolicy => ({ fallback: { kind: 'hand', pool: true }, seats: [] });
@@ -50,10 +57,25 @@ const seatField = (v: unknown, key: string): string | undefined => {
   return id;
 };
 
-/** HAND-TAB-ONE-CONTRACT — the optional contract field of a rule (scope). */
-function contractFields(raw: Record<string, unknown>, key: string): Pick<SeatRule, 'scope'> {
+/** HAND-TAB-ONE-CONTRACT — the optional contract fields of a rule (scope · home_workspace · thresholds). */
+function contractFields(raw: Record<string, unknown>, key: string): Pick<SeatRule, 'scope' | 'homeWorkspace' | 'thresholds'> {
   const scope = seatField(raw.scope, `${key}.scope`);
-  return scope ? { scope } : {};
+  const homeWorkspace = seatField(raw.home_workspace, `${key}.home_workspace`);
+  let thresholds: Record<string, number> | undefined;
+  if (raw.thresholds !== undefined) {
+    if (!raw.thresholds || typeof raw.thresholds !== 'object' || Array.isArray(raw.thresholds)) {
+      throw new Error(`seat-roles policy: ${key}.thresholds must be a mapping of area → number > 0`);
+    }
+    thresholds = {};
+    for (const [area, val] of Object.entries(raw.thresholds as Record<string, unknown>)) {
+      const k = area.trim().toUpperCase();
+      if (!k || typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+        throw new Error(`seat-roles policy: ${key}.thresholds.${area} must be a finite number > 0`);
+      }
+      thresholds[k] = val;
+    }
+  }
+  return { ...(scope ? { scope } : {}), ...(homeWorkspace ? { homeWorkspace } : {}), ...(thresholds ? { thresholds } : {}) };
 }
 
 function parseRule(v: unknown, key: string): SeatRule {
@@ -81,7 +103,24 @@ export function parseSeatRoles(text: string): SeatRolesPolicy {
     seats: Object.entries(seats as Record<string, unknown>).map(([key, rule]) => ({ key: key.trim().toUpperCase(), rule: parseRule(rule, `seats.${key}`) })),
     ...(raw.naming === undefined ? {} : { naming: parseNaming(raw.naming) }),
     ...(raw.hands === undefined ? {} : { hands: { homeWorkspace: seatField((raw.hands as Record<string, unknown> | null)?.home_workspace, 'hands.home_workspace') ?? (() => { throw new Error('seat-roles policy: hands.home_workspace must be a seat id'); })() } }),
+    ...(raw.display === undefined ? {} : { display: parseDisplay(raw.display) }),
   };
+}
+
+/** A display template: one line ≤ 48 chars with `{seat}` · only `{seat}`/`{host}` placeholders · `{host}` only where `remote`. */
+function template(v: unknown, key: string, remote: boolean): string {
+  if (typeof v !== 'string' || !v.trim() || v.length > 48 || /[\r\n\t]/u.test(v)) throw new Error(`seat-roles policy: display.${key} must be one short line`);
+  const holes = [...v.matchAll(/\{([^}]*)\}/gu)].map((m) => m[1]);
+  if (!holes.includes('seat') || holes.some((h) => h !== 'seat' && !(remote && h === 'host'))) throw new Error(`seat-roles policy: display.${key} takes {seat}${remote ? ' and {host}' : ''} only (and needs {seat})`);
+  return v;
+}
+
+function parseDisplay(v: unknown): SeatDisplay {
+  if (!v || typeof v !== 'object') throw new Error('seat-roles policy: display must be a mapping');
+  const d = v as Record<string, Record<string, unknown> | undefined>;
+  const remoteSeat = (d.seat as Record<string, unknown> | undefined)?.remote;
+  return { hand: { local: template(d.hand?.local, 'hand.local', false), remote: template(d.hand?.remote, 'hand.remote', true) },
+    ...(remoteSeat === undefined ? {} : { remoteSeat: template(remoteSeat, 'seat.remote', true) }) };
 }
 
 function parseNaming(v: unknown): SeatNaming {

@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { promote } from './standby-promote';
+import { verifyStandby } from './standby-verify';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -31,6 +33,7 @@ function fixture(): string {
   };
   db('schedules.db');
   db('tasks/tasks.db');
+  db('msg/messages.db');
   db('release/features.sqlite');
   write('decisions/decisions.jsonl', '{"id":"D-1"}\n');
   write('config.json', '{"telegram":{"botToken":"x"},"hq":{"hostName":"mbp","arbiter":"cloud-vm"}}');
@@ -46,6 +49,32 @@ function fixture(): string {
   return root;
 }
 
+test('committed WAL mail after prior snapshot is present after verification and promotion', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hq-wal-restore-'));
+  roots.push(root);
+  const source = join(root, 'source');
+  const standby = join(root, 'standby');
+  const first = join(standby, 'core', '20260101T000000Z');
+  const second = join(standby, 'core', '20260101T000100Z');
+  mkdirSync(join(source, 'msg'), { recursive: true });
+  const db = new Database(join(source, 'msg', 'messages.db'), { create: true });
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO messages VALUES (1, "before");');
+    const previous = buildGeneration({ root: source, out: first, tier: 'core', now: new Date('2026-01-01T00:00:00Z') });
+    db.exec('INSERT INTO messages VALUES (2, "after");');
+    // Future timestamp deliberately exercises the old mtime reuse branch on any host clock.
+    previous.createdAt = '2100-01-01T00:00:00Z';
+    const next = buildGeneration({ root: source, out: second, tier: 'core', now: new Date('2026-01-01T00:01:00Z'), previous, previousDir: first });
+    expect(next.entries.find(e => e.path === 'msg/messages.db')?.reused).not.toBe(true);
+    symlinkSync(next.generation, join(standby, 'core', 'latest'));
+    const verified = await verifyStandby({ root: standby, tiers: ['core'] });
+    expect(verified.ok).toBe(true);
+    const dest = join(root, 'promoted');
+    await promote({ standby, to: dest, tiers: ['core'], dryRun: false, json: true });
+    expect(sqlRows(join(dest, 'msg', 'messages.db'), 'SELECT body FROM messages ORDER BY id')).toEqual(['before', 'after']);
+  } finally { db.close(); }
+}, SPAWN_TEST_TIMEOUT_MS);
+
 test('secret-looking paths are recognized', () => {
   for (const p of ['auth.json', 'secrets/key.json', 'apns.p8', 'botlab.env', 'acp-token.json', 'backup-key', 'x/github-token']) expect(isSecretPath(p)).toBe(true);
   for (const p of ['decisions/decisions.jsonl', 'schedules.db', 'release/0.2.13/checklist.json']) expect(isSecretPath(p)).toBe(false);
@@ -55,6 +84,7 @@ test('core takes only listed ledgers at or under the size cap; big takes the lar
   const root = fixture();
   const core = planSnapshot(root, 'core').map(i => i.rel);
   expect(core).toContain('schedules.db');
+  expect(core).toContain('msg/messages.db');
   expect(core).toContain('config.json');
   expect(core).toContain('release/0.2.13/checklist.json');
   // The drill round-trip marker rides with core; the host's own lease state (hq/local.json) never leaves the host.
@@ -82,6 +112,8 @@ test('a generation has a consistent SQLite copy, a sha256 per file, and a surviv
   expect(survival).toContain('decisions/decisions.jsonl');
   expect(survival).toContain('schedules.db');
   expect(survival).not.toContain('config.json');
+  expect(survival).not.toContain('msg/messages.db');
+  expect(sqlRows(join(out, 'msg/messages.db'), 'SELECT count(*) FROM t;')).toEqual(['3']);
   expect(survival.some(isSecretPath)).toBe(false);
 }, SPAWN_TEST_TIMEOUT_MS);
 

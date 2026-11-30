@@ -20,6 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { readCases } from '../case-ledger/index.js';
+import { DEFAULT_ORG, orgSpaceOfSeat, type OrgMap } from '../../org/org-map.js';
 
 const REF_RE = /^loop:([a-z][a-z0-9-]*)@([1-9]\d*)$/u;
 const ID_RE = /^[a-z][a-z0-9-]{0,62}$/u;
@@ -38,7 +39,15 @@ export function detectorOwner(doc: unknown): { agent: string } | { error: string
   return m ? { agent: m[1]! } : { error: `supervisors: primary ref ${JSON.stringify(primary[0]!.ref)} is not loop:<agent>@<major>` };
 }
 
-export interface AgentDecl { readonly id: string; readonly kpis: readonly string[]; readonly trigger: string | null; readonly supervises: ReadonlyArray<{ graph: string; file: string | null; kpis: readonly string[] }> }
+export interface AgentDecl {
+  readonly id: string; /** identity.address (default id upper-cased) — the name people see. */ readonly address: string; readonly kpis: readonly string[]; readonly trigger: string | null; readonly supervises: ReadonlyArray<{ graph: string; file: string | null; kpis: readonly string[] }>;
+  /** LOOP-AGENT-SPACE: `space:` as declared (upper-cased) · null = none (the L0 seat's space — loopMembership resolves it). */
+  readonly space?: string | null;
+  /** identity.voices — old addresses that still name this agent (COS ← STEWARD-MAIL). */
+  readonly voices?: readonly string[];
+  /** supervisor: as declared (duty → seat through the org map · or a literal seat). */
+  readonly supervisor?: { readonly duty?: string; readonly seat?: string };
+}
 export interface DetectorRow { readonly graph: string; readonly file: string; readonly owner: string | null; readonly ok: boolean; readonly why: string }
 export interface KpiRow { readonly kpi: string; readonly declaredBy: readonly string[]; readonly owners: readonly string[] }
 export interface Accountability {
@@ -65,8 +74,34 @@ export function readAgents(repoRoot: string): AgentDecl[] {
     const wake = isObj(j.wake) ? j.wake : {};
     const kpis = (Array.isArray(j.kpis) ? j.kpis : []).map(k => str(isObj(k) ? k.name : k)).filter(Boolean);
     const supervises = (Array.isArray(j.supervises) ? j.supervises : []).filter(isObj).map(r => ({ graph: str(r.graph), file: str(r.file) || null, kpis: (Array.isArray(r.kpis) ? r.kpis : []).map(str).filter(Boolean) }));
-    return [{ id: str(ident.id) || id, kpis, trigger: str(wake.registered_as) || null, supervises }];
+    const aid = str(ident.id) || id;
+    const sup = isObj(j.supervisor) ? j.supervisor : {};
+    const supervisor = str(sup.duty) ? { duty: str(sup.duty) } : str(sup.seat) ? { seat: str(sup.seat).toUpperCase() } : {};
+    const voices = (Array.isArray(ident.voices) ? ident.voices : []).map(v => str(v).toUpperCase()).filter(Boolean);
+    return [{ id: aid, address: (str(ident.address) || aid).toUpperCase(), kpis, trigger: str(wake.registered_as) || null, supervises,
+      space: str(j.space).trim().toUpperCase() || null, voices, supervisor }];
   });
+}
+
+/** One loop agent's membership: the els space it belongs to · declared in its agent.yaml (`space:`) or the space of its L0 seat. */
+export interface LoopMember { readonly id: string; readonly address: string; readonly space: string; readonly declared: boolean; readonly l0: string }
+
+/**
+ * LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십을 볼 수 있는 기능»): THE membership reader — `eln loop owners` ·
+ * `eln org show` · `eln loop view` · `els ls` all read the space here (agent.yaml is the ledger · nothing keeps a copy).
+ * Pure over the declarations and the org map; `org` absent = today's default org.
+ */
+export function loopMembership(agents: readonly AgentDecl[], org: OrgMap = DEFAULT_ORG): LoopMember[] {
+  return agents.map(a => {
+    const l0 = a.supervisor?.seat ?? (a.supervisor?.duty ? org.duties[a.supervisor.duty] ?? DEFAULT_ORG.duties[a.supervisor.duty] ?? 'OP' : 'OP');
+    return { id: a.id, address: a.address, space: a.space ?? orgSpaceOfSeat(org, l0), declared: !!a.space, l0 };
+  });
+}
+
+/** The agent an id / address / old address names (case-insensitive) · undefined = none. */
+export function findAgent(agents: readonly AgentDecl[], target: string): AgentDecl | undefined {
+  const t = target.trim();
+  return agents.find(a => a.id === t.toLowerCase()) ?? agents.find(a => a.address === t.toUpperCase()) ?? agents.find(a => (a.voices ?? []).includes(t.toUpperCase()));
 }
 
 /** Trigger graph files: graphs/triggers/*.yaml (the registry's default set) ⊕ every `supervises[].file` elsewhere under graphs/. */
@@ -75,6 +110,13 @@ function detectorFiles(repoRoot: string, agents: readonly AgentDecl[]): string[]
   const shipped = existsSync(dir) ? readdirSync(dir).filter(f => /\.ya?ml$/u.test(f) && f !== 'recipes.yaml' && !f.endsWith('.rhythm.yaml')).map(f => `graphs/triggers/${f}`) : [];
   const extra = agents.flatMap(a => a.supervises.filter(s => s.file).map(s => `graphs/${s.file}`));
   return [...new Set([...shipped, ...extra])].sort();
+}
+
+/** The name a person sees for an agent id: its mail address when that is not just the id upper-cased (COS-RENAME 11-30 ·
+ *  steward-mail → «COS(steward-mail)») · else the id. Ids stay the key (JSON · lint) — this is display only. */
+export function ownerLabels(agents: readonly Pick<AgentDecl, 'id' | 'address'>[]): (id: string) => string {
+  const byId = new Map(agents.map(a => [a.id, a.address]));
+  return (id: string) => { const a = byId.get(id); return a && a !== id.toUpperCase() ? `${a}(${id})` : id; };
 }
 
 /** KPI and detector accountability over the repo tree (structural · no state read). */
@@ -156,4 +198,13 @@ export function ownersLine(a: Pick<Accountability, 'unownedKpis' | 'unownedDetec
     + ` · 주인 둘 KPI ${a.duplicateOwnerKpis.length}`
     + ` · 보기만 하는 감지기 ${a.unownedDetectors.length}/${a.detectors.length}${a.unownedDetectors.length ? ` (${a.unownedDetectors.slice(0, 4).join(' · ')})` : ''}`
     + ` · 감지→행동 ${pct}`;
+}
+
+/**
+ * BOARD-SEAT-OWNER (대표 11-30) — the throughput levers' owners next to the KPI owners: one row per constraint kind with its lever
+ * (src/loops/throughput-controller.ts LEVERS) and the seat the top-blocker line names (graphs/policies/op-world.yaml top_blocker
+ * kinds · «-» = the kind is not ranked there). Pure; the CLI passes both tables.
+ */
+export function leverOwnerRows(levers: Readonly<Record<string, { readonly id: string; readonly owner: string }>>, blockerOwners: Readonly<Record<string, string>>): string[] {
+  return Object.entries(levers).map(([kind, l]) => `lever\t${kind}\t${l.id}\t${l.owner}\t${blockerOwners[kind] ?? '-'}`);
 }

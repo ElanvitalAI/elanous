@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { createInterface } from 'node:readline/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -20,7 +21,8 @@ import { readSimWorldWatchEvents, renderSimWorldWatchEvent } from '../ux-sim/wor
 import { assertNetworkZeroSandboxAvailable } from '../ux-sim/network-sandbox.js';
 import { assertRealTargetGuards, assertScenarioTargetAllowed, resolveScenarioTarget, type ScenarioTargetDeclaration } from '../ux-sim/scenario-target.js';
 import { registerSimSuggestCommand } from './sim-suggest-cli.js';
-import { isReservedSimWorldId, runSimWorlds, simWorldReplayOptions } from '../ux-sim/sim-world/kernel.js';
+import { SIM_WORLD_PACK_ROOT, isReservedSimWorldId, runSimWorlds, simWorldReplayOptions } from '../ux-sim/sim-world/kernel.js';
+import { prepareSimWorldApproval } from '../ux-sim/sim-world/expect-approve.js';
 import { publishSimReceipt } from '../kit/requirement-judge/sim-evidence.js';
 import type { SimWorldReservedId } from '../ux-sim/sim-world/types.js';
 
@@ -49,8 +51,8 @@ export function createUserSimulationEnvironment(
 // Reserved-world options take OPTIONAL values so Commander never fails on a bare `--seed` before dispatch: a
 // non-reserved world id must keep its old errors byte-for-byte (`error: unknown option '--seed'`), and a reserved id
 // gets an explicit "requires a value" refusal here instead.
-type SimWorldKernelCliOptions = { seed?: string | true; engine?: string | true; only?: string | true; expectBase?: string | true; runId?: string | true; replay?: string | true };
-const SIM_WORLD_KERNEL_FLAGS = new Set(['--seed', '--engine', '--only', '--expect-base', '--run-id', '--replay']);
+type SimWorldKernelCliOptions = { seed?: string | true; engine?: string | true; only?: string | true; expectBase?: string | true; runId?: string | true; replay?: string | true; approve?: boolean };
+const SIM_WORLD_KERNEL_FLAGS = new Set(['--seed', '--engine', '--only', '--expect-base', '--run-id', '--replay', '--approve']);
 function kernelOptionValues(opts: SimWorldKernelCliOptions): { seed?: string; engine?: string; only?: string; expectBase?: string; runId?: string; replay?: string } {
   const flags = { seed: '--seed', engine: '--engine', only: '--only', expectBase: '--expect-base', runId: '--run-id', replay: '--replay' } as const;
   for (const [key, flag] of Object.entries(flags) as [keyof typeof flags, string][])
@@ -73,6 +75,7 @@ async function runReservedSimWorld(worldId: SimWorldReservedId, scenarioFile: st
     const stateRoot = getTestStateRoot();
     if (!stateRoot) throw new Error('sim worlds require an explicit --test universe');
     if (scenarioFile !== undefined) throw new Error(`reserved world id ${worldId} takes no scenario file (packs live in src/ux-sim/worlds)`);
+    if (rawOpts.approve && opts.replay !== undefined) throw new Error('--approve cannot be used with --replay');
     if (opts.replay !== undefined) {
       if (opts.seed !== undefined || opts.only !== undefined || opts.engine !== undefined || opts.expectBase !== undefined)
         throw new Error('--replay takes seed, engine, only and the expect-base table from the recorded run');
@@ -89,6 +92,17 @@ async function runReservedSimWorld(worldId: SimWorldReservedId, scenarioFile: st
     const summary = await runSimWorlds({ worldId, seed, engine, only: opts.only ?? null, stateRoot: resolve(stateRoot), runId,
       expectBaseFile: opts.expectBase ? resolve(opts.expectBase) : null });
     printSimWorldSummary(summary);
+    if (rawOpts.approve) {
+      const proposal = prepareSimWorldApproval(join(SIM_WORLD_PACK_ROOT, 'sim-world-expect.json'), summary);
+      console.log(proposal.diff);
+      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('--approve requires interactive explicit confirmation');
+      const prompt = createInterface({ input: process.stdin, output: process.stdout });
+      let answer: string;
+      try { answer = await prompt.question('Write these golden expectations? Type approve: '); } finally { prompt.close(); }
+      if (answer.trim() !== 'approve') throw new Error('approval declined; expectations unchanged');
+      proposal.commit();
+      console.log('Golden expectations written. Re-run to verify.');
+    }
   } catch (error) {
     console.error(`sim world run: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;
@@ -499,6 +513,7 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
     .option('--expect-base [file]', '예약 id: 기준(main) 기대표 — promote·래칫 판정용')
     .option('--run-id [id]', '예약 id: 산출 디렉터리 이름')
     .option('--replay [run-id]', '예약 id: 기록된 런을 같은 seed·engine·only 로 다시 돌려 다섯 파일을 바이트 대조')
+    .option('--approve', '예약 id: 결과를 검토하고 기대값 승인')
     .action(async (worldId: string, scenarioFile: string | undefined, opts: SimWorldKernelCliOptions, command: Command) => {
       if (isReservedSimWorldId(worldId)) return runReservedSimWorld(worldId, scenarioFile, opts);
       // Non-reserved ids never had these options: report the first one in argv exactly as Commander did before.

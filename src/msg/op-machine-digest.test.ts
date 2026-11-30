@@ -26,6 +26,9 @@ test('machine senders fold; humans, seats, sub-coordinators and replies stay dir
   expect(opDigestFolds({ from: 'HUMAN', to: 'OP', body: 'x' })).toBe(false);
   expect(opDigestFolds({ from: 'UX', to: 'OP', body: 'x' })).toBe(false);
   expect(opDigestFolds({ from: 'ORCHESTRATOR', to: 'OP', body: 'x', replyTo: 9 })).toBe(false);
+  // LOOP-TAB-PARITY step 2: a loop agent's ✋ escalation (block: ⊕ hand-escalated-from:) is a ladder item — never parked
+  expect(opDigestFolds({ from: 'GUARDIAN', to: 'OP', body: '[✋ ESCALATED · GUARDIAN → OP] x', refs: ['block:b-1', 'hand-escalated-from:12', 'reason:BUDGET'] })).toBe(false);
+  expect(opDigestFolds({ from: 'GUARDIAN', to: 'OP', body: 'status', refs: ['block:b-1'] })).toBe(true);
 });
 
 test('🚨 passes through: marker, P0, crown, main-broken / release-blocked / security / cost', () => {

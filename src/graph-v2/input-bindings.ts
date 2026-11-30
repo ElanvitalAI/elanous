@@ -1,10 +1,10 @@
-/** Resolve whole-value Graph v2 bindings for capability-node input payloads. */
+/** Resolve whole-value Graph v2 bindings for node input payloads. */
 export function bindGraphV2NodeInput(
   nodeInput: unknown,
   graphInput: unknown,
   outputs: Readonly<Record<string, unknown>>,
 ): unknown {
-  const root = graphInput && typeof graphInput === 'object' && !Array.isArray(graphInput)
+  const root = graphInput && typeof graphInput === 'object'
     ? graphInput as Record<string, unknown> : {};
   const omittedOptional = Symbol('omitted optional graph input');
   const resolvePath = (value: unknown, path: string, reference: string, optional = false): unknown => {
@@ -31,9 +31,23 @@ export function bindGraphV2NodeInput(
         if (graphInput === undefined) throw new Error(`unbound graph input reference: ${value}`);
         return graphInput;
       }
-      const optionalInput = /^\$input\.([A-Za-z_][A-Za-z0-9_.]*)\?$/.exec(value);
+      const optionalInput = /^\$input\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\?$/.exec(value);
       if (optionalInput) return resolvePath(root, optionalInput[1]!, value, true);
-      const reference = /^\$(input|context|[a-z][a-z0-9-]*)(?:\.([A-Za-z_][A-Za-z0-9_.]*))?$/.exec(value);
+      // Node IDs may contain dots, underscores, digits and uppercase characters. Match
+      // the longest actual ID before the explicit result boundary, not the first dot.
+      if (!value.startsWith('$input.') && !value.startsWith('$context.') &&
+          /^\$[A-Za-z0-9_][A-Za-z0-9._-]*\.result(?:\.[A-Za-z0-9_-]+)*$/.test(value)) {
+        const outputId = Object.keys(outputs)
+          .filter(id => value.startsWith(`$${id}.result`) &&
+            (value.length === id.length + 8 || value[id.length + 8] === '.'))
+          .sort((a, b) => b.length - a.length)[0];
+        if (outputId) {
+          const path = value.slice(outputId.length + 2);
+          return resolvePath(outputs[outputId], path, value);
+        }
+        throw new Error(`unbound graph output reference: ${value}`);
+      }
+      const reference = /^\$(input|context|[A-Za-z0-9_][A-Za-z0-9_-]*)(?:\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*))?$/.exec(value);
       if (!reference) return value;
       const [, source, path] = reference;
       if (source === 'input') return path ? resolvePath(root, path, value) : graphInput;

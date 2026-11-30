@@ -1,0 +1,24 @@
+# 루프 에이전트 «읽기 실패 · 대상 잃음(subject-lost)» = 사건(incident) · OP 질문이 아니다 (대표 11-30 13:5x «처방 추천대로»).
+# Read by src/kit/incident/read-failure.ts (the generic loop-agent shell · src/loop-agent/runtime.ts noteSubject). One file for
+# every loop agent — no agent-specific TS. Change a value here, not in TypeScript.
+#
+# S: 11-30 COS asked OP (#232684 · kind request) «대상 잃음 — 다시 붙을 곳을 알려 달라» and waited 21 min. The cause was a
+#    read exception the mail-queue kind turned into null (the mail carried «?», not the exception). OP was the wrong door:
+#    a read failure is an infrastructure fault, not a decision only OP can make.
+# A: the Nth unreadable tick raises ONE incident in kit/incident (owner below · its ladder and clock) ⊕ ONE context-bus line
+#    naming the owner and the related seats at the same time · a later tick with the same cause folds into that incident
+#    (merge count · no new mail) · the first readable tick resolves it and posts the closing line with the same refs.
+# A missing / malformed file → the built-in values in read-failure.ts (owner GUARDIAN · relates TC, AUD) — never OP.
+schema: loop-read-incident/1
+
+# The one named owner of every loop agent's read failure: the resource guardian (자원국 · hosts · ledgers · stores).
+owner: GUARDIAN
+# The owner's own read failure cannot be owned by itself — the infra seat takes it.
+owner_when_self: TC
+# Related seats: named on the context-bus line (refs seat:<x>) so they see it at once — no mail to them.
+relates: [TC, AUD]
+# kit/incident severity (policy.yaml clock_min): P1 = 60 min per ladder step. 출처: a read failure stops one agent's tick, not
+# the federation — P0 (15 min) is for a broken main / release / security (kit/incident/policy.yaml).
+severity: P1
+# The context-bus space the line goes to (the HQ space every coordinator digest reads · op-context-bus BUS_DEFAULT_SPACE).
+bus_space: OP

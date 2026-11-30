@@ -1,0 +1,37 @@
+# SUP 한 장 — AUD(SUP 공간 대표 · 감독 감사관)의 4시간 체계 회의 ⊕ 21:00 하루 회고 입력 (AUD-SUP-REPRESENTATIVE · 대표 11-30 10:3x
+# «AUD 좋습니다» — 감독 감사관 → AUD = SUP 공간 대표 · 결정권은 OP 그대로 · AUD 는 «SUP 상태 보고 + 조정 제안»까지).
+# Read by src/kit/fleet-audit/sup-report.ts (readSupReportPolicy) inside the shared kind fleet-audit.observe — the auditor graph body
+# (graphs/triggers/supervisor-auditor-agent.yaml · owner loop:judge-butler) writes it on its first tick after each slot boundary.
+#
+# S: 11-30 질문 회고(seat-state/OPS/qa-retro/20261130-09.md): SUPERVISOR-AUDITOR → COS 결정 요청 11 건이 전부 미답 — 감사관의 body.address 가
+#    system-senders 에 선언돼 있지 않아 기계 요청이 사람 질문처럼 COS 상자로 갔고, SUP 루프 에이전트들의 상태는 어디에도 한 장으로 모이지 않았다.
+# C: OP 가 SUP(감독 공간) 루프 에이전트 6종의 상태를 4시간마다 한 장으로 보고 조정을 결정해야 하는데, 지금은 매시 감사 요약(전 루프 에이전트)과
+#    건별 카드·사건 우편만 있다.
+# A: 슬롯마다 한 장(<seat-state>/<report_dir>/<YYYYMMDD-HH>.md · qa-retro 와 같은 시각 01·05·09·13·17·21 · 21 = 하루 회고 24h 창) —
+#    6종 각각 KPI 위반 · 감시만(보기만 함) · 결과 계약 실패 · 멈춤(틱 나이) · 겹침 ⊕ 이상 줄 ⊕ 조정 제안 ≤ proposals_max ⊕ 결정 요청(안건) ⊕
+#    결과 계약 요약 → OP 카드 1 (이상 있음 = kind decision → COS 문 ② 중요 차선 · 이상 없음 = info → ③ 일상).
+#    AUD 의 건별 결정 요청(사건 · 주인 카드 · ✋)은 agenda 파일에 쌓여 다음 한 장의 «체계 회의 안건» 절로 간다(COS 문 agenda 차선 ·
+#    graphs/policies/cos-door.yaml · COS 사람 질문 줄에 섞이지 않는다).
+# Change a value here, not in TypeScript. Missing / unreadable / refused file = the SUP page is off (the audit itself runs as before).
+version: 1
+space: SUP
+representative: AUD
+# slots: local hours ≡ daily_hour (mod window_h) — 4h ⊕ 21 → 01·05·09·13·17·21 (graphs/policies/qa-retro.yaml 과 같은 시각)
+window_h: 4
+daily_hour: 21
+# the local clock of the slots (KST = +540) — explicit so the page key never depends on the host's TZ
+utc_offset_min: 540
+report_dir: OPS/sup-report        # under the seat-state root: <dir>/<YYYYMMDD-HH>.md ⊕ <dir>/agenda.jsonl
+agenda_file: agenda.jsonl
+card_to: OP
+proposals_max: 3
+lines_max: 3                      # the «이상 줄» on the card (the page lists every member)
+# SUP 루프 에이전트 6종 (대표 11-30 10:3x): 수호자 · DOC · 열차 관리자 · 판정 집사 · 발행 매니저 · AUD 자신.
+# id = the loop agent id (graphs/loop-agents/<id> · its home loop-agents/<id>) · address = its mail voice (the readback issuer).
+members:
+  - { id: guardian, address: GUARDIAN, label: 수호자 }
+  - { id: run-doctor, address: RUN-DOCTOR, label: DOC(런 닥터) }
+  - { id: train-manager, address: TRAIN-MANAGER, label: 열차 관리자 }
+  - { id: judge-butler, address: JUDGE-BUTLER, label: 판정 집사 }
+  - { id: release-rocket, address: RELEASE-ROCKET, label: 발행 매니저 }
+  - { id: supervisor-auditor, address: AUD, label: AUD(자신) }

@@ -1,0 +1,44 @@
+# STAGE-LEDGER-1TO1 · RAIL-ACTOR-LEDGER (0.4.1 P0 · 대표 11-30 20:4x «제안대로 + 해소 활동»): the rail stage — one ledger, one door,
+# one owner. Read by src/kit/stage-ledger (parseStagePolicy). Every rail-stage rule lives here; the code keeps only the shape.
+#
+# Why: 11-30 17:29 the mshq installed build went back to 13:05 (cdcf0f8a830b) and nobody could say who did it — four doors
+# (cron rail wrapper · on-demand rail-now · `eln self-update` · `els update-all`) each wrote the install with no shared record.
+# Now each of them is a REQUEST to this ledger: who (actor) · why · approval · target sha · host · which door → the work → one
+# result row (rc · outcome). No actor → refused before the work runs ⊕ one incident to the owner.
+#
+# Read it: `eln rail ledger [--host <h>] [--json]` · the situation board's «마지막 설치» line · the rail rc for the cron wrapper
+# (`eln rail ledger --json | jq .lastByKind.rail.rc`) — never a grep of a log file.
+version: 1                       # the shared stage-ledger head (src/kit/stage-ledger/index.ts · #41021) — rail rules below
+stage: rail
+title: 레일(설치·되돌림·self-update·update-all)
+owner: RELEASE-ROCKET            # liaison-map actor (발행) — the rail stage's one owner
+door: RELEASE-ROCKET             # one stage · one door · one owner
+liaison_stage: 레일               # graphs/policies/liaison-map.yaml kpi_tree stage
+subscribers: [RAIL-CANARY, OP]   # who hears the rail stage's incidents (liaison-map events rail-actor-missing)
+# The paths that ask the door = which install door asked (the request's kind). The last row (no match) is the catch-all.
+#   rail        — `rail run -- <rail command>` (the rail wrappers rail-regular-2h · rail-now)
+#   install · self-update · rollback · catch-up · auto — `self-update` (--dev · plain · --rollback · --catch-up · --auto)
+#   update-all  — `side update-all`
+paths:
+  - { id: rail,        match: { kind: rail } }
+  - { id: install,     match: { kind: install } }
+  - { id: self-update, match: { kind: self-update } }
+  - { id: rollback,    match: { kind: rollback } }
+  - { id: catch-up,    match: { kind: catch-up } }
+  - { id: auto,        match: { kind: auto } }
+  - { id: update-all,  match: { kind: update-all } }
+  - { id: other }
+install_kinds: [rail, install, self-update, rollback, catch-up, auto, update-all]
+actor:
+  # first set name wins · ELANOUS_ACTOR = an automation's own address (RAIL-CANARY · cron:rail-regular-2h) · ELANOUS_TRACK = the seat
+  env: [ELANOUS_ACTOR, ELANOUS_TRACK, ELANOUS_SEAT]
+  terminal_human: true             # a person typing at a terminal is the actor human:<user>; a script with no actor is refused
+incident:
+  key_prefix: rail-actor-missing   # key = rail-actor-missing:<host>:<kind> (one per host·kind while unresolved)
+  severity: P1
+kpis:
+  - { name: installs_24h,            kind: [rail, install, self-update, catch-up, auto, update-all], outcome: ok, agg: count, window_h: 24 }
+  - { name: rollbacks_24h,           kind: [rollback],                                             agg: count, window_h: 24 }
+  - { name: actorless_refusals_24h,  outcome: refused,                                             agg: count, window_h: 24 }
+  - { name: rail_failures_24h,       kind: [rail], outcome: failed,                                agg: count, window_h: 24 }
+  - { name: minutes_since_last_rail, kind: [rail],                                                 agg: last_age_min, window_h: 168 }

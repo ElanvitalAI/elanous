@@ -4,6 +4,7 @@ import { parseGraphTemplateYaml, type GraphExtensionMap, type GraphNodeSpec, typ
 import { graphVersionHash } from '../self-implement/graph-yaml.js';
 import { HARNESS_CORE_KINDS } from '../graph-kinds/registry.js';
 import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
+import { validateGraphV2MapWhere, type GraphV2MapWhere } from './map-where.js';
 
 export interface GraphV2Issue { readonly path: string; readonly message: string }
 export interface LowerGraphV2Options { readonly label?: string; readonly bundleExt?: GraphExtensionMap; readonly sourceNamespace?: string }
@@ -187,7 +188,7 @@ function combineExt(path: string, errors: GraphV2Issue[], ...maps: (GraphExtensi
 }
 
 /** Parse v2 authoring syntax and lower its P0 surface into the existing graph runner IR. */
-interface StaticMapSpec { readonly nodeId: string; readonly over: string; readonly as: string; readonly maxParallel: number; readonly partial?: string }
+interface StaticMapSpec { readonly nodeId: string; readonly over: string; readonly as: string; readonly maxParallel: number; readonly partial?: string; readonly where?: GraphV2MapWhere }
 
 function lowerStaticMaps(template: GraphTemplateSpec, specs: readonly StaticMapSpec[], errors: GraphV2Issue[], label: string): GraphTemplateSpec {
   let nodes = [...template.nodes];
@@ -209,7 +210,7 @@ function lowerStaticMaps(template: GraphTemplateSpec, specs: readonly StaticMapS
     const { map: _sourceMap, ...inputWithoutMap } = rawInput;
     const branchNodes: GraphNodeSpec[] = branchIds.map((nodeId, slot) => ({
       ...source, nodeId,
-      input: { ...inputWithoutMap, __graphV2MapItem: { over: spec.over, as: spec.as, index: slot, maxParallel: spec.maxParallel, ...(spec.partial ? { partial: spec.partial } : {}) } },
+      input: { ...inputWithoutMap, __graphV2MapItem: { over: spec.over, as: spec.as, index: slot, maxParallel: spec.maxParallel, ...(spec.partial ? { partial: spec.partial } : {}), ...(spec.where ? { where: spec.where } : {}) } },
     }));
     const joinNode: GraphNodeSpec = { nodeId: spec.nodeId, kind: 'gate', recipe: 'none', maxVisits: source.maxVisits,
       input: { __graphV2MapJoin: { branchIds } } };
@@ -252,7 +253,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     namespaceUnmappedExtensions(head, sourceNamespace, ['id', 'version', 'layer', 'purpose', 'ext'])), `${label}/graph/ext`, errors);
   const docBundleExt = parseExt(doc.ext, `${label}/ext`, errors);
   const bundleExt = parseExt(combineExt(`${label}/bundle/ext`, errors, parseExt(options.bundleExt, `${label}/bundle/ext`, errors), docBundleExt,
-    namespaceUnmappedExtensions(doc, sourceNamespace, ['apiVersion', 'graph', 'cap', 'loop', 'entry', 'nodes', 'edges', 'terminal', 'policy', 'allow', 'observe', 'packs', 'sims', 'ext'])), `${label}/bundle/ext`, errors);
+    namespaceUnmappedExtensions(doc, sourceNamespace, ['apiVersion', 'graph', 'cap', 'loop', 'entry', 'nodes', 'edges', 'terminal', 'policy', 'allow', 'observe', 'packs', 'sims', 'supervisors', 'ext'])), `${label}/bundle/ext`, errors);
   const loopRaw = record(doc.loop);
   if (doc.loop !== undefined && !loopRaw) errors.push({ path: `${label}/loop`, message: 'loop 는 맵이어야 한다' });
   for (const key of ['root', 'parent', 'stage']) if (loopRaw?.[key] !== undefined && typeof loopRaw[key] !== 'string')
@@ -281,7 +282,8 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     namespaceUnmappedExtensions(loopRaw, sourceNamespace, ['root', 'parent', 'stage', 'trigger', 'scope', 'authority', 'budget', 'stop_when', 'ext'])), `${label}/loop/ext`, errors);
   if (doc.cap !== undefined && !['L0', 'L1', 'L2', 'L3'].includes(String(doc.cap)))
     errors.push({ path: `${label}/cap`, message: 'cap 은 L0·L1·L2·L3 중 하나여야 한다' });
-  if (doc.cap !== undefined) errors.push({ path: `${label}/cap`, message: 'cap 실행 상한은 runGraph IR 에서 강제되지 않아 안전 거부한다' });
+  // GRAPH-CAP-ENFORCE — 상한은 더 이상 안전거부하지 않는다: 선언은 그대로 v2 판에 실리고
+  // 실행 상한은 graph-runner/cap-inherit.ts 가 런 시작·재개·적용 경계에서 집행한다.
   const allowRaw = record(doc.allow);
   if (doc.allow !== undefined) errors.push({ path: `${label}/allow`, message: 'allow 정책은 runGraph IR 에서 강제되지 않아 안전 거부한다' });
   if (doc.allow !== undefined && !allowRaw) errors.push({ path: `${label}/allow`, message: 'allow 는 맵이어야 한다' });
@@ -307,7 +309,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   const nodeExtById = new Map<string, GraphExtensionMap | undefined>();
   const nodePostById = new Map<string, readonly string[] | undefined>();
   const maxParallel: number[] = [];
-  const staticMapSpecs: Array<{ nodeId: string; over: string; as: string; maxParallel: number; partial?: string }> = [];
+  const staticMapSpecs: StaticMapSpec[] = [];
   const seenNodeIds = new Set<string>();
   for (const [index, value] of (nodesRaw ?? []).entries()) {
     const path = `${label}/nodes/${index}`;
@@ -320,11 +322,22 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
         ...(record(node.input)?.memoryScope === undefined ? [] : ['input'])])), `${path}/ext`, errors);
     nodeExtById.set(node.id, ext);
     const map = record(node.map);
-    if (node.map !== undefined && (!map || Object.keys(map).some(key => !['over', 'as', 'max_parallel', 'partial'].includes(key)) ||
-      typeof map.over !== 'string' || typeof map.as !== 'string' || !Number.isSafeInteger(map.max_parallel) ||
-      (map.max_parallel as number) < 2 || (map.max_parallel as number) > 32 ||
-      (map.partial !== undefined && map.partial !== 'accept-with-gaps')))
-      errors.push({ path: path + '/map', message: 'P0 map 은 이전 노드 result.items·as·2..32 정적 max_parallel·선택적 accept-with-gaps 만 지원한다' });
+    const isObserveFilterMap = node.type === 'observe' && !!map && map.where !== undefined
+      && map.max_parallel === undefined && map.partial === undefined;
+    const mapWhere = map && map.where !== undefined
+      ? validateGraphV2MapWhere(map.where, typeof map.as === 'string' ? map.as : '') : undefined;
+    if (map && map.where !== undefined && !mapWhere) {
+      errors.push({ path: path + '/map/where', message: 'map.where 는 두 항 비교({ left, op, right })만 허용한다' });
+    }
+    if (node.map !== undefined && (!map
+      || Object.keys(map).some(key => !['over', 'as', 'max_parallel', 'partial', 'where'].includes(key))
+      || typeof map.as !== 'string'
+      || (isObserveFilterMap
+        ? (typeof map.over !== 'string' && !Array.isArray(map.over))
+        : (typeof map.over !== 'string' || !Number.isSafeInteger(map.max_parallel) ||
+          (map.max_parallel as number) < 2 || (map.max_parallel as number) > 32 ||
+          (map.partial !== undefined && map.partial !== 'accept-with-gaps')))))
+      errors.push({ path: path + '/map', message: 'P0 map 은 이전 노드 result.items·as·2..32 정적 max_parallel·선택적 accept-with-gaps 및 두 항 where 만 지원한다' });
     if (node.call !== undefined && typeof node.call !== 'string') errors.push({ path: `${path}/call`, message: 'call 은 문자열이어야 한다' });
     if (node.call_entry !== undefined && (typeof node.call_entry !== 'string' || !node.call_entry.trim()))
       errors.push({ path: `${path}/call_entry`, message: 'call_entry 는 비어 있지 않은 노드 id 여야 한다' });
@@ -359,7 +372,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     if (node.packs !== undefined && !packs) errors.push({ path: `${path}/packs`, message: 'packs 는 문자열 목록이어야 한다' });
     if (node.cap !== undefined && !['L0', 'L1', 'L2', 'L3'].includes(String(node.cap)))
       errors.push({ path: `${path}/cap`, message: 'node.cap 은 L0·L1·L2·L3 중 하나여야 한다' });
-    if (node.cap !== undefined) errors.push({ path: `${path}/cap`, message: 'node.cap 실행 상한은 runGraph IR 에서 강제되지 않아 안전 거부한다' });
+    // GRAPH-CAP-ENFORCE — 노드 선언도 함께 내려가 실행에서 min(런 상한, 노드 선언) 으로 집행된다.
     const type = typeof node.type === 'string' ? node.type : undefined;
     const memoryAction = type?.startsWith('memory.') ? type.slice('memory.'.length) : undefined;
     if (memoryAction && !['read', 'write', 'promote'].includes(memoryAction))
@@ -367,10 +380,23 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     if (node.memory !== undefined && !record(node.memory)) errors.push({ path: `${path}/memory`, message: 'memory 는 맵이어야 한다' });
     if (inputDeclaration?.memoryScope !== undefined && type !== 'prompt') errors.push({ path: `${path}/input`, message: 'input.memoryScope 는 prompt 노드 전용이다' });
     if (requires === undefined && node.requires === undefined) requires = inferredCapabilityContract(type, withPayload);
-    if (map && typeof map.over === 'string' && typeof map.as === 'string' && Number.isSafeInteger(map.max_parallel)) {
-      const source = map.over.match(/^\$([A-Za-z0-9][A-Za-z0-9._-]*)\.result\.items$/);
-      if (!source || !seenNodeIds.has(source[1]!)) errors.push({ path: path + '/map/over', message: 'map.over 는 앞선 노드의 $<node>.result.items 여야 한다' });
+    if (map && typeof map.as === 'string') {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(map.as)) errors.push({ path: path + '/map/as', message: 'map.as 는 유효한 식별자여야 한다' });
+      if (isObserveFilterMap) {
+        if (typeof map.over === 'string') {
+          const isInputRef = /^\$input(?:\.[A-Za-z0-9_-]+)*$/.test(map.over);
+          const resultRef = /^\$([A-Za-z0-9][A-Za-z0-9._-]*)\.result(?:\.[A-Za-z0-9_-]+)*$/.exec(map.over);
+          const matchedPrior = resultRef
+            ? [...seenNodeIds].some(id => map.over === `$${id}.result` || (map.over as string).startsWith(`$${id}.result.`))
+            : false;
+          if (!isInputRef && !matchedPrior) {
+            errors.push({ path: path + '/map/over', message: 'observe map.over 는 $input·앞선 노드의 $<node>.result 또는 배열이어야 한다' });
+          }
+        }
+      } else if (typeof map.over === 'string' && Number.isSafeInteger(map.max_parallel)) {
+        const source = map.over.match(/^\$([A-Za-z0-9][A-Za-z0-9._-]*)\.result\.items$/);
+        if (!source || !seenNodeIds.has(source[1]!)) errors.push({ path: path + '/map/over', message: 'map.over 는 앞선 노드의 $<node>.result.items 여야 한다' });
+      }
     }
     const hitlDeclaration = record(node.hitl);
     if (node.hitl !== undefined && (!hitlDeclaration || !Array.isArray(hitlDeclaration.options)))
@@ -400,10 +426,10 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     else if (isCapability) { kind = 'capability'; recipe = 'none'; }
     else if (type && (HARNESS_CORE_KINDS as readonly string[]).includes(type)) { kind = type; recipe = 'none'; }
     else { errors.push({ path: `${path}/type`, message: `type 을 낮출 수 없다: ${String(type)}` }); continue; }
-    if (map) {
+    if (map && !isObserveFilterMap) {
       if (!isCapability) errors.push({ path: path + '/map', message: 'P0 정적 map 은 capability 노드에서만 허용된다' });
       if (typeof map.over === 'string' && typeof map.as === 'string' && Number.isSafeInteger(map.max_parallel)) {
-        staticMapSpecs.push({ nodeId: node.id, over: map.over, as: map.as, maxParallel: map.max_parallel as number, ...(typeof map.partial === 'string' ? { partial: map.partial } : {}) });
+        staticMapSpecs.push({ nodeId: node.id, over: map.over, as: map.as, maxParallel: map.max_parallel as number, ...(typeof map.partial === 'string' ? { partial: map.partial } : {}), ...(mapWhere ? { where: mapWhere } : {}) });
         maxParallel.push(map.max_parallel as number);
       }
     }
@@ -414,7 +440,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       ...(type ? { type } : {}), ...(typeof node.skill === 'string' ? { skill: node.skill } : {}),
       ...(uses ? { uses } : {}), ...(packs ? { packs } : {}),
       ...(inputDeclaration?.memoryScope ? { memoryScope: inputDeclaration.memoryScope } : {}),
-      ...(map ? { map: { over: map.over, as: map.as, max_parallel: map.max_parallel, ...(map.partial === undefined ? {} : { partial: map.partial }) } } : {}),
+      ...(map ? { map: { over: map.over, as: map.as, ...(map.max_parallel === undefined ? {} : { max_parallel: map.max_parallel }), ...(map.partial === undefined ? {} : { partial: map.partial }), ...(mapWhere ? { where: mapWhere } : {}) } } : {}),
       ...(post ? { post } : {}),
       ...(withPayload?.context === undefined && !bundleExt && !graphExt && !ext && !loopExt && !policyExt
         ? {} : { context: mergeProviderContext(withPayload?.context, mergeContextExt(bundleExt, graphExt, ext, undefined, loopExt, policyExt), `${path}/with/context`, errors) }),
@@ -473,7 +499,8 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   if (errors.length) return { errors, warnings, ...(bundleExt ? { bundleExt } : {}) };
   const version = Number.parseInt(semver, 10);
   const legacySource = stringifyYaml({ graph_id: head!.id, version, entry_node: entry, terminal_nodes: terminal,
-    ...(maxParallel.length ? { max_parallel_nodes: Math.max(...maxParallel) } : {}), ...(loopRaw?.trigger ? { loop: { trigger: loopRaw.trigger } } : {}), nodes: v1Nodes, edges: v1Edges });
+    ...(maxParallel.length ? { max_parallel_nodes: Math.max(...maxParallel) } : {}), ...(loopRaw?.trigger ? { loop: { trigger: loopRaw.trigger } } : {}),
+    ...(doc.supervisors === undefined ? {} : { supervisors: doc.supervisors }), nodes: v1Nodes, edges: v1Edges });
   const parsed = parseGraphTemplateYaml(legacySource, label);
   errors.push(...parsed.errors); warnings.push(...parsed.warnings);
   if (!parsed.template || errors.length) return { errors, warnings, ...(bundleExt ? { bundleExt } : {}) };

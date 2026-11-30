@@ -397,7 +397,22 @@ test('run usage is available before required run options are provided', async ()
   cli.exitOverride();
   registerMissionOutCommand(cli, { stateRoot: makeRoot, write: (line) => output.push(line) });
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--usage']);
-  expect(JSON.parse(output[0])).toMatchObject({ args: [], flags: expect.arrayContaining(['--agent codex|claude', '--out <path>']) });
+  expect(JSON.parse(output[0])).toMatchObject({ args: [], flags: expect.arrayContaining(['--agent codex|claude|agy', '--out <path>']) });
+});
+
+test('run accepts the agy ACP hand and still rejects unknown agents', async () => {
+  const output: string[] = [];
+  const errors: string[] = [];
+  const cli = new Command();
+  cli.exitOverride();
+  registerMissionOutCommand(cli, { stateRoot: makeRoot, write: (line) => output.push(line), error: (line) => errors.push(line) });
+  await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'agy', '--prompt', 'x', '--out', '/tmp/agy-dry.md', '--dry-run', '--json']);
+  expect(JSON.parse(output[0])).toMatchObject({ agent: 'agy', resolved: true });
+  process.exitCode = 0;
+  await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'gemini', '--prompt', 'x', '--out', '/tmp/agy-dry.md', '--dry-run']);
+  expect(errors.at(-1)).toBe('--agent 는 codex · claude · agy 중 하나여야 합니다\n');
+  expect(process.exitCode).toBe(2);
+  process.exitCode = 0;
 });
 
 test('process runner captures spawn errors while the pid state write is pending', async () => {

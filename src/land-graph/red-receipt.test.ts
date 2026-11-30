@@ -27,8 +27,11 @@ describe('redVerdict', () => {
 });
 
 describe('guard error / host rotation', () => {
-  test('merge-tree exit with empty stderr → merge-conflict · fetch / fatal → gh-error · real revert → null', () => {
-    expect(guardErrorClass('guard error: Error: git merge-tree --write-tree 3987897937c6 1d73fd7a6c68 failed: ')).toBe('merge-conflict');
+  test('merge-tree status proves conflict; ambiguous or failed executions retry', () => {
+    expect(guardErrorClass('guard error: Error: git merge-tree --write-tree 3987897937c6 1d73fd7a6c68 failed: exit=1 signal=none stdout="conflict" stderr=""')).toBe('merge-conflict');
+    expect(guardErrorClass('guard error: Error: git merge-tree --write-tree a b failed: ')).toBe('gh-error');
+    expect(guardErrorClass('guard error: Error: git merge-tree --write-tree a b failed: exit=2 signal=none stdout="" stderr=""')).toBe('gh-error');
+    expect(guardErrorClass('guard error: Error: git merge-tree --write-tree a b failed: exit=null signal=SIGTERM stdout="" stderr=""')).toBe('gh-error');
     expect(guardErrorClass("fetch failed: error: cannot lock ref 'refs/remotes/origin/main'")).toBe('gh-error');
     expect(guardErrorClass('guard error: Error: git merge-tree --write-tree a b failed: fatal: bad object b')).toBe('gh-error');
     expect(guardErrorClass('src/a.ts←79f1f2f709')).toBeNull();
@@ -122,7 +125,7 @@ describe('tick: GUARD-ERROR classification', () => {
     const d = base(s, [a, b, c], {
       slots: 3,
       staleRevert: pr => {
-        if (pr.number === a.number) throw new Error(`git merge-tree --write-tree ${'3'.repeat(40)} ${pr.head} failed: `);
+        if (pr.number === a.number) throw new Error(`git merge-tree --write-tree ${'3'.repeat(40)} ${pr.head} failed: exit=1 signal=none stdout="conflict" stderr=""`);
         if (pr.number === b.number) return { ok: false, why: "fetch failed: error: cannot lock ref 'refs/remotes/origin/main'" };
         return { ok: true };
       },

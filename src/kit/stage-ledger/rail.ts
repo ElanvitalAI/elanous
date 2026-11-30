@@ -1,0 +1,229 @@
+// kit/stage-ledger/rail — RAIL-ACTOR-LEDGER (0.4.1 P0 · 대표 11-30 20:4x · 우산 STAGE-LEDGER-1TO1): the rail stage on the shared
+// stage-ledger kit (./index.ts · #41021). Rules in graphs/policies/stage-ledger/rail.yaml (owner = door = RELEASE-ROCKET · paths =
+// which install door asked · actor sources · incident · install kinds · KPI formulas).
+//
+// S: 11-30 17:29 the mshq installed build went back to 13:05 (cdcf0f8a830b) and nobody could say who did it — install.json said
+//    source=OP-rail-edge, rolledBackTo null, the log said «rollback: current → cdcf…». Four doors (the cron rail wrapper · the
+//    on-demand rail-now · `self-update` · `side update-all`) each wrote the install without a shared record of who asked.
+// C: every install / rollback / update is a request row (actor · reason · approval · host · target · door) → the work → one result
+//    row (rc). A request with no actor is refused BEFORE the work runs, written as a refused row, and raised as one incident to the
+//    owner. KPIs and «the last rail rc» are read from this ledger only (never grepped from a log file).
+//
+// 세 얼굴: 관측 = `<stateRoot>/stage-ledger/rail.jsonl` ⊕ `rail ledger [--host]` ⊕ the situation board's «마지막 설치» line /
+//          판단 근거 = rail.yaml (pure functions here) / 수복과 인계 = actor-less → refused (no install) ⊕ incident
+//          rail-actor-missing:<host>:<kind> to the owner (kit/incident ladder · liaison fan-out RAIL-CANARY · OP); a request row that
+//          cannot be written refuses the work too (no unrecorded install); a lost result row leaves the request «open».
+import { hostname, userInfo } from 'node:os';
+import { appendStage, loadStagePolicy, parseStagePolicy, pathOf, projectStage, readStage, requestId, type StagePolicyBase, type StageRow } from './index.js';
+
+export const RAIL_STAGE = 'rail';
+/** The actor written on a refused row (the shared kit never writes an empty actor). */
+export const NO_ACTOR = 'NO-ACTOR';
+
+export type KpiAgg = 'count' | 'last_age_min';
+export type RailOutcome = 'ok' | 'failed' | 'refused';
+export interface RailKpi { readonly name: string; readonly kinds: readonly string[] | null; readonly outcome: RailOutcome | null; readonly agg: KpiAgg; readonly windowH: number }
+export interface RailPolicy extends StagePolicyBase {
+  readonly title: string;
+  /** The request kinds = the path ids (the last catch-all path is not a kind). */
+  readonly kinds: readonly string[];
+  readonly installKinds: readonly string[];
+  readonly subscribers: readonly string[];
+  readonly actorEnv: readonly string[];
+  readonly terminalHuman: boolean;
+  readonly incident: { readonly keyPrefix: string; readonly severity: string };
+  readonly kpis: readonly RailKpi[];
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const strs = (v: unknown): string[] | null => (Array.isArray(v) && v.every(x => typeof x === 'string') ? v as string[] : null);
+const SLUG_RE = /^[a-z][a-z0-9-]{0,62}$/u;
+const ADDR_RE = /^[A-Z][A-Z0-9_-]{0,63}$/u;
+const ENV_RE = /^[A-Z][A-Z0-9_]{0,63}$/u;
+const OUTCOMES: readonly RailOutcome[] = ['ok', 'failed', 'refused'];
+
+export function parseRailPolicy(doc: unknown): { policy: RailPolicy | null; errors: string[] } {
+  const base = parseStagePolicy(doc, RAIL_STAGE);
+  const errors = [...base.errors];
+  const d = isObj(doc) ? doc : {};
+  const kinds = (base.policy?.paths ?? []).filter(p => p.match).map(p => p.id);
+  const installKinds = strs(d.install_kinds) ?? [];
+  for (const k of installKinds) if (!kinds.includes(k)) errors.push(`install_kinds: ${k} is not a path`);
+  const subscribers = strs(d.subscribers) ?? [];
+  for (const s of subscribers) if (!ADDR_RE.test(s)) errors.push(`subscribers: ${s} is not an address`);
+  const actor = isObj(d.actor) ? d.actor : {};
+  const actorEnv = strs(actor.env) ?? [];
+  if (!actorEnv.length || !actorEnv.every(e => ENV_RE.test(e))) errors.push('actor.env: the env names that carry the actor');
+  const inc = isObj(d.incident) ? d.incident : {};
+  const keyPrefix = typeof inc.key_prefix === 'string' && SLUG_RE.test(inc.key_prefix) ? inc.key_prefix : null;
+  if (!keyPrefix) errors.push('incident.key_prefix: a slug');
+  const kpis: RailKpi[] = [];
+  for (const [i, raw] of (Array.isArray(d.kpis) ? d.kpis : []).entries()) {
+    const k = isObj(raw) ? raw : {};
+    const name = typeof k.name === 'string' && /^[a-z][a-z0-9_]{0,62}$/u.test(k.name) ? k.name : null;
+    const agg = k.agg === 'count' || k.agg === 'last_age_min' ? k.agg : null;
+    const windowH = typeof k.window_h === 'number' && k.window_h > 0 ? k.window_h : null;
+    const kk = k.kind === undefined ? null : strs(k.kind);
+    const outcome = k.outcome === undefined ? null : (OUTCOMES as readonly unknown[]).includes(k.outcome) ? k.outcome as RailOutcome : undefined;
+    if (!name || !agg || !windowH || (k.kind !== undefined && !kk) || outcome === undefined) { errors.push(`kpis[${i}]: name · agg(count|last_age_min) · window_h · kind[] · outcome`); continue; }
+    for (const x of kk ?? []) if (!kinds.includes(x)) errors.push(`kpis[${i}]: kind ${x} is not a path`);
+    kpis.push({ name, kinds: kk, outcome, agg, windowH });
+  }
+  if (errors.length || !base.policy) return { policy: null, errors };
+  return { errors: [], policy: { ...base.policy, title: typeof d.title === 'string' ? d.title : RAIL_STAGE, kinds, installKinds, subscribers, actorEnv,
+    terminalHuman: actor.terminal_human === true, incident: { keyPrefix: keyPrefix!, severity: typeof inc.severity === 'string' ? inc.severity : 'P1' }, kpis } };
+}
+
+export function loadRailPolicy(root?: string): { policy: RailPolicy | null; errors: string[] } {
+  const base = loadStagePolicy(RAIL_STAGE, root);
+  return base.policy ? parseRailPolicy(base.policy.doc) : { policy: null, errors: base.errors };
+}
+
+// ── actor ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const ACTOR_RE = /^[A-Za-z][A-Za-z0-9._:/@-]{0,79}$/u;
+/** The actor: the first set env name the YAML lists · else a person at a terminal (`human:<user>`) when the YAML allows it ·
+ *  else null (refused). An actor that is not a plain name is refused (no free text in the actor column). */
+export function resolveActor(policy: Pick<RailPolicy, 'actorEnv' | 'terminalHuman'>, env: Readonly<Record<string, string | undefined>>, terminal: { tty: boolean; user: string | null }): { actor: string; basis: string } | null {
+  for (const name of policy.actorEnv) {
+    const v = env[name]?.trim();
+    if (v) return ACTOR_RE.test(v) ? { actor: v, basis: `env:${name}` } : null;
+  }
+  if (policy.terminalHuman && terminal.tty && terminal.user && ACTOR_RE.test(`human:${terminal.user}`)) return { actor: `human:${terminal.user}`, basis: 'terminal' };
+  return null;
+}
+
+// ── the door ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface RailIo {
+  readonly stateRoot: string;
+  readonly policy: RailPolicy;
+  readonly host: string;
+  /** The incident port (kit/incident raise) — an actor-less request opens one incident to the owner. */
+  readonly incident?: (i: { key: string; owner: string; severity: string; detail: string; refs: readonly string[] }) => void;
+}
+export interface RailRequestInput {
+  readonly kind: string;
+  readonly door: string;
+  readonly actor: { actor: string; basis: string } | null;
+  readonly why?: string | null;
+  readonly approval?: string | null;
+  readonly target?: string | null;
+}
+export type RailRequestResult = { ok: true; id: string } | { ok: false; id: string; reason: string; incidentKey: string | null };
+
+const clip = (s: string | null | undefined, n: number): string | undefined => (s && s.trim() ? s.trim().slice(0, n) : undefined);
+const NO_REASON = '(사유 없음)';
+
+/** Open one request at the rail door. Actor-less → a refused row ⊕ one incident (the work must not run). A request row that
+ *  cannot be written refuses too (fail-closed: no unrecorded install). */
+export function openRequest(io: RailIo, input: RailRequestInput, now: Date = new Date()): RailRequestResult {
+  const p = io.policy;
+  const id = requestId(RAIL_STAGE, now);
+  if (!p.kinds.includes(input.kind)) return { ok: false, id, reason: `kind ${input.kind} is not a rail path (${p.kinds.join('|')})`, incidentKey: null };
+  const target = clip(input.target, 64);
+  const row = (actor: string, extra: Partial<StageRow> = {}, meta: Obj = {}): StageRow => ({ stage: RAIL_STAGE, id, phase: 'request', at: now.toISOString(), actor,
+    reason: clip(input.why, 300) ?? NO_REASON, path: pathOf(p.paths, { kind: input.kind }), subject: io.host,
+    ...(clip(input.approval, 200) ? { approval: clip(input.approval, 200) } : {}), ...extra,
+    meta: { kind: input.kind, host: io.host, door: input.door, ...(target ? { target } : {}), ...meta } });
+  if (!input.actor) {
+    const reason = `no actor — set one of ${p.actorEnv.join(' · ')}${p.terminalHuman ? ' (or run it from a terminal)' : ''}`;
+    appendStage(io.stateRoot, row(NO_ACTOR, { outcome: 'refused' }, { rc: null, detail: reason }));
+    const key = `${p.incident.keyPrefix}:${io.host}:${input.kind}`;
+    try { io.incident?.({ key, owner: p.owner, severity: p.incident.severity, refs: [`stage-ledger:${RAIL_STAGE}:${id}`],
+      detail: `rail ${input.kind} 요청에 행위자 없음 — 거부(설치 안 함) · 호스트 ${io.host} · 문 ${input.door}${target ? ` · 대상 ${target.slice(0, 12)}` : ''}` }); } catch { /* the refused row is the record */ }
+    return { ok: false, id, reason, incidentKey: key };
+  }
+  if (!appendStage(io.stateRoot, row(input.actor.actor, {}, { actorBasis: input.actor.basis }))) return { ok: false, id, reason: 'rail ledger write failed', incidentKey: null };
+  return { ok: true, id };
+}
+
+/** Close a request with its result (fail-soft — a missing result leaves the request «open» in the projection). */
+export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null }, now: Date = new Date()): boolean {
+  const outcome: RailOutcome = r.outcome ?? (r.rc === 0 ? 'ok' : 'failed');
+  return appendStage(io.stateRoot, { stage: RAIL_STAGE, id: req.id, phase: 'result', at: now.toISOString(), actor: req.actor, reason: `rc=${r.rc ?? 'none'}`,
+    path: pathOf(io.policy.paths, { kind: req.kind }), subject: io.host, outcome: outcome === 'ok' ? 'done' : outcome === 'refused' ? 'refused' : 'lost',
+    meta: { rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}) } });
+}
+
+/** request → work → result in one call. The work never runs when the request is refused. */
+export async function throughDoor<T>(io: RailIo, input: RailRequestInput, work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome }>, now: () => Date = () => new Date()):
+  Promise<{ refused: true; reason: string; id: string; incidentKey: string | null } | { refused: false; id: string; value: T }> {
+  const req = openRequest(io, input, now());
+  if (!req.ok) return { refused: true, reason: req.reason, id: req.id, incidentKey: req.incidentKey };
+  const ref = { id: req.id, kind: input.kind, door: input.door, actor: input.actor!.actor };
+  try {
+    const r = await work(req.id);
+    closeRequest(io, ref, r, now());
+    return { refused: false, id: req.id, value: r.value };
+  } catch (e) {
+    closeRequest(io, ref, { rc: null, outcome: 'failed', detail: `threw: ${String(e).slice(0, 300)}` }, now());
+    throw e;
+  }
+}
+
+// ── projection ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface RailEntry {
+  readonly id: string; readonly kind: string; readonly host: string; readonly door: string;
+  readonly actor: string | null; readonly why: string | null; readonly approval: string | null; readonly target: string | null;
+  readonly requestedAt: string; readonly endedAt: string | null; readonly rc: number | null;
+  readonly outcome: RailOutcome | 'open'; readonly detail: string | null;
+}
+export interface RailProjection {
+  readonly entries: readonly RailEntry[];
+  readonly last: RailEntry | null;
+  readonly lastByHost: Readonly<Record<string, RailEntry>>;
+  readonly lastByKind: Readonly<Record<string, RailEntry>>;
+}
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+export function readRailRows(stateRoot: string, limit = 5000): StageRow[] { return readStage(stateRoot, RAIL_STAGE, limit); }
+
+/** The shared projection (one line per request) read as rail entries (kind · host · door · rc from meta). */
+export function projectRail(rows: readonly StageRow[], filter: { host?: string | null } = {}): RailProjection {
+  const entries: RailEntry[] = projectStage(rows).lines.map((l): RailEntry => {
+    const m = l.meta as Obj;
+    return { id: l.id, kind: str(m.kind) ?? l.path, host: str(m.host) ?? l.subject, door: str(m.door) ?? '?',
+      actor: l.actor === NO_ACTOR ? null : l.actor, why: l.reason === NO_REASON ? null : l.reason, approval: l.approval ?? null, target: str(m.target),
+      requestedAt: l.at, endedAt: l.doneAt ?? null, rc: typeof m.rc === 'number' ? m.rc : null,
+      outcome: l.outcome === 'done' ? 'ok' : l.outcome === 'refused' ? 'refused' : l.outcome ? 'failed' : 'open', detail: str(m.detail) };
+  }).filter(e => !filter.host || e.host === filter.host).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
+  const lastByHost: Record<string, RailEntry> = {}; const lastByKind: Record<string, RailEntry> = {};
+  for (const e of entries) { lastByHost[e.host] = e; lastByKind[e.kind] = e; }
+  return { entries, last: entries.at(-1) ?? null, lastByHost, lastByKind };
+}
+
+/** The KPI numbers, every formula from rail.yaml. last_age_min = minutes since the newest matching entry (null = none). */
+export function railKpis(policy: RailPolicy, proj: RailProjection, now: Date): Record<string, number | null> {
+  const out: Record<string, number | null> = {};
+  for (const k of policy.kpis) {
+    const since = now.getTime() - k.windowH * 3_600_000;
+    const hit = proj.entries.filter(e => (!k.kinds || k.kinds.includes(e.kind)) && (!k.outcome || e.outcome === k.outcome) && Date.parse(e.requestedAt) >= since);
+    out[k.name] = k.agg === 'count' ? hit.length : hit.length ? Math.round((now.getTime() - Date.parse(hit.at(-1)!.endedAt ?? hit.at(-1)!.requestedAt)) / 60_000) : null;
+  }
+  return out;
+}
+
+/** The newest install-kind entry (the situation board's «마지막 설치»). */
+export function lastInstall(policy: RailPolicy, proj: RailProjection): RailEntry | null {
+  return proj.entries.filter(e => policy.installKinds.includes(e.kind)).at(-1) ?? null;
+}
+
+/** A target shown short: the trailing commit (12) of a sha or a version dir «versions/<판>-dev.<sha12>», else the first 32 chars. */
+export const shortTarget = (t: string): string => /([0-9a-f]{12,40})$/u.exec(t)?.[1]?.slice(0, 12) ?? t.slice(0, 32);
+
+export const entryLine = (e: RailEntry): string =>
+  `${e.requestedAt.slice(5, 16).replace('T', ' ')}Z ${e.host} ${e.kind} ${e.outcome}${e.rc !== null ? ` rc=${e.rc}` : ''} · 행위자 ${e.actor ?? '없음'}${e.why ? ` · 사유 ${e.why.slice(0, 60)}` : ''}${e.target ? ` · 대상 ${shortTarget(e.target)}` : ''} · 문 ${e.door}`;
+
+/** One line for the situation board: «마지막 설치 11-30 17:29Z <host> rollback ok · 행위자 RAIL-CANARY · <sha12>». */
+export const lastInstallLine = (e: { at: string; host: string; kind: string; outcome: string; actor: string | null; target: string | null } | null | undefined): string =>
+  e ? `마지막 설치 ${e.at.slice(5, 16).replace('T', ' ')}Z ${e.host} ${e.kind} ${e.outcome} · 행위자 ${e.actor ?? '없음'}${e.target ? ` · ${shortTarget(e.target)}` : ''}` : '';
+
+export function defaultHost(): string { return (hostname().split('.')[0] || 'unknown').toLowerCase(); }
+export function terminalOf(): { tty: boolean; user: string | null } {
+  let user: string | null = null;
+  try { user = userInfo().username; } catch { user = process.env.USER ?? null; }
+  return { tty: process.stdin.isTTY === true && process.stdout.isTTY === true, user };
+}

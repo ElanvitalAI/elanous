@@ -25,6 +25,7 @@ import { recordAction } from '../fed-state/actions.js';
 import { crownRecordInput, pointDecisionToBus } from '../kit/decision-bus/index.js';
 import { BUS_HQ_SPACE } from '../op-context-bus/spaces.js';
 import { BUS_COORDINATOR_SEAT } from '../op-context-bus/seat-turn.js';
+import { registerCrownConflictLint } from './crown-conflict-cli.js';
 // Preserve the formatter export for existing consumers of this CLI module.
 export { formatDecisionRow } from './decision-list-format.js';
 
@@ -103,6 +104,7 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
   // This flag takes a reason, not Commander's negated boolean default.
   noXcheck.negate = false;
   const root = program.command('decisions').description('대표 결정 원장 · 로컬 전용').option('--hq-override', '본부 임대 거부를 관측하며 수동 우회');
+  registerCrownConflictLint(root, out);
   const mayWrite = (command: string, override?: boolean) => {
     const ledgerRoot = config.stateDir ?? elanousStateRoot();
     if (command !== 'linear-sync' && isIsolatedLedgerWriteRoot(ledgerRoot)) {

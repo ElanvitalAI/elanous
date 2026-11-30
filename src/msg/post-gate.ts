@@ -13,7 +13,7 @@ import {
 import { appendDiverted, divertedRoot, divertedSendersSince, pendingDiverted, turnsLastHour, type DivertedEntry, type DivertedLedger } from './diverted-mail.js';
 import { answersReceiverAsk, ledgerDelegationFacts, type DelegationFacts } from './delegation-facts.js';
 import { floodExempt } from '../tui/seat-mail-flood.js';
-import { cancelProxyLane, commitProxyLane, isProxySeat, PROXY_LANE_PER_HOUR, proxyBodyHash, proxyLaneLine, proxyLaneVerdict, reserveProxyLane, PROXY_LANE_REF, type ProxyLaneVerdict } from './proxy-lane.js';
+import { cancelProxyLane, commitProxyLane, proxyDedupeKey, proxyLaneBatches, proxyLaneLine, proxyLaneVerdict, reserveProxyLane, PROXY_LANE_REF, type ProxyLaneVerdict } from './proxy-lane.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -29,15 +29,17 @@ export interface PostGateDeps {
   delegation?: DelegationFacts;
   config?: BackpressureConfig;
   /**
-   * CLAUDE-OP-PROXY-LANE — judge ⊕ reserve one lane slot atomically; `cancel` releases it when the row is not written.
-   * Absent = no budget ledger (the verdict runs on an empty history · the lane still routes).
+   * CLAUDE-OP-PROXY-LANE — judge ⊕ reserve one dedupe slot atomically; `cancel` releases it when the row is not written.
+   * Absent = no dedupe ledger (the verdict runs on an empty history · the lane still routes).
    */
   proxyLane?: {
-    reserve(to: string, post: { hash: string; answer: boolean }, nowMs: number): { verdict: ProxyLaneVerdict; token?: string };
+    reserve(to: string, post: { hash: string; batch: boolean }, nowMs: number): { verdict: ProxyLaneVerdict; token?: string };
     cancel(to: string, token: string): void;
     commit(to: string, token: string): void;
   };
   append?: (ledger: DivertedLedger, entry: DivertedEntry) => void;
+  /** PROXY-LANE-P0-EXEMPT — posts queued in the receiver's proxy digest (for the sender's «n queued» line). */
+  proxyDigestQueued?(to: string): number;
   now?: () => Date;
   log?: (event: string, data: Record<string, unknown>) => void;
 }
@@ -93,28 +95,41 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   const selfPulseBeat = env.from.toUpperCase() === 'OP' && env.to.toUpperCase() === 'OP'
     && shape.kind === 'beat' && /\[pulse [^\]\s]+\]/.test(env.body);
   let dest = selfPulseBeat ? 'mailbox' : postDestination({ ...shapeIn, cls: shape.cls, needsReply: shape.needsReply, ...(answersAsk ? { answersReceiverAsk: true } : {}) });
-  // CLAUDE-OP-PROXY-LANE — a proxy post of a lane kind is mail on the lane: own budget (answers outside it) ⊕ dedupe.
+  // CLAUDE-OP-PROXY-LANE ⊕ PROXY-LANE-P0-EXEMPT — a proxy post of a lane kind is never folded by a count: duplicate →
+  // refused · info at normal priority → the receiver's next-turn digest (a mail row) · everything else → mail at once.
   let lane: { refs: string[]; line: string; cancel: () => void; commit: () => void } | null = null;
   if (dest === 'mailbox' && isSeatAddress(env.to) && !env.crownDirective && proxyLaneEligible(shapeIn)) {
-    const hash = proxyBodyHash(env.body);
+    const hash = proxyDedupeKey(env.body, env.refs ?? null);
+    const batch = proxyLaneBatches({ kind: shape.kind, priority: env.priority ?? null, answer: answersAsk });
     let reserved: { verdict: ProxyLaneVerdict; token?: string };
-    try { reserved = deps.proxyLane ? deps.proxyLane.reserve(env.to, { hash, answer: answersAsk }, now.getTime()) : { verdict: proxyLaneVerdict([], { hash, answer: answersAsk }, now.getTime()) }; }
+    try { reserved = deps.proxyLane ? deps.proxyLane.reserve(env.to, { hash, batch }, now.getTime()) : { verdict: proxyLaneVerdict([], { hash, batch }, now.getTime()) }; }
     catch (error) {
-      // The ledger is a meter: an unreadable/locked ledger lets the post through unmetered (logged) rather than lose it.
+      // The ledger is a dedupe meter: an unreadable/locked ledger lets the post through as mail (logged) rather than lose it.
       log('msg.proxy-lane.ledger-failed', { to: env.to, error: String(error).slice(0, 160) });
-      reserved = { verdict: { verdict: 'pass', used: 0 } };
+      reserved = { verdict: { verdict: 'immediate' } };
     }
-    const verdict = reserved.verdict;
+    let verdict = reserved.verdict;
+    const token = reserved.token;
+    const to = env.to;
+    const cancel = (): void => { if (token && deps.proxyLane) { try { deps.proxyLane.cancel(to, token); } catch { /* an uncommitted slot lapses after the pending window */ } } };
+    const commit = (): void => { if (token && deps.proxyLane) { try { deps.proxyLane.commit(to, token); } catch { /* an uncommitted slot lapses: dedupe under-counts, mail is never lost */ } } };
+    if (verdict.verdict === 'batched') {
+      try {
+        append('proxy-digest', entry(env.to));
+        commit();
+        let queued = 1;
+        try { queued = deps.proxyDigestQueued ? Math.max(1, deps.proxyDigestQueued(env.to)) : 1; } catch { queued = 1; }
+        log('msg.proxy-lane', { from: env.from, to: env.to, verdict: 'batched', kind: shape.kind, queued });
+        return { action: 'divert', ledger: 'proxy-digest', shape, urgent, line: proxyLaneLine(env.to, verdict, queued) };
+      } catch (error) {
+        // A digest that cannot be queued is sent as mail now — never dropped.
+        log('msg.proxy-lane.digest-failed', { to: env.to, error: String(error).slice(0, 160) });
+        verdict = { verdict: 'immediate' };
+      }
+    }
     log('msg.proxy-lane', { from: env.from, to: env.to, verdict: verdict.verdict, kind: shape.kind, ...(answersAsk ? { answer: true } : {}) });
     if (verdict.verdict === 'duplicate') return { action: 'refuse', error: proxyLaneLine(env.to, verdict) };
-    if (verdict.verdict === 'over-budget') dest = 'coach-note';
-    else {
-      const token = reserved.token;
-      const to = env.to;
-      lane = { refs: [...(env.refs ?? []), PROXY_LANE_REF], line: proxyLaneLine(env.to, verdict),
-        cancel: () => { if (token && deps.proxyLane) { try { deps.proxyLane.cancel(to, token); } catch { /* an uncommitted slot lapses after the pending window */ } } },
-        commit: () => { if (token && deps.proxyLane) { try { deps.proxyLane.commit(to, token); } catch { /* an uncommitted slot lapses: budget/dedupe under-count, mail is never lost */ } } } };
-    }
+    lane = { refs: [...(env.refs ?? []), PROXY_LANE_REF], line: proxyLaneLine(env.to, verdict), cancel, commit };
   }
   if (dest !== 'mailbox') {
     try {
@@ -122,7 +137,6 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
       log('msg.post.diverted', { from: env.from, to: env.to, ledger: dest });
       return { action: 'divert', ledger: dest, shape, urgent,
         line: dest === 'self-wake' ? `self-mail → scheduled wake for ${env.to} (not a mailbox row)`
-          : isProxySeat(env.from) && proxyLaneEligible(shapeIn) ? `${proxyLaneLine(env.to, { verdict: 'over-budget', used: PROXY_LANE_PER_HOUR })}`
           : `coach injection → coach note for ${env.to} (one line per 30 min in its next turn · not mail)` };
     } catch (error) { log('msg.post.divert-failed', { from: env.from, to: env.to, ledger: dest, error: String(error).slice(0, 160) }); }
   }
@@ -173,6 +187,7 @@ export function storeGateDeps(store: { unreadCount(to: string): number; actionab
     ...(store.db ? { correspondentsLastHour: (to: string) => correspondentsLastHour(store.db!, to, Date.now(), root) } : {}),
     config: readBackpressureConfig(root),
     proxyLane: { reserve: (to, post, nowMs) => reserveProxyLane(root, to, post, nowMs), cancel: (to, token) => cancelProxyLane(root, to, token), commit: (to, token) => commitProxyLane(root, to, token) },
+    proxyDigestQueued: (to) => pendingDiverted('proxy-digest', to, root).length,
     append: (ledger, entry) => appendDiverted(ledger, entry, root),
   };
 }

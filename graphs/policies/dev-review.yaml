@@ -33,29 +33,23 @@ cell_review:
   append_only: true
   max_chars: 900
 
-# pre-impl@1 — core vs edge split before implementation. An independent edge becomes its FU cell NOW, with the judge's own
-# FU id («<cell>-FU-<sha8 of the edge text>» · sign-decision edgeFus) so the later sign finds it and adds nothing.
-pre_impl:
-  edge_fu: open-now
-  max_fu_per_cell: 1
-  fu_priority: P2
-
-# post-impl@1 — the first pregate receipt of a PR (PREGATE-GREEN ⊕ PREGATE-RED lane «<pr>-<head12>-<host>»). The criterion is
-# re-checked against the PR's own facts by assessCriterionForSign (the judge's sign decision): a cited contradiction = the
-# judge WILL refuse → one ledger line on the cell before the judge sees it; unmet edges → FU cells (same ids as the judge).
+# NO-AUTO-PAPER-CELLS (대표 11-29 17:0x «엣지 FU 는 만들지 않는다 · 과한 리뷰 지적 리젝 후 머지 · 보안4 실결함만» ⊕ 11-22 «같은 head
+# 영수 + focused exit 0 충분») — the review creates NO cell. 0.4.1 (11-30 05:2x): 41 edge FU cells from pre-impl/post-impl
+# (139 closed before) — CELL-REVIEW-FU-ONE-PER-PARENT («one per parent») only folded them. Now:
+#   pre-impl@1  — core vs edge split; an edge is counted on the ledger row, nothing is written to the board.
+#   post-impl@1 — the first pregate receipt of a PR (PREGATE-GREEN ⊕ PREGATE-RED lane «<pr>-<head12>-<host>») re-checked by
+#                 assessCriterionForSign (the judge's sign decision) on the PR's own facts:
+#                   the judge refuses (a cited gap on a same_pr_fix PR) → ONE PR comment «같은 PR 안 수리 요청» ⊕ one cell line
+#                   the judge signs with rejected findings / unmet edges (shouldFix · TOCTOU · 측정 정밀도 · 이론) → ONE PR comment
+#                   «리젝 사유» and nothing else
 post_impl:
   trigger: first-pregate
   max_prs_per_tick: 3
-  max_fu_per_pr: 1
   # a lane older than the first scan is history, not a «first pregate» (the first tick sets the watermark, reviews nothing)
   watermark: first-scan
 
-# CELL-REVIEW-FU-ONE-PER-PARENT ⊕ SUPPLY-UNBLOCK (11-29 16:5x: the review opened an FU per «edge / failure path» clause and
-# FUs of FUs — 16:52 three cells · 16:55 three more; parent-unfinished FUs reached the pool and looped claim → block).
-# One FU cell per parent across pre-impl and post-impl (FU cells already on the board count) · an FU cell (id «<parent>-FU-<sha8>»
-# or «<parent>-FU») never opens an FU of its own · every FU gets its parent as predecessor (not offered before the parent is done).
-follow_up:
-  max_per_parent: 1
+# The same-PR-fix classes are the judge line's (graphs/policies/judging.yaml `same_pr_fix` · src/kit/requirement-judge/same-pr-fix.ts):
+# the review reads the judge's own sign decision, it does not classify on its own.
 
 ledger:
   file: dev-review/ledger.jsonl   # under the instance state root

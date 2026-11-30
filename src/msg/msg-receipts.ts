@@ -15,12 +15,13 @@
 import type { Database } from 'bun:sqlite';
 import { debug } from '../debug/log.js';
 import { noteAnnounceReceipt } from './announce.js';
+import { immediateWithLockRetry } from './ledger-lock.js';
 
 export const RECEIPT_STATES = ['posted', 'delivered', 'seen', 'started', 'accepted', 'rejected', 'done', 'expired', 'overdue'] as const;
 export type ReceiptState = typeof RECEIPT_STATES[number];
 
 /** Who wrote the row — a structural actor name, never derived from message text. */
-export type ReceiptSource = 'ledger' | 'tui-queue' | 'tui-mail-wake' | 'dashboard-inbox' | 'cli' | 'cli-ack' | 'tool-ack' | 'plan' | 'turn-snapshot';
+export type ReceiptSource = 'ledger' | 'tui-queue' | 'tui-mail-wake' | 'dashboard-inbox' | 'cli' | 'cli-ack' | 'tool-ack' | 'plan' | 'turn-snapshot' | 'loop-agent';
 
 export interface ReceiptInput {
   messageId: number;
@@ -193,7 +194,8 @@ export function recordReceiptOn(db: Database, input: ReceiptInput, now: () => Da
   if (input.state === 'rejected' && !input.reason?.trim()) throw new Error('rejected needs a reason');
   // §4a 불변식 9 — 근거 없는 done 은 done 이 아니다.
   if (input.state === 'done' && !input.evidence?.trim()) throw new Error('done needs evidence');
-  const outcome = db.transaction((): { outcome: ReceiptRecordOutcome; message?: ReceiptMessage } => {
+  // MSG-LEDGER-LOCK-CONTENTION — a BEGIN that met a locked ledger is retried (jittered · logged) before the receipt is lost.
+  const outcome = immediateWithLockRetry(db, 'msg.receipt', (): { outcome: ReceiptRecordOutcome; message?: ReceiptMessage } => {
     const message = db.query('SELECT recipient, kind, intent FROM msg_messages WHERE id = ?').get(input.messageId) as ReceiptMessage | null;
     if (message === null) return { outcome: { recorded: false, reason: 'unknown-message', current: null } };
     const states = (db.query('SELECT state FROM msg_receipts WHERE message_id = ? AND recipient = ?')
@@ -218,7 +220,7 @@ export function recordReceiptOn(db: Database, input: ReceiptInput, now: () => Da
     // ANNOUNCE-UPTAKE — a forward receipt on an announce leaves its uptake event (delivered · turn) in the same transaction.
     if (message.kind === 'announce') noteAnnounceReceipt(db, input, now);
     return { outcome: { recorded: true, receipt: fromReceiptRow(row) }, message };
-  }).immediate();
+  });
   if (outcome.outcome.recorded && outcome.message) {
     const { receipt } = outcome.outcome;
     const message = outcome.message;

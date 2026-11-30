@@ -3,12 +3,12 @@
 // day's signs through that gate signed 3). Each scene drives the REAL judge-butler wake (wakeButler → runTick → the shared kit
 // assessCriterionForSign → the REAL decomposeDoneCriterion / classifyBoardRequirements) over facts from the REAL collector.
 // Only the outside is faked: the LLM (a callLLM that answers like the live model did, or fails like a 429), gh pr view, the
-// receipt reader, the checklist write and the FU ledger. Five seeds per scene, both engines (legacy v2 wake · graph v3 wake).
+// receipt reader and the checklist write; the FU ledger only observes that no cell is ever added (NO-AUTO-PAPER-CELLS). Five seeds per scene, both engines (legacy v2 wake · graph v3 wake).
 // Seed 1..5 replay live criterion texts (YAML-DEF-LOADER · LAND10-AUTOFIX-LANE · FED-ANALYST-LOOP-AGENT · JEV-MEMORY-RECALL · GOAL-AUTHORING-VERIFY-PLAN). Expectations are independent literals (rule 11).
 import { classifyBoardRequirements, decomposeDoneCriterion } from '../../../kit/requirement-judge/index.js';
 import type { CellIn } from '../../../judge-butler/done-when.js';
 import type { SimWorldEngine, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
-import { fail, row, same, wake, yellow, type CriterionSide, type FuLedger, type SimPr } from './judge-binding.js';
+import { fail, row, same, wake, yellow, type CriterionSide, type FuLedger, type Outcome, type SimPr } from './judge-binding.js';
 
 /** Per seed (1..5): the live doneCriterion of a cell signed or refused on 11-28 (copied from the 0.3.39 board). */
 const LIVE_CRITERIA: readonly string[] = [
@@ -49,14 +49,21 @@ const declared = (pr: number, cell: string): SimPr => ({ pr, title: `fix(x): ${c
 /** The cell with this doneCriterion — null = the key absent (the live «no criterion» shape). */
 const withCriterion = (c: CellIn, criterion: string | null): CellIn =>
   Object.fromEntries(Object.entries({ ...c, doneCriterion: criterion }).filter(([, v]) => v !== null)) as unknown as CellIn;
-const unverified = (cell: string, why: string) => `${cell} — 판정 미확인 부분 검증: ${why} (서명 근거 = 같은 head 영수 + focused exit 0 · 미재현 추론 = FU)`;
-/** FU-FLOOD: the folded kinds' E4 cell (title · the one evidence line) — literal forms. */
-const e4Title = (cell: string) => `${cell} — E4 sim/test-universe evidence (green signed on same-head receipt + focused exit 0; 판정 미확인 부분 = 근거 줄)`;
-// a line written on another cell never cites a PR («#40586» would bind / judge that cell) — it reads «PR 40586»
-const e4Line = (why: string) => `판정 미확인 — ${why} (서명 근거 = same-head receipt + focused exit 0 · 미재현 추론 = FU)`.replace(/#(\d)/gu, 'PR $1');
-/** The body's own post-sign E4 FU (GREEN-DEFINITION-ONE · unchanged) — a cell signed with no E4 line gets it. */
-const bodyE4 = (cell: string) => `${cell} — E4 sim/test-universe evidence (green signed on same-head receipt + focused exit 0; E4 not run: no «완료 경계 증거 명령» in the title)`;
+/** NO-AUTO-PAPER-CELLS (대표 11-29): the one line a baseline sign writes on the signed cell itself — literal form (a PR ref reads «PR n»). */
+const noteLine = (why: string) => `판정 미확인 — ${why} (서명 근거 = same-head receipt + focused exit 0 · 미재현 추론 = 근거 줄 · 새 칸 없음)`.replace(/#(\d)/gu, 'PR $1');
+const signLine = (why: string) => `doneCriterion policy 1: baseline (same-head receipt + focused exit 0) · ${why} → 근거 줄`;
 const board = (fus: FuLedger) => Object.fromEntries([...fus].map(([id, f]) => [id, f.evidence ? { title: f.title, evidence: f.evidence } : { title: f.title }]));
+const waits = (evidence: string) => evidence.split('\n').filter(l => l.startsWith('E4 대기 — ')).length;
+/** The board after the wakes: no cell was ever added (the ports have no door for one) — the ledger must stay empty. */
+const noCells = (fus: FuLedger, seed: number, engine: string): SimWorldScenarioOutcome | null =>
+  fus.size ? fail('cell-created', `seed ${seed} ${engine}: ${JSON.stringify([...fus.keys()])} (want none — NO-AUTO-PAPER-CELLS)`) : null;
+/** One sign of `cell` with `why`: the baseline sign line ⊕ the note line ⊕ exactly one «E4 대기». */
+const signedWith = (out: Outcome, cell: string, why: string, seed: number, engine: string): SimWorldScenarioOutcome | null => {
+  const ev = out.evidence[cell] ?? '';
+  if (!ev.includes(signLine(why)) || !ev.includes(noteLine(why))) return fail('sign-line', `seed ${seed} ${engine}: ${cell}: ${ev} (want «${signLine(why)}» ⊕ «${noteLine(why)}»)`);
+  if (waits(ev) !== 1) return fail('e4-wait', `seed ${seed} ${engine}: ${cell}: ${waits(ev)} «E4 대기» lines (want 1)`);
+  return null;
+};
 const uncited = (quoted: string, words: string) => `필수 미충족 주장에 기준 구절·반대 근거 인용 없음 (${quoted}: ${words})`;
 const quote = (criterion: string) => `«${criterion.length > 80 ? `${criterion.slice(0, 79)}…` : criterion}»`;
 const vagueJudge: Judge = reqs => reqs.map(r => ({ id: r.id, classification: 'must', fulfilled: false, evidenceIds: [], reason: 'the evidence does not establish this behaviour', gap: 'not-shown', clause: '' }));
@@ -70,7 +77,7 @@ async function scene(ctx: SimWorldScenarioContext, tag: string, body: (seed: num
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'JB-CRIT-UNCERTAIN',
-    title: 'decomposition uncertain (its own review rejects) → green on same-head receipt + focused exit 0 · one line on «<cell>-E4» (the 11-28 04:34Z YAML-DEF-LOADER refusal) · no «-FU» cell',
+    title: 'decomposition uncertain (its own review rejects) → green on same-head receipt + focused exit 0 · one line on the cell itself (the 11-28 04:34Z YAML-DEF-LOADER refusal) · no cell',
     async run(ctx) {
       return scene(ctx, 'uncertain', async (seed, engine) => {
         const { stem, pr } = row(seed); const cell = `${stem}-UNSURE`;
@@ -79,18 +86,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           side({ decompose: 'review-rejects', judge: () => [] }, calls, fus));
         const why = 'doneCriterion 분해 불확실 (decomposition review rejected or uncertain)';
         if (!same(out.signed, [cell])) return fail('uncertain-not-signed', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)} refused ${JSON.stringify(out.refused)} (want [${cell}])`);
-        const want = { [`${cell}-E4`]: { title: e4Title(cell), evidence: e4Line(why) } };
-        if (!same(board(fus), want)) return fail('fu', `seed ${seed} ${engine}: ${JSON.stringify(board(fus))} (want ${JSON.stringify(want)})`);
-        if (!out.evidence[cell]!.includes(`doneCriterion policy 1: baseline (same-head receipt + focused exit 0) · ${why} → E4 칸 ${cell}-E4 근거 한 줄`)) return fail('sign-line', `seed ${seed} ${engine}: ${out.evidence[cell]}`);
+        const bad = noCells(fus, seed, engine) ?? signedWith(out, cell, why, seed, engine); if (bad) return bad;
         if (calls.n !== 2) return fail('llm-calls', `seed ${seed} ${engine}: ${calls.n} (want 2: decompose + review)`);
-        ctx.recorder.event('judge-criterion:uncertain', { seed, engine, signed: out.signed });
+        ctx.recorder.event('judge-criterion:uncertain', { seed, engine, signed: out.signed, cells: fus.size });
         return null;
       });
     },
   },
   {
     id: 'JB-CRIT-LLM-DOWN',
-    title: 'judge LLM down (429 · usage limit) or the judgment step failing → green on the baseline + «<cell>-FU» carrying the provider error · never a silent refusal',
+    title: 'judge LLM down (429 · usage limit) or the judgment step failing → green on the baseline + one line carrying the provider error on the cell · never a silent refusal · no cell',
     async run(ctx) {
       return scene(ctx, 'llm-down', async (seed, engine) => {
         const { stem, pr } = row(seed); const [down, judgeFail] = [`${stem}-DOWN`, `${stem}-JFAIL`];
@@ -102,17 +107,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const whyA = '판정 LLM 불가 (decomposition unavailable or malformed: codex 429 usage_limit_reached (resets 11:30))';
         const whyB = '판정 LLM 불가 (judging unavailable or malformed: judge model overloaded)';
         if (!same([...a.signed, ...b.signed], [down, judgeFail])) return fail('down-not-signed', `seed ${seed} ${engine}: ${JSON.stringify([a.signed, b.signed, a.refused, b.refused])}`);
-        const want = { [`${down}-FU`]: { title: unverified(down, whyA) }, [`${down}-E4`]: { title: bodyE4(down) }, [`${judgeFail}-FU`]: { title: unverified(judgeFail, whyB) }, [`${judgeFail}-E4`]: { title: bodyE4(judgeFail) } };
-        if (!same(board(fus), want)) return fail('fu', `seed ${seed} ${engine}: ${JSON.stringify(board(fus))} (want ${JSON.stringify(want)})`);
+        const bad = noCells(fus, seed, engine) ?? signedWith(a, down, whyA, seed, engine) ?? signedWith(b, judgeFail, whyB, seed, engine); if (bad) return bad;
         if (calls.n !== 1) return fail('llm-calls', `seed ${seed} ${engine}: ${calls.n} (want 1 — the first failing call ends the LLM layer)`);
-        ctx.recorder.event('judge-criterion:llm-down', { seed, engine, signed: [...a.signed, ...b.signed] });
+        ctx.recorder.event('judge-criterion:llm-down', { seed, engine, signed: [...a.signed, ...b.signed], cells: fus.size });
         return null;
       });
     },
   },
   {
     id: 'JB-CRIT-MUST-UNMET',
-    title: 'a must unmet WITH the cited clause ⊕ contradicting evidence → not green, the refusal quotes both · «unmet» without citation (the 04:40Z «필수 미충족» kind) → green + one line on «<cell>-E4»',
+    title: 'a must unmet WITH the cited clause ⊕ contradicting evidence on a data-loss / money PR → not green, the refusal quotes both · the same on an ordinary PR → green «리젝된 지적 1» · «unmet» without citation → green + one line · no cell',
     async run(ctx) {
       return scene(ctx, 'must-unmet', async (seed, engine) => {
         const { stem, pr } = row(seed); const [cited, vague, fake] = [`${stem}-CITED`, `${stem}-VAGUE`, `${stem}-FAKECITE`];
@@ -124,26 +128,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           [vague]: vagueJudge,
           [fake]: (reqs, ev) => reqs.map(r => ({ id: r.id, classification: 'must', fulfilled: false, evidenceIds: [ev[0]], reason: 'not implemented', gap: 'contradicted', clause: 'a clause the criterion never says' })),
         };
-        const one = (cell: string, n: number) => wake(ctx, `crit-unmet-${cell.toLowerCase()}-${engine}-s${seed}`, engine, [withCriterion(yellow(cell, `#${pr + n}`), criterion)], [declared(pr + n, cell)], [], undefined,
-          side({ decompose: 'one-must', judge: judgeBy[cell]! }, calls, fus));
-        const [c, v, x] = [await one(cited, 0), await one(vague, 1), await one(fake, 2)];
+        // JUDGE-REVIEW-ONE-LINE: the cited gap blocks only on a data-loss / money PR (judging.yaml same_pr_fix) — `cited` lands one
+        // (seed-alternating), `rejected` is the same cited gap on an ordinary PR (green · «리젝된 지적 1»)
+        const severe = seed % 2 ? `src/release-loop/checklist-crit-${seed}.ts` : `src/billing/crit-${seed}.ts`;
+        const rejected = `${stem}-REJECTED`; judgeBy[rejected] = judgeBy[cited]!;
+        const one = (cell: string, n: number, files?: string[]) => wake(ctx, `crit-unmet-${cell.toLowerCase()}-${engine}-s${seed}`, engine, [withCriterion(yellow(cell, `#${pr + n}`), criterion)], [declared(pr + n, cell)], [], undefined,
+          side({ decompose: 'one-must', judge: judgeBy[cell]! }, calls, fus), files ? { files: () => files } : undefined);
+        const [c, v, x, rj] = [await one(cited, 0, [severe]), await one(vague, 1), await one(fake, 2), await one(rejected, 3)];
+        if (!same(rj.signed, [rejected]) || !(rj.evidence[rejected] ?? '').includes(`리젝된 지적: «${clause.replace(/#(\d)/gu, 'PR $1')}» — the PR files touch only docs/ — no code path implements it (보안 4종·데이터 손실·돈 실결함 아님)`))
+          return fail('rejected-finding', `seed ${seed} ${engine}: signed ${JSON.stringify(rj.signed)} refused ${JSON.stringify(rj.refused)} · ${rj.evidence[rejected] ?? ''}`);
         if (c.signed.length) return fail('cited-must-signed', `seed ${seed} ${engine}: signed ${JSON.stringify(c.signed)} (want [])`);
         const refusal = `필수 미충족 — «${clause}» · 반대 근거 PR-${pr}: the PR files touch only docs/ — no code path implements it`;
         if (c.refused[cited] !== refusal) return fail('refusal-line', `seed ${seed} ${engine}: ${c.refused[cited] ?? 'no refusal'} (want ${refusal})`);
         if (!same([...v.signed, ...x.signed], [vague, fake])) return fail('uncited-not-signed', `seed ${seed} ${engine}: ${JSON.stringify([v.signed, x.signed, v.refused, x.refused])}`);
-        const want = {
-          [`${vague}-E4`]: { title: e4Title(vague), evidence: e4Line(uncited(quote(criterion), 'the evidence does not establish this behaviour')) },
-          [`${fake}-E4`]: { title: e4Title(fake), evidence: e4Line(uncited(quote(criterion), 'not implemented')) },
-        };
-        if (!same(board(fus), want)) return fail('fu', `seed ${seed} ${engine}: ${JSON.stringify(board(fus))} (want ${JSON.stringify(want)})`);
-        ctx.recorder.event('judge-criterion:must-unmet', { seed, engine, refused: [cited], signed: [vague, fake] });
+        const bad = noCells(fus, seed, engine) ?? signedWith(v, vague, uncited(quote(criterion), 'the evidence does not establish this behaviour'), seed, engine)
+          ?? signedWith(x, fake, uncited(quote(criterion), 'not implemented'), seed, engine); if (bad) return bad;
+        ctx.recorder.event('judge-criterion:must-unmet', { seed, engine, refused: [cited], signed: [vague, fake], cells: fus.size });
         return null;
       });
     },
   },
   {
     id: 'JB-CRIT-EMPTY',
-    title: 'a cell with no doneCriterion (53 of 137 yellow on the 11-28 board) → green on the baseline + «<cell>-FU» «doneCriterion 채우기» · no LLM call',
+    title: 'a cell with no doneCriterion (53 of 137 yellow on the 11-28 board) → green on the baseline + one line «doneCriterion 비어 있음» on the cell · no LLM call · no cell',
     async run(ctx) {
       return scene(ctx, 'empty', async (seed, engine) => {
         const { stem, pr } = row(seed); const cell = `${stem}-NOCRIT`;
@@ -151,44 +158,38 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const out = await wake(ctx, `crit-empty-${engine}-s${seed}`, engine, [withCriterion(yellow(cell, `#${pr}`), seed % 2 ? null : '   ')], [declared(pr, cell)], [], undefined,
           side({ decompose: 'one-must', judge: () => [] }, calls, fus));
         if (!same(out.signed, [cell])) return fail('empty-not-signed', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)} refused ${JSON.stringify(out.refused)}`);
-        const want = { [`${cell}-FU`]: { title: `${cell} — doneCriterion 채우기 (판정 집사가 같은 head 영수 + focused exit 0 으로 서명 · 기준이 비어 있었다)` }, [`${cell}-E4`]: { title: bodyE4(cell) } };
-        if (!same(board(fus), want)) return fail('fu', `seed ${seed} ${engine}: ${JSON.stringify(board(fus))} (want ${JSON.stringify(want)})`);
+        const bad = noCells(fus, seed, engine) ?? signedWith(out, cell, 'doneCriterion 비어 있음', seed, engine); if (bad) return bad;
         if (calls.n !== 0) return fail('llm-called', `seed ${seed} ${engine}: ${calls.n} LLM calls on an empty criterion (want 0)`);
-        ctx.recorder.event('judge-criterion:empty', { seed, engine, signed: out.signed });
+        ctx.recorder.event('judge-criterion:empty', { seed, engine, signed: out.signed, cells: fus.size });
         return null;
       });
     },
   },
   {
     id: 'JB-CRIT-RESIGN-NO-FU',
-    title: 'FU-FLOOD: the same cell re-signed (uncited «unmet» again) adds 0 FU cells and 0 duplicate lines · an existing «<cell>-E4» gets the line appended · ≤ follow_up.max_new_per_tick (3) new FU cells per tick, the rest wait a tick',
+    title: 'the same cell re-signed (uncited «unmet» again) adds 0 cells · an «-E4» already on the board is left as it was · five uncited cells in one tick all sign (no per-tick FU cap any more) and add 0 cells',
     async run(ctx) {
       return scene(ctx, 'resign', async (seed, engine) => {
         const { stem, pr } = row(seed); const criterion = criterionOf(seed);
-        const line = e4Line(uncited(quote(criterion), 'the evidence does not establish this behaviour'));
+        const why = uncited(quote(criterion), 'the evidence does not establish this behaviour');
         // ① re-sign: sign → (JUD sets it back · a new wake on the same board) → sign again
         const cell = `${stem}-RESIGN`; const fus: FuLedger = new Map();
         const s1 = await wake(ctx, `crit-resign1-${engine}-s${seed}`, engine, [withCriterion(yellow(cell, `#${pr}`), criterion)], [declared(pr, cell)], [], undefined, side({ decompose: 'one-must', judge: vagueJudge }, { n: 0 }, fus));
-        const after1 = JSON.stringify(board(fus));
         const s2 = await wake(ctx, `crit-resign2-${engine}-s${seed}`, engine, [withCriterion(yellow(cell, `#${pr}`), criterion)], [declared(pr, cell)], [], undefined, side({ decompose: 'one-must', judge: vagueJudge }, { n: 0 }, fus));
-        const want1 = { [`${cell}-E4`]: { title: e4Title(cell), evidence: line } };
         if (!same([...s1.signed, ...s2.signed], [cell, cell])) return fail('resign-not-signed', `seed ${seed} ${engine}: ${JSON.stringify([s1.signed, s2.signed, s1.refused, s2.refused])}`);
-        if (after1 !== JSON.stringify(want1) || !same(board(fus), want1)) return fail('resign-fu-added', `seed ${seed} ${engine}: after 1st ${after1} · after 2nd ${JSON.stringify(board(fus))} (want ${JSON.stringify(want1)} both)`);
-        // ② an «-E4» already on the board (GREEN-DEFINITION-ONE filed it earlier) → the line is appended, no new cell
+        const bad1 = noCells(fus, seed, engine) ?? signedWith(s1, cell, why, seed, engine) ?? signedWith(s2, cell, why, seed, engine); if (bad1) return bad1;
+        // ② an «-E4» already on the board (filed before NO-AUTO-PAPER-CELLS) → untouched: the line goes on the signed cell
         const old = `${stem}-OLDFU`; const fusOld: FuLedger = new Map([[`${old}-E4`, { title: `${old} — E4 sim/test-universe evidence (filed earlier)`, evidence: 'E4 pending' }]]);
         const s3 = await wake(ctx, `crit-resign3-${engine}-s${seed}`, engine, [withCriterion(yellow(old, `#${pr + 1}`), criterion)], [declared(pr + 1, old)], [], undefined, side({ decompose: 'one-must', judge: vagueJudge }, { n: 0 }, fusOld));
-        const want3 = { [`${old}-E4`]: { title: `${old} — E4 sim/test-universe evidence (filed earlier)`, evidence: `E4 pending\n${line}` } };
+        const want3 = { [`${old}-E4`]: { title: `${old} — E4 sim/test-universe evidence (filed earlier)`, evidence: 'E4 pending' } };
         if (!same(s3.signed, [old]) || !same(board(fusOld), want3)) return fail('existing-e4', `seed ${seed} ${engine}: ${JSON.stringify([s3.signed, board(fusOld)])} (want ${JSON.stringify(want3)})`);
-        // ③ cap: five uncited cells in one tick → 3 signed (3 new «-E4») · 2 wait with the reason · the next tick signs them
+        const bad3 = signedWith(s3, old, why, seed, engine); if (bad3) return bad3;
+        // ③ five uncited cells in one tick → all five sign · 0 cells (nothing to cap)
         const five = [1, 2, 3, 4, 5].map(i => `${stem}-CAP${i}`); const fusCap: FuLedger = new Map();
         const t1 = await wake(ctx, `crit-cap1-${engine}-s${seed}`, engine, five.map((id, i) => withCriterion(yellow(id, `#${pr + 10 + i}`), criterion)), five.map((id, i) => declared(pr + 10 + i, id)), [], undefined, side({ decompose: 'one-must', judge: vagueJudge }, { n: 0 }, fusCap));
-        const wait = 'FU 상한 3/틱 도달 — 다음 틱에 서명(새 FU 1)';
-        if (!same(t1.signed, five.slice(0, 3).sort()) || !same(t1.refused, { [five[3]!]: wait, [five[4]!]: wait }) || fusCap.size !== 3)
-          return fail('cap', `seed ${seed} ${engine}: signed ${JSON.stringify(t1.signed)} refused ${JSON.stringify(t1.refused)} fus ${fusCap.size} (want 3 · ${wait} ×2 · 3)`);
-        const t2 = await wake(ctx, `crit-cap2-${engine}-s${seed}`, engine, five.slice(3).map((id, i) => withCriterion(yellow(id, `#${pr + 13 + i}`), criterion)), five.map((id, i) => declared(pr + 10 + i, id)), [], undefined, side({ decompose: 'one-must', judge: vagueJudge }, { n: 0 }, fusCap));
-        const cellsNow = (m: FuLedger): number => m.size; // re-read after the second wake (no narrowing from the first check)
-        if (!same(t2.signed, five.slice(3).sort()) || cellsNow(fusCap) !== 5) return fail('cap-next-tick', `seed ${seed} ${engine}: signed ${JSON.stringify(t2.signed)} fus ${fusCap.size} (want 2 · 5)`);
-        ctx.recorder.event('judge-criterion:resign', { seed, engine, signed: [...s1.signed, ...s2.signed, ...s3.signed, ...t1.signed, ...t2.signed].length });
+        if (!same(t1.signed, [...five].sort()) || Object.keys(t1.refused).length) return fail('five', `seed ${seed} ${engine}: signed ${JSON.stringify(t1.signed)} refused ${JSON.stringify(t1.refused)} (want all 5 · none refused)`);
+        const bad5 = noCells(fusCap, seed, engine); if (bad5) return bad5;
+        ctx.recorder.event('judge-criterion:resign', { seed, engine, signed: [...s1.signed, ...s2.signed, ...s3.signed, ...t1.signed].length, cells: fus.size + fusCap.size });
         return null;
       });
     },

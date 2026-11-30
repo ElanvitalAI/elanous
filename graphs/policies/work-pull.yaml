@@ -85,3 +85,38 @@ door:
 # `--version` is that one board only. `eln fed snapshot` kpi.idleWithWork asks the same walk (src/fed-state/kpi.ts).
 fallthrough:
   next_boards: 5
+
+# WORK-STIMULUS-PULL (0.4.1 P0 · 대표 11-29 10:3x · Bonabeau·Theraulaz 1998 stigmergy) —
+# Each unclaimed cell emits a stimulus = priority_weight × age_factor × board_position_factor × unclaimed_factor.
+# Each hand has per-area response thresholds (from its seat contract · lowered by skill_step per area completion, floor min).
+# Idle hands pull cells with stimulus > threshold directly (reflex arc — 0 OP turns).
+# High-stimulus cells remaining unclaimed past supply_hole.unclaimed_min open ONE INCIDENT-ONE-OWNER-CLOCK case.
+stimulus:
+  enabled: true
+  priority_weight:
+    P0: 4.0
+    P1: 2.0
+    P2: 1.0
+    default: 0.8
+  age:
+    unit_min: 15
+    per_unit: 0.25
+    max_factor: 6.0
+  board_position:
+    decay_per_board: 0.15
+    min_factor: 0.25
+    roster_bonus: 0.5
+  unclaimed_factor: 1.0
+  threshold:
+    base: 0.75
+    home_area: 0.55
+    general_area: 0.75
+    skill_step: 0.1
+    min: 0.15
+  supply_hole:
+    min_stimulus: 3.0
+    unclaimed_min: 60
+    severity: P1
+    clock_min: 30
+    detector: WORK-STIMULUS-PULL
+    owner_fallback: DSP

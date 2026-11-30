@@ -165,7 +165,7 @@ export function sweepLoopHandSla(store: MsgStore, deps: LoopHandSlaDeps = {}): L
     if (to === hq) { toBeacon.push(move); continue; }
     if (deps.live === false) { moved.push(move); continue; }
     try {
-      const forward = forwardOnce(store, hand, to, `${receiver} has no ✋ responder — no outcome in ${waitedMin}m (SLA ${slaMin}m · hand-routes.yaml loopHands · ${hand.reason} → ${to})`,
+      const forward = forwardOnce(store, hand, to, `${receiver} 가 ${waitedMin}분 안에 ✋ 결과를 내지 못함(SLA ${slaMin}분 · hand-routes.yaml loopHands · ${hand.reason} → ${to}) · 근거 msg:${hand.id}`,
         true, hand.waitedMs, ladderDeps, group.members, [LOOP_HAND_SLA_REF]);
       if (!forward.fresh) continue;
       moved.push({ ...move, mailId: forward.mail.id });

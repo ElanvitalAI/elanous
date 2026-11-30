@@ -1,0 +1,61 @@
+# 손탭 건강 (hand-tab-health) — HAND-TAB-NORMALIZE (대표 11-30 05:2x «손탭 정상화, TA 정상화 둘 다 누가 책임소재를 쥐고 있는지 명확하게
+# 어싸인하고 액션이 없지 않도록 바로 조치»). A graph body on the shared kind tab-health.observe (src/loop-agent/v3/tab-health-kind.ts ⊕
+# src/kit/tab-health · no per-agent TS) — identity lives only in the owner's agent.yaml (D18): owner = loop:hand-steward (its
+# supervises: hand-tab-health · KPI hand_tab_healthy) · the hand pool's size and hosts stay the guardian's (hand-pool graph).
+# Observe: the fed snapshot rows (els pane state ⊕ build age ⊕ stalled ⊕ input queue ⊕ last turn ⊕ unread mail ⊕ hand cell) →
+# unhealthy hand tabs (working hands excluded) → restart on the SAME session (live TUI = seat-control migrate · exited =
+# --resume in the same workspace/folder · no work-release ritual) ≤ tab_restarts_per_tick → the one «eln work next» wake →
+# tab_restarts_before_incident restarts that did not heal → one incident (owner GUARDIAN · coordinator OP).
+graph_id: hand-tab-health
+version: 1
+supervisors:
+  - { ref: 'loop:hand-steward@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: "손탭 건강 (hand-tab-health) — 그래프 몸 · 주인 hand-steward"
+  managed_by: trigger-registry
+  description: "건강하지 않은 손탭 0 · 15분 넘게 아픈 손탭 0 — 같은 세션 재기동 → work next 깨움 → 2회 실패면 사건"
+  owner: OP   # exception cards (no tick · goal missed) and the KPI breach card — OP is hand-steward's L0
+  trigger: { cron: '*/5 * * * *' }
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/hand-tab-health/last-tick.json' }
+  failure: { goal_deadline_min: 8, max_attempts: 2, backoff_sec: [60] }
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: hand-tab-health   # state home <stateRoot>/loop-agents/hand-tab-health/
+  kind: tab-health.observe
+  address: DSP   # mail «from» = the owner supervisor (DSP · was HAND-STEWARD)
+  subject: "HND 손탭(fed snapshot 손 역할 · pane 있는 손) — seat-state·manifest 미등록 · 옛 build · 우편 감시 · 입력 대기열 · 마지막 턴 · 탭 종료 · bg 이주 지연"
+  goal: "건강하지 않은 손탭 0 · tab_sustain_min 넘게 아픈 손탭 0"
+  kpi: {"name":"hand_tab_healthy","at_most":0,"unit":"15분+ 아픈 손탭"}   # kept by loop:hand-steward (its agent.yaml supervises:)
+  done_when: ["15분 넘게 아픈 손탭 0","재기동한 손탭마다 work next 깨움 1회 또는 사건 1건"]
+  rights:
+    actions: ["restart-resume","wake-work-next","incident","recover"]
+    never_auto: ["일하는 손·진행 중 bg 작업 강제 중단","칸 반납·주인 변경(반납 의식)","pkill·패턴 kill","새 손 열기(손 풀 크기는 수호자)","HANDOFF 없이 세션 새로 시작"]
+    max_per_tick: 12
+    cooldown_min: 5
+  heartbeat_every_min: 5
+  escalate_after_min: 30
+  policies:
+    hand_tab_healthy_max: 0
+    max_per_tick: 12
+    cooldown_min: 5
+    escalate_after_min: 30
+    heartbeat_every_min: 5
+    subject_lost_ticks: 3
+    tab_mail_unread_min: 10            # 안 읽은 우편이 10분 = 우편 감시 미연결
+    tab_queue_stuck_min: 5             # 입력 대기열이 쉬는 탭에 5분 = 막힘
+    tab_no_turn_min: 30                # 칸·우편이 있는데 30분 턴 없음
+    tab_sustain_min: 15                # 11-30 15분 넘게 지속 0
+    tab_restarts_per_tick: 3           # 한 틱 최대 3
+    tab_restarts_before_incident: 2    # 재기동 2회 실패 = 사건
+    tab_restart_settle_min: 5          # 재기동 뒤 다음 사다리까지
+    tab_bg_defer_deadline_min: 60      # bg 실행 중 이주 지연 기한(넘으면 HITL · 강제 종료 없음)
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:hand-tab-health-graph-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

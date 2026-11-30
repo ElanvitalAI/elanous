@@ -3,7 +3,8 @@
 //   `eln work next` claim → startCellReviewDetached (spawn and return · never blocks the hand) → `eln work review cell <id>`
 //   graphs/triggers/dev-review-post-impl.yaml (first pregate receipt) → `eln work review scan` → post-impl@1 per new PR
 // 세 얼굴: 관측 = <stateRoot>/dev-review/ledger.jsonl ⊕ debug 'dev-review' · 판단 근거 = src/kit/dev-review (judge kit) ·
-//          수복과 인계 = written/strengthened criterion · FU cells · one evidence line; any port failure is a ledger row, never a stop.
+//          수복과 인계 = written/strengthened criterion · one PR comment (리젝 사유 / same-PR fix) · one evidence line — never a cell
+//          (NO-AUTO-PAPER-CELLS · 대표 11-29); any port failure is a ledger row, never a stop.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -12,14 +13,15 @@ import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { getElanousConfigDirOverride } from '../../elanous-config-dir.js';
 import { PROVIDERS, streamLLM } from '../../llm.js';
 import { activeBoardVersion } from '../../ops-dashboard/current-version.js';
-import { addItem, listChecklist, setItemIfSnapshot } from '../../release-loop/checklist.js';
+import { appendEvidenceLine, listChecklist, setItemIfSnapshot } from '../../release-loop/checklist.js';
 import { HQ_REPO_DIR } from '../../release-loop/green-triage.js';
+import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import { prCellBinding } from '../../land-graph/cell-link.js';
 import { pregateLane, scanPregateLane } from '../../loop-agent/bodies/run-lifecycle-shared.js';
 import { judgeLlmRoute, readJudgeLlmPolicy } from '../requirement-judge/index.js';
 import {
-  createDevReviewHandlers, fuParentOf, loadDevReviewPolicy, reviewUnitPath,
-  type CellReviewResult, type DevReviewLedgerRow, type DevReviewPolicy, type DevReviewPorts, type FuCell, type PostImplResult, type PreImplResult,
+  createDevReviewHandlers, loadDevReviewPolicy, reviewUnitPath,
+  type CellReviewResult, type DevReviewLedgerRow, type DevReviewPolicy, type DevReviewPorts, type PostImplResult, type PreImplResult,
 } from './index.js';
 
 const ledgerPath = (policy: DevReviewPolicy, root = effectiveInstanceRoot()): string => join(root, policy.ledgerFile);
@@ -29,7 +31,7 @@ export function readDevReviewLedger(policy: DevReviewPolicy, root = effectiveIns
   return readFileSync(p, 'utf8').split('\n').flatMap(l => { try { return l.trim() ? [JSON.parse(l) as DevReviewLedgerRow] : []; } catch { return []; } });
 }
 
-/** The board ports on the real checklist of `version` (snapshot-guarded writes, the judge butler's FU shape). */
+/** The board ports on the real checklist of `version` (snapshot-guarded writes) ⊕ the PR comment door (`gh pr comment`). */
 export function liveDevReviewPorts(version: string, opts: { write: boolean; policy: DevReviewPolicy; root?: string }): DevReviewPorts {
   const root = opts.root ?? effectiveInstanceRoot();
   const by = opts.policy.cellReview.writer;
@@ -45,19 +47,13 @@ export function liveDevReviewPorts(version: string, opts: { write: boolean; poli
         return true;
       } catch { return false; }
     },
-    addFollowUp: (fu: FuCell, priority) => {
-      if (item(fu.id)) return 'exists';
-      // SUPPLY-UNBLOCK (11-29) — the parent is the FU's predecessor: `eln work next` never offers it before the parent is done
-      const parent = fu.parent && fu.parent !== fu.id && item(fu.parent) ? [fu.parent] : undefined;
-      try { addItem(version, { id: fu.id, title: fu.title, priority: priority as 'P2', ...(parent ? { predecessors: parent } : {}), source: 'dev-review · DEV-REVIEW-COMMON (edge → FU before the sign)' }); return 'added'; } catch { return 'failed'; }
+    commentPr: (pr, body) => {
+      // through the gh door (GH-DOOR-SPAWN · budget/cooldown) — not a direct gh child
+      return runGhCliWithResult(['pr', 'comment', String(pr), '--body', body], { cwd: HQ_REPO_DIR, timeoutMs: 30_000 }).exitCode === 0;
     },
-    fusOf: (parent) => listChecklist(version).items.filter(i => fuParentOf(i.id) === parent).map(i => i.id),
-    appendEvidence: (cell, line) => {
-      const i = item(cell);
-      if (!i) return false;
-      if ((i.evidence ?? '').split('\n').includes(line)) return true;
-      try { setItemIfSnapshot(version, cell, { evidence: i.evidence ? `${i.evidence}\n${line}` : line }, by, { title: i.title, status: i.status, evidence: i.evidence ?? '' }); return true; } catch { return false; }
-    },
+    // the checklist's own append (snapshot of the evidence as stored — a cell with no evidence yet is `undefined`, not '': the old
+    // '' snapshot was refused «판정 중 칸 변경» on every first line, the BUTLER-FU-LINE bug in this port)
+    appendEvidence: (cell, line) => appendEvidenceLine(version, cell, line, by),
     record: (row) => {
       const p = ledgerPath(opts.policy, root);
       try { mkdirSync(dirname(p), { recursive: true }); appendFileSync(p, `${JSON.stringify({ ...row, version })}\n`); } catch { /* observation */ }
@@ -109,11 +105,9 @@ export async function runCellReviewCli(cellId: string, opts: { version?: string;
   const ports = liveDevReviewPorts(version, { write: !opts.dryRun, policy });
   const { criterionHash } = await import('./index.js');
   const hash = criterionHash(cell.doneCriterion ?? '');
-  // once per (version, cell, criterion text) — a later pre-impl «fu-failed» row re-opens it (the FU is retried on the next claim)
+  // once per (version, cell, criterion text)
   const rows = readDevReviewLedger(policy).filter(r => r.cell === cellId && r.version === version && r.write === true);
-  const lastReview = rows.map((r, i) => ({ r, i })).filter(({ r }) => r.unit === 'cell-review' && (r.beforeHash === hash || r.afterHash === hash)).at(-1);
-  const fuFailedAfter = lastReview ? rows.slice(lastReview.i + 1).some(r => r.unit === 'pre-impl' && r.outcome === 'fu-failed') : false;
-  const seen = !!lastReview && !fuFailedAfter;
+  const seen = rows.some(r => r.unit === 'cell-review' && (r.beforeHash === hash || r.afterHash === hash));
   if (seen && !opts.force) {
     if (opts.json) console.log(JSON.stringify({ cell: cellId, outcome: 'already-reviewed', criterionHash: hash }));
     else console.log(`work review: ${cellId} already reviewed at criterion ${hash} (once per criterion · --force to rerun)`);
@@ -128,7 +122,7 @@ export async function runCellReviewCli(cellId: string, opts: { version?: string;
     ? await runReviewUnit('pre-impl', { cell: cellId, requirements }, { ports, policy })
     : { status: 'skipped', exit: 'hold', result: undefined };
   const split = resultOf<PreImplResult>(pre);
-  const out = { cell: cellId, version, policy: source, ...(error ? { policyError: error } : {}), cellReview: { exit: cr.exit, why: review?.why }, preImpl: { exit: pre.exit, why: split?.why, fus: split?.fus?.map(f => f.id) ?? [] }, write: !opts.dryRun };
+  const out = { cell: cellId, version, policy: source, ...(error ? { policyError: error } : {}), cellReview: { exit: cr.exit, why: review?.why }, preImpl: { exit: pre.exit, why: split?.why, edges: split?.edges?.length ?? 0 }, write: !opts.dryRun };
   if (opts.json) console.log(JSON.stringify(out));
   else console.log(`work review ${cellId}: cell-review → ${cr.exit}${review?.why ? ` (${review.why})` : ''} · pre-impl → ${pre.exit}${split?.why ? ` (${split.why})` : ''}${opts.dryRun ? ' · dry-run (nothing written)' : ''}`);
   return 0;
@@ -189,7 +183,7 @@ export async function runPostImplCli(pr: number, opts: { version?: string; dryRu
   const facts = { merged: false, head: view.head, files: view.files, body: view.body.slice(0, 4000), ...(opts.receipt ? { receipt: opts.receipt } : {}) };
   const r = await runReviewUnit('post-impl', { cell: cellId, criterion: cell.doneCriterion ?? '', pr, head: view.head, facts }, { ports, policy });
   const res = resultOf<PostImplResult>(r);
-  if (opts.json) console.log(JSON.stringify({ pr, cell: cellId, exit: r.exit, why: res?.why, fus: res?.fus?.map(f => f.id) ?? [] }));
+  if (opts.json) console.log(JSON.stringify({ pr, cell: cellId, exit: r.exit, why: res?.why, comment: res?.comment ?? null }));
   else console.log(`work review post #${pr} (${cellId}): ${r.exit}${res?.why ? ` — ${res.why}` : ''}`);
   return { code: 0, ...(r.exit ? { outcome: r.exit } : {}) };
 }

@@ -245,12 +245,15 @@ export function livePulseProbes(): PulseProbes {
       let judgeAges: number[] | null = null;
       try {
         if (version && items) {
-          const { PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = await import('../release-loop/green-triage.js');
+          const { createDiskReceiptProbe, isVerifiedSignable, PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = await import('../release-loop/green-triage.js');
           const { existsSync, readdirSync } = await import('node:fs');
           const lanes = existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : [];
-          const triage = triageGreen(version, items, readGreenTriageSources({ greenLanes: () => lanes }));
+          const triage = triageGreen(version, items, readGreenTriageSources({ greenLanes: () => lanes, receiptProbe: createDiskReceiptProbe(PREGATE_GREEN_DIR) }));
           const updated = new Map(items.map(i => [i.id, Date.parse(i.updatedAt)] as const));
-          judgeAges = triage.rows.judge.map(r => Math.max(0, (nowMs - (updated.get(r.id) ?? nowMs)) / 60_000));
+          const verifiedRows = triage.rows.judge.filter(r => !r.readiness || isVerifiedSignable(r.readiness));
+          const unverifiedCount = triage.rows.judge.filter(r => r.readiness === 'unverified').length;
+          if (unverifiedCount > 0) unmeasured.push(`judge-unverified(${unverifiedCount})`);
+          judgeAges = verifiedRows.map(r => Math.max(0, (nowMs - (updated.get(r.id) ?? nowMs)) / 60_000));
         }
       } catch (e) { unmeasured.push(`judge-queue(${short(e)})`); }
       const budget: string[] = [];

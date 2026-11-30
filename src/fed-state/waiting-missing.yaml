@@ -10,3 +10,11 @@ caseSlaMinutes: 30
 escalateTo: OP
 # Mail sender for the case notices (a machine address · never a seat).
 sender: FED-SNAPSHOT
+# WAIT-TARGET-ANSWERS (대표 11-30 17:4x) — a coach's mail is a note («코치 노트»), never an answer a wait pairs with: a wait on
+# one of these seats is asked of `coachRouteTo` instead (BRD waited on CLAUDE-OP 11-30).
+coachSeats: [CLAUDE-OP]
+coachRouteTo: OP
+# A loop agent that folded this many voice answers and gave none inside the window cannot answer (HAND-STEWARD folded every
+# hand's question «예산 초과(6/h)» 11-30) — the wait goes to its L0. One hour = its voice budget window (voice.per_hour_max).
+loopFoldWindowMinutes: 60
+loopFoldMin: 2

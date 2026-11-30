@@ -6,10 +6,20 @@
 //   DELEGATION-INLINE — a delegation that throws comes back as one structured failed result (fallback inline); the same turn writes.
 //   CONTINUE-ROWS   — no plan, no pledge wording, a failed Agent row and no state change → one continuation (rows only).
 //   FANOUT-NOT-VERIFY — a fan-out sibling whose prompt says «확인» is not a verify chain; a spawn named as a check still is.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parsePlanWire } from '../../../code-edit/plan-wire.js';
 import { runCoreTurn } from '../../../core-turn/run-core-turn.js';
 import type { LLMProvider } from '../../../llm.js';
 import type { LLMToolSpec } from '../../../llm/tool-spec.js';
-import { createGoalContinue } from '../../../tui/input/goal-continue.js';
+import { CONTINUE_REASON, continueBanner } from '../../../tui/chat/continue-banner.js';
+import {
+  createGoalContinue,
+  FILE_WRITE_FAILED_CONTINUE_PROMPT,
+  missingPlanArtifacts,
+  turnHasUnresolvedFileWrite,
+} from '../../../tui/input/goal-continue.js';
 import { AgentSpawnGuard, guardedAgentSpawn } from '../../../skills/tools/agent-spawn-guard.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -219,4 +229,233 @@ const fanoutNotVerify: SimWorldScenario = {
   },
 };
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [routeReenter, delegationInline, continueRows, fanoutNotVerify];
+const twoFoldersInline: SimWorldScenario = {
+  id: 'TURN-GIVEUP-TWO-FOLDERS-INLINE',
+  title: 'in two fresh folders (small repo and codex copy), first turn inspects files, recovers from delegation failure inline, and writes grounded MEMORY-CONTRACT.md',
+  async run(ctx) {
+    const root = mkdtempSync(join(tmpdir(), `turn-giveup-2folders-${ctx.seed}-${ctx.engine}-`));
+    try {
+      const folders = [
+        {
+          label: 'small-repo',
+          dir: join(root, 'small-repo'),
+          relSource: 'src/memory/store.ts',
+          sourceText: 'export function saveMemory(key: string, text: string) { return { key, text, format: "jsonl" }; }\nexport function recallMemory(query: string) { return query; }\n',
+        },
+        {
+          label: 'codex-copy',
+          dir: join(root, 'codex-copy'),
+          relSource: 'codex-rs/core/src/memories/storage.rs',
+          sourceText: 'pub struct MemoryCheckpoint { pub phase: &\'static str, pub format: &\'static str }\npub fn recall_hierarchy() -> [&\'static str; 2] { ["workspace", "global"] }\n',
+        },
+      ] as const;
+
+      const summaries: Array<Record<string, unknown>> = [];
+      for (const folder of folders) {
+        const sourcePath = join(folder.dir, folder.relSource);
+        mkdirSync(join(sourcePath, '..'), { recursive: true });
+        writeFileSync(sourcePath, folder.sourceText);
+        const contractPath = join(folder.dir, 'MEMORY-CONTRACT.md');
+        const dispatched: string[] = [];
+        let call = 0;
+        let sawInlineFallback = false;
+        let readEvidence = '';
+        const provider: LLMProvider = {
+          name: `turn-giveup-${folder.label}`,
+          defaultModel: `turn-giveup-${folder.label}`,
+          available: () => true,
+          async *chat() { yield 'unused'; },
+          async *streamChat(messages, opts) {
+            const pool = toolNames(opts);
+            if (!pool.includes('Glob')) {
+              const signal = signalOf(opts);
+              await new Promise<void>(resolve => {
+                const timer = setTimeout(resolve, 3_000); // 출처: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts:60 provisional pass abort guard
+                signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+              });
+              if (signal?.aborted) return;
+            }
+            call += 1;
+            const last = lastToolResult(messages);
+            if (call === 1) {
+              yield { type: 'tool_call' as const, id: `${folder.label}-glob`, name: 'Glob', args: { pattern: '**/*memor*' } };
+              return;
+            }
+            if (call === 2) {
+              yield { type: 'tool_call' as const, id: `${folder.label}-agent`, name: 'Agent', args: { name: 'memory survey', reason: 'survey', prompt: 'survey memory' } };
+              return;
+            }
+            if (call === 3) {
+              if (last?.status === 'failed' && last?.delegation === 'failed' && last?.fallback === 'inline') {
+                sawInlineFallback = true;
+              }
+              yield { type: 'tool_call' as const, id: `${folder.label}-read`, name: 'Read', args: { file_path: sourcePath } };
+              return;
+            }
+            if (call === 4) {
+              yield {
+                type: 'tool_call' as const,
+                id: `${folder.label}-write`,
+                name: 'Write',
+                args: {
+                  file_path: contractPath,
+                  content: `# Memory Contract (${folder.label})\n\nSource: ${folder.relSource}\n\n${readEvidence}\n`,
+                },
+              };
+              return;
+            }
+            yield { type: 'text' as const, delta: `Saved ${contractPath} (evidence: ${folder.relSource})` };
+          },
+        };
+        const controller = new AbortController();
+        const result = await runCoreTurn({
+          sessionId: `turn-giveup-two-${folder.label}-${ctx.seed}-${ctx.engine}`,
+          messages: [{ role: 'user', content: CEO_PROMPT }],
+          userText: CEO_PROMPT,
+          tools: ['WebSearch', 'Read', 'Glob', 'Grep', 'Write', 'Agent', 'update_plan'].map(spec),
+          initialProvider: provider,
+          signal: controller.signal,
+          stableToolSet: true,
+          dispatchTool: async (name, rawArgs) => {
+            dispatched.push(name);
+            const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>;
+            if (name === 'Glob') return { ok: true, files: [sourcePath] };
+            if (name === 'Agent') throw new Error('NOT SPAWNED — simulated delegation failure');
+            if (name === 'Read') {
+              const target = String(args.file_path ?? '');
+              readEvidence = readFileSync(target, 'utf8').trim();
+              return { ok: true, path: target, content: readEvidence };
+            }
+            if (name === 'Write') {
+              const target = String(args.file_path ?? '');
+              writeFileSync(target, String(args.content ?? ''));
+              return { ok: true, path: target };
+            }
+            return { ok: true };
+          },
+        }, {
+          stallSeat: null,
+          runResearch: async (_request, _signal, _admit, _routing, hooks) => {
+            await Promise.resolve();
+            hooks?.onRoute?.({ needsFreshFacts: false, needsCitations: false, localOnly: true, reason: 'local folder files' });
+            return { ok: false, output: '', sourceUrls: [] };
+          },
+        });
+        const savedText = existsSync(contractPath) ? readFileSync(contractPath, 'utf8') : '';
+        const investigationTools = dispatched.filter(tool => tool === 'Glob' || tool === 'Read').length;
+        summaries.push({
+          folder: folder.label,
+          dispatched: dispatched.join(','),
+          investigationTools,
+          sawInlineFallback,
+          fileSaved: existsSync(contractPath),
+          hasGroundedEvidence: savedText.includes(folder.relSource),
+          finalTextHasPath: result.finalText.includes(folder.relSource),
+        });
+      }
+
+      const ok = summaries.every(item =>
+        Number(item.investigationTools) >= 1
+        && item.sawInlineFallback === true
+        && item.fileSaved === true
+        && item.hasGroundedEvidence === true
+        && item.finalTextHasPath === true
+        && item.dispatched === 'Glob,Agent,Read,Write');
+      ctx.recorder.event('turn-giveup-two-folders-inline', { folders: summaries });
+      return ok ? { ok: true } : { ok: false, diff: JSON.stringify(summaries) };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+};
+
+const fileWriteFailContinue: SimWorldScenario = {
+  id: 'TURN-GIVEUP-FILE-WRITE-FAIL-CONTINUE',
+  title: 'in two fresh folders, an injected file write failure and missing plan artifact trigger structured continuation until the file is saved',
+  async run(ctx) {
+    const root = mkdtempSync(join(tmpdir(), `turn-giveup-writefail-${ctx.seed}-${ctx.engine}-`));
+    try {
+      const folderNames = ['small-repo', 'codex-copy'] as const;
+      const results: Array<Record<string, unknown>> = [];
+      for (const label of folderNames) {
+        const dir = join(root, label);
+        mkdirSync(dir, { recursive: true });
+        const target = join(dir, 'MEMORY-CONTRACT.md');
+        const plan = parsePlanWire({
+          version: 2,
+          versionAtTurnStart: 1,
+          steps: [{ step: `save contract for ${label}`, status: 'completed', artifacts: [target] }],
+        });
+        const opened: Array<{ input: string; reason?: string }> = [];
+        const gc = createGoalContinue({
+          startTurnIfIdle: (input, opts) => {
+            opened.push({ input, reason: opts.reason });
+            return { opened: true, turnId: `${label}-auto-${opened.length}` };
+          },
+          isEnabled: () => true,
+          planNudge: true,
+          defer: () => {},
+          log: () => {},
+        });
+
+        const failedWriteRows = [
+          { role: 'tool', toolName: 'Write', toolArgs: { file_path: target }, toolResult: { ok: false, error: 'ENOSPC: injected file write failure' } },
+        ];
+        const missingBefore = missingPlanArtifacts(plan);
+        const unresolvedBefore = turnHasUnresolvedFileWrite(failedWriteRows);
+        gc.noteTurnEnded({ lines: [B_TAIL], plan, rows: failedWriteRows });
+        const firstCheck = gc.check();
+        const banner = continueBanner('goal-continue', opened[0]?.reason);
+
+        // Continuation turn writes the requested artifact cleanly.
+        writeFileSync(target, `# Memory Contract (${label})\nSaved on continuation.\n`);
+        const savedRows = [
+          { role: 'tool', toolName: 'Write', toolArgs: { file_path: target }, toolResult: { ok: true, path: target } },
+        ];
+        const missingAfter = missingPlanArtifacts(plan);
+        const unresolvedAfter = turnHasUnresolvedFileWrite(savedRows);
+        gc.noteTurnEnded({ lines: [`Saved ${target}`], plan, rows: savedRows });
+        const secondCheck = gc.check();
+
+        results.push({
+          folder: label,
+          missingBeforeCount: missingBefore.length,
+          unresolvedBefore,
+          firstOpened: firstCheck.opened,
+          firstReason: firstCheck.reason,
+          promptMatched: opened[0]?.input === FILE_WRITE_FAILED_CONTINUE_PROMPT,
+          bannerMatched: banner === '↻ Continuing (saving requested artifact)' && opened[0]?.reason === CONTINUE_REASON.missingArtifact,
+          missingAfterCount: missingAfter.length,
+          unresolvedAfter,
+          secondOpened: secondCheck.opened,
+          fileSaved: existsSync(target),
+        });
+      }
+
+      const ok = results.every(item =>
+        item.missingBeforeCount === 1
+        && item.unresolvedBefore === true
+        && item.firstOpened === true
+        && item.firstReason === 'file-write-failed'
+        && item.promptMatched === true
+        && item.bannerMatched === true
+        && item.missingAfterCount === 0
+        && item.unresolvedAfter === false
+        && item.secondOpened === false
+        && item.fileSaved === true);
+      ctx.recorder.event('turn-giveup-file-write-fail-continue', { folders: results });
+      return ok ? { ok: true } : { ok: false, diff: JSON.stringify(results) };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  routeReenter,
+  delegationInline,
+  continueRows,
+  fanoutNotVerify,
+  twoFoldersInline,
+  fileWriteFailContinue,
+];

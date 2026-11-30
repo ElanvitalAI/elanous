@@ -62,9 +62,12 @@ export interface PostExpiryInput extends DirectiveFields {
   /** commander `--no-expiry` → false. */
   readonly expiry?: boolean;
   readonly now: Date;
+  /** STANDING-DECISION-EXPIRY (대표 11-30 17:4x) — the window a `decision` mail lapses after (graphs/policies/hand-stuck.yaml
+   *  decision.ttl_h · kit/hand-stuck decisionTtlMs). Absent / null = no stamp (the table is unreadable · old callers). */
+  readonly decisionTtlMs?: number | null;
 }
 
-export type PostExpiry = { readonly expiresAt?: string; readonly rule: 'flag' | 'standing' | 'none' | 'directive' | 'request' | 'passive' | 'bulletin' | 'kind-unlisted' };
+export type PostExpiry = { readonly expiresAt?: string; readonly rule: 'flag' | 'standing' | 'none' | 'directive' | 'request' | 'passive' | 'bulletin' | 'decision' | 'kind-unlisted' };
 
 /** The expiry `msg post` stamps. Flags win over the kind table; an unlisted kind (question · decision · alert …) gets none. */
 export function postExpiry(input: PostExpiryInput): PostExpiry {
@@ -76,6 +79,9 @@ export function postExpiry(input: PostExpiryInput): PostExpiry {
   if (input.standing === true) return { expiresAt: at(STANDING_TTL_MS), rule: 'standing' };
   const kind = (input.kind ?? '').trim().toLowerCase();
   if (NO_EXPIRY_KINDS.has(kind) && !input.crownDirective && !input.goal) return { rule: 'bulletin' };
+  // STANDING-DECISION-EXPIRY — an OP/coordinator decision («미래판 WIP 금지» · «work next 금지») bound hands for days with no
+  // expiry (HAND-29 · HAND-18 11-30). A decision lapses after the policy window unless the poster names one.
+  if (kind === 'decision' && typeof input.decisionTtlMs === 'number' && input.decisionTtlMs > 0) return { expiresAt: at(input.decisionTtlMs), rule: 'decision' };
   if (isDirective(input)) return { expiresAt: at(DIRECTIVE_TTL_MS), rule: 'directive' };
   if (REQUEST_KINDS.has(kind)) return { expiresAt: at(REQUEST_TTL_MS), rule: 'request' };
   if (PASSIVE_KINDS.has(kind)) return { expiresAt: at(PASSIVE_TTL_MS), rule: 'passive' };

@@ -22,7 +22,9 @@ describe('shipped graphs/policies/seat-roles.yaml', () => {
     expect(seatTakesCell('UX', { id: 'SIDE-TAB-HANG', title: '대상 경로: src/els/side-tab.ts — attach never hangs' }, shipped)).toEqual({ ok: true, rule: 'path src/els/side-tab.ts ~ src/els/**', area: true });
     expect(seatTakesCell('UX', { id: 'PWA-REACHABLE-NARROW', title: 'narrow screens' }, shipped)).toEqual({ ok: true, rule: 'cell PWA-REACHABLE-NARROW ~ PWA-*', area: true });
     expect(seatTakesCell('TC-H-3', { id: 'ANY-CELL', title: 'no path' }, shipped)).toEqual({ ok: true, rule: 'pool hand (any area)', area: false });
-    expect(seatTakesCell('TC', { id: 'ANY-CELL', title: 'no path' }, shipped)).toEqual({ ok: true, rule: 'TC coordinator (any area)', area: false });
+    // DSP-DISPATCHER (대표 11-30 10:0x): TC answers «how», it is not handed general cells (its own cells still fit)
+    expect(seatTakesCell('TC', { id: 'ANY-CELL', title: 'no path' }, shipped)).toEqual({ ok: false, code: 'not-pool', reason: 'TC is a coordinator seat outside the hand pool (seat-roles.yaml TC: pool false)' });
+    expect(seatTakesCell('TC', { id: 'ANY-CELL', title: 'no path', owner: 'TC' }, shipped).ok).toBe(true);
   });
 
   test('refusals: no area · off area · not in the pool · the owner always fits', () => {
@@ -36,7 +38,7 @@ describe('shipped graphs/policies/seat-roles.yaml', () => {
 
   test('pool seats', () => {
     expect(['OP', 'MK', 'UX', 'TC', 'TC-H-1', 'JUD', 'JUD-B', 'REVIEW-2'].map((s) => [s, isPoolSeat(s, shipped)])).toEqual([
-      ['OP', false], ['MK', true], ['UX', true], ['TC', true], ['TC-H-1', true], ['JUD', false], ['JUD-B', false], ['REVIEW-2', false]]);
+      ['OP', false], ['MK', true], ['UX', true], ['TC', false], ['TC-H-1', true], ['JUD', false], ['JUD-B', false], ['REVIEW-2', false]]);
     expect(seatRuleOf('judge-a', shipped).key).toBe('JUD*');
   });
 });

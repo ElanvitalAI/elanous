@@ -1,0 +1,27 @@
+# L-INFRA-REFUSAL — 거절이 PR 탓이 아니라 인프라 — 같은 메시지가 여러 PR 에
+schema: recipe/1
+id: L-INFRA-REFUSAL
+title: "거절이 PR 탓이 아니라 인프라 — 같은 메시지가 여러 PR 에"
+signals:
+  - { source: log, match: "this test timed out after" }
+  - { source: log, match: "plugin-only inventory does not allow symlinks" }
+  - { source: log, match: "ENAMETOOLONG" }
+  - { source: log, match: "bundle missing" }
+words: ["인프라", "timeout", "래칫", "park", "거절"]
+check:
+  - "eln land graph status"
+  - "eln logs --grep refusal --since 2h"
+device:
+  state: missing
+  name: "한 틱 같은 거절 = 도구 결함 카드 1장(RES·OP)"
+  cell: "LAND-TOOL-FAULT-SIGNAL"
+manual:
+  - "같은 거절 문자열이 서로 다른 PR 3건이면 park 에서 빼고 도구 주인에게 칸 하나"
+  - "그 시간 병목 = 인프라로 적는다"
+owner: "TRAIN-MANAGER · RES"
+lesson: "세 PR 이 같은 말로 거절되면 PR 이 아니라 도구가 틀렸다"
+source:
+  date: "2026-11-20"
+  refs: ["landing-20/2026-11-20-train-timeout-counted-as-violation.md", "landing-20/2026-11-20-plugin-ratchet-gitignored-symlink.md", "landing-20/2026-11-20-train-tmpdir-unix-socket-too-long.md"]
+  absorbed: "docs/conductor/landing-20 조율자 팩 · FEATURE-SHIP-ACCELERATION §6"
+related: [L-LAND-TICK]

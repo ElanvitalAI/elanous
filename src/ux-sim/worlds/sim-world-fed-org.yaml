@@ -18,3 +18,4 @@ scenarios:
   - { id: CTX-BUS-RAW-CONTEXT, module: src/ux-sim/sim-world/fed-org/context-bus.ts }
   - { id: CTX-BUS-LOOP-STATUS, module: src/ux-sim/sim-world/fed-org/context-bus.ts }
   - { id: CTX-BUS-FALLBACK, module: src/ux-sim/sim-world/fed-org/context-bus.ts }
+  - { id: RELAY-ORIGIN-ID-TAG, module: src/ux-sim/sim-world/fed-org/relay-origin-id.ts }

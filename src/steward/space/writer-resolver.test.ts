@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MsgStore, type MessageEnvelope } from '../../msg/msg-store.js';
 import { beaconHands, buildFederationLadder, handClosedOn, openHands, readHandMail } from '../../msg/hand-raise-ladder.js';
-import { handCauseOf, PLAN_LIMIT_AUTO_ANSWER, POLICY_AUTO_ANSWER, resolveWriterCheck, runWriterCheckResolver, type WriterCheckPorts } from './writer-resolver.js';
+import { handCauseOf, PLAN_LIMIT_AUTO_ANSWER, PLAN_LIMIT_PARK_ANSWER, POLICY_AUTO_ANSWER, resolveWriterCheck, runWriterCheckResolver, type WriterCheckPorts } from './writer-resolver.js';
 import { parseRecentLog, parseWorktreeList } from './writer-resolver-live.js';
 
 const root = mkdtempSync(join(tmpdir(), 'writer-resolver-'));
@@ -165,8 +165,9 @@ test('live 23:0x: a family ✋ escalated up to CLAUDE-OP (the CEO copy) is still
 });
 
 // HAND-RAISE-DOMAIN-ROUTING (live 11-27 23:0x): «plan-limit» = the TUI auto-continue cap, not an LLM quota. 5–6 hands sat
-// 38 min at GUARDIAN. The 행정관 resumes it; the third hit within an hour goes to the hand's leader as ONE card instead.
-test('plan-limit: the 행정관 resumes the first two in an hour; the third becomes one card to the leader (TC), never HQ', () => {
+// 38 min at GUARDIAN. The 행정관 resumes it; the third hit within an hour (no commit) is ONE card to the 행정관 itself —
+// PLAN-LIMIT-NO-OP-MAIL (대표 11-30 06:5x): the coordinator (TC · OP) gets no mail for this family.
+test('plan-limit: the 행정관 resumes the first two in an hour; the third without a commit becomes one card to DSP (was HAND-STEWARD), never the leader', () => {
   const store = freshStore();
   setSystemTime(new Date(T0));
   const limit = (block: string): MessageEnvelope => ({ ...hand('TC-H-CX-1', block, 'HUMAN_DECISION', ['cause:plan-limit']),
@@ -183,14 +184,17 @@ test('plan-limit: the 행정관 resumes the first two in an hour; the third beco
   setSystemTime(new Date(T0 + 20 * 60_000));
   const third = store.append(limit('blk-p3'));
   const r3 = runWriterCheckResolver(store, d);
-  expect(r3.resolved).toEqual([]);
+  expect(r3.resolved.map((r) => [r.msgId, r.answer])).toEqual([[third.id, PLAN_LIMIT_PARK_ANSWER]]);
   expect(r3.cards).toEqual([]); // no HQ card
   const cards = store.db.query("SELECT sender, recipient, body FROM msg_messages WHERE refs_json LIKE '%plan-limit-card%'").all() as Array<{ sender: string; recipient: string; body: string }>;
   expect(cards.length).toBe(1);
-  expect(cards[0]!.recipient).toBe('TC');
-  expect(cards[0]!.body).toContain('TC-H-CX-1 hit the auto-continue cap 3× within 1h');
+  expect(cards[0]!.recipient).toBe('DSP');
+  expect(cards[0]!.body).toContain('TC-H-CX-1 hit the auto-continue cap 3× within 1h with no commit');
+  expect(cards[0]!.body).toContain('park the wait on its condition');
   expect(cards[0]!.body).toContain('open steps: run e2e | update receipt');
   expect(cards[0]!.body).toContain(`✋ #${third.id}`);
   runWriterCheckResolver(store, d);
   expect((store.db.query("SELECT COUNT(*) AS n FROM msg_messages WHERE refs_json LIKE '%plan-limit-card%'").get() as { n: number }).n).toBe(1); // once
 });
+
+// PLAN-LIMIT-NO-OP-MAIL threshold extension (own commit → extend once · another seat's commit → park + card) = sim op-channel/OP-PLAN-LIMIT.

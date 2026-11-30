@@ -95,6 +95,9 @@ export interface HandModelPlan {
   readonly models: Readonly<Record<string, HandModelEntry>>;
   readonly tiers: Readonly<Record<HandTier, readonly string[]>>;
   readonly fallback: readonly HandFallbackStep[];
+  /** HAND-MODEL-MIX codex 보호 (OP 11-30 · 대표 «codex 구독을 아껴야»): in these tiers the models these payers bill are walked
+   *  only after every other model of the tier had both steps (OpenRouter credits before codex headroom) · null = none. */
+  readonly protectSubscription: { readonly payers: readonly string[]; readonly tiers: readonly HandTier[] } | null;
 }
 export interface LlmAccountPack {
   readonly version: 1;
@@ -265,7 +268,7 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
 function lintHandModels(node: unknown, providers: Readonly<Record<string, ProviderPolicy>>, errors: string[]): HandModelPlan | null {
   if (node === undefined) return null;
   if (!isObj(node)) { errors.push('pack.hand_models must be a mapping'); return null; }
-  unknownKeys(node, ['models', 'tiers', 'fallback'], 'hand_models', errors);
+  unknownKeys(node, ['models', 'tiers', 'fallback', 'protect_subscription'], 'hand_models', errors);
   const models: Record<string, HandModelEntry> = {};
   if (!isObj(node.models)) errors.push('hand_models.models must map <id> → { provider, model, accounts?, uses? }');
   for (const [id, row] of Object.entries(isObj(node.models) ? node.models : {})) {
@@ -299,7 +302,20 @@ function lintHandModels(node: unknown, providers: Readonly<Record<string, Provid
   const fb = node.fallback === undefined ? [...HAND_FALLBACK_STEPS] : strList(node.fallback) ? node.fallback : (errors.push(`hand_models.fallback must be a list of ${HAND_FALLBACK_STEPS.join('|')}`), []);
   for (const s of fb) if (!(HAND_FALLBACK_STEPS as readonly string[]).includes(s)) errors.push(`hand_models.fallback step ${s} is unknown (${HAND_FALLBACK_STEPS.join('|')})`);
   if (new Set(fb).size !== fb.length) errors.push('hand_models.fallback has duplicates');
-  return { models, tiers, fallback: fb as HandFallbackStep[] };
+  return { models, tiers, fallback: fb as HandFallbackStep[], protectSubscription: lintProtect(node.protect_subscription, providers, errors) };
+}
+
+/** hand_models.protect_subscription: { payers: [<pack provider>], tiers: [hard|medium|easy] } (absent = none). */
+function lintProtect(node: unknown, providers: Readonly<Record<string, ProviderPolicy>>, errors: string[]): HandModelPlan['protectSubscription'] {
+  if (node === undefined) return null;
+  const at = 'hand_models.protect_subscription';
+  if (!isObj(node)) { errors.push(`${at} must map payers → [pack providers] and tiers → [${HAND_TIERS.join('|')}]`); return null; }
+  unknownKeys(node, ['payers', 'tiers'], at, errors);
+  const payers = strList(node.payers) && node.payers.length ? node.payers : (errors.push(`${at}.payers must be a non-empty list of pack providers`), []);
+  for (const p of payers) if (!providers[p]) errors.push(`${at}.payers names ${p}, which has no providers.${p} section`);
+  const tiers = strList(node.tiers) && node.tiers.length ? node.tiers : (errors.push(`${at}.tiers must be a non-empty list of ${HAND_TIERS.join('|')}`), []);
+  for (const t of tiers) if (!(HAND_TIERS as readonly string[]).includes(t)) errors.push(`${at}.tiers names ${t} (${HAND_TIERS.join('|')})`);
+  return { payers, tiers: tiers.filter((t): t is HandTier => (HAND_TIERS as readonly string[]).includes(t)) };
 }
 
 /** Pure: deep merge (objects merge key by key, lists and scalars replace). */

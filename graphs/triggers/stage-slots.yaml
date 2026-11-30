@@ -21,8 +21,13 @@ loop:
     change per cooldown · floor / ceiling · no up under gh_min_share_left of the land lane's GitHub budget · never above the
     remote land lane's room (registry hosts × min(slots_per_host, free RES host-slot leases)). The lane opens the least busy
     hosts the cap needs and closes the rest; an open host that drops out closes at once and raises one incident to the
-    guardian. Snapshot {stateRoot}/loop-agents/guardian/stage-slots.json (KPI 착지 슬롯 대기 p50). Stages test · impl · review ·
-    release are declared and not wired yet. Live from registration: the sim world scenes (STAGE-SLOTS) are the evidence.
+    guardian. STAGE-SLOTS-AUTO (CEO 11-30 17:5x): a land tick that holds its lock gets a carried row (busy is not silence) ·
+    no fresh signal → the last judged cap or start, never the floor · 15 min of silence → one incident to the stage owner ·
+    behind the hourly target (graphs/policies/throughput-targets.yaml) with a queue → a lower up bar and a step sized by the
+    queue · review wired (waiting = land holds on review-required · in flight = review slots · overload deaths ↓ · account
+    bound = review-mix halves not blocked × per_reviewer_slots). Snapshot {stateRoot}/loop-agents/guardian/stage-slots.json
+    (KPI 착지 슬롯 대기 p50). Stages test · impl · release are declared and not wired yet. Live from registration: the sim
+    world scenes (STAGE-SLOTS) are the evidence.
   owner: OP # failure cards → OP; the allocator's write owner is loop:guardian (L0 OP · resource-supervision)
   trigger:
     cron: '*/5 * * * *'

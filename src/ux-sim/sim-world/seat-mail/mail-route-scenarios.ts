@@ -398,7 +398,7 @@ const mr14: SimWorldScenario = {
 /** MR15 · HOLD → JUDGE-BUTLER · cell scope → the cell owner · design → TC (fallback), all through the real `msg post`. */
 const mr15: SimWorldScenario = {
   id: 'MR15',
-  title: 'HOLD hand → JUDGE-BUTLER · cell-scope hand → the cell owner · design hand stays at TC (fallback)',
+  title: 'HOLD hand → JUDGE-BUTLER · cell-scope hand → the cell owner (own / unknown cell → DSP · DSP-DISPATCHER) · design hand stays at TC (fallback)',
   async run(ctx) {
     const cells = handCellLookupsFrom(() => [
       { id: 'ELS-SHELL-TABS', status: 'yellow', owner: 'UX' },
@@ -410,12 +410,12 @@ const mr15: SimWorldScenario = {
     await hand('blk-h', 'DEPENDENCY_WAIT', ['cause:hold'], 'is the TC HOLD from 00:44 still on LAND-QUEUE-1?');
     await hand('blk-c', 'DEPENDENCY_WAIT', ['cause:cell-scope', 'cell:ELS-SHELL-TABS'], 'is the tab strip in ELS-SHELL-TABS scope?');
     await hand('blk-d', 'HUMAN_DECISION', [], 'two queue designs — which one?');
-    await hand('blk-o', 'DEPENDENCY_WAIT', ['cause:cell-scope'], 'scope of my own cell?'); // own cell (claimed LAND-QUEUE-1) → TC
+    await hand('blk-o', 'DEPENDENCY_WAIT', ['cause:cell-scope'], 'scope of my own cell?'); // own cell (claimed LAND-QUEUE-1) → DSP (DSP-DISPATCHER 11-30 · was TC)
     await hand('blk-e', 'DEPENDENCY_WAIT', ['cause:slot-isolation', 'cell:ENV-TEST'], 'isolated host unavailable');
     await hand('blk-u', 'DEPENDENCY_WAIT', ['cause:cell-scope', 'cell:UNKNOWN-CELL'], 'who owns this unknown cell?');
     const recipients = u.rows().map((r) => r.recipient);
     ctx.recorder.event('mr15-domains', { recipients, err: u.stderr.slice(0, 4) });
-    if (recipients.join(',') === 'JUDGE-BUTLER,UX,TC,TC,GUARDIAN,TC') return { ok: true };
+    if (recipients.join(',') === 'JUDGE-BUTLER,UX,TC,DSP,GUARDIAN,DSP') return { ok: true };
     return fail('domain routing did not reach the owner with decision rights', JSON.stringify({ recipients, err: u.stderr.slice(0, 4) }));
   },
 };
@@ -452,14 +452,14 @@ async function replay2130(ctx: SimWorldScenarioContext, name: string, model: 're
  *  and HUMAN_DECISION («plan-limit», an approval-policy ask) was pinned to design. Real texts, real reason/cause codes. */
 const mr16: SimWorldScenario = {
   id: 'MR16',
-  title: '2130 window replay (13 real ✋): Jev down → TC 11 · GUARDIAN 1 (+1 folded) · recorded live Jev answers → TC 6 (2 plan-limit resumed by the 행정관) · JUDGE-BUTLER 3 · GUARDIAN 2 (+2 folded by reference)',
+  title: '2130 window replay (13 real ✋): Jev down → TC 11 · GUARDIAN 1 (+1 folded) · recorded live Jev answers → TC 3 · DSP 3 (the 2 plan-limit ⊕ 1 own-cell scope go to the dispatcher itself · PLAN-LIMIT-NO-OP-MAIL 11-30) · JUDGE-BUTLER 3 · GUARDIAN 2 (+2 folded by reference)',
   async run(ctx) {
     const down = await replay2130(ctx, 'down', 'down');
     const after = await replay2130(ctx, 'after', 'recorded');
     const facts = { down, after };
     ctx.recorder.event('mr16-2130-replay', facts);
     if (down.rows === 12 && down.folded === 1 && down.to.TC === 11 && down.to.GUARDIAN === 1
-      && after.rows === 11 && after.folded === 2 && after.to.TC === 6 && after.autoContinue === 2 && after.to['JUDGE-BUTLER'] === 3 && after.to.GUARDIAN === 2) return { ok: true };
+      && after.rows === 11 && after.folded === 2 && after.to.TC === 3 && after.to.DSP === 3 && after.autoContinue === 2 && after.to['JUDGE-BUTLER'] === 3 && after.to.GUARDIAN === 2) return { ok: true };
     return fail('2130 replay did not reach the owners with decision rights', JSON.stringify(facts));
   },
 };

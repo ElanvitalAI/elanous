@@ -73,6 +73,29 @@ beforeEach(() => {
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 describe('SIM condition triggers', () => {
+  test('edge recheck and expiration: false → true once, then tombstone', async () => {
+    const start = new Date('2026-11-25T09:00:00Z');
+    registerTrigger(db, trigger('edge', { predicate: { kind: 'watch', watch: 'pr-merged:42' }, edgeRecheckMin: 2,
+      expiresAt: new Date(start.getTime() + 6 * 60_000).toISOString(), cooldownMin: 0, onMaxWait: 'fire' }), { now: start });
+    at('2026-11-25T09:00:00Z'); await tick();
+    merged.add(42);
+    at('2026-11-25T09:01:00Z'); await tick(); expect(runs).toHaveLength(0);
+    at('2026-11-25T09:02:00Z'); await tick(); expect(runs).toHaveLength(1);
+    at('2026-11-25T09:04:00Z'); await tick(); expect(runs).toHaveLength(1);
+    clock = new Date(start.getTime() + 6 * 60_000); expect((await tick()).some(e => e.event === 'expired')).toBe(true);
+    clock = new Date(start.getTime() + 8 * 60_000); expect((await tick()).some(e => e.event === 'expired')).toBe(false);
+    expect(runs).toHaveLength(1);
+  });
+
+  test('edge held by cooldown fires when cooldown ends without another transition', async () => {
+    registerTrigger(db, trigger('edge-cooldown', { predicate: { kind: 'watch', watch: 'pr-merged:42' }, edgeRecheckMin: 1,
+      cooldownMin: 5, onMaxWait: 'fire' }), { now: new Date('2026-11-25T09:00:00Z') });
+    at('2026-11-25T09:00:00Z'); await tick();
+    merged.add(42); at('2026-11-25T09:01:00Z'); await tick();
+    merged.delete(42); at('2026-11-25T09:02:00Z'); await tick();
+    merged.add(42); at('2026-11-25T09:03:00Z'); await tick(); expect(runs).toHaveLength(1);
+    at('2026-11-25T09:06:00Z'); await tick(); expect(runs).toHaveLength(2);
+  });
   test('predicate flips → exactly one run, however many ticks it stays true', async () => {
     registerTrigger(db, trigger('idle', { predicate: { kind: 'idle-with-open-cell', status: 'yellow', idleMin: 10 }, cooldownMin: 10, onMaxWait: 'fire' }),
       { now: new Date('2026-11-25T09:00:00Z') });
@@ -261,5 +284,28 @@ describe('TRIGGER-ABSENT-BOUNDARY — time normalisation', () => {
     expect([instant('2026-11-29T00:00:00Z'), instant('2026-11-29T09:00:00+09:00'), instant('2026-11-29T09:00:00+0900'), instant(1795910400000), instant(1795910400)])
       .toEqual([1795910400000, 1795910400000, 1795910400000, 1795910400000, 1795910400000]);
     expect([instant('2026-11-29 09:00:00'), instant('2026-11-29T09:00:00'), instant('soon'), instant(0), instant(null)]).toEqual([null, null, null, null, null]);
+  });
+});
+
+describe('forecast exhaustion', () => {
+  test('gh budget crosses 15 minute horizon once; unknown and reset rebaseline', async () => {
+    const p = parsePredicate({ kind: 'forecast', name: 'gh-budget', series: { json: 'gh', field: 'used' }, cap: 100, horizon_min: 15 });
+    const memo: Record<string, unknown> = {};
+    const sample = async (time: string, used: number | undefined) => {
+      at(`2026-11-29T${time}:00Z`); json = { gh: { used } };
+      return evaluatePredicate(p, probes, { expand: s => s, sinceIso: '', memo });
+    };
+    expect((await sample('09:00', 65)).met).toBe(false);
+    expect((await sample('09:05', 75)).met).toBe(true); // 12.5m remaining
+    const first = await sample('09:06', 77);
+    expect(first.met).toBe(true); expect(first.key).toContain('09:05:00.000Z');
+    expect((await sample('09:07', undefined)).met).toBe(false);
+    expect((await sample('09:08', 79)).met).toBe(false);
+    expect((await sample('09:09', 1)).met).toBe(false); // quota reset
+    expect((await sample('09:10', 1)).met).toBe(false); // flat
+  });
+  test('rejects invalid declarations', () => {
+    expect(() => parsePredicate({ kind: 'forecast', series: { json: 'x', field: 'n' }, cap: 1, horizon_min: 0 })).toThrow();
+    expect(() => parsePredicate({ kind: 'forecast', series: { json: 'x', field: 'n' }, cap: Infinity, horizon_min: 15 })).toThrow();
   });
 });

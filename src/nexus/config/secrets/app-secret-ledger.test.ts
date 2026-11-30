@@ -87,7 +87,10 @@ test('secret set routes a cred ID through the credential slot writer and does no
   await program.parseAsync(['node', 'elanous', 'secret', 'set', 'cred:openai.api_key']);
   expect(writes).toEqual([['cred:openai.api_key', 'cli-slot-secret']]);
   expect(output.join('\n')).not.toContain('cli-slot-secret');
-  expect(errors).toEqual([]);
+  expect(errors).toEqual([
+    'Paste the value for cred:openai.api_key and press Enter (input is hidden)',
+    'Saved cred:openai.api_key: cli…et (15 chars)',
+  ]);
 });
 
 test('secret slot list prints only status metadata and redacts listing failures', async () => {

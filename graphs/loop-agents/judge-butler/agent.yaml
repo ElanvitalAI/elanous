@@ -19,7 +19,7 @@ manifest:
     facts: []
   provides:
     agent: judge-butler
-    kpis: [greens_per_hour, judge_queue_median_wait, frozen_hands, hand_answer_sla]
+    kpis: [greens_per_hour, judge_queue_median_wait, frozen_hands, hand_answer_sla, live_wait_cells]
 identity:
   id: judge-butler
   address: JUDGE-BUTLER
@@ -33,6 +33,7 @@ policies:
   judge_queue_median_wait_max_min: 15
   frozen_hands_max: 0
   hand_answer_sla_min: 10
+  live_wait_cells_max: 0            # PRINCIPLES-LINT (CEO 11-30 05:5x) — open live-wait cells without a synthetic E4 proof or exception row
   # v3 smartness (src/loop-agent/v3/smart.ts) — the only numbers reflect · plan · learn read
   act_grace_min: 30                 # a HOLD-narrowing proposal is «unacted» when, 30 min on, the HOLD is unchanged and the mail not acked
   lesson_repeat_min: 2              # 2 unacted proposals in a row to the same owner → one lesson
@@ -53,10 +54,13 @@ kpis:
   - { name: judge_queue_median_wait, at_most: $policies.judge_queue_median_wait_max_min, unit: min }
   - { name: frozen_hands, at_most: $policies.frozen_hands_max, from: frozenHands }
   - { name: hand_answer_sla, at_most: $policies.hand_answer_sla_min, unit: min }
+  - { name: live_wait_cells, at_most: $policies.live_wait_cells_max, from: kpi.liveWaitCells }   # src/kit/principles-lint liveWaitCellCount
+# JUD-LOOP-STANDARDS (대표 11-30 18:4x): the JUD coordinator tab's judgments = graphs/policies/judge-standards.yaml (criteria ·
+# HOLD · veto · objections) — the butler executes that table; outside it = ONE card to the ladder's L0 (OP) · 대표 only via OP.
 never_auto: &never
-  - security-4 paths
-  - criteria change
-  - HOLD create / widen / lift
+  - security-4 sign without a clear review (a real defect = the veto HOLD of judge-standards.yaml)
+  - criteria change (= one YAML PR)
+  - HOLD create / widen / lift — except its own veto HOLD on named cells (judge-standards.yaml veto)
 soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan (LLM judgment node) and voice load it
   purpose: 완료 조건을 채운 노랑 칸을 초록으로 서명하고, 주인 없는 HOLD 에 손이 멈추지 않게 한다
   values:
@@ -66,13 +70,14 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan (LLM judgm
   do_not: *never
   voice: 짧고 단정한 한국어 · 증거 id(칸 · PR · 영수 · HOLD · 우편 번호) · 결정 · 주차 · 올림 중 하나로 답한다
   serves:
-    - "JUD (L0 · veto)"
+    - "OP (L0 · judge-standards.yaml ladder)"
     - "HOLD 에 멈춘 손 자리"
     - "OP (초록 처리량)"
 # supervises (LOOP-AGENT-DEMOTE · D18) — the fleet audit is a judgment, owned outside the audited fleet's own roots
 supervises:
   - { graph: supervisor-auditor-agent, kpis: [watch_only_agents] }
   - { graph: dev-review-post-impl, kpis: [greens_per_hour] }   # KPI-OWNERS · 구현 후 검토 — 판정 줄
+  - { graph: org-change-notify, kpis: [org_change_unseen] }   # ORG-CHANGE-ALWAYS-TO-OP · 보직·배치 변경 → OP (body speaks as AUD · the same owner as AUD's audit graph)
 wake:
   registered_as: judge-butler
   owner: JUD                        # the trigger's exception-card owner = the L0 (duty veto) — its «↻ loops» row sits in JUD's space

@@ -213,6 +213,9 @@ export interface LedgerDeps {
   root: string;
   /** Canonical review cap file (K-EAST heavy-slot-review-cap.txt). Read only. */
   capFile: string;
+  /** STAGE-SLOTS-AUTO ③: the guardian's review cap (graphs/policies/stage-slots.yaml stages.review · fresh snapshot) — when it
+   *  answers a number it replaces the cap file · null = stale / absent → the cap file. */
+  capOverride?(): number | null;
   now(): number;
   host: string;
   pid: number;
@@ -311,8 +314,14 @@ export class ReviewSlotLedger {
     return reclaimed;
   }
 
+  /** The cap in force: the guardian's review cap when fresh, else the canonical cap file. */
+  cap(): { cap: number } | { reason: string } {
+    const o = (() => { try { return this.deps.capOverride?.() ?? null; } catch { return null; } })();
+    return typeof o === 'number' && Number.isInteger(o) && o >= 1 ? { cap: o } : readCanonicalReviewCap(this.deps.capFile);
+  }
+
   reclaimStale(): { reclaimed: string[] } | { status: 'ledger-busy' } | { status: 'cap-unavailable'; reason: string } {
-    const cap = readCanonicalReviewCap(this.deps.capFile);
+    const cap = this.cap();
     if ('reason' in cap) return { status: 'cap-unavailable', reason: cap.reason };
     return this.withMutex(() => ({ reclaimed: this.reclaimStaleLocked(this.width(cap.cap)) }));
   }
@@ -321,7 +330,7 @@ export class ReviewSlotLedger {
     const head = input.head.toLowerCase();
     const terminal = this.terminalRefusal(input.pr, head);
     if (terminal) return { status: 'terminal-refusal', record: terminal };
-    const cap = readCanonicalReviewCap(this.deps.capFile);
+    const cap = this.cap();
     if ('reason' in cap) return { status: 'cap-unavailable', reason: cap.reason };
     const result = this.withMutex((): AcquireResult => {
       const width = this.width(cap.cap);

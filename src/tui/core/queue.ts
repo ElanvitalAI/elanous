@@ -70,12 +70,15 @@ interface MutableItem {
   cancelReason?: string;
   urgent?: boolean;
   mailClass?: 'P0' | 'P1' | 'P2';
-  /** CLAUDE-OP-PROXY-LANE — rank inside the mail notices: 0 = crown / a person · 1 = the CEO's proxy · absent = the rest. */
-  mailRank?: 0 | 1;
+  /** CLAUDE-OP-PROXY-LANE ⊕ COORD-QUESTION-LANE — rank inside the notices: 0 = crown / a person · 1 = the CEO's proxy ·
+   *  2 = a coordinator's question to the HQ (src/tui/coord-question-lane.ts) · absent = the rest (3). */
+  mailRank?: 0 | 1 | 2;
   mailIntent?: string;
   mailKind?: string;
   replyTo?: number;
   passive?: boolean;
+  /** SEAT-QUEUE-PRIORITY-LANES — a mail-steward digest row: ripens on this window only (see {@link windowedDigest}). */
+  digestWindowMs?: number;
   digest?: string; mail?: NextTuiQueueMailSpan;
   triage?: NextTuiQueueTriageMeta;
   foldedMail?: readonly NextTuiQueueFoldedMail[];
@@ -100,8 +103,9 @@ function snapshot(item: MutableItem): NextTuiQueueItem {
  */
 function deliveryOrder(a: MutableItem, b: MutableItem): number {
   if (a.kind !== b.kind) return a.kind === 'user' ? -1 : 1;
-  // CLAUDE-OP-PROXY-LANE — crown / a person's mail, then the CEO's proxy, then every other notice (urgent ones included).
-  if (a.kind === 'notice' && (a.mailRank ?? 2) !== (b.mailRank ?? 2)) return (a.mailRank ?? 2) - (b.mailRank ?? 2);
+  // CLAUDE-OP-PROXY-LANE — crown / a person's mail, then the CEO's proxy, then (COORD-QUESTION-LANE) a coordinator's question,
+  // then every other notice (machine notices · digests · scheduled wakes · urgent machine mail).
+  if (a.kind === 'notice' && (a.mailRank ?? 3) !== (b.mailRank ?? 3)) return (a.mailRank ?? 3) - (b.mailRank ?? 3);
   if (a.kind === 'notice' && a.urgent !== b.urgent) {
     const rank = (item: MutableItem) => TURN_EVENT_SOURCES.indexOf(item.urgent ? 'urgent-mail' : 'mail');
     return rank(a) - rank(b);
@@ -111,8 +115,10 @@ function deliveryOrder(a: MutableItem, b: MutableItem): number {
 }
 
 /** Owns submissions made while a Next TUI turn is running. The input layer owns key interpretation. */
-export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog?: (event: string, data: Record<string, unknown>) => void } = {}) {
+export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog?: (event: string, data: Record<string, unknown>) => void; now?: () => number } = {}) {
   const log = options.log ?? defaultQueueLog;
+  /** SEAT-QUEUE-PRIORITY-LANES — the clock seam (sim scenes step the digest window without sleeping). */
+  const now = options.now ?? (() => Date.now());
   // OBSERVE-TURN-EVENT-LIFECYCLE — 주입 없이도 기본 경로(debug) 로 방출된다(fail-open).
   const turnLifeLog = options.turnLifeLog ?? emitTurnLife;
   /** Every item ever enqueued, by id — terminal items stay so a late op is a conflict, not a silent no-op. */
@@ -168,8 +174,21 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
    * only while a turn runs: once the seat is idle every waiting passive row is ripe (one digest turn at the next door).
    */
   let seatIdle = false;
-  const passiveRipe = (): boolean => logical().some((item) => passiveItem(item) && (seatIdle || Date.now() - item.enqueuedAt >= passiveWakeMs(item)));
-  const actionable = (): MutableItem[] => (passiveRipe() ? ordered() : ordered().filter((item) => !passiveItem(item)));
+  /**
+   * SEAT-QUEUE-PRIORITY-LANES (대표 11-30 05:3x · OP 7h: 64 turn ends, each followed by the next mail turn within 1 s, so
+   * `seatIdle` was true at every boundary and the steward's «10-min digest» rode every turn — info = 67% of OP's mail,
+   * bundle ~20 rows, turn p50 341 s, request/decision wait p50 9–12 min) — a steward digest row is NOT ripened by a
+   * one-second pause: only its own window ripens it, and then every digest row goes together (one digest turn).
+   */
+  const windowedDigest = (item: MutableItem): boolean => item.passive === true && item.digestWindowMs !== undefined;
+  const digestWindowRipe = (): boolean => logical().some((item) => windowedDigest(item) && now() - item.enqueuedAt >= item.digestWindowMs!);
+  const passiveRipe = (): boolean => logical().some((item) => passiveItem(item) && (windowedDigest(item)
+    ? now() - item.enqueuedAt >= item.digestWindowMs!
+    : seatIdle || now() - item.enqueuedAt >= passiveWakeMs(item)));
+  /** A digest row whose window has not passed yet stays queued (it neither opens a turn nor joins one). */
+  const digestWaiting = (item: MutableItem): boolean => windowedDigest(item) && !digestWindowRipe();
+  const actionable = (): MutableItem[] => (passiveRipe() ? ordered() : ordered().filter((item) => !passiveItem(item)))
+    .filter((item) => !digestWaiting(item));
   const leave = (item: MutableItem): void => {
     const entry = [...mailGroups.entries()].find(([, members]) => members.includes(item));
     if (entry) {
@@ -258,7 +277,7 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
           ...(fields.occurredAt === undefined ? {} : { occurredAt: fields.occurredAt }),
           id: `q${seq}`,
           seq,
-          enqueuedAt: Date.now(),
+          enqueuedAt: now(),
           status: 'queued',
         };
         overflowNoticeId = item.id;
@@ -269,7 +288,7 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
       }
     }
     const seq = ++lastSeq;
-    const item: MutableItem = { id: `q${seq}`, seq, enqueuedAt: Date.now(), status: 'queued', ...fields };
+    const item: MutableItem = { id: `q${seq}`, seq, enqueuedAt: now(), status: 'queued', ...fields };
     byId.set(item.id, item);
     if (group) group[1].push(item);
     else {
@@ -307,7 +326,7 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
     }
     item.status = 'delivered';
     leave(item);
-    try { turnLifeLog('turn-life:event-dequeued', { itemId: item.id, eventId: item.msgId ?? item.id, source: item.source ?? null, boundary, waitMs: Math.max(0, Date.now() - item.enqueuedAt) }); } catch { /* observability is fail-open */ }
+    try { turnLifeLog('turn-life:event-dequeued', { itemId: item.id, eventId: item.msgId ?? item.id, source: item.source ?? null, boundary, waitMs: Math.max(0, now() - item.enqueuedAt) }); } catch { /* observability is fail-open */ }
     log('delivered', { id: item.id, seq: item.seq, delivery: item.delivery, boundary });
     notifyTransition(item);
   };
@@ -393,7 +412,7 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
      * A completion notice. It always waits behind user utterances and never steers the running turn:
      * seat mail that lands during a turn stays `queue` until the idle door opens the next turn.
      */
-    enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta } = {}): NextTuiQueueItem {
+    enqueueNotice(text: string, source: NextTuiQueueNoticeSource, meta: { msgId?: number; occurredAt?: number; urgent?: boolean; passive?: boolean; digestWindowMs?: number; digest?: string; mailClass?: 'P0' | 'P1' | 'P2'; mailRank?: 0 | 1 | 2; mailIntent?: string; mailKind?: string; replyTo?: number; mail?: NextTuiQueueMailSpan; triage?: NextTuiQueueTriageMeta } = {}): NextTuiQueueItem {
       return accept({
         kind: 'notice',
         mode: 'chat',
@@ -408,6 +427,7 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
         ...(meta.mailKind === undefined ? {} : { mailKind: meta.mailKind }),
         ...(meta.replyTo === undefined ? {} : { replyTo: meta.replyTo }),
         ...(meta.passive ? { passive: true } : {}), ...(meta.digest === undefined ? {} : { digest: meta.digest }), ...(meta.mail ? { mail: meta.mail } : {}),
+        ...(meta.passive && meta.digestWindowMs !== undefined && meta.digestWindowMs > 0 ? { digestWindowMs: meta.digestWindowMs } : {}),
         ...(meta.triage ? { triage: meta.triage } : {}),
         ...(meta.occurredAt === undefined ? {} : { occurredAt: meta.occurredAt }),
       });
@@ -601,6 +621,16 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
       deliver(next, 'idle');
       return handoff(next);
     },
+    /**
+     * HUMAN-INPUT-FIRST (대표 11-30) — after a person's chat line left as the next turn, every other person chat line
+     * still waiting goes WITH it (one turn, typed order) — Claude Code: what was typed during a turn is the next turn.
+     * Commands and shell lines keep their own turns. Notices are never taken here.
+     */
+    takePersonChatFollowers(): NextTuiQueueItem[] {
+      const followers = ordered().filter((item) => item.kind === 'user' && item.mode === 'chat');
+      for (const item of followers) deliver(item, 'idle');
+      return followers.map(snapshot);
+    },
     /** Idle boundary: one item leaves, in {@link deliveryOrder} (user > notice · steer > queue · seq). */
     dequeue(): NextTuiQueueDequeue {
       const next = ordered()[0];
@@ -639,7 +669,10 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
      * Order is preserved; every notice keeps its own id/source/msgId chain (#38804).
      */
     drainNotices(keep?: (item: NextTuiQueueItem) => boolean): NextTuiQueueNoticeDrain {
-      const order = ordered();
+      // SEAT-QUEUE-PRIORITY-LANES — mail that must act (P0 · P1 · results) leads the bundle; steward digest rows follow,
+      // and only once their window has passed (a request no longer sits behind 40 older info rows).
+      const ripe = ordered().filter((item) => !digestWaiting(item));
+      const order = [...ripe.filter((item) => !windowedDigest(item)), ...ripe.filter(windowedDigest)];
       const batch: MutableItem[] = [];
       let chars = 0;
       for (const item of order) {

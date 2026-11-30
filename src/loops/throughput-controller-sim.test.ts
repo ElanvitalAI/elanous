@@ -168,6 +168,7 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     expect(v.binding.kind).toBe('ready-drought');
     expect(v.lever.actor).toBe('op');
     expect(v.lever.id).toBe('L-SUPPLY');
+    expect(v.lever.owner).toBe('BRD');   // 대표 11-30 — the ready supply is the 판·피처 서브 조율자's lever (was BOARD)
   });
 
   test('seed 4 judge backlog → green chain first: one JUD batch card listing the signable cells', () => {

@@ -38,10 +38,12 @@ export interface SimPr { readonly pr: number; readonly title: string; readonly b
   readonly landedHead?: string }
 interface SweepRowIn { readonly pr: number; readonly action: string; readonly cells: readonly string[]; readonly basis?: string }
 export interface Outcome { readonly signed: string[]; readonly why: Record<string, string>; readonly refused: Record<string, string>; readonly evidence: Record<string, string> }
-/** JUDGE-NOT-OVERSTRICT scenes: the criterion LLM side of the world (the kit with a fake callLLM) ⊕ the FU ledger. */
+/** JUDGE-NOT-OVERSTRICT scenes: the criterion LLM side of the world (the kit with a fake callLLM) ⊕ the cells that are not the
+ *  scene's own (an «-E4» filed earlier · NO-AUTO-PAPER-CELLS: the ports have no door to add one, so this only ever shrinks to what
+ *  the scene seeded). */
 export type FuLedger = Map<string, { title: string; evidence: string }>;
 export type CriterionSide = Partial<Pick<ButlerPorts, 'decomposeCriterion' | 'judgeCriterion'>> & {
-  /** The board's FU cells (shared across wakes = a re-sign sees what an earlier sign filed) — read · add · append through the ports. */
+  /** Other cells on the board (shared across wakes) — readable through readCell, never added to by a sign. */
   readonly fus?: FuLedger;
   /** JUDGE-SIM-RECEIPT: the sim world summaries on this board (the live reads <root>/sim-world/<runId>/summary.json). */
   readonly simSummaries?: ButlerPorts['simSummaries'];
@@ -55,7 +57,9 @@ export async function wake(ctx: SimWorldScenarioContext, tag: string, engine: Si
     /** SIM-RETRY-PER-BUILD · SIM-SCENES-OWN-DIFF scenes: the butler's build commit ⊕ the PR-own change lines port. */
     readonly build?: string; readonly ownChange?: CollectorDeps['ownChange'];
     /** JUDGE-SIM-TEST-IN-RECEIPT scenes: the test files the receipt's focused stage ran (receipt.json `focused`). */
-    readonly focusedList?: (pr: number) => string[] }): Promise<Outcome> {
+    readonly focusedList?: (pr: number) => string[];
+    /** JUD-LOOP-STANDARDS scenes: the PR's open Terra security findings ⊕ its review verdict on the landed head. */
+    readonly security?: (pr: number) => string[]; readonly terra?: (pr: number) => { verdict: string } | null }): Promise<Outcome> {
   const root = join(ctx.universeRoot, tag);
   mkdirSync(join(root, 'land-graph'), { recursive: true });
   if (sweepRows.length) appendFileSync(join(root, 'land-graph', 'cell-link.jsonl'), sweepRows.map(r => JSON.stringify({ at: NOW.toISOString(), version: '0.3.39', mergedAt: NOW.toISOString(), ...r })).join('\n') + '\n');
@@ -67,7 +71,7 @@ export async function wake(ctx: SimWorldScenarioContext, tag: string, engine: Si
     merged: new Map(prs.map(p => [p.pr, 'f'.repeat(40)] as const)), landedHead: pr => byPr.get(pr)?.landedHead ?? head(pr), cacheDir: join(root, 'butler'),
     prMeta: (pr): PrMeta | null => { const p = byPr.get(pr); return p ? { head: p.landedHead ?? head(pr), files: more?.files?.(pr) ?? [`src/sim-${pr}.ts`], title: p.title, body: p.body, headRef: p.headRef } : null; },
     receipt: (pr, h) => { const at = byPr.get(pr)?.receiptHead ?? h; return { head: at, dir: `PREGATE-GREEN/${pr}-${at.slice(0, 12)}-minim5`, focusedFiles: 1, focused: { pass: 7, fail: 0 }, ...(more?.focusedList ? { focusedList: more.focusedList(pr) } : {}) }; },
-    security: () => [], cells: [...cells.values()], pipelineCells: pr => pipeline.get(pr) ?? [],
+    security: pr => more?.security?.(pr) ?? [], ...(more?.terra ? { terra: (pr: number) => more.terra!(pr) } : {}), cells: [...cells.values()], pipelineCells: pr => pipeline.get(pr) ?? [],
     ...(trails ? { trail: (id: string) => trails[id] } : {}),
     ...(more?.ownChange ? { ownChange: more.ownChange } : {}),
   };
@@ -89,12 +93,6 @@ export async function wake(ctx: SimWorldScenarioContext, tag: string, engine: Si
       ...(criterion.decomposeCriterion ? { decomposeCriterion: criterion.decomposeCriterion } : {}),
       ...(criterion.judgeCriterion ? { judgeCriterion: criterion.judgeCriterion } : {}),
       ...(criterion.simSummaries ? { simSummaries: criterion.simSummaries } : {}),
-      addFollowUp: (id: string, title: string) => { if (!fus.has(id) && !cells.has(id)) fus.set(id, { title, evidence: '' }); return true; },
-      appendEvidence: (id: string, line: string) => {
-        const f = fus.get(id); if (!f) return false;
-        if (!f.evidence.split('\n').includes(line)) f.evidence = f.evidence ? `${f.evidence}\n${line}` : line;
-        return true;
-      },
     } : {}),
     ...(more?.ports ?? {}),
   };

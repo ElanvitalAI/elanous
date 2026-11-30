@@ -1,0 +1,80 @@
+# CLAUDE-SUBSCRIPTION-HANDS (대표 11-30 06:5x «서브에이전트도 섞어 달라 · 3번째 Claude 구독을 만들어 놨으니 구독 소진이 필요 ·
+# 자연스럽게 보드의 일을 배정받으려면?»). ONE reader: src/kit/claude-hands/index.ts.
+#
+# S: hands are one shared pool (HAND-<nn> · seat-roles.yaml) that pulls cells with `eln work next`; every hand runs eln or codex.
+#    A Claude subscription can only run work through the official CLI (the subscription path · docs/manual/
+#    MANUAL-external-agent-pty-missions-2026-08-11.md §1 · driver.ts claudeBackend scrubs the paid-API env). The seat door already
+#    opens a `runtime: claude-code` row as a bare `claude` pane (src/els/seat-open.ts) — no login home, no permission mode.
+# C: 11-30 07:0x measured: the one Claude login on mshq (~/.claude, Claude OP's) answers `rate_limit_event` seven_day
+#    utilization 1 · status rejected · isUsingOverage true — the coordinators' own account is past its window and on paid
+#    overage, so it must never be handed to hands; the third subscription has no home yet.
+# Q: how does a Claude subscription become an ordinary pool hand — the same door, the same pull, the same fingerprint — and how
+#    does the guardian spend that subscription before its reset without ever going into overage?
+# A: a Claude hand is a HAND-<nn> whose registry row says runtime claude-code (HAND-NAME-GENERAL: never CLAUDE-HAND-*). It is
+#    opened with its account's home (CLAUDE_CONFIG_DIR) · it pulls like every hand · its claim rows carry runtime claude-code
+#    (fed-state work events · liveSeatUsage). The router hints hard cells to idle Claude hands first (the existing 45-min pull
+#    hint — other hands still take them after their own cells). The guardian reads the CLI's own rate_limit_event (structured
+#    JSON, never screen text) and paces the number of Claude hands so the window is used up by its reset, never past stop_at.
+#
+# 세 얼굴: 관측 = per account fuel line (window · used · reset · status · overage) ⊕ plan reason · 판단 근거 = rate_limit_event
+#          samples ⊕ cellDifficulty facts ⊕ this file · 수복과 인계 = window full / overage → 0 new Claude cells on that account
+#          (open hands finish, then the return ritual closes them) · no sample yet → `start` hands (the hand is the sampler).
+version: 1
+
+# The agent body. args are the subscription CLI's own flags; the pane runs in the hand's canonical seat folder.
+runtime: claude-code
+launch:
+  command: claude
+  args: [--dangerously-skip-permissions]
+  # The model the fingerprint names (passed as `--model`). Source: 대표 11-30 «어려운 설계·리팩터 칸을 Claude 손으로» → the top tier.
+  model: opus
+
+# Account homes (CLAUDE_CONFIG_DIR). One login per directory: the CLI keeps the login bound to the directory's path, so a home
+# never moves once logged in. default = the coordinators' own login (never a hand's) · a named account = its own home.
+# Login (대표 confirms first · Claude OP via Aside): `CLAUDE_CONFIG_DIR=<home> claude` → /login in that pane. Secrets never printed.
+home_rule:
+  default: '~/.claude'
+  named: '~/.claude-{account}'
+# REVIEW-MIX-CLAUDE-ACP-HALF (대표 11-30 08:1x) — this is also the ONE Claude account table of the review mix
+# (graphs/policies/review-mix.yaml · src/kit/review-mix): no second list anywhere.
+#   review      true = the account may run Claude ACP reviews (the pool the review mix picks from)
+#   reset_hint  weekday the seven_day window resets (mon … sun) — a HINT only: the account's own CLI rate_limit_event
+#               resetsAt is canonical; the hint orders an account that has no fresh sample yet. 대표: three subscriptions
+#               reset Mon · Wed · Fri. 11-30 measured: default (~/.claude) seven_day resetsAt = Thu 01:00 KST (not a hint
+#               day — the sample wins). The account that resets Mon/Wed is added here by name once it has a home.
+# A home with no login (no <home>/.credentials.json) is skipped — never a guess.
+accounts:
+  default: { hands: false, review: true }
+  third: { hands: true, review: true }
+
+route:
+  # Cells hinted to an idle Claude hand first: the deterministic difficulty tier (src/seat/model-by-difficulty.ts cellDifficulty —
+  # hot files · security-4 · RED/tsc · prior attempts · width; never title prose) ⊕ cell id globs the BOARD declares Claude-first.
+  tiers: [hard]
+  cells: []
+  # Cells of these dispatch kinds only (a cell without one is a code cell). decision / umbrella cells are never pulled.
+  dispatch_kinds: [code]
+  # Cells hinted per idle Claude hand per tick.
+  per_hand: 1
+
+fuel:
+  # utilization (0–1) of a window at or over this → no new Claude cells on that account.
+  # Source: 대표 11-21 «한도 85% 넘을 추세면 되돌린다» was the old soft line; 0.95 leaves one cell's run before the hard stop.
+  stop_at: 0.95
+  # status rejected or isUsingOverage true → stop at once: paid extra usage is not the subscription (대표 «구독 소진»).
+  never_overage: true
+  # five_hour at or over this → hold (no growth) until that window resets.
+  five_hour_hold: 0.9
+  # Pace on the seven_day window: required = (stop_at − used) ÷ hours to reset · observed = Δused ÷ Δhours between two samples
+  # at least sample_min_gap_min apart. observed under required × (1 − pace_band) → grow · over required × (1 + pace_band) → shrink.
+  pace_band: 0.25
+  sample_min_gap_min: 30
+  # A sample older than this is not «now» → hold at the live count (never grow blind).
+  sample_max_age_min: 90
+
+scale:
+  min: 0
+  max: 4
+  step: 1
+  # Hands opened on an account with no sample yet — the first hand's own runs produce the samples.
+  start: 1

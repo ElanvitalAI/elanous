@@ -46,7 +46,14 @@ export interface StaleRevertResult { ok: boolean; mergeBase: string; hits: Rever
 
 function git(repo: string, args: string[]): string {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim()}`);
+  if (r.status !== 0) {
+    // --write-tree uses status 1 for conflicts; stderr alone cannot distinguish a
+    // conflict from a process failure. Preserve status, refs and bounded output.
+    if (args[0] === 'merge-tree' && args[1] === '--write-tree') {
+      throw new Error(`git ${args.join(' ')} failed: exit=${r.status ?? 'null'} signal=${r.signal ?? 'none'} stdout=${JSON.stringify((r.stdout || '').slice(0, 512))} stderr=${JSON.stringify((r.stderr || '').slice(0, 512))}`);
+    }
+    throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim()}`);
+  }
   return r.stdout;
 }
 

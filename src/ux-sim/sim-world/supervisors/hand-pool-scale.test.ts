@@ -11,7 +11,7 @@ function seeded(seed: number): () => number {
 }
 
 test('the scene list is literal', () => {
-  expect(simWorldScenarios.map(s => s.id)).toEqual(['HAND-POOL-SCALE']);
+  expect(simWorldScenarios.map(s => s.id)).toEqual(['HAND-POOL-SCALE', 'HAND-POOL-DOOR-REUSE']);
 });
 
 test('HAND-POOL-SCALE · seeds 1–5 × legacy/graph green', async () => {
@@ -20,6 +20,17 @@ test('HAND-POOL-SCALE · seeds 1–5 × legacy/graph green', async () => {
     const ctx = { world: 'supervisors', scenarioId: 'HAND-POOL-SCALE', seed, engine, universeRoot: '/nonexistent', recorder: { event: () => {} },
       random: seeded(seed * 2 + (engine === 'graph' ? 1 : 0)), device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
     const r = await simWorldScenarios[0]!.run(ctx);
+    out.push(`${engine}/${seed} ${r.ok ? 'green' : `red ${(r as { reason?: string }).reason} ${(r as { diff: string }).diff}`}`);
+  }
+  expect(out).toEqual(['legacy/1 green', 'legacy/2 green', 'legacy/3 green', 'legacy/4 green', 'legacy/5 green', 'graph/1 green', 'graph/2 green', 'graph/3 green', 'graph/4 green', 'graph/5 green']);
+});
+
+test('HAND-POOL-DOOR-REUSE · seeds 1–5 × legacy/graph green', async () => {
+  const out: string[] = [];
+  for (const engine of ['legacy', 'graph'] as const) for (const seed of [1, 2, 3, 4, 5]) {
+    const ctx = { world: 'supervisors', scenarioId: 'HAND-POOL-DOOR-REUSE', seed, engine, universeRoot: '/nonexistent', recorder: { event: () => {} },
+      random: seeded(seed * 2 + (engine === 'graph' ? 1 : 0)), device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
+    const r = await simWorldScenarios[1]!.run(ctx);
     out.push(`${engine}/${seed} ${r.ok ? 'green' : `red ${(r as { reason?: string }).reason} ${(r as { diff: string }).diff}`}`);
   }
   expect(out).toEqual(['legacy/1 green', 'legacy/2 green', 'legacy/3 green', 'legacy/4 green', 'legacy/5 green', 'graph/1 green', 'graph/2 green', 'graph/3 green', 'graph/4 green', 'graph/5 green']);

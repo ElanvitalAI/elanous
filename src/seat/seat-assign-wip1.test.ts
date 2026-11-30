@@ -89,7 +89,7 @@ describe('SIM WIP-1 assign guard (live 12:10 — P1 stacked on an active P0)', (
 
   test('the steward and --force/--p0 follow the same guard', async () => {
     const w = world(['TC-H-1', 'TC-H-2'], [{ id: 'HOT-P0', priority: 'P0', owner: 'TC-H-1' }, { id: 'NEW-P1', priority: 'P1' }]);
-    for (const extra of [{ steward: true }, { force: true }, { p0: true }]) {
+    for (const extra of [{ steward: true }, { force: true, why: 'OP: P0 reorder' }, { p0: true }]) {
       const r = await seatAssign({ seat: 'TC-H-1', cellId: 'NEW-P1', actor: 'OP', caller: 'resource-steward', ...extra }, w.deps);
       expect(r.ok ? 'ok' : r.code).toBe('wip-1');
     }

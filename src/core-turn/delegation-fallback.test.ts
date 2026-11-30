@@ -1,8 +1,8 @@
 // TURN-GIVES-UP-NO-WORK — the delegation fallback shape, the row verdict that continues a turn, and the spawn-guard
 // fan-out exception. Expected values are hand-written literals (rule 11), not product constants.
 import { describe, expect, test } from 'bun:test';
-import { delegationFailedResult, delegationResultFailed, delegationFailureMessage, isDelegationTool } from './delegation-fallback.js';
-import { turnDelegationFailedWithoutWork } from '../tui/input/goal-continue.js';
+import { DelegationRecoveryTracker, delegationFailedResult, delegationResultFailed, delegationFailureMessage, isDelegationTool } from './delegation-fallback.js';
+import { turnDelegationFailedWithoutWork, turnHasUnresolvedFileWrite } from '../tui/input/goal-continue.js';
 import { AgentSpawnGuard, guardedAgentSpawn, isContentFanOutSibling } from '../skills/tools/agent-spawn-guard.js';
 
 describe('delegation fallback result', () => {
@@ -44,6 +44,36 @@ describe('row verdict for a continuation', () => {
     expect(turnDelegationFailedWithoutWork([failedAgent, { role: 'tool', toolName: 'Write', toolResult: { ok: true } }])).toBe(false);
     expect(turnDelegationFailedWithoutWork([{ role: 'tool', toolName: 'Agent', toolResult: { taskId: 'bg-1', background: true } }])).toBe(false);
     expect(turnDelegationFailedWithoutWork([])).toBe(false);
+    // Wording and missing results are not structured evidence of refusal.
+    expect(turnDelegationFailedWithoutWork([{ role: 'tool', toolName: 'Agent', toolResult: 'error: sample findings' }])).toBe(false);
+    expect(turnDelegationFailedWithoutWork([{ role: 'tool', toolName: 'Agent' }])).toBe(false);
+    expect(turnDelegationFailedWithoutWork([{ role: 'tool', toolName: 'Agent', toolResult: '{"ok":false}' }])).toBe(true);
+  });
+  test('only later work resolves a failed delegation; a later successful spawn prevents duplicate work', () => {
+    const write = { role: 'tool', toolName: 'Write', toolResult: { ok: true } };
+    const running = { role: 'tool', toolName: 'Agent', toolResult: { taskId: 'bg-1', background: true } };
+    expect(turnDelegationFailedWithoutWork([write, failedAgent])).toBe(true);
+    expect(turnDelegationFailedWithoutWork([failedAgent, running])).toBe(false);
+    expect(turnDelegationFailedWithoutWork([running, failedAgent])).toBe(false);
+    expect(turnDelegationFailedWithoutWork([{ role: 'tool', toolName: 'Agent', toolResult: { success: true } }, failedAgent])).toBe(true);
+    expect(turnDelegationFailedWithoutWork([failedAgent, write, failedAgent])).toBe(true);
+  });
+});
+
+describe('structured file write failures', () => {
+  const write = (path: string, result: unknown, toolName = 'Write') => ({ role: 'tool', toolName, toolArgs: { file_path: path }, toolResult: result });
+  test('explicit failure stays unresolved through unrelated writes and reads', () => {
+    expect(turnHasUnresolvedFileWrite([write('/tmp/a', { ok: false }), write('/tmp/b', { ok: true })])).toBe(true);
+    expect(turnHasUnresolvedFileWrite([write('/tmp/a', { error: 'disk full' }), { role: 'tool', toolName: 'Read', toolResult: 'ok' }])).toBe(true);
+  });
+  test('only a successful write to the same path repairs a failure', () => {
+    expect(turnHasUnresolvedFileWrite([write('/tmp/a', { success: false }), write('/tmp/a', { success: true }, 'Edit')])).toBe(false);
+    expect(turnHasUnresolvedFileWrite([write('/tmp/a', { success: false }), write('/tmp/a', { success: false })])).toBe(true);
+    expect(turnHasUnresolvedFileWrite([write('/tmp/a', { success: false }), write('/tmp/a', 'ordinary output')])).toBe(true);
+  });
+  test('missing or unstructured results do not invent a failure', () => {
+    expect(turnHasUnresolvedFileWrite([write('/tmp/a', undefined), write('/tmp/b', 'error: text')])).toBe(false);
+    expect(turnHasUnresolvedFileWrite([])).toBe(false);
   });
 });
 
@@ -66,4 +96,28 @@ describe('verify-chain does not swallow a fan-out sibling', () => {
     expect(isContentFanOutSibling({ name: 'independent check', prompt: 'verify the 18 roster rows moved to next release' },
       { prompt: 'move the 18 roster rows of release ledger to next release' })).toBe(false);
   });
+});
+
+test('a successful read does not resolve a failed delegation', () => {
+  const tracker = new DelegationRecoveryTracker();
+  const failure = delegationFailedResult('spawn-refused', 'unavailable');
+  tracker.observe('Agent', failure);
+  tracker.observe('Read', { content: 'evidence' });
+  expect(tracker.claim(false)).toEqual(failure);
+  expect(tracker.claim(false)).toBeUndefined();
+});
+
+test('an earlier write does not hide a later failed delegation', () => {
+  const tracker = new DelegationRecoveryTracker();
+  tracker.observe('Write', { success: true });
+  const failure = delegationFailedResult('spawn-refused', 'unavailable');
+  tracker.observe('Agent', failure);
+  expect(tracker.claim(false)).toEqual(failure);
+});
+
+test('structured denial and cancellation never request inline fallback', () => {
+  expect(delegationResultFailed({ success: false, code: 'permission_denied' })).toBe(false);
+  expect(delegationResultFailed({ ok: false, status: 'cancelled' })).toBe(false);
+  expect(delegationResultFailed({ success: false, denied: true })).toBe(false);
+  expect(delegationResultFailed({ success: false, code: 'provider_unavailable' })).toBe(true);
 });

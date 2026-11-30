@@ -7,7 +7,6 @@
 // 모든 쓰기는 fail-soft: 영수증이 실패해도 우편 배달·TUI 는 멈추지 않는다(관측 = `msg.receipt-writer` 사건).
 
 import { statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
@@ -117,18 +116,15 @@ export const SEAT_MESSAGE_READ_LIMIT = 1000;
 
 /**
  * Unacknowledged messages for this cwd's seat with id > `afterId` (read-only · cursor untouched).
- * null = no seat here, or the seat-state folder is absent (same gate as `readSeatMailSnapshot`).
+ * null = no seat here (the identity door · src/seat/seat-identity.ts — a seat without a seat-state folder still reads).
  */
 export function readSeatMailMessages(
   cwd: string,
   afterId: number,
   deps: { home?: string; env?: NodeJS.ProcessEnv; msgPath?: string } = {},
 ): SeatMailMessageRead | null {
-  const seat = resolveSeatId(cwd, { env: deps.env ?? process.env });
+  const seat = resolveSeatId(cwd, { env: deps.env ?? process.env, ...(deps.home ? { home: deps.home } : {}) });
   if (seat === null) return null;
-  try {
-    if (!statSync(join(deps.home ?? homedir(), 'elanous-hq', 'seat-state', seat)).isDirectory()) return null;
-  } catch { return null; }
   const msgPath = deps.msgPath ?? join(elanousStateRoot(), 'msg', 'messages.db');
   try { statSync(msgPath); } catch { return { seat, messages: [] }; }
   // #38244 REVIEW-1: an open/read failure is NOT «no mail» — it throws, so the watcher reports `read-error` and does not
@@ -182,6 +178,28 @@ function takenMessageIds(store: MsgStore, seat: string, afterId: number): Set<nu
   const rows = store.db.query(`SELECT DISTINCT message_id FROM msg_receipts WHERE recipient = ? AND message_id > ?
     AND (state IN ('seen', 'accepted', 'rejected', 'done', 'expired') OR source = 'plan')`).all(seat, afterId) as Array<{ message_id: number }>;
   return new Set(rows.map(row => row.message_id));
+}
+
+/**
+ * SEAT-QUEUE-PRIORITY-LANES ⑤ — the ids among `ids` the ledger holds as acked or done for `seat` (per-id ack or cursor).
+ * Read-only, one snapshot. A read failure throws (the caller keeps the queue as it is).
+ */
+export function readAckedSeatMailIds(seat: string, ids: readonly number[], deps: { msgPath?: string } = {}): ReadonlySet<number> {
+  const out = new Set<number>();
+  if (ids.length === 0) return out;
+  const msgPath = deps.msgPath ?? join(elanousStateRoot(), 'msg', 'messages.db');
+  const mod = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+  const store: MsgStore = new mod.MsgStore(msgPath, { readOnly: true });
+  try {
+    return store.db.transaction(() => {
+      for (const id of ids) {
+        if (!Number.isSafeInteger(id) || id < 1) continue;
+        const status = store.messageStatus(seat, id);
+        if (status === 'acked' || status === 'done') out.add(id);
+      }
+      return out;
+    })();
+  } finally { store.close(); }
 }
 
 /** Writer that opens the ledger per write (the TUI holds no long-lived write handle). */

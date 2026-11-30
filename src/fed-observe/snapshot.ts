@@ -18,16 +18,17 @@
 import { detectWaitingOnMissing, WAITING_MISSING_RULE, type WaitIn, type WaitingFinding } from '../fed-state/waiting-missing.js';
 import type { MailAddressBook } from '../kit/mail-door/addresses.js';
 import { openBlocksLine, type OpenBlockCounts } from '../fed-state/block-clock.js';
+import { blockedSeatsLine, blockedSeatsSummary } from '../els/seat-status.js';
 
 export type SeatRole = 'coordinator' | 'hand' | 'loop' | 'other';
-export type TurnOutcome = 'did' | 'reply' | 'no-op' | 'failed' | 'running' | 'unknown';
+export type TurnOutcome = 'did' | 'reply' | 'no-op' | 'failed' | 'running' | 'unknown' | 'tick';
 
 export interface PaneIn {
   readonly seat: string;
   readonly workspace?: string;
   readonly kind?: string;
   /** SEAT-STATE-ENUM state (WORKING · IDLE · EXITED …) and since (epoch ms). */
-  readonly status?: { readonly state?: string; readonly since?: number };
+  readonly status?: { readonly state?: string; readonly since?: number; readonly reason?: string; readonly detail?: string; readonly source?: string };
   readonly build?: { readonly sha?: string; readonly age?: string; readonly stamp?: string; readonly desired?: string };
   readonly stalled?: boolean;
   readonly unreadMail?: { readonly count?: number; readonly oldestCreatedAt?: string | null };
@@ -85,7 +86,29 @@ export interface FedSources {
   readonly addressBook?: MailAddressBook | null;
   /** WORK-BLOCK-CLOCK ③ — open `work block` rows on every board by awaited seat · absent/null = unread. */
   readonly openBlocks?: OpenBlockCounts | null;
+  /** LOOP-TAB-PARITY ② — the loop agents as seat rows (src/loop-agent/v3/loop-view.ts loopElsRows · the one membership reader)
+   *  · absent = not read (old callers · tests) · null = unreadable (named in unmeasured). */
+  readonly loopAgents?: readonly LoopAgentIn[] | null;
   readonly unmeasured: readonly string[];
+}
+
+/** One loop agent as the snapshot reads it: membership (space · L0) · liveness · last tick · unread · its latest action. */
+export interface LoopAgentIn {
+  readonly agent: string;
+  readonly address: string;
+  readonly space: string;
+  readonly l0: string;
+  readonly level: string;
+  /** loop-view liveness: alive · stalled («멈춤» past its own cadence) · never (no tick) · off (level off). */
+  readonly state: 'alive' | 'stalled' | 'never' | 'off';
+  readonly lastTickAt: string | null;
+  /** Unread mail to its address (and old addresses) · null = unknown. */
+  readonly unread: number | null;
+  readonly oldestUnreadAt?: string | null;
+  /** The latest action in one line (journal case · else the last tick's acted/KPI line) · null = none recorded. */
+  readonly action: string | null;
+  /** WAIT-TARGET-ANSWERS — voice turns folded / answered inside the waiting policy window (absent = not read). */
+  readonly voice?: { readonly folded: number; readonly answered: number } | null;
 }
 
 /** WORLD-REGISTRY digest as the snapshot carries it (src/resource-ledger/world-summary.ts). */
@@ -105,6 +128,9 @@ export interface SeatRow {
   readonly mail: { readonly unacked: number; readonly oldestAgeMin: number | null } | null;
   readonly hand: { readonly state: string; readonly cell: string | null; readonly holding: boolean } | null;
   readonly session: string | null;
+  /** LOOP-TAB-PARITY ② — present on a loop agent's row (its own row, or merged into a pane row of the same address). */
+  readonly loop?: { readonly agent: string; readonly space: string; readonly l0: string; readonly level: string; readonly state: LoopAgentIn['state']; readonly lastTickAgeMin: number | null; readonly action: string | null;
+    readonly voice?: { readonly folded: number; readonly answered: number } | null };
 }
 
 export interface Anomaly { readonly rule: string; readonly seat?: string; readonly severity: 'red' | 'yellow'; readonly why: string }
@@ -113,7 +139,9 @@ export interface FedSnapshot {
   readonly at: string;
   readonly installedSha: string | null;
   readonly seats: readonly SeatRow[];
-  readonly totals: { readonly seats: number; readonly hands: { readonly idle: number; readonly holding: number; readonly working: number; readonly noPane: number } | null };
+  readonly totals: { readonly seats: number; readonly hands: { readonly idle: number; readonly holding: number; readonly working: number; readonly noPane: number } | null;
+    /** LOOP-TAB-PARITY ② — loop agents read (absent = not read · null = unreadable). Not counted in `seats`. */
+    readonly loopAgents?: number | null };
   readonly handsRaised: readonly HandRaiseIn[] | null;
   readonly holds: { readonly landingFreeze: FedSources['landingFreeze']; readonly landHolds: FedSources['landHolds']; readonly blockedOn: readonly BlockedOnGroup[] | null; readonly ledger?: { readonly active: number; readonly ids: readonly string[] } | null };
   readonly commitments: FedSources['commitments'];
@@ -129,6 +157,8 @@ export interface FedSnapshot {
   readonly waitingMissing?: readonly WaitingFinding[];
   /** WORK-BLOCK-CLOCK ③ — cells an open block keeps off the pool, by awaited seat (every board). */
   readonly openBlocks?: OpenBlockCounts | null;
+  /** HAND-RAISE-SEMANTICS ④ — «⏸ 막힌 자리 N — ✋ 사람 a · ⏳ 대기 b (owner n …) · 최장 seat age» (same reading as the els marks). */
+  readonly blockedSeats?: string;
   readonly anomalies: readonly Anomaly[];
   readonly unmeasured: readonly string[];
   /** OP-TURN-STATE-FIRST — the one ranked blocker of this run (kit/top-blocker) · absent = not ranked (unsaved run · test). */
@@ -222,6 +252,31 @@ function blockedOnWords(blocks: readonly BlockIn[], now: Date): BlockedOnGroup[]
     .sort((a, b) => b.hands.length - a.hands.length || a.on.localeCompare(b.on));
 }
 
+/** loop-view liveness → the PANE column word (a loop agent has no pane; its tick is its pulse). */
+const LOOP_PANE: Readonly<Record<LoopAgentIn['state'], string>> = { alive: 'LIVE', stalled: 'STALE', never: 'NEVER', off: 'OFF' };
+export const LOOP_ACTION_MAX = 120; // not-policy: a display bound (one action line on a seat row)
+
+/** Merge the loop agents into the seat rows in place: a row of the same address gains `loop` (its pane facts stay · mail
+ *  filled only when it had none) · otherwise a new role=loop row. Returns how many rows were added. */
+function mergeLoopAgents(rows: SeatRow[], loops: readonly LoopAgentIn[] | null, now: Date): number {
+  let added = 0;
+  for (const l of loops ?? []) {
+    const seat = up(l.address);
+    if (!seat) continue;
+    const action = l.action ? one(l.action, LOOP_ACTION_MAX) : null;
+    const loop = { agent: l.agent, space: l.space, l0: up(l.l0), level: l.level, state: l.state, lastTickAgeMin: ageMin(l.lastTickAt, now), action, ...(l.voice ? { voice: l.voice } : {}) };
+    const mail = l.unread === null ? null : { unacked: l.unread, oldestAgeMin: l.unread > 0 ? ageMin(l.oldestUnreadAt ?? null, now) : null };
+    const at = rows.findIndex(r => r.seat === seat);
+    if (at >= 0) { const r = rows[at]!; rows[at] = { ...r, loop, ...(r.mail ? {} : { mail }) }; continue; }
+    rows.push({ seat, role: 'loop', workspace: l.space || null, pane: LOOP_PANE[l.state], since: l.lastTickAt,
+      build: { sha: null, age: null, desired: null }, stalled: false, queue: null,
+      lastTurn: { seat, at: l.lastTickAt, outcome: 'tick', ...(action ? { why: action } : {}) },
+      errors: null, mail, hand: null, session: null, loop });
+    added++;
+  }
+  return added;
+}
+
 /** Pure: fold the source readings into one snapshot (anomalies included). */
 export function buildFedSnapshot(src: FedSources): FedSnapshot {
   const now = src.now;
@@ -264,6 +319,9 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
       session: pane?.sessionId ?? null,
     };
   });
+  // LOOP-TAB-PARITY ② (대표 11-30 «탭과 루프의 갭»): the loop agents sit in the same table as the seats (a pane row of the same
+  // address keeps its pane facts and gains the loop field) — not one «↻ LOOPS (n)» line with lastTurn null.
+  const loopAgentRows = mergeLoopAgents(rows, src.loopAgents ?? null, now);
   const order: Record<SeatRole, number> = { coordinator: 0, hand: 1, loop: 2, other: 3 };
   rows.sort((a, b) => order[a.role] - order[b.role] || a.seat.localeCompare(b.seat));
 
@@ -274,7 +332,8 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
   const groups = src.blocks ? blockedOn(src.blocks, now, src.holdLedger) : null;
   const activeHolds = src.holdLedger ? src.holdLedger.filter(h => h.state === 'active' && Date.parse(h.expiresAt) > now.getTime()) : null;
   const base: Omit<FedSnapshot, 'anomalies'> = {
-    at: now.toISOString(), installedSha: src.installedSha, seats: rows, totals: { seats: rows.length, hands },
+    at: now.toISOString(), installedSha: src.installedSha, seats: rows,
+    totals: { seats: rows.length - loopAgentRows, hands, ...(src.loopAgents !== undefined ? { loopAgents: src.loopAgents ? src.loopAgents.length : null } : {}) },
     handsRaised: src.hands ? src.hands.slice().sort((a, b) => b.waitedMs - a.waitedMs) : null,
     holds: { landingFreeze: src.landingFreeze, landHolds: src.landHolds, blockedOn: groups, ledger: activeHolds ? { active: activeHolds.length, ids: activeHolds.map(h => h.id) } : null },
     commitments: src.commitments, land: src.land, judge: src.judge, loops: src.loops, release: src.release, kpi: src.kpi,
@@ -283,6 +342,8 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
     ...(src.budget !== undefined ? { budget: src.budget } : {}),
     ...((w) => (w.length ? { waitingMissing: w } : {}))(waitingOnMissing(src, rows, now)),
     ...(src.openBlocks !== undefined ? { openBlocks: src.openBlocks } : {}),
+    ...(src.panes ? { blockedSeats: blockedSeatsLine(blockedSeatsSummary(src.panes.map((p) => ({ seat: p.seat, status: p.status ? { ...p.status, source: p.status.source ?? 'reported' } : undefined })),
+      now.getTime(), (seat) => [...(src.hands ?? [])].reverse().find((h) => up(h.blockedSeat) === up(seat))?.to)) } : {}),
     unmeasured: src.unmeasured,
   };
   return { ...base, anomalies: detectAnomalies(base, now) };
@@ -297,7 +358,7 @@ function waitingOnMissing(src: FedSources, rows: readonly SeatRow[], now: Date):
     if (b.on && a !== null && a <= RECENT_WINDOW_MIN) waits.push({ waiter: b.by, party: b.on, via: `block ${b.cell}` });
   }
   waits.push(...(src.waits ?? []));
-  const seats = new Map(rows.map(r => [r.seat, { seat: r.seat, role: r.role, pane: r.pane, since: r.since }] as const));
+  const seats = new Map(rows.map(r => [r.seat, { seat: r.seat, role: r.role, pane: r.pane, since: r.since, ...(r.loop ? { loop: { l0: r.loop.l0, voice: r.loop.voice ?? null } } : {}) }] as const));
   return detectWaitingOnMissing(waits, src.addressBook ?? null, seats, now);
 }
 
@@ -339,6 +400,9 @@ export function detectAnomalies(s: Omit<FedSnapshot, 'anomalies'>, now: Date): A
     }
     if (r.stalled) out.push({ rule: 'stalled-pane', seat: r.seat, severity: 'red', why: `${r.seat} pane stalled (${r.pane} since ${r.since ? clockOf(r.since) : '?'})` });
     if (r.role === 'coordinator' && r.pane === 'NO-PANE') out.push({ rule: 'coordinator-no-pane', seat: r.seat, severity: 'red', why: `${r.seat} has no live pane` });
+    // LOOP-TAB-PARITY ②: a live loop agent that stopped ticking (past its own cadence) or never ticked — its L0 is named
+    if (r.loop && r.loop.level === 'live' && (r.loop.state === 'stalled' || r.loop.state === 'never')) out.push({ rule: 'loop-stalled', seat: r.seat, severity: 'yellow',
+      why: `${r.seat} loop agent ${r.loop.state === 'never' ? 'never ticked' : `last tick ${humanAge(r.loop.lastTickAgeMin)} ago`} (L0 ${r.loop.l0} · space ${r.loop.space}) — eln loop view ${r.loop.agent}` });
   }
   if (s.kpi && s.kpi.idleWithWork.length) out.push({ rule: 'idle-with-work', severity: 'yellow', why: `${s.kpi.idleWithWork.length} hand(s) idle with READY work: ${s.kpi.idleWithWork.slice(0, 5).join(',')}` });
   if (s.land) {
@@ -381,23 +445,30 @@ export function formatSnapshot(s: FedSnapshot, opts: { all?: boolean } = {}): st
   // They are two measures: the pool's FREE hands (no cell claimed, pane idle) and the KPI's hands whose pane went idle while
   // work was ready (a hand idle on its own claimed cell counts there, «working» here). Both are named on the head line.
   const iww = s.kpi ? String(s.kpi.idleWithWork.length) : '?';
-  out.push(`fed snapshot ${s.at} · build ${(s.installedSha ?? '?').slice(0, 10)} · seats ${s.totals.seats}${h ? ` · hands free ${h.idle} (no cell) · holding ${h.holding} · working ${h.working} (cell or busy) · no-pane ${h.noPane}` : ' · hands ?'} · idle-with-work ${iww} (pane idle · work ready · = fed kpi)`);
+  const la = s.totals.loopAgents;
+  out.push(`fed snapshot ${s.at} · build ${(s.installedSha ?? '?').slice(0, 10)} · seats ${s.totals.seats}${la === undefined ? '' : ` · loop agents ${la ?? '?'}`}${h ? ` · hands free ${h.idle} (no cell) · holding ${h.holding} · working ${h.working} (cell or busy) · no-pane ${h.noPane}` : ' · hands ?'} · idle-with-work ${iww} (pane idle · work ready · = fed kpi)`);
   out.push(`${pad('SEAT', 14)}${pad('ROLE', 6)}${pad('PANE', 8)}${pad('BUILD', 9)}${pad('Q', 3)}${pad('LAST TURN', 16)}${pad('ERR f/c/o', 9)}${pad('MAIL', 10)}HAND`);
   const hidden = opts.all ? 0 : s.seats.filter(r => r.pane === 'NO-PANE' && r.role === 'hand').length;
+  // LOOP-TAB-PARITY ②: with loop agent rows the «↻ LOOPS (n)» tab line says nothing more (--all keeps it)
+  const loopTabHidden = !opts.all && s.seats.some(r => r.loop);
   for (const r of s.seats) {
     if (!opts.all && r.pane === 'NO-PANE' && r.role === 'hand') continue;
-    const turn = r.lastTurn ? `${r.lastTurn.outcome}${r.lastTurn.at ? ` ${clockOf(r.lastTurn.at)}` : ''}` : '-';
+    if (loopTabHidden && r.seat.startsWith('↻') && !r.loop) continue;
+    const turn = r.loop ? `tick ${humanAge(r.loop.lastTickAgeMin)}${r.loop.lastTickAgeMin === null ? '' : ' ago'}`
+      : r.lastTurn ? `${r.lastTurn.outcome}${r.lastTurn.at ? ` ${clockOf(r.lastTurn.at)}` : ''}` : '-';
     const err = r.errors ? `${r.errors.fatal}/${r.errors.cap}/${r.errors.other}` : '?';
     const mail = r.mail ? `${r.mail.unacked}${r.mail.unacked ? `/${humanAge(r.mail.oldestAgeMin)}` : ''}` : '?';
     const build = r.build.sha ? `${r.build.sha.slice(0, 7)}${r.build.desired && r.build.desired !== r.build.sha ? '!' : ''}` : '-';
     const hand = r.hand ? `${r.hand.state}${r.hand.cell ? ` ${r.hand.cell}` : ''}` : '';
-    out.push(`${pad(r.seat, 14)}${pad(r.role.slice(0, 5), 6)}${pad(r.pane.slice(0, 7) + (r.stalled ? '!' : ''), 8)}${pad(build, 9)}${pad(r.queue === null ? '?' : String(r.queue), 3)}${pad(turn, 16)}${pad(err, 9)}${pad(mail, 10)}${hand}`);
+    const loopTail = r.loop ? `${hand ? ' · ' : ''}${r.loop.space}/L0 ${r.loop.l0}${r.loop.action ? ` · ${r.loop.action}` : ''}` : '';
+    out.push(`${pad(r.seat, 14)}${pad(r.role.slice(0, 5), 6)}${pad(r.pane.slice(0, 7) + (r.stalled ? '!' : ''), 8)}${pad(build, 9)}${pad(r.queue === null ? '?' : String(r.queue), 3)}${pad(turn, 16)}${pad(err, 9)}${pad(mail, 10)}${hand}${loopTail}`);
   }
   if (hidden) out.push(`(${hidden} declared hands without a pane hidden — --all shows them)`);
   const u = (v: unknown) => (v === null || v === undefined ? '?' : String(v));
   out.push(`✋ open ${s.handsRaised ? s.handsRaised.length : '?'}${s.handsRaised?.length ? ` (oldest ${humanAge(Math.round(s.handsRaised[0]!.waitedMs / 60_000))} #${s.handsRaised[0]!.id})` : ''}` +
     ` · holds: freeze ${s.holds.landingFreeze ? 'ON' : 'off'} · land holds ${s.holds.landHolds ? s.holds.landHolds.length : '?'}` +
     ` · blocked on ${s.holds.blockedOn ? s.holds.blockedOn.filter(g => g.hands.length).map(g => `${g.on}×${g.hands.length}${g.hold ? '(HOLD)' : ''}`).slice(0, 5).join(' ') || 'none' : '?'}`);
+  if (s.blockedSeats) out.push(s.blockedSeats);
   if (s.openBlocks !== undefined) out.push(s.openBlocks ? openBlocksLine(s.openBlocks) : 'open blocks ?');
   out.push(`commitments ${s.commitments ? `${s.commitments.seat} open ${s.commitments.open} · overdue ${s.commitments.overdue} · action ${s.commitments.action}` : '?'}` +
     ` · land ${s.land ? `${s.land.mode} last ${s.land.lastAt ? clockOf(s.land.lastAt) : 'never'} · today ${s.land.landedToday} · pending ${s.land.pending}` : '?'}` +

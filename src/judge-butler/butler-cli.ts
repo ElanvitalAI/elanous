@@ -61,6 +61,22 @@ export function registerButlerCommands(loop: Command): void {
       `e4-run last hour tried ${k.e4LastHour.tried} · ok ${k.e4LastHour.ok} · fail ${k.e4LastHour.fail}${k.e4LastTick ? ` · last tick ${JSON.stringify(k.e4LastTick)}` : ''}`,
       ...cases.slice(-10).map(c => `  ${c.at.slice(5, 16)} ${c.kind} ${c.subject} — ${c.why.slice(0, 110)}`)].join('\n'));
   });
+  b.command('weekly-board').description('JUDGE-LOAD-EFFECT-MEASURE (M7): weekly comparison of judge wait median (≤30m), hold→close median (≤4h), rounds, and landings/h (read-only)')
+    .option('--json', 'machine-readable JSON')
+    .option('--state-dir <dir>', 'override state root (read-only)')
+    .option('--now <iso>', 'override reference timestamp (ISO-8601)')
+    .action(async (o: { json?: boolean; stateDir?: string; now?: string }) => {
+      const { formatJudgeWeeklyBoardLines, readJudgeWeeklyComparison } = await import('../kit/judge-weekly/weekly-board.js');
+      const { eventMs } = await import('../kit/kpi/index.js');
+      let nowMs: number | undefined;
+      if (o.now !== undefined) {
+        const parsed = eventMs(o.now);
+        if (parsed === null) { console.error('weekly-board: invalid --now timestamp'); process.exitCode = 2; return; }
+        nowMs = parsed;
+      }
+      const report = readJudgeWeeklyComparison(o.stateDir ?? stateRoot(), nowMs !== undefined ? { now: nowMs } : {});
+      out(report, !!o.json, formatJudgeWeeklyBoardLines(report).join('\n'));
+    });
   loop.command('demote <id>').description(`Demote a loop agent: L1 = rules only (no voice) · shadow = plan, write nothing · off = kill switch`)
     .requiredOption('--to <level>', 'L1 | shadow | off').option('--by <seat>', 'JUD | OP | CLAUDE-OP | CEO (default ELANOUS_TRACK)').option('--reason <text>', 'why', 'demoted')
     .action((id: string, o: { to: string; by?: string; reason: string }) => {

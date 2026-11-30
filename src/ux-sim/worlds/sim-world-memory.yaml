@@ -95,3 +95,6 @@ scenarios:
   - { id: LA2-ROLE-DIRECTIVE-REFUSE, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: SEAT-RETRO-LIVE-DEFAULT, module: src/ux-sim/sim-world/memory/seat-retro-live.ts }
   - { id: SEAT-RETRO-LOCK-OR-EMPTY, module: src/ux-sim/sim-world/memory/seat-retro-live.ts }
+  - { id: CONTEXT-MEMORY-UPGRADE-CONTINUITY, module: src/ux-sim/sim-world/memory/context-memory-upgrade.ts }
+  - { id: CONTEXT-MEMORY-UPGRADE-OP-EVAL-5, module: src/ux-sim/sim-world/memory/context-memory-upgrade.ts }
+  - { id: CONTEXT-MEMORY-UPGRADE-FAULTS, module: src/ux-sim/sim-world/memory/context-memory-upgrade.ts }

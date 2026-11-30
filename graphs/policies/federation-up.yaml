@@ -1,0 +1,18 @@
+# FEDERATION-ONE-SHOT-UP (대표 11-30 16:0x «원래 구조들을 federation.yaml 설정 한방으로 살아날 수 있게») — the knobs of
+# `eln federation up` / `eln federation export`. The organization itself (hosts · spaces · seats · loops · services · org duties)
+# lives in the ONE declaration ~/.elanous/federation.yaml (src/els/workspace-config.ts) — never here.
+# Reader: src/cli/federation-cli.ts (one reader). Change a value here, not in TS.
+version: 1
+# els spaces up never closes even when nothing declares them and every pane in them is exited (the overlay popup space).
+keep_spaces: [els-popup]
+# Seconds between two seat tabs up opens (a cold eln start is heavy — a reboot opened 30 at once and the host went to load 40+).
+# The longer gap applies while the 5-minute load average is above load_threshold.
+open_gap_sec: 5
+open_gap_high_load_sec: 45
+load_threshold: 40
+# The resident services `eln federation export` writes into a draft that declares none (a name → its launchd label).
+services_seed:
+  els: dev.elanous.els
+  postoffice: com.elanous.postoffice
+  nexus: com.elanous.nexus
+  train-manager: com.elanous.train-manager

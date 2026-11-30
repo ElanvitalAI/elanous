@@ -20,6 +20,8 @@ export interface OrgCliDeps {
   readonly err?: (line: string) => void;
   readonly setExitCode?: (code: number) => void;
   readonly now?: () => Date;
+  /** LOOP-AGENT-SPACE: the repo whose graphs/loop-agents/<id>/agent.yaml declare loop-agent membership (default this package). */
+  readonly repoRoot?: () => string;
 }
 
 const liveStore = () => {
@@ -29,6 +31,14 @@ const liveStore = () => {
 
 export function orgJson(org: OrgMap) {
   return { ...org, parents: Object.fromEntries(Object.keys(org.seats).map(s => [s, orgParentOf(org, s)])), status: orgStatusRow(org) };
+}
+
+/** LOOP-AGENT-SPACE: the loop agents of each els space — the one membership reader (kit/supervisor-index/owners loopMembership). */
+function loopMembers(repoRoot: string, org: OrgMap): import('../kit/supervisor-index/owners.js').LoopMember[] {
+  try {
+    const { loopMembership, readAgents } = require('../kit/supervisor-index/owners.js') as typeof import('../kit/supervisor-index/owners.js');
+    return loopMembership(readAgents(repoRoot), org);
+  } catch { return []; }
 }
 
 export function registerOrgCommands(program: Command, deps: OrgCliDeps = {}): void {
@@ -51,9 +61,17 @@ export function registerOrgCommands(program: Command, deps: OrgCliDeps = {}): vo
   org.command('show').description('Org tree ⊕ duty table').option('--json', 'JSON').option('--status-row', 'one status-board row')
     .action((o: { json?: boolean; statusRow?: boolean }) => {
       const loaded = loadOrgMap({ cwd: cwd(), home: home() });
-      if (o.json) { out(JSON.stringify({ path: loaded.path ?? null, declared: loaded.declared, errors: loaded.errors, ...orgJson(loaded.org) }, null, 2)); return; }
+      const repoRoot = deps.repoRoot?.() ?? require('node:path').resolve(import.meta.dir, '../..');
+      const members = loopMembers(repoRoot, loaded.org);
+      if (o.json) { out(JSON.stringify({ path: loaded.path ?? null, declared: loaded.declared, errors: loaded.errors, ...orgJson(loaded.org), loopMembers: members }, null, 2)); return; }
       if (o.statusRow) { out(orgStatusRow(loaded.org)); return; }
       for (const l of orgTreeLines(loaded.org)) out(l);
+      if (members.length) {
+        out('');
+        out('loop agents (els space ← agent.yaml space: · else the L0 seat\'s space)');
+        for (const space of [...new Set(members.map(m => m.space))].sort())
+          out(`${space.padEnd(8)} ${members.filter(m => m.space === space).map(m => `${m.address}${m.address !== m.id.toUpperCase() ? `(${m.id})` : ''}${m.declared ? '' : ` ←L0 ${m.l0}`}`).join(' · ')}`);
+      }
       out('');
       out('duty                     seat   ' );
       for (const [d, s] of Object.entries(loaded.org.duties)) out(`${d.padEnd(24)} ${s}${DEFAULT_ORG.duties[d] !== s ? `   (default ${DEFAULT_ORG.duties[d]})` : ''}`);

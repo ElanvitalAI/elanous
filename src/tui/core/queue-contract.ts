@@ -69,7 +69,7 @@ export interface NextTuiQueueItem {
   /** QUEUE-FINISH-FIRST: the mail's class from its structured ledger fields (intent · origin · crown) — set at enqueue. */
   readonly mailClass?: 'P0' | 'P1' | 'P2';
   /** CLAUDE-OP-PROXY-LANE — 0 = crown / a person · 1 = the CEO's proxy · absent = the rest (order inside the notices). */
-  readonly mailRank?: 0 | 1;
+  readonly mailRank?: 0 | 1 | 2;
   /** QUEUE-P1-3MIN: the mail's structured intent (request · decision · info · alert) — a decision joins at once. */
   readonly mailIntent?: string;
   readonly mailKind?: string;
@@ -77,6 +77,12 @@ export interface NextTuiQueueItem {
   readonly replyTo?: number;
   /** SEAT-MAIL-COALESCE-NOTICE: an info seat mail — waits like a passive result, listed in the next digest. */
   readonly passive?: boolean;
+  /**
+   * SEAT-QUEUE-PRIORITY-LANES (대표 11-30 05:3x): a mail-steward digest row (steward-mail.yaml `digestMinutes`, in ms). It
+   * ripens only when its window has passed, never because the seat paused for a second between two turns, and it never
+   * rides a bundle turn ahead of its window. Absent = the old passive rule.
+   */
+  readonly digestWindowMs?: number;
   /** SEAT-MAIL-COALESCE-NOTICE: this mail's one digest line (`#id · from · kind · body…`). */
   readonly digest?: string;
   /** NOTICE-FOLD-1LINE: a `seat-mail` notice's sender and where the mail's own body sits — in `text` (`bodyAt`) and
@@ -162,7 +168,7 @@ export interface NextTuiQueueNoticeEntry {
   readonly digest?: string;
   readonly mailClass?: 'P0' | 'P1' | 'P2';
   /** CLAUDE-OP-PROXY-LANE — 0 = crown / a person · 1 = the CEO's proxy · absent = the rest (order inside the notices). */
-  readonly mailRank?: 0 | 1;
+  readonly mailRank?: 0 | 1 | 2;
   readonly mailIntent?: string;
   readonly mailKind?: string;
   readonly replyTo?: number;

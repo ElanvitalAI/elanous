@@ -93,7 +93,7 @@ describe('policy + journal', () => {
   test('the shipped policy file parses and carries the cheat lines (≤8 · each names an eln command)', () => {
     const p = parseLensPolicy(require('node:fs').readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'policies', 'op-world.yaml'), 'utf8'));
     expect(p.staleHours).toBe(24);
-    expect(p.coordinators).toEqual(['OP', 'TC', 'UX', 'MK', 'JUD', 'REL', 'RES']);
+    expect(p.coordinators).toEqual(['OP', 'TC', 'UX', 'MK', 'JUD', 'BRD']);
     expect(p.cheat.length).toBe(6);
     for (const c of p.cheat) expect(c).toContain('eln ');
   });

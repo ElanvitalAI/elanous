@@ -67,6 +67,9 @@ export interface AgentEntryInput {
   /** The space whose group the entry is drawn in. */
   readonly groupSpace: string;
   readonly remote?: string;
+  /** REMOTE-HAND-HND-POOL: the seat-roles.yaml display name («🖐️ HAND-07» · «🛰️ HAND-21 · minim5») — it replaces the id and
+   *  already says the host, so no «⇄» mark or «⇄host» detail is added. */
+  readonly display?: string;
   readonly lastEventAtMs?: number;
 }
 
@@ -80,9 +83,9 @@ export function agentEntry(input: AgentEntryInput, nowMs: number): { readonly he
   const hand = parseHandTitle(input.title);
   const model = modelLabel(input.model ?? commandModel(input.command));
   // ELS-REMOTE-SEAT-MARK (대표 11-25 «not too loud»): a seat of another host carries a quiet single-width «⇄» right after its id.
-  const head = `${hand?.seat ?? input.name}${input.remote ? ` ${remoteMark()}` : ''}${model ? ` ${model}` : ''}`;
+  const head = input.display ? `${input.display}${model ? ` ${model}` : ''}` : `${hand?.seat ?? input.name}${input.remote ? ` ${remoteMark()}` : ''}${model ? ` ${model}` : ''}`;
   const lent = hand?.space && hand.space.toUpperCase() !== input.groupSpace.toUpperCase() ? `@${hand.space}` : undefined;
   // the cell goes last: a narrow sidebar cuts it, never the short facts before it.
-  const parts = [lent, runtimeLabel(input.agent), input.remote ? `⇄${input.remote}` : undefined, ageLabel(input.lastEventAtMs, nowMs), hand?.cell ? cut(hand.cell, 18) : undefined];
+  const parts = [lent, runtimeLabel(input.agent), input.remote && !input.display ? `⇄${input.remote}` : undefined, ageLabel(input.lastEventAtMs, nowMs), hand?.cell ? cut(hand.cell, 18) : undefined];
   return { head, detail: parts.filter((part): part is string => !!part).join(' · '), ...(model ? { model } : {}) };
 }

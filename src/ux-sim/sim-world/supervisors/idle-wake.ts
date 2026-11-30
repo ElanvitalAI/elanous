@@ -220,7 +220,7 @@ async function deferClaimFor(ctx: SimWorldScenarioContext): Promise<SimWorldScen
     const want = [
       '16:OP>HAND-D:request:[OP · idle-with-work] HAND-D: idle 16 min with READY work waiting — run ',
       '50:OP>HAND-D:request:[OP · idle-with-work] HAND-D: idle 16 min with READY work waiting — run ',
-      `${76 + late}:HAND-STEWARD>HAND-D:coord:[HAND-STEWARD · 대신 잡음] HAND-D: READY-1 를 네 이름으로 잡았다(claim-for · defers: `,
+      `${76 + late}:DSP>HAND-D:coord:[DSP · 대신 잡음] HAND-D: READY-1 를 네 이름으로 잡았다(claim-for · defers: 2 wakes i`,
     ];
     if (JSON.stringify(got) !== JSON.stringify(want)) return fail('defer-claim', got);
     if (!w.posted[2]!.body.includes('defers: 2 wakes in a row without a claim (≥ 2)')) return fail('defer-why', w.posted[2]!.body);
@@ -242,7 +242,7 @@ async function missingPartyReturn(ctx: SimWorldScenarioContext): Promise<SimWorl
     const got = wakeLines(w.posted);
     ctx.recorder.event('idle-wake:missing-return', { got, returned: w.returned });
     const want = [
-      '16:HAND-STEWARD>HAND-E:coord:[HAND-STEWARD · 대신 잡음] HAND-E: READY-2 를 네 이름으로 잡았다(claim-for · missing-',
+      '16:DSP>HAND-E:coord:[DSP · 대신 잡음] HAND-E: READY-2 를 네 이름으로 잡았다(claim-for · missing-party: wa',
       '16:OP>HAND-G:request:[OP · idle-with-work] HAND-G: idle 16 min with READY work waiting — run ',
     ];
     if (JSON.stringify(got) !== JSON.stringify(want)) return fail('missing-return', got);
@@ -281,8 +281,8 @@ async function waitParkReactivate(ctx: SimWorldScenarioContext): Promise<SimWorl
     const got = wakeLines(w.posted);
     ctx.recorder.event('idle-wake:wait-park', { got, parks: w.parks });
     const want = [
-      '16:HAND-STEWARD>HAND-F:coord:[HAND-STEWARD · 대신 잡음] HAND-F: READY-3 를 네 이름으로 잡았다(claim-for · far-wake',
-      '16:HAND-STEWARD>HAND-H:coord:[HAND-STEWARD · 대신 잡음] HAND-H: READY-4 를 네 이름으로 잡았다(claim-for · steward-',
+      '16:DSP>HAND-F:coord:[DSP · 대신 잡음] HAND-F: READY-3 를 네 이름으로 잡았다(claim-for · far-wake: next wa',
+      '16:DSP>HAND-H:coord:[DSP · 대신 잡음] HAND-H: READY-4 를 네 이름으로 잡았다(claim-for · steward-silent: m',
       '16:OP>HAND-I:request:[OP · idle-with-work] HAND-I: idle 16 min with READY work waiting — run ',
       '16:OP>HAND-J:request:[OP · idle-with-work] HAND-J: idle 16 min with READY work waiting — run ',
     ];

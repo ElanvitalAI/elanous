@@ -1,0 +1,25 @@
+# L-LOOP-SUBJECT-LOST — 루프 «대상 잃음» 이 OP 질문으로 감
+schema: recipe/1
+id: L-LOOP-SUBJECT-LOST
+title: "루프 «대상 잃음» 이 OP 질문으로 감"
+signals:
+  - { source: incident, match: "subject-lost" }
+  - { source: mail, match: "대상 잃음" }
+  - { source: top-blocker, match: "loops-failing" }
+  - { source: anomaly, match: "loop-stalled" }
+words: ["대상 잃음", "subject-lost", "읽기 실패", "루프"]
+check:
+  - "eln loop guardian world"
+  - "eln logs --grep subject-lost --since 2h"
+device:
+  state: present
+  name: "루프 읽기 실패 = 사건(주인 GUARDIAN · 관계 TC·AUD) · 첫 읽힌 틱이 닫음 (LOOP-READ-INCIDENT)"
+  evidence: "src/kit/incident/read-failure.ts"
+manual:
+  - "사건 본문의 예외 첫 줄 ⊕ src 줄로 원인(원장 경로·권한·스키마)을 고친다 — OP 에게 «다시 붙을 곳» 을 묻지 않는다"
+owner: "GUARDIAN"
+lesson: "읽기 실패는 인프라 결함이지 OP 만 내릴 수 있는 결정이 아니다"
+source:
+  date: "2026-11-30"
+  refs: ["#40984", "graphs/policies/loop-read-incident.yaml"]
+  crown: "11-30 13:5x «처방 추천대로»"

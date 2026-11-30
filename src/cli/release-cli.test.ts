@@ -941,10 +941,10 @@ describe('release checklist CLI', () => {
     const output = spyOn(console, 'log').mockImplementation(() => {});
     const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', '--version', '9.9.9', ...args], { from: 'user' }); };
     try {
-      await run('add', 'POSTPUB-VERIFY', '발행 뒤 실측', '--kind', 'postpub');
+      await run('add', 'POSTPUB-VERIFY', '발행 뒤 실측', '--kind', 'postpub', '--proof-universe', 'ops-synthetic', '--proof-command', 'eln sim run postpub');
       expect(listChecklist('9.9.9').items[0]?.kind).toBe('postpub');
       await run('add', 'SCREEN', '다섯 화면', '--kind', 'screen');
-      await run('set', 'SCREEN', '--kind', 'postpub');
+      await run('set', 'SCREEN', '--kind', 'postpub', '--proof-universe', 'test', '--proof-command', 'bun test src/x.test.ts');
       expect(listChecklist('9.9.9').items.find((item) => item.id === 'SCREEN')?.kind).toBe('postpub');
       await expect(run('add', 'INVALID', 'invalid', '--kind', 'bogus')).rejects.toThrow('잘못된 발사 종류: bogus');
       await expect(run('set', 'SCREEN', '--kind', 'bogus')).rejects.toThrow('잘못된 발사 종류: bogus');

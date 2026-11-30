@@ -140,10 +140,24 @@ export function readReleaseGraphVersion(readRaw: () => unknown = readRawConfig):
  * stripped main's package version — main stayed 0.3.37-dev.0 after the 0.3.37 release, so every hand read the published
  * 0.3.37 board («일감 0») while the release in play was 0.3.38. One source: `release.graph.version`, then the package.
  */
-export function activeBoardVersion(readPointer: () => string | null = readBoardPointer, fallback: () => string = () => checklistDevVersion()): string {
+export function activeBoardVersion(readPointer: () => string | null = readBoardPointer, fallback: () => string = () => checklistDevVersion(),
+  working: (board: string) => string = liveWorkingFrom): string {
+  const board = rawBoardVersion(readPointer, fallback);
+  // CUT-NEXT-BOARD (대표 11-30 06:3x «컷이 되자마자 다음 판 일을 해야 한다»): once the board's cut is done (schedule cutAt passed ⊕
+  // cut evidence: cut.sha · cut.json · the graph's cut step · release/<v>), every default reader works on the next SCHEDULED
+  // version — before publish, before the dev-bump, whatever the dev string says. Unreadable = the board (the pre-fix answer).
+  try { return working(board); } catch { return board; }
+}
+
+/** The raw board pointer (record → release.graph.version → package dev version) — the start of the working-version walk. */
+export function rawBoardVersion(readPointer: () => string | null = readBoardPointer, fallback: () => string = () => checklistDevVersion()): string {
   let pointer: string | null = null;
   try { pointer = readPointer(); } catch { pointer = null; }
   return pointer ?? fallback();
+}
+
+function liveWorkingFrom(board: string): string {
+  return (require('../release-loop/working-version.js') as typeof import('../release-loop/working-version.js')).liveWorkingVersion({ board }).version;
 }
 
 /**

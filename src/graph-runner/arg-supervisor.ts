@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { debug } from '../debug/log.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
+import { CAP_REQUIREMENT, capChangeAllowed } from './cap-inherit.js';
 import { claimIncident, createFileIncidentClaimStore, isIncidentClaimCurrent, withIncidentClaim, type IncidentClaimStore, type SupervisorLoopRef } from '../supervision/incident-claim.js';
 import { MACROPHAGE_REPAIR_LADDER_LIMITS } from '../release-loop/macrophage-repair-ladder.js';
 import { proposeOpenArg, recordOpenArgMemory, validateOpenArgProposal, type ArgOpenDecision, type ArgOpenProposal } from './arg-open-proposal.js';
@@ -54,7 +55,7 @@ export type ArgSupervisorPorts = Readonly<Record<'observe' | 'propose' | 'valida
   /** Only persistence is injected. The supervisor itself mutates a bounded state shape. */
   readonly persist?: () => void | Promise<void>;
 };
-export type ArgMutationState = Pick<GraphRunState, 'graphRevision' | 'adaptiveGraphEdges' | 'adaptiveGraphVocabulary'>;
+export type ArgMutationState = Pick<GraphRunState, 'graphRevision' | 'adaptiveGraphEdges' | 'adaptiveGraphVocabulary' | 'effectiveCap'>;
 
 export interface ArgSupervisorTickRequest {
   readonly loopPath: string;
@@ -192,6 +193,9 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
   };
   const apply = async (effect: ArgEffect): Promise<ArgStepResult> => {
     return runWithIncidentClaim(activeClaim.claimToken, async () => {
+      const cap = request.mutableState.effectiveCap;
+      if (cap !== undefined && (![0, 1, 2, 3].includes(cap) || !capChangeAllowed(cap, CAP_REQUIREMENT.structureAppend)))
+        return { outcome: 'input_required', evidence: `cap L${cap} forbids ARG ${effect.kind} (L${CAP_REQUIREMENT.structureAppend} required)` };
       if (effect.kind === 'retry-edge') {
         const edges = request.mutableState.adaptiveGraphEdges ?? [];
         if (edges.some(edge => edge.eventId === request.gateEventId && edge.subscriberId === identity))

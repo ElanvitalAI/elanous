@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "entries": {
+    "judging/J1": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Merge-main only head keeps identical patch-id, reuses same-diff receipt, and passes judgeCell signing"
+    },
+    "judging/J2": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Author edit changes patch-id, refuses stale receipt reuse, and requires a fresh pregate run"
+    },
+    "judging/J3": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Main-baseline focused failures are non-blocking while head-only new failures block landing and signing"
+    },
+    "judging/J4": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Non-security Terra FAIL and test/fixture/doc paths do not block; executable security-4 paths bind review and hold signing"
+    },
+    "judging/J5": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Sim-scene criterion without receipt stays yellow for E4 loop execution; non-sim criterion signs on baseline with E4 deferred"
+    },
+    "judging/J6": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Malformed/ID-less HOLDs are refused and expired/overdue HOLDs auto-expire and escalate to L0 OP"
+    },
+    "judging/J7": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Double Terra overload retries permitted routes, skips hot Grok (>=70%) into waiver wait, and never selects GLM"
+    },
+    "judging/J8": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "20-minute judge-butler tick stall triggers one fleet-audit refire wake and recovers cleanly"
+    },
+    "judging/J9": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Cellless merged PR plans automatic cell registration and signs cleanly on same-head receipt"
+    },
+    "judging/J10": {
+      "expect": "green",
+      "greenSince": "0.4.1 SIM-WORLD-JUDGING",
+      "reason": "Mutating only hold.ttl_min in judging.yaml (0 TS changes) shifts HOLD expiration and active/expired state"
+    }
+  }
+}

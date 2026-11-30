@@ -1,0 +1,239 @@
+// `eln federation export | up | lint` — FEDERATION-ONE-SHOT-UP (대표 11-30 16:0x). federation.yaml is the one declaration of the
+// federation (hosts · spaces · seats · loops · services · org); everything else is derived from it or checked against it.
+//   export  the live world → a federation.yaml draft on stdout (or --out) for a person to review · what the declaration already says wins
+//   up      apply the declaration idempotently: services → loop bodies (⊕ view tabs) → seat tabs (OP → coordinators → the rest) → empty spaces
+//           (--dry-run = the plan only) · one line per step ⊕ <state>/federation/up.jsonl
+//   lint    drift between federation.yaml and org-map · seat-roles.yaml · addresses.yaml · graphs/loop-agents ⊕ the liaison map (exit 1 on an error)
+import type { Command } from 'commander';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, loadavg } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import type { WorkspaceConfig } from '../els/workspace-config.js';
+import type { Observed, ObservedPane, UpStep } from '../federation/up-plan.js';
+
+const REPO = resolve(import.meta.dir, '../..');
+
+interface UpPolicyFile { keepSpaces: string[]; openGapSec: number; openGapHighLoadSec: number; loadThreshold: number; servicesSeed: Record<string, { launchd: string }> }
+export function parseFederationUpPolicy(text: string): UpPolicyFile {
+  const raw = parse(text) as Record<string, unknown> | null;
+  if (!raw || raw.version !== 1) throw new Error('federation-up policy: version must be 1');
+  const num = (k: string) => { const v = raw[k]; if (typeof v !== 'number' || v < 0) throw new Error(`federation-up policy: ${k} must be a number ≥ 0`); return v; };
+  const keep = raw.keep_spaces;
+  if (!Array.isArray(keep) || !keep.every(x => typeof x === 'string')) throw new Error('federation-up policy: keep_spaces must be a list of space names');
+  const seed = raw.services_seed;
+  if (!seed || typeof seed !== 'object' || Array.isArray(seed) || !Object.values(seed).every(v => typeof v === 'string')) throw new Error('federation-up policy: services_seed must map a name to a launchd label');
+  return { keepSpaces: keep as string[], openGapSec: num('open_gap_sec'), openGapHighLoadSec: num('open_gap_high_load_sec'), loadThreshold: num('load_threshold'),
+    servicesSeed: Object.fromEntries(Object.entries(seed as Record<string, string>).map(([k, v]) => [k, { launchd: v }])) };
+}
+const loadPolicy = () => parseFederationUpPolicy(readFileSync(join(REPO, 'graphs', 'policies', 'federation-up.yaml'), 'utf8'));
+
+type Listing = { hosts?: { name: string; reach: string }[]; workspaces?: { id: string; name: string; host?: string }[]; panes?: (ObservedPane & { cwd?: string; address?: string })[] };
+
+async function liveListing(): Promise<Listing> {
+  const { elsFederationDoors } = await import('./els-cli.js');
+  const r = await elsFederationDoors.list();
+  if (r.exitCode !== 0) throw new Error(`els ls: ${r.message}`);
+  const parsed = JSON.parse(r.message) as Listing;
+  // a pane row names its workspace by name and carries the space id in its address `host:w…/t…/p…`
+  parsed.panes = (parsed.panes ?? []).map(p => ({ ...p, workspaceId: /:(w[0-9a-f]+)\//.exec(p.address ?? '')?.[1] ?? p.workspaceId }));
+  return parsed;
+}
+
+function launchdPids(): Map<string, string> {
+  const r = spawnSync('launchctl', ['list'], { encoding: 'utf8', timeout: 20_000 });
+  const out = new Map<string, string>();
+  for (const line of (r.stdout ?? '').split('\n').slice(1)) { const [pid, , label] = line.split('\t'); if (label) out.set(label.trim(), pid!.trim()); }
+  return out;
+}
+
+async function observeLive(config: WorkspaceConfig, stateRoot: string): Promise<Observed> {
+  const listing = await liveListing();
+  const pids = launchdPids();
+  const services: Record<string, { up: boolean; detail?: string }> = {};
+  for (const [name, s] of Object.entries(config.services ?? {})) {
+    const pid = pids.get(s.launchd);
+    services[name] = pid === undefined ? { up: false, detail: `${s.launchd} not loaded` } : /^\d+$/.test(pid) ? { up: true } : { up: false, detail: `${s.launchd} loaded · not running` };
+  }
+  const { TRIGGER_TICK_MARKER } = await import('../loops/trigger-cli.js');
+  const cron = spawnSync('crontab', ['-l'], { encoding: 'utf8', timeout: 10_000 });
+  const tickDriver = (cron.stdout ?? '').split('\n').some(l => !l.trim().startsWith('#') && l.includes(TRIGGER_TICK_MARKER));
+  const { readAgents } = await import('../kit/supervisor-index/owners.js');
+  const agents = readAgents(REPO);
+  const { loopRowsForListing } = await import('./els-cli.js');
+  const rows = await loopRowsForListing(listing as { panes?: unknown[]; workspaces?: unknown[] });
+  const byAgent = new Map(('loops' in rows ? rows.loops as { agent: string; state: string; lastTickAgeMin: number | null }[] : []).map(r => [r.agent, r]));
+  const reg = await import('../loops/trigger-registry.js');
+  const db = reg.openTriggerRegistry(stateRoot);
+  let triggers: { graphId: string; stage: string }[] = [];
+  try { triggers = reg.listTriggers(db); } finally { db.close(); }
+  const loops: Record<string, Observed['loops'][string]> = {};
+  for (const a of agents) {
+    const t = a.trigger ? triggers.find(x => x.graphId === a.trigger) : undefined;
+    const row = byAgent.get(a.id);
+    loops[a.id] = { registered: !!t && t.stage !== 'retired', state: row?.state ?? 'unknown', ageMin: row?.lastTickAgeMin ?? null, names: [a.address, ...(a.voices ?? [])] };
+  }
+  const localHost = listing.hosts?.find(h => h.reach === 'local')?.name ?? (await import('../els/server.js')).elsHostName();
+  return { localHost, services, tickDriver, loops, workspaces: (listing.workspaces ?? []).map(w => ({ id: w.id, name: w.name, ...(w.host ? { host: w.host } : {}) })), panes: listing.panes ?? [] };
+}
+
+function readDeclaration(path?: string): { path?: string; config?: WorkspaceConfig; errors: string[]; warnings: string[]; raw?: Record<string, unknown> | null } {
+  const wc = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
+  const file = path ?? wc.findWorkspaceFile(process.cwd(), homedir());
+  if (!file || !existsSync(file)) return { errors: ['no federation.yaml (elanous config dir) — eln federation export > it first'], warnings: [] };
+  const text = readFileSync(file, 'utf8');
+  return { path: file, ...wc.parseWorkspaceConfig(text, file, homedir()), raw: parse(text) as Record<string, unknown> | null };
+}
+
+export function registerFederationCommands(program: Command): void {
+  const fed = program.command('federation').description('federation.yaml — the one declaration of hosts · spaces · seats · loops · services: export · up · lint');
+
+  fed.command('export').description('Write a federation.yaml draft from the live world (els ls · loop agents) — what the declaration already says wins · no secrets')
+    .option('--file <path>', 'the declaration to start from (default: the federation.yaml els reads)')
+    .option('--out <path>', 'write here instead of stdout (never the live declaration — review it, then copy)')
+    .action(async (opts: { file?: string; out?: string }) => {
+      try {
+        const decl = readDeclaration(opts.file);
+        if (opts.out && decl.path && resolve(opts.out) === resolve(decl.path)) throw new Error('--out is the live declaration — write a draft elsewhere and review it');
+        const listing = await liveListing();
+        const { loopRowsForListing } = await import('./els-cli.js');
+        const rows = await loopRowsForListing(listing as { panes?: unknown[]; workspaces?: unknown[] });
+        const { liveSeatRoles } = await import('../kit/seat-area/index.js');
+        const roles = liveSeatRoles().policy;
+        const { federationExportYaml } = await import('../federation/export.js');
+        const text = federationExportYaml({
+          base: decl.raw ?? null, hosts: listing.hosts ?? [], workspaces: listing.workspaces ?? [], panes: listing.panes ?? [],
+          loops: 'loops' in rows ? rows.loops as { agent: string; address: string; workspace: string; viewTab: string | null }[] : [],
+          ...(roles.hands && roles.naming ? { hands: { home: roles.hands.homeWorkspace, prefix: roles.naming.hand.prefix } } : {}),
+          services: loadPolicy().servicesSeed, home: homedir(), rnrDuties: rnrDuties(),
+        }, `federation.yaml draft · eln federation export · ${new Date().toISOString()}\nfrom: ${decl.path ?? '(no declaration)'} ⊕ els ls ⊕ graphs/loop-agents — review, then copy over the live declaration\napply: eln federation lint && eln federation up --dry-run && eln federation up`);
+        if (opts.out) { mkdirSync(dirname(opts.out), { recursive: true }); writeFileSync(opts.out, text); console.log(`federation export → ${opts.out}`); }
+        else process.stdout.write(text);
+      } catch (e) { console.error(`federation export: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+
+  fed.command('up').description('Apply federation.yaml idempotently: services → loop bodies ⊕ view tabs → seat tabs (OP → coordinators → the rest) → empty spaces')
+    .option('--dry-run', 'print the plan only')
+    .option('--file <path>', 'the declaration (default: the federation.yaml els reads)')
+    .action(async (opts: { dryRun?: boolean; file?: string }) => {
+      try {
+        const decl = readDeclaration(opts.file);
+        for (const w of decl.warnings) console.error(w);
+        if (!decl.config) { console.error(decl.errors.join('\n')); process.exitCode = 2; return; }
+        const config = decl.config;
+        const policy = loadPolicy();
+        const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+        const stateRoot = effectiveInstanceRoot();
+        const { elsFederationDoors } = await import('./els-cli.js');
+        const { requestEls } = await import('../els/client.js');
+        const { elsSocketPath } = await import('../els/server.js');
+        if (!opts.dryRun) elsFederationDoors.adoptOwner();
+        const ask = async (r: import('../els/server.js').ElsRequest) => { const x = await requestEls(elsSocketPath(), r); return x.exitCode ? x.message : null; };
+        const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
+        const self = (args: string[]) => { const r = spawnElanousSync(args, { stateDir: stateRoot, encoding: 'utf8', timeout: 120_000 }); return r.status === 0 ? null : (String(r.stderr || r.stdout || '') || `exit ${r.status}`).trim().split('\n').pop()!; };
+        const opened = new Set<string>();
+        const { federationUp, upLedgerPath } = await import('../federation/up.js');
+        const result = await federationUp(config, {
+          observe: () => observeLive(config, stateRoot),
+          registerLoop: async (agent) => {
+            const { readAgents } = await import('../kit/supervisor-index/owners.js');
+            const a = readAgents(REPO).find(x => x.id === agent);
+            if (!a?.trigger) return `${agent}: no wake.registered_as in its agent.yaml`;
+            const reg = await import('../loops/trigger-registry.js');
+            const db = reg.openTriggerRegistry(stateRoot);
+            try {
+              const r = reg.registerTrigger(db, reg.readTriggerDecl(join('graphs', 'triggers', `${a.trigger}.yaml`), REPO), { update: true });
+              if (r.row.stage === 'retired') reg.setTriggerStage(db, r.row.graphId, 'live');
+              return null;
+            } finally { db.close(); }
+          },
+          openLoopView: async (agent, space) => self(['side', 'loop', 'open', agent, '--ws', space]),
+          openSeat: async (step: Extract<UpStep, { kind: 'seat' }>) => {
+            if (step.host === 'local') {
+              const e = await ask({ op: 'new', ws: step.space, cwd: step.cwd, title: step.seat, command: step.command, uniqueSeat: step.seat });
+              if (!e) opened.add(step.seat.toUpperCase());
+              return e;
+            }
+            return self(['side', 'new', '--host', step.host, '--ws', step.space, '--cwd', step.cwd, '--title', step.seat, '--', ...step.command]);
+          },
+          moveTab: (tab, space) => ask({ op: 'move-tab', tab, ws: space }),
+          closePane: (pane) => ask({ op: 'close', pane, confirmed: true }),
+          closeSpace: (id) => ask({ op: 'close-workspace', ws: id, confirmed: true }),
+          print: (line) => console.log(line),
+          pause: async (step) => {
+            if (step.host !== 'local') return;
+            const sec = loadavg()[1]! > policy.loadThreshold ? policy.openGapHighLoadSec : policy.openGapSec;
+            await new Promise(r => setTimeout(r, sec * 1000));
+          },
+        }, { ...(opts.dryRun ? { dryRun: true } : {}), policy: { keepSpaces: policy.keepSpaces }, ledger: upLedgerPath(stateRoot) });
+        if (opened.size) await elsFederationDoors.syncSeatRegistry(opened);
+        process.exitCode = result.exitCode;
+      } catch (e) { console.error(`federation up: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+
+  fed.command('lint').description('Drift between federation.yaml and org-map · seat-roles.yaml · addresses.yaml · graphs/loop-agents (exit 1 on an error)')
+    .option('--file <path>', 'the declaration (default: the federation.yaml els reads)')
+    .option('--json', 'JSON rows')
+    .action(async (opts: { file?: string; json?: boolean }) => {
+      const findings = await federationLintLive(opts.file);
+      if (opts.json) console.log(JSON.stringify(findings, null, 2));
+      else { for (const f of findings) console.log(`${f.level === 'error' ? '✗' : '⚠'} ${f.code} · ${f.message}`); console.log(`federation lint: ${findings.filter(f => f.level === 'error').length} error · ${findings.filter(f => f.level === 'warning').length} warning`); }
+      if (findings.some(f => f.level === 'error')) process.exitCode = 1;
+    });
+}
+
+/** RNR-MAP-ONE-SOURCE: org duty → the A of the R&R domain that names it (export fills an undeclared duty from here). */
+function rnrDuties(): Record<string, string> {
+  const k = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
+  const map = k.loadLiaisonMap();
+  const out: Record<string, string> = {};
+  for (const d of map?.rnr.domains.values() ?? []) if (d.duty && d.A.length === 1 && out[d.duty] === undefined) out[d.duty] = d.A[0]!;
+  return out;
+}
+
+/** The lint over the live readers — `eln org` and the org-change kit call this after a change. */
+export async function federationLintLive(file?: string): Promise<import('../federation/lint.js').LintFinding[]> {
+  const decl = readDeclaration(file);
+  if (!decl.config) return decl.errors.map(message => ({ level: 'error' as const, code: 'declaration', message }));
+  const { mergeOrg, LOOP_AGENT_ROLES } = await import('../org/org-map.js');
+  const org = mergeOrg((decl.raw as { org?: unknown } | null)?.org).org;
+  const { liveSeatRoles } = await import('../kit/seat-area/index.js');
+  const roles = liveSeatRoles().policy;
+  const { readMailAddressBook } = await import('../kit/mail-door/addresses.js');
+  const book = readMailAddressBook();
+  const { readAgents } = await import('../kit/supervisor-index/owners.js');
+  const { lintFederationDrift } = await import('../federation/lint.js');
+  return [
+    ...decl.warnings.map(message => ({ level: 'warning' as const, code: 'declaration', message })),
+    ...lintFederationDrift({
+      config: decl.config, org, nonTabRoles: [...LOOP_AGENT_ROLES, 'proxy'],
+      seatRoles: { exact: roles.seats.filter(s => !/[*?[]/.test(s.key)).map(s => ({ seat: s.key, kind: s.rule.kind })), ...(roles.hands ? { handsHome: roles.hands.homeWorkspace } : {}), ...(roles.naming ? { handPrefix: roles.naming.hand.prefix } : {}) },
+      deadAddresses: [...book.rows.keys()], // every row is answer: none or forward — nobody answers there as a seat
+      loopAgents: readAgents(REPO).map(a => ({ id: a.id, address: a.address, ...(a.voices ? { voices: a.voices } : {}) })),
+    }),
+    ...liaisonLint(org, book),
+  ];
+}
+
+/** LIAISON-MAP (E): graphs/policies/liaison-map.yaml against addresses.yaml · org-map · graphs/loop-agents · throughput-targets.yaml. */
+function liaisonLint(org: import('../org/org-map.js').OrgMap, book: import('../kit/mail-door/addresses.js').MailAddressBook): import('../federation/lint.js').LintFinding[] {
+  const k = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
+  let text: string;
+  try { text = readFileSync(k.LIAISON_MAP_PATH, 'utf8'); } catch { return [{ level: 'error', code: 'liaison-map', message: `${k.LIAISON_MAP_PATH} unreadable` }]; }
+  const { map, errors } = k.parseLiaisonMap(text);
+  if (!map) return errors.map(message => ({ level: 'error' as const, code: 'liaison-map', message }));
+  let targetKeys: string[] = [];
+  try { targetKeys = Object.keys((parse(readFileSync(join(REPO, map.kpiTree.targets), 'utf8')) as { targets?: Record<string, unknown> } | null)?.targets ?? {}); } catch { /* kpi-root reports it */ }
+  const loopAgents = k.readLoopAgentFacts(REPO, duty => org.duties[duty] ?? null);
+  const { DEFAULT_ORG } = require('../org/org-map.js') as typeof import('../org/org-map.js');
+  return [
+    ...k.lintLiaisonMap({
+      map, targetKeys, orgSeats: Object.keys(org.seats),
+      deadOrForwarded: new Map([...book.rows.values()].map(r => [r.address, r.forward ?? r.automation ?? ''])),
+      loopAgents,
+    }),
+    // RNR-MAP-ONE-SOURCE: the R&R map against the KPI tree · events · federation.yaml duties/spaces · the org-map defaults
+    ...k.lintRnr({ map, loopKpis: new Map(loopAgents.map(l => [l.address.toUpperCase(), Object.keys(l.kpis)])), org, defaultOrg: DEFAULT_ORG }),
+  ];
+}

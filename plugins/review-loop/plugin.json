@@ -1,0 +1,27 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "review-loop",
+  "name": "review-loop",
+  "version": "1.0.0",
+  "description": "착지 그래프가 review-required 로 잡은 보안 4종 경로 PR 을 리뷰 슬롯 cap 안에서 하나씩 리뷰 — 리뷰어 = review-mix(Terra:Claude ACP 50:50 · PR 번호로 결정적) · 과부하 2회 연속 → 다른 반쪽 → grok(사용량 상한 미만) → 판정국 델타 waiver 카드 · 결과 판정 = 보안 4종 실결함만 구속 · GLM 0",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [],
+      "graphManifests": {},
+      "capabilities": [
+        "proc:elanous"
+      ],
+      "authoredTrust": "builtin",
+      "loopAgents": [
+        {
+          "id": "review-loop",
+          "agent": "../../graphs/loop-agents/review-loop/agent.yaml",
+          "trigger": "../../graphs/triggers/review-loop-agent.yaml",
+          "kpis": [
+            "review_waiting"
+          ]
+        }
+      ]
+    }
+  }
+}

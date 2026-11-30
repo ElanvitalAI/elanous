@@ -29,4 +29,12 @@ describe('ops policy isolated V1', () => {
       expect(loadDefinition(path).errors).not.toEqual([]);
     } finally { if (old === undefined) delete process.env.ELANOUS_OPS_POLICY_PACK; else process.env.ELANOUS_OPS_POLICY_PACK = old; }
   });
+
+  test('MSG-LEDGER-LOCK-CONTENTION: the pack carries the ledger lock knobs and rejects a bad one', () => {
+    expect(loadOpsPolicyPack(OPS_POLICY_DEFAULT_PATH).msgLedgerLock).toEqual({ walSwitchBusyMs: 2000, writeRetries: 2, retryBaseMs: 50 });
+    const home = mkdtempSync(join(tmpdir(), 'ops-policy-ledger-lock-'));
+    const path = join(home, 'ops.yaml');
+    writeFileSync(path, readFileSync(OPS_POLICY_DEFAULT_PATH, 'utf8').replace('writeRetries: 2', 'writeRetries: -1'));
+    expect(() => loadOpsPolicyPack(path)).toThrow();
+  });
 });

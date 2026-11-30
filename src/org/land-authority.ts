@@ -2,7 +2,7 @@
 //   landing (executor ⊕ owner): owns land-graph cards, receives landing exceptions and refusal mail, may run land/train ops.
 //   veto (independent judiciary): may set or clear HOLD · NO-GO · security veto, receives disputes. A veto from the
 //   veto owner stops landing whoever owns landing; a HOLD from any other seat is ignored (recorded, never blocks).
-// Fallback: an unreadable org map (load errors) keeps today's behaviour — both duties on DEFAULT_ORG (JUD).
+// Fallback: an unreadable org map (load errors) keeps DEFAULT_ORG — landing = TRAIN-MANAGER (R&R A · 대표 11-30) · veto = JUD.
 import { DEFAULT_ORG, loadOrgMap, type OrgDeps } from './org-map.js';
 
 const up = (s: string) => s.trim().toUpperCase();

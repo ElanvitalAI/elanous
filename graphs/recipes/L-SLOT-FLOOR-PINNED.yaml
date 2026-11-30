@@ -1,0 +1,26 @@
+# L-SLOT-FLOOR-PINNED — 착지 슬롯이 1 에 고정 — 착지 신호가 끊겨 바닥으로 접힘
+schema: recipe/1
+id: L-SLOT-FLOOR-PINNED
+title: "착지 슬롯이 1 에 고정 — 착지 신호가 끊겨 바닥으로 접힘"
+signals:
+  - { source: ledger, match: "stage-slots cap 1" }
+  - { source: pulse, match: "land-slots" }
+  - { source: log, match: "stage-slots" }
+words: ["슬롯 1", "바닥", "floor", "신호 끊김"]
+check:
+  - "eln land graph status"
+  - "eln pulse throughput"
+device:
+  state: pending
+  name: "kit/stage-slots — 착지 신호가 바닥을 고정하지 않음 · 리뷰 슬롯 배선 · 시간 목표가 단계 결정 (STAGE-SLOTS-AUTO)"
+  pr: 41001
+manual:
+  - "{stateRoot}/loop-agents/guardian/stage-slots.json 의 cap·why 확인"
+  - "신호 행이 비었으면 eln config set land.graph.slots <n> 로 손 고정 후 41001 착지 뒤 해제"
+owner: "GUARDIAN"
+lesson: "신호가 없을 때의 값은 «바닥» 이 아니라 «마지막 값 유지» — 측정 실패를 압력 0 으로 읽지 않는다"
+source:
+  date: "2026-11-30"
+  refs: ["#41001"]
+  crown: "11-30 «슬롯 1 고정»"
+related: [L-SLOTS]

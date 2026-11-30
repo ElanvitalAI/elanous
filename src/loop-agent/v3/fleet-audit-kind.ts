@@ -15,7 +15,7 @@
 //          policies through pn() (kit fleetPolicy) / 수복과 인계 = the ladder (each rung once per episode · rung_wait_min apart)
 //          ⊕ red → OP ⊕ telegram once · every door is a port (sims inject them · live = the existing doors below).
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { agentHome } from '../memory.js';
@@ -25,6 +25,12 @@ import {
   fleetPolicy, healPlan, hourKey, judgeFleet, ledgerTable, noteRung, readAuditMemory, readFleetReading, redStep, rollScores, summaryLines, writeAuditMemory,
   flagKo, whyLine, withListed, type AuditMemory, type FleetFlag, type FleetMember, type FleetPolicy, type FleetReading, type FleetVerdict, type HealStep,
 } from '../../kit/fleet-audit/index.js';
+import {
+  appendSupAgenda, readSupAgenda, readSupReportPolicy, renderSupPage, supCard, supFailedBy, supOverlaps, supPaths, supProposals, supRows, supSlot, type SupReportPolicy,
+} from '../../kit/fleet-audit/sup-report.js';
+
+/** The seat-state root (the SUP page dir is under it) — the one resolver the wake doors use. */
+const seatStateRoot = (): string => (require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js')).resolveSeatStateRoot();
 
 export const FLEET_AUDIT_KIND = 'fleet-audit.observe';
 
@@ -43,6 +49,26 @@ export interface FleetAuditDeps {
   /** KPI-OWNERS (대표 11-29 16:2x): the accountability line — unowned KPIs · detectors nobody owns · detect→act ratio
    *  (kit/supervisor-index/owners) over `windowH` · absent = not wired (sims that do not exercise it). */
   owners?(now: Date, windowH: number): string;
+  /** OUTCOME-CHECK-ONE: walk the result contracts doors registered (checker = this auditor · kit/outcome-check) — met → closed ·
+   *  deadline → retry → incident owned by the issuer (2nd → coordinator) · unreadable → «미측정» — and return the fact line.
+   *  Absent = not wired (sims that do not exercise it). */
+  outcomes?(now: Date): Promise<string> | string;
+  /** AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x): the «SUP 한 장» doors (graphs/policies/sup-report.yaml · kit/fleet-audit/sup-report) —
+   *  absent = not wired (sims that do not exercise it · the page is off). */
+  sup?: SupDeps;
+}
+
+export interface SupDeps {
+  /** The table · null = off / refused. */
+  policy(): SupReportPolicy | null;
+  /** The seat-state root (the page dir is under it). */
+  seatState(): string;
+  /** Result-contract failures in [sinceMs, untilMs) by issuer address ⊕ the global fact line (kit/outcome-check outcomeStats). */
+  outcomes(p: SupReportPolicy, sinceMs: number, untilMs: number): { readonly line: string; readonly failedBy: Readonly<Record<string, number>> };
+  /** KPI overlaps among the members — `<kpi>:<id>·<id>` (kit/supervisor-index accountability). */
+  overlaps(p: SupReportPolicy): string[];
+  /** Write the page · false = could not. */
+  write(file: string, text: string): boolean;
 }
 
 const HEAL_DESCRIBE: Readonly<Record<HealStep['action'], string>> = {
@@ -88,6 +114,34 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
     return out;
   };
 
+  /** AUD-SUP-REPRESENTATIVE: a decision request to the SUP card's reader (OP) is also an agenda row of the next «SUP 한 장». */
+  const toAgenda = (key: string, to: string, id: number | string | null, line: string, now: Date): void => {
+    if (!deps.sup) return;
+    try { const sp = deps.sup.policy(); if (sp && to === sp.cardTo) appendSupAgenda(supPaths(deps.sup.seatState(), sp, '').agenda, { at: now.toISOString(), key, to, id, line }); } catch { /* the mail went · the page misses one row */ }
+  };
+
+  /** AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x): the «SUP 한 장» — once per slot (graphs/policies/sup-report.yaml · qa-retro 와 같은 시각)
+   *  from this tick's verdicts: the page under the seat-state root ⊕ ONE card to OP (abnormal → kind decision = COS door ② · else info). */
+  const supTick = (now: Date, prevAuditAt: string | null): string => {
+    const sd = deps.sup!; const sp = sd.policy();
+    if (!sp) return 'SUP 한 장 꺼짐(sup-report.yaml 없음·거부)';
+    const slot = supSlot(now, sp);
+    if (mem.lastSupSlot === slot.key) return `SUP 한 장 ${slot.key} 이미`;
+    const windowH = slot.daily ? 24 : sp.windowH;
+    const untilMs = now.getTime(); const sinceMs = untilMs - windowH * 3_600_000;
+    const paths = supPaths(sd.seatState(), sp, slot.key);
+    const oc = sd.outcomes(sp, sinceMs, untilMs);
+    const auditAgeMin = prevAuditAt ? Math.max(0, (untilMs - Date.parse(prevAuditAt)) / 60_000) : null;
+    const rows = supRows(sp, verdicts, { id: env.card.id, auditAgeMin, auditAgeMaxMin: pn('audit_age_max_min') }, oc.failedBy, sd.overlaps(sp));
+    const input = { slot, at: now.toISOString(), windowH, rows, proposals: supProposals(rows, sp.proposalsMax), agenda: readSupAgenda(paths.agenda, sinceMs, untilMs + 1), outcomeLine: oc.line };
+    if (!sd.write(paths.page, renderSupPage(sp, input))) return `SUP 한 장 ${slot.key} 쓰기 실패`;
+    const card = supCard(sp, input, paths.page);
+    const id = deps.post(`sup-report:${slot.key}`, sp.cardTo, card.body, card.kind);
+    if (id === false) return `SUP 한 장 ${slot.key} 카드 실패(다음 틱 재시도)`;
+    mem.lastSupSlot = slot.key;
+    return `SUP 한 장 ${slot.key} 이상 ${rows.filter(r => r.state !== '정상').length}/${rows.length} · 카드 ${id === null ? '이미' : `#${id}`}`;
+  };
+
   const stepOf = (action: string, target: string) => steps.find(s => s.action === action && s.target === target) ?? null;
   const verdictOf = (id: string) => verdicts.find(v => v.id === id) ?? null;
   const heal = (action: HealStep['action']) => ({
@@ -106,10 +160,13 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
       }
       const isHand = action === 'l0-hand';
       const to = isHand ? env.card.supervisor : v.l0;
+      // AUD-SUP-REPRESENTATIVE: every mail is headed by the voice ⊕ the rule id — [AUD · owner-card] (대표 11-30 10:3x «답 머리 [AUD · 규칙 id]»)
       const body = isHand
-        ? `✋ [${env.card.name} → L0 ${to}] ${target} — ${s.why} · 주인(${v.l0}) 카드 ${Math.round(policy?.rungWaitMin ?? 0)}분 뒤에도 그대로 · 판단: eln loop agent ${target} status · 감사: eln loop agent ${env.card.id} status`
-        : `[${env.card.name} → ${to}] ${target} — ${s.why} · 다음: 행동권·몸(거절 이유) 확인 · eln loop agent ${target} status`;
-      const id = deps.post(`fleet-audit:${action}:${target}:${s.episode}`, to, body.slice(0, 900), 'request');
+        ? `✋ [${env.card.address} · l0-hand] ${target} (L0 ${to}) — ${s.why} · 주인(${v.l0}) 카드 ${Math.round(policy?.rungWaitMin ?? 0)}분 뒤에도 그대로 · 판단: eln loop agent ${target} status · 감사: eln loop agent ${env.card.id} status`
+        : `[${env.card.address} · owner-card] ${target} (L0 ${to}) — ${s.why} · 다음: 행동권·몸(거절 이유) 확인 · eln loop agent ${target} status`;
+      const key = `fleet-audit:${action}:${target}:${s.episode}`;
+      const id = deps.post(key, to, body.slice(0, 900), 'request');
+      if (id !== false && id !== null) toAgenda(key, to, id, body, ctx.now);
       return id === false ? done(false, `${to} 우편 실패`) : done(true, id === null ? `${to} 카드 이미 있음(같은 사건)` : `${to} 카드 #${id}`, id === null ? undefined : `msg:${id}`);
     },
   });
@@ -121,6 +178,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
       async run(target, ctx): Promise<ActionResult> {
         const p = policy ?? fleetPolicy(pn); const hour = hourKey(ctx.now);
         mem = readAuditMemory(home);
+        const prevAuditAt = mem.lastAuditAt;
         const at = ctx.now.toISOString();
         const dir = join(home, 'audit'); const file = join(dir, `${hour.slice(11, 13)}.md`); // 24 rolling hour files (overwritten daily) ⊕ latest.md
         let ledger = 'latest.md';
@@ -139,11 +197,17 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
             acts = `재기동 요청 ${c('refire')} · 주인 카드 ${c('owner-card')} · ✋ ${c('l0-hand')} · 빨강 알림 ${c('notify-red')}`;
           } catch { /* journal unreadable → «?» */ }
           const lines = summaryLines(verdicts, mem.baseScores, { hour, red: red.red, redSinceMin: red.sinceMin, ledger, actsLastHour: acts }, p);
+          lines[0] = `[${env.card.address} · summary] ${lines[0]!.replace(/^\[([^\]]*)\]\s*/u, '$1 · ')}`;
           const id = deps.post(`fleet-audit:summary:${hour}`, env.card.supervisor, lines.join('\n'), 'info');
           if (id !== false) { mem.lastSummaryHour = hour; mailed = id === null ? 'dup' : `#${id}`; } else mailed = 'failed';
         }
+        // OUTCOME-CHECK-ONE: every tick also checks the doors' result contracts (one kit · the auditor is their checker)
+        let outcomes = '';
+        if (deps.outcomes) { try { outcomes = ` · ${await deps.outcomes(ctx.now)}`; } catch (e) { outcomes = ` · 결과 계약 모름 — ${e instanceof Error ? e.message.slice(0, 80) : String(e)}`; } }
+        let sup = '';
+        if (deps.sup) { try { sup = ` · ${supTick(ctx.now, prevAuditAt)}`; } catch (e) { sup = ` · SUP 한 장 실패 — ${e instanceof Error ? e.message.slice(0, 80) : String(e)}`; } }
         mem.lastAuditAt = at; writeAuditMemory(home, mem);
-        return { ok: true, line: `원장 ${ledger} · 버스 ${bus} · 요약 ${mailed}`, ref: `file:${ledger}` };
+        return { ok: true, line: `원장 ${ledger} · 버스 ${bus} · 요약 ${mailed}${outcomes}${sup}`, ref: `file:${ledger}` };
       },
     },
     'notify-red': {
@@ -152,7 +216,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
         mem = readAuditMemory(home);
         if (mem.redSince !== target) return { ok: false, line: `notify-red:${target}: 지금 빨강 사건이 아니다` };
         const watch = verdicts.filter(v => v.flags.includes('watch-only'));
-        const line = `🔴 [${env.card.name}] 보기만 함 ${watch.length} 이 ${Math.round(red.sinceMin ?? 0)}분 지속 — ${watch.slice(0, 4).map(v => v.id).join(', ')} · 주인 카드·✋ 사다리 진행 중 · 확인: eln loop agent ${env.card.id} status`;
+        const line = `🔴 [${env.card.address} · notify-red] 보기만 함 ${watch.length} 이 ${Math.round(red.sinceMin ?? 0)}분 지속 — ${watch.slice(0, 4).map(v => v.id).join(', ')} · 주인 카드·✋ 사다리 진행 중 · 확인: eln loop agent ${env.card.id} status`;
         const id = deps.post(`fleet-audit:red:${target}`, env.card.supervisor, line, 'request');
         let tg = false;
         try { tg = await deps.notify(line, `fleet-audit:red:${target}`); } catch { tg = false; }
@@ -163,6 +227,19 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
     },
   };
   return { observe, plan, actions };
+}
+
+/** AUD-SUP-REPRESENTATIVE: wrap an incident mail port — a notice delivered to the SUP card's reader (OP) is also an agenda row of
+ *  the next «SUP 한 장» (the 체계 회의 안건 절). The mail itself is unchanged (the COS door's agenda lane decides where it lands). */
+export function withSupAgenda(mail: (key: string, to: string, body: string) => number | null, sup: Pick<SupDeps, 'policy' | 'seatState'>, now: () => Date): (key: string, to: string, body: string) => number | null {
+  return (key, to, body) => {
+    const id = mail(key, to, body);
+    if (id !== null) {
+      try { const sp = sup.policy(); if (sp && to === sp.cardTo) appendSupAgenda(supPaths(sup.seatState(), sp, '').agenda, { at: now().toISOString(), key, to, id, line: body }); }
+      catch { /* the mail went · the page misses one row */ }
+    }
+    return id;
+  };
 }
 
 // ── live doors (the existing ones — no CLI spawn, no logs.db) ───────────────────────────────────────────────────────
@@ -229,6 +306,34 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
       const o = require('../../kit/supervisor-index/owners.js') as typeof import('../../kit/supervisor-index/owners.js');
       const { cardsRoot } = require('../card.js') as typeof import('../card.js');
       return o.ownersLine(o.accountability(join(cardsRoot(), '..', '..')), o.detectActRatio(stateRoot, now, windowH));
+    },
+    async outcomes(now) {
+      const k = require('../../kit/outcome-check/index.js') as typeof import('../../kit/outcome-check/index.js');
+      const { liveOutcomePorts } = require('../../kit/outcome-check/live.js') as typeof import('../../kit/outcome-check/live.js');
+      const { liveIncidentIo, msgStoreMail } = require('../../kit/incident/live.js') as typeof import('../../kit/incident/live.js');
+      const { contracts, error } = k.loadOutcomeContracts();
+      // AUD-SUP-REPRESENTATIVE: an incident notice to the SUP card's reader (OP) is also an agenda row of the next «SUP 한 장»
+      const io = liveIncidentIo(stateRoot, withSupAgenda(msgStoreMail(env.card.address), { policy: readSupReportPolicy, seatState: seatStateRoot }, () => new Date()));
+      if (!contracts || !io) return `결과 계약 꺼짐 — ${error ?? 'incident policy unreadable'}`;
+      const chk = await k.checkDoorOutcomes(io, contracts, now, liveOutcomePorts(stateRoot));
+      return `${k.outcomeLine(k.outcomeStats(stateRoot, contracts, now))} · 이번 틱 충족 ${chk.met.length} · 재시도 ${chk.retry.length} · 사건 ${chk.incidents.length} · 상향 ${chk.climbed.climbed.length + chk.climbed.carded.length}`;
+    },
+    sup: {
+      policy: () => readSupReportPolicy(),
+      seatState: () => seatStateRoot(),
+      outcomes(sp, sinceMs, untilMs) {
+        const k = require('../../kit/outcome-check/index.js') as typeof import('../../kit/outcome-check/index.js');
+        const { readReadbacks } = require('../../kit/incident/index.js') as typeof import('../../kit/incident/index.js');
+        const { contracts } = k.loadOutcomeContracts();
+        const line = k.outcomeLine(k.outcomeStats(stateRoot, contracts, new Date(untilMs)));
+        return { line, failedBy: supFailedBy(sp, readReadbacks(stateRoot), sinceMs, untilMs) };
+      },
+      overlaps(sp) {
+        const o = require('../../kit/supervisor-index/owners.js') as typeof import('../../kit/supervisor-index/owners.js');
+        const { cardsRoot } = require('../card.js') as typeof import('../card.js');
+        return supOverlaps(sp, o.accountability(join(cardsRoot(), '..', '..')).kpis);
+      },
+      write(file, text) { try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); return true; } catch { return false; } },
     },
     async notify(line) {
       const [{ sendTelegramReport }, { getUserConfig }] = await Promise.all([import('../../telegram-report.js'), import('../../user-config.js')]);

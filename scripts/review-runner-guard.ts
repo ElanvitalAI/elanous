@@ -23,6 +23,7 @@ import {
   compareFrozenIdentity, postFreezeMarker, preflightMergeHistory, readPrIdentity, releaseFreezeMarker,
   ReviewSlotLedger, type FrozenIdentity, type GhRunner, type GitRunner, type LedgerDeps,
 } from '../src/agent-substrate/review-runner-guard.js';
+import { liveReviewSlots } from '../src/kit/stage-slots/live.js';
 
 export interface GuardCliDeps {
   gh: GhRunner;
@@ -33,6 +34,8 @@ export interface GuardCliDeps {
   pidAlive(pid: number): boolean;
   print(line: string): void;
   home: string;
+  /** STAGE-SLOTS-AUTO ③: the guardian's review cap (fresh snapshot) · used only when no --cap-file / ELANOUS_REVIEW_CAP_FILE is given. */
+  capOverride?(): number | null;
   token?(): string;
 }
 
@@ -53,6 +56,7 @@ export function runReviewRunnerGuardCli(argv: string[], deps: GuardCliDeps): num
   const ledgerDeps: LedgerDeps = {
     root: flag(rest, '--ledger-root') ?? process.env.ELANOUS_REVIEW_SLOT_ROOT ?? join(deps.home, 'elanous-hq/seat-state/OP/review-acp-slots'),
     capFile: flag(rest, '--cap-file') ?? process.env.ELANOUS_REVIEW_CAP_FILE ?? join(deps.home, 'elanous-hq/seat-state/K-EAST/tools/heavy-slot-review-cap.txt'),
+    ...(deps.capOverride && !flag(rest, '--cap-file') && !process.env.ELANOUS_REVIEW_CAP_FILE ? { capOverride: deps.capOverride } : {}),
     now: deps.now, host: deps.host, pid: deps.pid, pidAlive: deps.pidAlive,
     ...(deps.token ? { token: deps.token } : {}),
   };
@@ -148,5 +152,6 @@ if (import.meta.main) {
     gh: run('gh'), git: run('git'), now: () => Date.now(), host: hostname(), pid: process.pid,
     pidAlive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     print: (line) => process.stdout.write(`${line}\n`), home: homedir(),
+    capOverride: () => liveReviewSlots()?.cap ?? null,
   });
 }

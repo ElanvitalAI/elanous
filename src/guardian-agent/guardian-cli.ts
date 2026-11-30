@@ -25,12 +25,13 @@ export function registerGuardianCommands(loop: Command): void {
       const live = guardianLive();
       try {
         const report = runGuardian(live.view, live.ports);
-        const voice = await guardianVoiceInbox(live);
-        const summary = { ...report, voice };
+        const inbox = await guardianOwnInbox(live);
+        const voice = inbox ? inbox.answered : 0;
+        const summary = { ...report, voice, ...(inbox ? { inbox } : {}) };
         mkdirSync(butlerHome(live.stateRoot, GUARDIAN_ID), { recursive: true });
         writeFileSync(join(butlerHome(live.stateRoot, GUARDIAN_ID), 'last-tick.json'), JSON.stringify(summary));
         await (await import('../loop-agent/live.js')).liveJournalRollup(GUARDIAN_ID); // SUPERVISOR-CORRECTION-JOURNAL
-        console.log(o.json ? JSON.stringify(summary) : `guardian ${report.level} · reaped ${JSON.stringify(report.reaped)} · route ${report.route ?? '-'} · max load/ncpu ${report.kpi.maxRatio?.toFixed(2) ?? '?'} (over: ${report.kpi.overloaded.join(',') || 'none'})${report.kpi.unnormalized !== undefined ? ` · 미정상화 사건 ${report.kpi.unnormalized ?? '?'} (target 0)` : ''} · proposals ${report.proposals.length} · → OP ${report.escalations.length} · voice ${voice.length}`);
+        console.log(o.json ? JSON.stringify(summary) : `guardian ${report.level} · reaped ${JSON.stringify(report.reaped)} · route ${report.route ?? '-'} · max load/ncpu ${report.kpi.maxRatio?.toFixed(2) ?? '?'} (over: ${report.kpi.overloaded.join(',') || 'none'})${report.kpi.unnormalized !== undefined ? ` · 미정상화 사건 ${report.kpi.unnormalized ?? '?'} (target 0)` : ''} · proposals ${report.proposals.length} · → OP ${report.escalations.length} · voice ${voice}`);
       } finally { live.close(); }
     } catch (e) { console.error(`guardian tick: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
   });
@@ -41,6 +42,11 @@ export function registerGuardianCommands(loop: Command): void {
         const d = livePulseDeps();
         try {
           const r = runResidentPulse(d);
+          // LOOP-TAB-PARITY step 2: the pulse is the guardian's only live tick (graphs/triggers/guardian.yaml) — its own mail, ✋ and
+          // bus pass ride it (the voice's view is built only when something waits). 11-30: 3 of 85 questions answered — the voice ran
+          // only on `guardian tick`, which no trigger calls.
+          const inbox = await guardianOwnInbox().catch(() => null);
+          if (inbox && (inbox.read || inbox.hands.open || inbox.fold.seen)) Object.assign(r, { inbox });
           console.log(o.json ? JSON.stringify(r) : `guardian pulse ${r.level} · changes ${r.changes.length} · spawned ${r.spawned.join(', ') || '-'} · reaped lines ${r.reaped.length} · route ${r.route ?? '-'}`);
         } finally { d.close(); }
       } catch (e) { console.error(`guardian pulse: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
@@ -117,18 +123,20 @@ async function voiceOnce(live: Live, msg: import('../judge-butler/voice.js').Voi
   } });
 }
 
-async function guardianVoiceInbox(live: Live): Promise<Array<{ msg: number; from: string; folded: boolean }>> {
-  const rows = live.store.db.query(`SELECT id, sender, body, created_at, refs_json FROM msg_messages m WHERE recipient = 'GUARDIAN' AND sender != 'GUARDIAN' AND created_at >= ?
-    AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = 'GUARDIAN' AND r.reply_to = m.id) ORDER BY id ASC LIMIT 10`)
-    .all(new Date(Date.now() - 24 * 3_600_000).toISOString()) as Array<{ id: number; sender: string; body: string; created_at: string; refs_json: string | null }>;
-  const done: Array<{ msg: number; from: string; folded: boolean }> = [];
-  if (['off', 'shadow'].includes(live.ports.memory.level().level)) return done;
-  for (const r of rows.filter(x => !/"block:/u.test(x.refs_json ?? ''))) {
-    const res = await voiceOnce(live, { id: r.id, from: r.sender, body: r.body, at: r.created_at, channel: 'mail' });
-    live.store.post({ from: 'GUARDIAN', to: r.sender, body: res.reply, kind: 'reply', replyTo: r.id, refs: res.refs.slice(0, 12) });
-    done.push({ msg: r.id, from: r.sender, folded: res.folded });
-  }
-  return done;
+/** LOOP-TAB-PARITY step 2: the guardian's own mail · ✋ · bus through the SAME pass as every loop agent (src/loop-agent/own-inbox-pass.ts) —
+ *  one line ⊕ 근거 msg · delivered → seen · questions first · bus decision/commitment · ✋ outcome · backlog fold. `live` = the tick's
+ *  view; absent (the pulse) = built on the first voice turn only. off / shadow = no pass (as the old inbox). */
+async function guardianOwnInbox(liveIn?: Live): Promise<import('../loop-agent/own-inbox-pass.js').OwnInboxPassReport | null> {
+  if (['off', 'shadow'].includes(guardianMemory().level().level)) return null;
+  const { liveOwnInboxPass } = await import('../loop-agent/own-inbox-pass.js');
+  let live: Live | null = liveIn ?? null; let built = false;
+  try {
+    return await liveOwnInboxPass(GUARDIAN_ID, { stateRoot: stateRoot(), now: new Date(), fallback: { address: 'GUARDIAN', l0: GUARDIAN_SUPERVISOR }, l0: GUARDIAN_SUPERVISOR,
+      voice: async (m) => {
+        if (!live) { live = (await import('./live.js')).guardianLive(); built = true; }
+        return voiceOnce(live, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel });
+      } });
+  } finally { if (built) (live as Live | null)?.close(); }
 }
 
 export function registerReapCommands(res: Command): void {

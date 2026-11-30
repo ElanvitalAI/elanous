@@ -148,10 +148,10 @@ describe('bulletin-write node', () => {
   });
 
   test('coordinators = conversational space leaders under HQ (loop-agent stewards RELEASE-ROCKET · GUARDIAN skipped)', () => {
-    expect(orgCoordinators(DEFAULT_ORG)).toEqual(['TC', 'MK', 'UX', 'JUD']);
+    expect(orgCoordinators(DEFAULT_ORG)).toEqual(['TC', 'MK', 'UX', 'JUD', 'BRD']);   // BRD = 판·피처 서브 조율자 (대표 11-30 · was BOARD)
     // a seat that becomes a loop agent drops out; one that stops being one comes back — derived, not listed
     const seats = { ...DEFAULT_ORG.seats, MK: { role: 'steward' as const }, 'RELEASE-ROCKET': { role: 'leader' as const } };
-    expect(orgCoordinators({ ...DEFAULT_ORG, seats })).toEqual(['TC', 'UX', 'JUD', 'RELEASE-ROCKET']);
+    expect(orgCoordinators({ ...DEFAULT_ORG, seats })).toEqual(['TC', 'UX', 'JUD', 'RELEASE-ROCKET', 'BRD']);
   });
 
   test('the op-bulletin graph enters at the write node; the recipe runs trigger-nodes bulletin-write', () => {

@@ -101,7 +101,8 @@ export type Predicate =
   /** A — expected-missing: `source` showed nothing for `withinMin` (only while the guard holds, when given). */
   | { kind: 'absent'; name?: string; source: Occurrence; withinMin: number; graceMin: number; unknownAlarmAfter: number; while?: Predicate; whileAtLeast?: { quantity: Quantity; atLeast: number } }
   /** B — disagree: `a` and `b` differ beyond `tolerance` on `forEvals` consecutive evaluations. */
-  | { kind: 'mismatch'; name?: string; a: Quantity; b: Quantity; tolerance: number; forEvals: number; bucket: number };
+  | { kind: 'mismatch'; name?: string; a: Quantity; b: Quantity; tolerance: number; forEvals: number; bucket: number }
+  | { kind: 'forecast'; name?: string; series: Quantity; cap: number; horizonMin: number; maxGapMin: number };
 export type Scalar = string | number | boolean;
 
 /** A path given literally, or read from a JSON file field (the gh mirror's `mirror` dir in mirror.json). */
@@ -115,7 +116,9 @@ export type Occurrence =
   /** A timestamp field of a JSON file (ISO or epoch ms), e.g. the gh mirror's lastOkAt. */
   | { json: string; field: string }
   /** The newest mail from a seat (optionally of one kind). */
-  | { mail: { from: string; kind?: string } };
+  | { mail: { from: string; kind?: string } }
+  /** OUTCOME-CHECK-ONE: the newest `seen`-or-later receipt a seat left on any mail (it opened its inbox) — «P0 N분 seen 없음». */
+  | { seen: { by: string } };
 
 /** Built-in live quantities (probes below). */
 export const quantityValues = ['landed-count', 'hands-up-count', 'installed-version', 'seats-with-pane'] as const;
@@ -124,7 +127,8 @@ export type QuantityValue = typeof quantityValues[number];
 /** One measurement: a JSON field · a count of matching jsonl rows · a built-in probe · a git ref (local, or advertised by a remote). */
 export type Quantity =
   | { json: string; field: string }
-  | { count: string; match: Record<string, Scalar> }
+  /** Rows matching `match` (OUTCOME-CHECK-ONE: only those whose `at_field` time is inside the last `withinMin`, when given). */
+  | { count: string; match: Record<string, Scalar>; withinMin?: number; atField?: string }
   | { value: QuantityValue }
   | { git: { dir: PathRef; ref: string; remote?: PathRef } };
 
@@ -155,6 +159,8 @@ export interface ConditionProbes {
   facts?(): Facts;
   /** `absent` mail source: epoch ms of the newest TURN mail from `from` (of `kind`, when given — automatic-door rows skipped); null = none. */
   lastMailAt?(from: string, kind?: string): Promise<number | null>;
+  /** `absent` seen source (OUTCOME-CHECK-ONE): epoch ms of the newest seen-or-later receipt `seat` left · null = none. Throws when unreadable. */
+  lastSeenAt?(seat: string): Promise<number | null>;
   /** `seats-with-pane` quantity: seats holding at least one pane in els. Throws when els cannot be read. */
   seatsWithPane?(): Promise<number>;
   /** `git` quantity: the sha of `ref` in `dir`, or advertised by `remote` (ls-remote from `dir`); null = unreadable. */
@@ -205,8 +211,13 @@ function parsePathRef(raw: unknown, at: string): PathRef {
 export function parseOccurrence(raw: unknown, at: string): Occurrence {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${at} must be an object`);
   const o = raw as Record<string, unknown>;
-  const keys = ['ledger', 'file', 'json', 'mail'].filter(k => o[k] !== undefined);
-  if (keys.length !== 1) throw new Error(`${at} needs exactly one of ledger | file | json | mail`);
+  const keys = ['ledger', 'file', 'json', 'mail', 'seen'].filter(k => o[k] !== undefined);
+  if (keys.length !== 1) throw new Error(`${at} needs exactly one of ledger | file | json | mail | seen`);
+  if (o.seen !== undefined) {
+    const v = o.seen as Record<string, unknown> | null;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${at}.seen must be {by}`);
+    return { seen: { by: nonEmpty(v.by, `${at}.seen.by`).toUpperCase() } };
+  }
   if (o.ledger !== undefined) return { ledger: nonEmpty(o.ledger, `${at}.ledger`), match: scalarMatch(o.match, `${at}.match`), atField: o.at_field === undefined ? 'at' : nonEmpty(o.at_field, `${at}.at_field`) };
   if (o.file !== undefined) return { file: nonEmpty(o.file, `${at}.file`) };
   if (o.json !== undefined) return { json: nonEmpty(o.json, `${at}.json`), field: nonEmpty(o.field, `${at}.field`) };
@@ -222,7 +233,11 @@ export function parseQuantity(raw: unknown, at: string): Quantity {
   const keys = ['json', 'count', 'value', 'git'].filter(k => q[k] !== undefined);
   if (keys.length !== 1) throw new Error(`${at} needs exactly one of json | count | value | git`);
   if (q.json !== undefined) return { json: nonEmpty(q.json, `${at}.json`), field: nonEmpty(q.field, `${at}.field`) };
-  if (q.count !== undefined) return { count: nonEmpty(q.count, `${at}.count`), match: scalarMatch(q.match, `${at}.match`) };
+  if (q.count !== undefined) {
+    if (q.within_min !== undefined && !(typeof q.within_min === 'number' && Number.isInteger(q.within_min) && q.within_min >= 1)) throw new Error(`${at}.within_min must be an integer ≥ 1`);
+    return { count: nonEmpty(q.count, `${at}.count`), match: scalarMatch(q.match, `${at}.match`),
+      ...(q.within_min !== undefined ? { withinMin: q.within_min as number, atField: q.at_field === undefined ? 'at' : nonEmpty(q.at_field, `${at}.at_field`) } : {}) };
+  }
   if (q.value !== undefined) {
     if (!(quantityValues as readonly unknown[]).includes(q.value)) throw new Error(`${at}.value must be ${quantityValues.join('|')}`);
     return { value: q.value as QuantityValue };
@@ -330,6 +345,15 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       }
       return { kind: 'absent', source, withinMin, ...name, while: parsePredicate(p.while, `${at}.while`) };
     }
+    case 'forecast': {
+      const number = (key: string, positive: boolean) => {
+        const v = p[key];
+        if (typeof v !== 'number' || !Number.isFinite(v) || (positive && v <= 0)) throw new Error(`${at}.${key} must be ${positive ? 'positive and finite' : 'finite'}`);
+        return v;
+      };
+      return { kind: 'forecast', ...(p.name === undefined ? {} : { name: str('name') }), series: parseQuantity(p.series, `${at}.series`),
+        cap: number('cap', false), horizonMin: number('horizon_min', true), maxGapMin: p.max_gap_min === undefined ? 30 : number('max_gap_min', true) };
+    }
     case 'mismatch': {
       const num = (k: string, dflt: number, min: number, integer: boolean) => {
         if (p[k] === undefined) return dflt;
@@ -396,12 +420,13 @@ export function occurrenceId(o: Occurrence, expand: Expand): string {
   if ('ledger' in o) return `ledger:${expand(o.ledger)}${matchId(o.match)}`;
   if ('file' in o) return `file:${expand(o.file)}`;
   if ('json' in o) return `json:${expand(o.json)}#${o.field}`;
+  if ('seen' in o) return `seen:${o.seen.by}`;
   return `mail:${o.mail.from}${o.mail.kind ? `/${o.mail.kind}` : ''}`;
 }
 
 export function quantityId(q: Quantity, expand: Expand): string {
   if ('json' in q) return `json:${expand(q.json)}#${q.field}`;
-  if ('count' in q) return `count:${expand(q.count)}${matchId(q.match)}`;
+  if ('count' in q) return `count:${expand(q.count)}${matchId(q.match)}${q.withinMin ? `@${q.withinMin}m` : ''}`;
   if ('value' in q) return q.value;
   return `git:${pathRefId(q.git.remote ?? q.git.dir, expand)}@${q.git.ref}`;
 }
@@ -411,7 +436,7 @@ export function quantityId(q: Quantity, expand: Expand): string {
  * `{ unknown }` when the source cannot be read (probe error · existing JSON that does not parse · a matching row or JSON
  * field whose time is present but has no zone / does not parse). Unknown is never an absence.
  */
-async function lastOccurrence(o: Occurrence, probes: ConditionProbes, expand: Expand): Promise<{ at: number | null } | { unknown: string }> {
+export async function lastOccurrence(o: Occurrence, probes: ConditionProbes, expand: Expand): Promise<{ at: number | null } | { unknown: string }> {
   try {
     if ('ledger' in o) {
       const lines = probes.readLines(expand(o.ledger));
@@ -434,6 +459,10 @@ async function lastOccurrence(o: Occurrence, probes: ConditionProbes, expand: Ex
       if (raw === undefined || raw === null) return { at: null };
       const t = instant(raw);
       return t === null ? { unknown: `${o.field}=${JSON.stringify(raw)} (no zone / not a time)` } : { at: t };
+    }
+    if ('seen' in o) {
+      if (!probes.lastSeenAt) throw new Error('absent seen source needs the lastSeenAt probe');
+      return { at: await probes.lastSeenAt(o.seen.by) };
     }
     if (!probes.lastMailAt) throw new Error('absent mail source needs the lastMailAt probe');
     return { at: await probes.lastMailAt(o.mail.from, o.mail.kind) };
@@ -459,9 +488,12 @@ async function measure(q: Quantity, probes: ConditionProbes, expand: Expand): Pr
   }
   if ('count' in q) {
     let n = 0;
+    const from = q.withinMin ? probes.now().getTime() - q.withinMin * 60_000 : null;
     for (const line of probes.readLines(expand(q.count))) {
       let row: Record<string, unknown>; try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
-      if (row && typeof row === 'object' && matches(row, q.match)) n += 1;
+      if (!row || typeof row !== 'object' || !matches(row, q.match)) continue;
+      if (from !== null) { const t = instant(field(row, q.atField ?? 'at')); if (t === null || t < from) continue; }
+      n += 1;
     }
     return n;
   }
@@ -597,6 +629,27 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       const restarted = next.resumedAt !== undefined && next.resumedAt > (last ?? next.watchingSince!) ? ` · window restarted ${new Date(next.resumedAt).toISOString()} (evaluator gap)` : '';
       if (last === null) return { met, key, evidence: `absent ${id}: never seen (watching since ${new Date(next.watchingSince!).toISOString()} · grace ${pred.graceMin}m)${restarted}` };
       return { met, key, evidence: `absent ${id}: last ${new Date(occ.at!).toISOString()} (${minutes(nowMs - last)}m ago) · window ${pred.withinMin}m${restarted}` };
+    }
+    case 'forecast': {
+      const id = pred.name ?? quantityId(pred.series, opts.expand);
+      const slot = `forecast:${id}`; const memo = opts.memo ?? {};
+      const prev = memo[slot] as { at?: number; value?: number; episode?: string } | undefined;
+      const value = await measure(pred.series, probes, opts.expand);
+      const t = now.getTime();
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        delete memo[slot];
+        return { met: false, key: `${slot}@unmeasured`, evidence: `forecast ${id}: unmeasured` };
+      }
+      if (!prev || typeof prev.at !== 'number' || typeof prev.value !== 'number' || t <= prev.at || t - prev.at > pred.maxGapMin * 60_000) {
+        memo[slot] = { at: t, value };
+        return { met: false, key: `${slot}@baseline`, evidence: `forecast ${id}: baseline ${value}` };
+      }
+      const slope = (value - prev.value) / ((t - prev.at) / 60_000);
+      const remaining = slope > 0 ? (pred.cap - value) / slope : Infinity;
+      const met = value < pred.cap && slope > 0 && remaining <= pred.horizonMin;
+      const episode = met ? prev.episode ?? now.toISOString() : undefined;
+      memo[slot] = { at: t, value, ...(episode ? { episode } : {}) };
+      return { met, key: `${slot}@${episode ?? 'clear'}`, evidence: `forecast ${id}: value=${value} cap=${pred.cap} slope=${slope}/min remaining=${Number.isFinite(remaining) ? remaining : 'unknown'}m horizon=${pred.horizonMin}m` };
     }
     case 'mismatch': {
       const id = pred.name ?? `${quantityId(pred.a, opts.expand)}~${quantityId(pred.b, opts.expand)}`;
@@ -815,6 +868,11 @@ export function defaultConditionProbes(): ConditionProbes {
       const store = openMsgStoreReadOnly();
       // OP-SILENCE-TURN-MAIL — only the seat's own turn speaks: rows an automatic door posted in its name do not count.
       try { return lastTurnMailAt(store.db, canonicalSeatId(from), kind); } finally { store.close(); }
+    },
+    async lastSeenAt(seat) {
+      const [{ openMsgStoreReadOnly, canonicalSeatId }, { lastSeenAtOn }] = await Promise.all([import('../msg/msg-store.js'), import('../kit/outcome-check/live.js')]);
+      const store = openMsgStoreReadOnly();
+      try { return lastSeenAtOn(store.db, canonicalSeatId(seat)); } finally { store.close(); }
     },
     async seatsWithPane() {
       const [{ spawnSync }, { installedBin }] = await Promise.all([import('node:child_process'), import('../instance/cli-bin.js')]);

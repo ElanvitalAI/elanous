@@ -27,6 +27,7 @@ const EXPECTED: Record<string, string> = {
   'focused-fail': 'refuse baseline-failing-focused',
   'isolation-gate': 'refuse isolation-gate · card TC',
   'test-interference': 'refuse test-interference',
+  'ratchet-preflight': 'refuse ratchet-preflight · cause in card',
   'shadow-never-merges': 'merges 0 · would-land 1',
   'tc-hold-ignored': 'landed · no class',
   'jud-security-veto-blocks': 'hold · held',

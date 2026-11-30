@@ -36,7 +36,8 @@ export interface BoardCellIn {
   readonly doneCriterion?: string;
 }
 
-export interface HandIn { readonly seat: string; readonly space: string; readonly idle: boolean }
+/** `state` · `reason` · `detail` = the pane's seat status code (SEAT-STATE-ENUM) — SUPPLY-SIGNAL-TO-BRD reads BLOCKED hands too. */
+export interface HandIn { readonly seat: string; readonly space: string; readonly idle: boolean; readonly state?: string; readonly reason?: string; readonly detail?: string }
 
 export const BOARD_WRITERS: readonly string[] = ['OP', 'BOARD', 'CLAUDE-OP', 'STEWARD:BOARD'];
 export const READY_PER_HAND = 2;

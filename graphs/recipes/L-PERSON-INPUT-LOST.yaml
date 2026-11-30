@@ -1,0 +1,23 @@
+# L-PERSON-INPUT-LOST — 사람 입력이 자동 턴에 밀리거나 사라짐
+schema: recipe/1
+id: L-PERSON-INPUT-LOST
+title: "사람 입력이 자동 턴에 밀리거나 사라짐"
+signals:
+  - { source: log, match: "steer" }
+  - { source: log, match: "human-input-first" }
+  - { source: mail, match: "입력 유실" }
+words: ["사람 입력", "밀림", "유실", "Ctrl+Enter", "steer"]
+check:
+  - "eln logs --grep human-input-first --since 1h"
+device:
+  state: present
+  name: "사람 입력 먼저 — 자동 턴 steer · 묶음 · 재기동 생존 · Ctrl+Enter · 대기 줄 밝게 · steer 에코 (HUMAN-INPUT-FIRST)"
+  evidence: "src/tui/human-input-first.yaml"
+manual:
+  - "Ctrl+Enter 로 지금 턴에 끼워 넣는다 · 설치본에 #40976·#40977·#40992 가 들어갔는지(eln --version) 먼저"
+owner: "OPC"
+lesson: "사람 > 기계 — 사람 줄은 자동 턴을 멈추게 하고 다음 턴을 연다"
+source:
+  date: "2026-11-30"
+  refs: ["#40976", "#40977", "#40992"]
+  crown: "11-30 «OP 와 대화 못 함 = 가장 큰 불편 · P0»"

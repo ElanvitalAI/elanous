@@ -1,0 +1,26 @@
+# L-UNFREEZE — 손 얼어붙음 — ✋ 를 30분 넘게 연 손이 둘 이상
+schema: recipe/1
+id: L-UNFREEZE
+title: "손 얼어붙음 — ✋ 를 30분 넘게 연 손이 둘 이상"
+signals:
+  - { source: pulse, match: "hands-frozen" }
+  - { source: top-blocker, match: "hands-frozen" }
+  - { source: top-blocker, match: "hand-unanswered" }
+  - { source: anomaly, match: "hand-unanswered" }
+words: ["✋", "손", "금지", "frozen"]
+check:
+  - "eln msg hand board"
+  - "eln msg hand list"
+device:
+  state: present
+  name: "throughput-controller L-UNFREEZE ⊕ ✋ 사다리"
+  evidence: "src/msg/hand-raise-ladder.ts"
+manual:
+  - "eln msg hand <id> resolve '<결정 · 칸 · 만료>' — 금지는 칸 목록과 끝나는 시각을 함께"
+owner: "OP · 조율자"
+lesson: "범위 없는 금지는 손 전체를 얼린다"
+source:
+  date: "2026-11-26"
+  refs: ["#40321"]
+  absorbed: "FEATURE-SHIP-ACCELERATION §1g"
+related: [L-HAND-ALL-RAISED, L-HAND-DECISION-EXPIRY]

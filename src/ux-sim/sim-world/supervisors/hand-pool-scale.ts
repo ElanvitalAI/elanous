@@ -16,6 +16,10 @@ import { parse } from 'yaml';
 import type { Fact } from '../../../fed-state/ledger.js';
 import { handUsageEvents, workEventFact } from '../../../fed-state/work-event.js';
 import { applyHandPoolPlan, type HandPoolDoors } from '../../../kit/hand-pool-scale/apply.js';
+import { remoteHandCommand } from '../../../kit/remote-hand/index.js';
+import { pickBurstHands } from '../../../kit/seat-area/contract.js';
+import { loadSeatRoles } from '../../../kit/seat-area/index.js';
+import { createSeatWorkPull, hqWorkNext } from '../../../tui/seat-work-pull.js';
 import { parseHandPoolScalePolicy, quarantinedSeats, tickFrom, type PoolHand, type PoolScalePlan, type PoolTick } from '../../../kit/hand-pool-scale/index.js';
 import { readTriggerDecl } from '../../../loops/trigger-registry.js';
 import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
@@ -174,6 +178,63 @@ async function handPoolScale(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   return { ok: true };
 }
 
+/** Deterministic shuffle by the run's random (the picker must not depend on the registry's row order). */
+function shuffled<T>(xs: readonly T[], random: () => number): T[] {
+  const out = [...xs];
+  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [out[i], out[j]] = [out[j]!, out[i]!]; }
+  return out;
+}
+
+/**
+ * HAND-POOL-DOOR-REUSE (대표 11-30 05:3x «손 스케일링 동작하는지 확인») — the 11-30 live shape behind «늘림 0/4» for 6 h:
+ *   R1 16 live local hands (local_max 16) · HAND-17 live on hostb · HAND-18…99 = dead rows bound to hostc (closed, no pane) →
+ *      the old picker skipped every remote row and the mint found no free name. Now: the federated list knows every host →
+ *      a dead remote row is a free name for the next remote place (lowest first, quarantined skipped) · registry order free
+ *   R2 unknown liveness (no federated list) → every remote row holds its name and place (nothing reopened · mint refused)
+ *   R3 a live remote row is never reused · a quarantined local row is never reopened · a dead remote row never reopens locally
+ *   K1 a remote hand's idle knock runs the HQ wrapper (`<hq-bin>/eln work next --json --seat <seat>`): claim → one turn ·
+ *      exit 3 → «일감 0» with the HQ breakdown · ssh fail → «일감 조회 실패» (no turn) · the tab command names the wrapper
+ */
+async function runDoorReuse(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const roles = loadSeatRoles();
+  const spaces = [{ name: 'HND', id: 'w-hnd' }];
+  const name = (n: number) => `HAND-${String(n).padStart(2, '0')}`;
+  const local = Array.from({ length: 16 }, (_, i) => ({ address: name(i + 1), host: 'local', wake: 'els' }));
+  const dead = Array.from({ length: 82 }, (_, i) => ({ address: name(i + 18), host: 'hostc', wake: 'els', target: `els:w9/t${i}/p${i}` }));
+  const bindings = shuffled([...local, { address: 'HAND-17', host: 'hostb', wake: 'els', target: 'els:w8/t8/p8' }, ...dead], ctx.random);
+  const live = local.map((b, i) => ({ seat: b.address, address: `w-hnd/t${i}/p${i}`, kind: 'eln' }));
+  const taken = new Set(bindings.map((b) => b.address));
+  const placement = { localMax: 16, remoteHosts: ['hostb', 'hostc'], remoteMax: 8 };
+  const remoteLive = new Set([...local.map((b) => b.address), 'HAND-17']);
+  const quarantined = new Set(['HAND-18', 'HAND-20']);
+  const r1 = pickBurstHands({ bindings, policy: roles, live, taken, workspaces: spaces, count: 4, placement, remoteLive, quarantined });
+  const r1Line = r1.picks.map((p) => `${p.seat}@${p.host ?? 'local'}${p.mint ? ' mint' : ''}`).join(',');
+  if (r1Line !== 'HAND-19@hostb,HAND-21@hostb,HAND-22@hostb,HAND-23@hostb' || r1.skipped.length) return fail('R1-reuse-dead-remote', { r1Line, skipped: r1.skipped });
+  // R2 — no federated list: nothing reused, the mint is out of names (the 11-29 23:30 → 11-30 05:3x refusal).
+  const r2 = pickBurstHands({ bindings, policy: roles, live, taken, workspaces: spaces, count: 4, placement, quarantined });
+  if (r2.picks.length !== 0 || r2.skipped.join('|') !== 'mint (no free general name)') return fail('R2-unknown-liveness', r2);
+  // R3 — live remote rows held · quarantined local row not reopened · dead remote row not reopened while local has room.
+  const r3 = pickBurstHands({ bindings: [{ address: 'HAND-01', host: 'local', wake: 'els' }, { address: 'HAND-02', host: 'hostb', wake: 'els' }, { address: 'HAND-03', host: 'hostc', wake: 'els' }],
+    policy: roles, live: [], taken: new Set(['HAND-01', 'HAND-02', 'HAND-03']), workspaces: spaces, count: 1, placement, remoteLive: new Set(['HAND-02']), quarantined: new Set(['HAND-01']) });
+  if (r3.picks.map((p) => `${p.seat}@${p.host ?? 'local'}${p.mint ? ' mint' : ''}`).join(',') !== 'HAND-04@local mint') return fail('R3-held', r3);
+  // K1 — the remote knock through the HQ wrapper.
+  const argvs: string[] = [];
+  const claim = hqWorkNext('HAND-19', '/s/HAND-19/.hq-bin/eln', (argv) => { argvs.push(argv.join(' ')); return { status: 0, stdout: 'noise\n{"code":0,"cell":{"id":"CELL-A"},"from":null,"line":"claimed CELL-A"}\n', stderr: '' }; });
+  if (argvs.join('|') !== '/s/HAND-19/.hq-bin/eln work next --json --seat HAND-19' || claim.code !== 0) return fail('K1-argv', { argvs, claim });
+  const notices: string[] = []; let keys = 0;
+  const knock = (stdout: string, status: number) => createSeatWorkPull({ seat: 'HAND-19', busy: () => false, hqEln: '/s/HAND-19/.hq-bin/eln', runHq: () => ({ status, stdout, stderr: status === 255 ? 'ssh: connect to host hq-host: timed out' : '' }),
+    wipStore: { last: () => undefined, mark: () => {} }, enqueueNotice: (t) => { notices.push(t); }, injectKey: () => { keys++; }, queueWake: {} })();
+  const k0 = knock('{"code":0,"cell":{"id":"CELL-A"},"from":null,"line":"claimed CELL-A"}', 0);
+  const k3 = knock('{"code":3,"line":"일감 0","breakdown":"board 216 · claimable 0"}', 3);
+  const kf = knock('', 255);
+  if (JSON.stringify(k0) !== '{"claimed":"CELL-A"}' || JSON.stringify(k3) !== '{"noWork":"일감 0 — board 216 · claimable 0"}' || JSON.stringify(kf) !== '{"noWork":"일감 조회 실패 — HQ work next exit 255: ssh: connect to host hq-host: timed out"}'
+    || keys !== 1 || notices.join('|') !== '[SEAT-WORK-PULL · eln work next] claimed CELL-A') return fail('K1-knock', { k0, k3, kf, keys, notices });
+  if (!remoteHandCommand('HAND-19', '/s/HAND-19')[2]!.includes(' ELANOUS_HQ_ELN=/s/HAND-19/.hq-bin/eln;')) return fail('K1-tab-command', remoteHandCommand('HAND-19', '/s/HAND-19'));
+  ctx.recorder.event('sup:hand-pool-door-reuse', { r1: r1Line, r2: r2.skipped[0], knock: 'hq' });
+  return { ok: true };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'HAND-POOL-SCALE', title: 'shipped hand_pool policy ⊕ hand-pool graph: ready ÷ idle > 2 for 12 min → +4 per window · cells gone → close after the ritual (floor min_hands) · day budget → blocked · no first turn → quarantined · guardian primary', run: handPoolScale },
+  { id: 'HAND-POOL-DOOR-REUSE', title: 'the 11-30 «늘림 0/4» shape: dead remote rows are free names for the next remote place (quarantined · live · unknown liveness held) · a remote hand knocks HQ through its wrapper', run: runDoorReuse },
 ];

@@ -195,7 +195,9 @@ function failuresFor(health: HealthBook, policy: RoutePolicy, engine: string, cl
 let vetoErrorLogged = false;
 export function pickRoute(input: { policy: RoutePolicy; use: string; usage: readonly UsageRow[]; health: HealthBook; nowMs: number; snapshotTs?: number; ref?: string; exclude?: readonly string[];
   /** LLM-ACCOUNT-POLICY-YAML — the account decision's veto (credits OFF on a credits route · every account skipped): a reason, or null. */
-  veto?: (def: RouteDef) => string | null }): Pick {
+  veto?: (def: RouteDef) => string | null;
+  /** REVIEW-MIX-CLAUDE-ACP-HALF — engines to try first, in this order (the review-mix decision); the rest keep policy order. */
+  prefer?: readonly string[] }): Pick {
   const { policy, use, nowMs } = input;
   const up = policy.uses[use];
   if (!up) return { use, route: null, def: null, skipped: [], via: 'none', alarm: `no routing policy for use «${use}»` };
@@ -203,7 +205,9 @@ export function pickRoute(input: { policy: RoutePolicy; use: string; usage: read
   const skipped: { route: string; reason: string }[] = [];
   type C = { id: string; def: RouteDef; used: number | null; healthy: boolean };
   const allowed: C[] = [];
-  for (const id of up.order) {
+  const rank = (id: string) => { const e = policy.routes[id]?.engine; const i = e && input.prefer ? input.prefer.indexOf(e) : -1; return i < 0 ? input.prefer?.length ?? 0 : i; };
+  const order = input.prefer?.length ? [...up.order].sort((a, b) => rank(a) - rank(b)) : up.order;
+  for (const id of order) {
     const def = policy.routes[id];
     if (!def) { skipped.push({ route: id, reason: 'not in routes table' }); continue; }
     if (forbid.has(def.engine)) { skipped.push({ route: id, reason: `engine ${def.engine} forbidden for ${use}` }); continue; }
@@ -228,7 +232,8 @@ export function pickRoute(input: { policy: RoutePolicy; use: string; usage: read
     if (rule?.afterFailures) {
       const a = rule.afterFailures; const seen = failuresFor(input.health, policy, a.engine, a.class, nowMs, input.ref);
       const sameEngine = rule.orWhenAllUnavailable ? up.order.filter(o => policy.routes[o]?.engine === rule.orWhenAllUnavailable) : [];
-      const allDown = sameEngine.length > 0 && sameEngine.every(o => skipped.some(s => s.route === o));
+      // A route excluded by the caller counts as unavailable even when a preferred order looks at this one first.
+      const allDown = sameEngine.length > 0 && sameEngine.every(o => skipped.some(s => s.route === o) || input.exclude?.includes(o));
       if (seen < a.count && !allDown) { skipped.push({ route: id, reason: `fallback only after ${a.count}× ${a.engine} ${a.class} (seen ${seen})${rule.orWhenAllUnavailable ? ` or every ${rule.orWhenAllUnavailable} route unavailable` : ''}` }); continue; }
     }
     if (up.pick !== 'cheapest') return { use, route: id, def, skipped, via: 'policy', alarm: null };
@@ -326,14 +331,14 @@ function sendAlarmOnce(ports: RouterPorts, state: RouterState, key: string, to: 
 }
 
 /** Decide the route for a use: refresh a stale (or missing) usage snapshot first, pick, alarm once on fallback/wait. */
-export function decideRoute(ports: RouterPorts, use: string, opts: { ref?: string; exclude?: readonly string[] } = {}): Decision {
+export function decideRoute(ports: RouterPorts, use: string, opts: { ref?: string; exclude?: readonly string[]; prefer?: readonly string[] } = {}): Decision {
   const nowMs = ports.now();
   let usage = ports.readUsage(); let refreshed = false;
   if (!usage || nowMs - usage.ts > USAGE_STALE_MS) { usage = ports.refreshUsage() ?? usage; refreshed = true; }
   let state = ports.readState();
   const pick = pickRoute({ policy: ports.policy, use, usage: usage?.accounts ?? [], health: state.health, nowMs,
     ...(usage ? { snapshotTs: usage.ts } : {}), ...(opts.ref ? { ref: opts.ref } : {}), ...(opts.exclude ? { exclude: opts.exclude } : {}),
-    ...(ports.veto ? { veto: (d: RouteDef) => ports.veto!(d) } : {}) });
+    ...(ports.veto ? { veto: (d: RouteDef) => ports.veto!(d) } : {}), ...(opts.prefer ? { prefer: opts.prefer } : {}) });
   let alarmSent = false;
   if (pick.alarm) {
     const r = sendAlarmOnce(ports, state, `${use}:${pick.via}`, ports.policy.alarmTo, pick.alarm);

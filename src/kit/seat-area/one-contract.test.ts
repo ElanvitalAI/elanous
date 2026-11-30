@@ -31,7 +31,8 @@ describe('ⓐ one coordinator definition', () => {
   test('seat-roles.yaml coordinators are ladder coordinators; declared scopes are ladder parents', () => {
     expect(['UX', 'MK', 'TC', 'JUD', 'OP'].map((s) => [s, paneLadder.depthOf(s), contractLadder.depthOf(s)])).toEqual([['UX', 3, 2], ['MK', 3, 2], ['TC', 2, 2], ['JUD', 2, 2], ['OP', 1, 1]]);
     expect(['TC-H-11', 'TC-H-34', 'HAND-TUI-E', 'REVIEW-1', 'HAND-ELN-TA'].map((s) => [s, paneLadder.parentOf(s), contractLadder.parentOf(s)]))
-      .toEqual([['TC-H-11', 'OP', 'TC'], ['TC-H-34', 'OP', 'TC'], ['HAND-TUI-E', 'OP', 'TC'], ['REVIEW-1', 'OP', 'JUD'], ['HAND-ELN-TA', 'OP', 'OP']]);
+      // DSP-DISPATCHER (대표 11-30 10:0x): TC-H-* · HAND-TUI-* declare no scope — the shared pool, never TC's own hands
+      .toEqual([['TC-H-11', 'OP', 'OP'], ['TC-H-34', 'OP', 'OP'], ['HAND-TUI-E', 'OP', 'OP'], ['REVIEW-1', 'OP', 'JUD'], ['HAND-ELN-TA', 'OP', 'OP']]);
     expect([contractLadder.parentOf('UX'), contractLadder.parentOf('OP')]).toEqual(['OP', 'CEO']);
   });
 

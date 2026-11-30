@@ -1,0 +1,39 @@
+# SEAT-MARKS · what the attention mark (slot 2) of a seat row means — HAND-RAISE-SEMANTICS (대표 11-30 16:3x «els 내에 온통 손을
+# 들고 있는 표시가 보이는데 OP 는 인지를 제대로 못 하나요? 왜 손이 들린 상황이 클리어가 안 되나요?»).
+#
+# S: els showed ✋ 11 (16:39) while the ✋ ledger OP reads (`eln msg hand board`) had 5 open. Every BLOCKED a seat reported
+#    read ✋ whatever its code — 7 DEPENDENCY_WAIT (waiting on another seat's answer) · 2 OWNER_UNKNOWN (DSP's call) · 2
+#    HUMAN_DECISION «plan-limit» (the TUI's own auto-continue cap, answered by the 행정관 resolver).
+# A: ✋ = a PERSON (대표 · OP) must act. Everything else a seat waits on is ⏳ with whom it waits on. The same table is read
+#    by els (sidebar · `els ls` · status-board) and by OP's board line «막힌 자리 N» — one source: the seat state code ⊕
+#    its detail ⊕ the ✋ ledger rung (src/els/seat-marks.ts). Change the meaning here, not in TypeScript.
+version: 1
+
+# BLOCKED with one of these codes → ✋ (a person decides) — unless `policy_details` below names the block's detail.
+person_reasons: [HUMAN_DECISION, APPROVAL_PENDING, TOOL_DENIED]
+
+# A BLOCKED detail a policy owner answers on its own tick (no person): the mark is ⏳ «<owner>».
+#   plan-limit / seat-cap-limit = the TUI's auto-continue cap (kit/mail-route/hand-routes.yaml autoContinueCap → DSP ·
+#   steward/space/writer-resolver.ts resolves it; the resolution resumes the seat — src/tui/blocked-resume.ts).
+policy_details:
+  plan-limit: DSP
+  seat-cap-limit: DSP
+
+# BLOCKED codes another party answers — ⏳ «<owner>». `ledger` = whoever holds the seat's open ✋ on the ledger (the seat
+# it waits on); absent there → the word itself. OWNER_UNKNOWN / NO_WORK = the dispatcher's call (who owns · next cell).
+wait_reasons:
+  DEPENDENCY_WAIT: ledger
+  PROVIDER_ERROR: GUARDIAN
+  OWNER_UNKNOWN: DSP
+  NO_WORK: DSP
+
+# A seat whose open ✋ on the ledger sits at one of these rungs reads ✋ whatever its code (the ladder climbed to a person).
+person_rungs: [OP, CEO, CLAUDE-OP]
+
+# HAND-RAISE-SEMANTICS ② — a latched block resumes when its ✋ is answered on the ledger (src/tui/blocked-resume.ts).
+resume:
+  # How far back the seat's own ✋ for this block may have been raised: a reworded repeat reuses an earlier ✋ for up to
+  # 6 h (needs-human-push FINGERPRINT_TTL_MS) — the same window.
+  lookback_min: 360
+  # An answer written before the latch answered an earlier block (it was delivered then); this much clock skew is allowed.
+  slack_sec: 5

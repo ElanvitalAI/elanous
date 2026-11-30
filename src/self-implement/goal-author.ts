@@ -70,6 +70,7 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 export { selectRelevantAuthoringLessons } from './knowhow-pack.js';
 export { formatSubmittedAt } from './goal-author-identity.js';
 import { hasUnmetRequirementOutsidePreservationClause } from './goal-author-preservation-obligation.js';
+import { lintPrinciples, loadPrinciplesPolicy, principleFindingLine } from '../kit/principles-lint/index.js';
 export { hasUnmetRequirementOutsidePreservationClause } from './goal-author-preservation-obligation.js';
 export { classifyGoalCommandExecution } from './goal-command-execution.js';
 export type { GoalCommandExecutionKind, GoalCommandExecutionResult, GoalCommandExecutionClassification } from './goal-command-execution.js';
@@ -859,7 +860,7 @@ export function _setShadowArmProbeObserverForTesting(
 
 export type GoalFileLintLevel = 'ERROR' | 'WARN';
 
-export type GoalFileLintTag = 'canonical-structure' | 'evidence-section' | 'boundary-size' | 'launch-branch' | 'unanswered-clarification' | 'shell-damage' | 'traced-path' | 'traced-path-new' | 'grounding-evidence' | 'empty-result-population' | 'decision-signal-numeric-source' | 'decision-signal-numeric-coverage' | 'decision-signal-proxy-expectation' | 'out-of-target-requirement' | 'heading-form-marker' | 'blanket-invariant' | 'self-question-subject' | 'artifact-launch-declaration' | 'all-negative-signals' | 'unreadable-signals' | 'alternative-signals' | 'count-observation' | 'identifier-name-observation' | 'self-reported-observation' | 'default-invocation-observation' | 'release-note';
+export type GoalFileLintTag = 'canonical-structure' | 'evidence-section' | 'boundary-size' | 'launch-branch' | 'unanswered-clarification' | 'shell-damage' | 'traced-path' | 'traced-path-new' | 'grounding-evidence' | 'empty-result-population' | 'decision-signal-numeric-source' | 'decision-signal-numeric-coverage' | 'decision-signal-proxy-expectation' | 'out-of-target-requirement' | 'heading-form-marker' | 'blanket-invariant' | 'self-question-subject' | 'artifact-launch-declaration' | 'all-negative-signals' | 'unreadable-signals' | 'alternative-signals' | 'count-observation' | 'identifier-name-observation' | 'self-reported-observation' | 'default-invocation-observation' | 'release-note' | 'principles';
 
 type GoalFileLintOrigin =
   | { readonly kind: 'known-incident'; readonly incident: string; readonly reference: string }
@@ -896,6 +897,7 @@ export const GOAL_FILE_LINT_ORIGINS: Record<GoalFileLintTag, GoalFileLintOrigin>
   'self-reported-observation': { kind: 'known-incident', incident: "an authored observation of 'the captureScope field of the emitted JSON' stayed green across two failed implementations: a Chrome CLI flag Chrome silently ignores (capture stayed 1280x900 against a true 4651) and a CDP call that timed out leaving no file at all, both of which still emitted captureScope:'full-page'", reference: 'docs/manual/MANUAL-web-clone-to-reproducible-resource-2026-09-08.md section 6b; PR #16201; measured 2026-09-08: 190 of 2867 goal documents that carry a decision signal match this shape, three times the 63 that match identifier-name-observation' },
   'default-invocation-observation': { kind: 'known-incident', incident: 'a scripts/*.ts checker landed green from fixture tests and, run once with no arguments from the repository root, reported covered 1 and uncovered 22 because its default catalog path never opened the map the goal named', reference: 'PR #19126; measured 2026-09-20 against the same-day controls #19123 and #19127' },
   'release-note': { kind: 'unknown-origin', label: 'ORIGIN-UNKNOWN' },
+  'principles': { kind: 'known-incident', incident: "0.4.1 had 140 of 216 board cells made by generators (E4 93 · edge FU 41) while «합성 = green» and «live 완료조건 최소» were standing orders — the goal lint is one of the stages of the one principles checker (src/kit/principles-lint)", reference: 'CEO 11-30 05:5x ⊕ 06:0x PRINCIPLES-LINT · graphs/policies/principles-lint.yaml' },
 } as const satisfies Record<GoalFileLintTag, GoalFileLintOrigin>;
 
 /** Machine-countable reason for a finding that retains the canonical-structure tag. */
@@ -2383,6 +2385,11 @@ export function lintGoalFile(document: string, branch: string, deps: GoalFileLin
     findings.push({ level: 'ERROR', tag: 'evidence-section', message: '## REQUIRED EVIDENCE must contain at least one - [tag] description entry' });
   } else if (untaggedItems.length) {
     findings.push({ level: 'ERROR', tag: 'evidence-section', message: `## REQUIRED EVIDENCE has entries missing a - [tag] description: ${untaggedItems.map((line) => line.trim()).join(' | ')}` });
+  }
+  // PRINCIPLES-LINT goal stage — the one principles checker on the REQUIRED EVIDENCE tags (structure, never the prose)
+  const evidenceTags = listItems.map((line) => REQUIRED_EVIDENCE_ENTRY.exec(line)?.[1]?.trim() ?? '').filter(Boolean);
+  for (const finding of lintPrinciples('goal', { subject: 'goal', id: parseGoalId(document) ?? '(goal)', evidenceTags }, loadPrinciplesPolicy(), { now: new Date() })) {
+    findings.push({ level: finding.level === 'refuse' ? 'ERROR' : 'WARN', tag: 'principles', message: principleFindingLine(finding) });
   }
   for (const finding of askSectionCountLintFindings(document)) findings.push(finding);
   for (const finding of headingFormMarkerLintFindings(document)) findings.push(finding);

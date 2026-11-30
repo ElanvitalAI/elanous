@@ -200,7 +200,19 @@ async function main(): Promise<void> {
       const reports = await stewardMailShadowTick({ db: store.db, stateRoot, decide: await defaultStewardDecide(), ...(senderAbove ? { senderAbove } : {}),
         blockKpi: (nowMs) => live.liveBlockAnswerKpi(nowMs), kpiFile: join(stateRoot, 'loop-agents', 'guardian', 'steward-mail.json') });
       const answered = swept.filter((r) => r.written && r.decision.verdict === 'answer').length;
-      console.log(JSON.stringify({ outcome: 'ok', blocksAnswered: answered, blocksCrown: swept.filter((r) => r.decision.verdict === 'crown').length, lines: Object.values(reports).map(r => r.line) }));
+      // SEAT-QUEUE-RESET · automatic — the steward runs the outside reset door itself on a sustained overflow (own write handle).
+      let queueReset: unknown = null;
+      try {
+        const { openMsgStore, defaultMsgStorePath } = await import('../../msg/msg-store.js');
+        const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+        const { stewardQueueResetTick } = await import('./steward-queue-reset.js');
+        const writer = openMsgStore(defaultMsgStorePath());
+        try {
+          queueReset = stewardQueueResetTick(writer, { policy: readStewardMailPolicy(), now: new Date(), watchPath: join(stateRoot, 'steward', 'queue-reset-watch.json'),
+            instanceRoot: effectiveInstanceRoot(), emit: (e, d) => debug.log('steward', e, d) });
+        } finally { writer.close(); }
+      } catch (error) { queueReset = { error: error instanceof Error ? error.message : String(error) }; }
+      console.log(JSON.stringify({ outcome: 'ok', blocksAnswered: answered, blocksCrown: swept.filter((r) => r.decision.verdict === 'crown').length, lines: Object.values(reports).map(r => r.line), queueReset }));
     } finally { store.close(); }
   } catch (error) {
     console.log(JSON.stringify({ outcome: 'fail', error: error instanceof Error ? error.message : String(error) }));

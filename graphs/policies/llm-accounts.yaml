@@ -65,11 +65,19 @@ hand_models:
     luna:   { provider: openai-codex, model: gpt-6-luna }
     glm:    { provider: glm, model: glm-5.3, accounts: zai, uses: { review: false } }
     or-glm: { provider: openrouter, model: z-ai/glm-5.3, uses: { review: false } }
+    glm-flash:    { provider: glm, model: glm-5.3-flash, accounts: zai, uses: { review: false } }
+    or-glm-flash: { provider: openrouter, model: z-ai/glm-5.3-flash, uses: { review: false } }
+  # HAND-MODEL-MIX (대표 11-30 08:0x «손탭은 glm · glm flash 까지 섞어 모델을 다양하게 · codex 구독을 아껴야 · 난이도별로 배정»):
+  # easy = flash first and never codex · medium = glm before codex · hard = terra, glm before luna. Codex is the last resort below hard.
   tiers:
-    hard:   [terra, luna, glm, or-glm]
-    medium: [luna, glm, or-glm, terra]
-    easy:   [glm, or-glm, luna]
+    hard:   [terra, glm, luna, or-glm]
+    medium: [glm, or-glm, luna, terra]
+    easy:   [glm-flash, or-glm-flash, glm, or-glm]
   fallback: [subscription-headroom, credits-by-balance]
+  # codex 보호 (OP 11-30 · 대표 «codex 구독을 아껴야» ⊕ 11-20 «크레딧 무서워 멈추지 말 것 · OR 적극»): in these tiers the models
+  # these payers bill come last — every other model of the tier gets both steps first (OpenRouter credits before codex headroom).
+  # hard is not listed: terra stays first. The general fallback order above is unchanged.
+  protect_subscription: { payers: [openai-codex], tiers: [easy, medium] }
 levels:
   # A resource stays at least this long in a level before it may move again (no flapping around a watermark).
   dwell_min: 15

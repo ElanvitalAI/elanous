@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readReceipt } from '../cli/land-graph-cli.js';
 import { matchCell } from './cell-link.js';
-import { FINISH_CONCURRENCY, finishKindFor, readBook, stalePrs } from './finisher.js';
+import { FINISH_CONCURRENCY, FINISH_JOB_MAX_MS, finishKindFor, jobKey, readBook, settle, stalePrs, writeBook, type FinishJob } from './finisher.js';
 import { appendLedger, decide, readLedger, tickLand, type Facts, type Focused, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
 
 const ORG = join(mkdtempSync(join(tmpdir(), 'lf-org-')), 'federation.yaml');
@@ -252,7 +252,7 @@ describe('finisher restart and graph handoff', () => {
     const x = setup(45003, true);
     await tickLand(x.deps());
     await tickLand(x.deps());
-    const job = readBook(x.stateRoot).jobs[`${x.p.number}@${x.p.head}`];
+    const job = readBook(x.stateRoot).jobs[jobKey(x.p.number, x.p.head, 'refresh')];
     const cards = readLedger(x.stateRoot).filter(r => r.event === 'card' && r.cls === 'needs-finisher');
     expect(job?.state).toBe('conflict');
     expect(job?.why).toContain('src/a.ts');
@@ -334,5 +334,46 @@ describe('SMART-MERGE · retarget then rebuild', () => {
       expect(res.decisions.filter(x => x.pr === n).map(x => [x.action, x.why])).toEqual([['wait', 'rebuild onto main after retarget']]);
     }
     expect(res.finisher!.filter(f => f.kind === 'rebuild').map(f => f.pr)).toEqual(stacked);
+  });
+});
+
+describe('live finisher writer fencing', () => {
+  test('old-head writer blocks landing; once dead the current verified head lands', async () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), 'lf-writer-fence-'));
+    const p = mk(47001); const oldHead = hx(47001, 'b'); let alive = true; let lands = 0;
+    writeBook(stateRoot, { jobs: { [jobKey(p.number, oldHead)]: { pr: p.number, head: oldHead, kind: 'pregate', state: 'running', at: new Date().toISOString(), pid: 42 } } });
+    const d: LandDeps = {
+      now: () => new Date(), stateRoot, mode: 'live', slots: 1,
+      listPrs: async () => [p], prNow: async () => p,
+      receipt: (_n, h) => h === p.head ? rc(p.number, p.head) : null,
+      olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+      land: async () => { lands++; return { rc: 0, text: '' }; }, post: () => {}, record: () => {},
+      finisher: { launchPregate: () => ({ ok: false }), alive: () => alive, refresh: () => ({ result: 'error' }) },
+    };
+    const first = await tickLand(d);
+    expect(lands).toBe(0);
+    expect(first.decisions[0]?.why).toContain('finisher in flight');
+    alive = false;
+    await tickLand(d);
+    expect(lands).toBe(1);
+  });
+  test('a live old pregate remains running despite a receipt and timeout', () => {
+    const at = '2025-01-01T00:00:00.000Z';
+    const job: FinishJob = { pr: 77, head: 'abc', kind: 'pregate', state: 'running', at, pid: 42 };
+    const book = { version: 1 as const, jobs: { [jobKey(77, 'abc', 'pregate')]: job } };
+    const deps = { now: () => new Date(Date.parse(at) + FINISH_JOB_MAX_MS + 1000), hasReceipt: () => ({ baseline: true }), alive: () => true, headNow: () => 'abc' } as any;
+    expect(settle(book, deps)).toHaveLength(0);
+    expect(book.jobs[jobKey(77, 'abc', 'pregate')]?.state).toBe('running');
+    deps.alive = () => false;
+    expect(settle(book, deps)).toHaveLength(1);
+    expect(book.jobs[jobKey(77, 'abc', 'pregate')]?.state).toBe('pass');
+  });
+  test('a live old resolver remains a writer even after timeout', () => {
+    const at = '2025-01-01T00:00:00.000Z';
+    const job = { pr: 77, head: 'abc', kind: 'refresh' as const, state: 'resolving' as const, at, pid: 43 };
+    const book = { version: 1 as const, jobs: { [jobKey(77, 'abc', 'refresh')]: job } };
+    const deps = { now: () => new Date(Date.parse(at) + FINISH_JOB_MAX_MS + 1000), hasReceipt: () => null, alive: () => true, headNow: () => 'abc' } as any;
+    expect(settle(book, deps)).toHaveLength(0);
+    expect(book.jobs[jobKey(77, 'abc', 'refresh')]?.state).toBe('resolving');
   });
 });

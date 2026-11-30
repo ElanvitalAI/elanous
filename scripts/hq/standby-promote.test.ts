@@ -46,6 +46,10 @@ function fixture() {
   features.exec('CREATE TABLE features (enabled INTEGER)');
   features.exec('INSERT INTO features VALUES (1)');
   features.close();
+  mkdirSync(join(source, 'msg'), { recursive: true });
+  const mail = new Database(join(source, 'msg', 'messages.db'));
+  mail.exec("CREATE TABLE messages (id INTEGER, body TEXT); INSERT INTO messages VALUES (7, 'fixture mail'); CREATE TABLE cursors (seat TEXT, last_id INTEGER); INSERT INTO cursors VALUES ('HAND-08', 7)");
+  mail.close();
   const sqlite3 = join(root, 'sqlite3');
   write(sqlite3, `#!/usr/bin/env python3\nimport sqlite3, sys\nsrc = sqlite3.connect(sys.argv[1])\nif sys.argv[2].startswith(".backup '"):\n    dest = sqlite3.connect(sys.argv[2][9:-1].replace("''", "'"))\n    src.backup(dest)\n    dest.close()\nelse:\n    src.executescript(sys.argv[2])\nsrc.close()\n`);
   chmodSync(sqlite3, 0o700);
@@ -83,6 +87,10 @@ test('promotes verified core then big; backs up config, switches pollers off and
   const promotedDb = new Database(join(f.to, 'release', 'features.sqlite'), { readonly: true });
   expect(promotedDb.query('SELECT enabled FROM features').get()).toEqual({ enabled: 1 });
   promotedDb.close();
+  const promotedMail = new Database(join(f.to, 'msg', 'messages.db'), { readonly: true });
+  expect(promotedMail.query('SELECT * FROM messages').get()).toEqual({ id: 7, body: 'fixture mail' });
+  expect(promotedMail.query('SELECT * FROM cursors').get()).toEqual({ seat: 'HAND-08', last_id: 7 });
+  promotedMail.close();
   expect(readFileSync(join(f.to, 'conatus', 'large.db')).length).toBeGreaterThan(20 * 1024 * 1024);
   expect(existsSync(join(f.to, 'SHA256SUMS'))).toBe(false);
   expect(existsSync(join(f.to, 'MANIFEST.json'))).toBe(false);

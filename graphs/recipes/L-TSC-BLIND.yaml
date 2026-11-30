@@ -1,0 +1,24 @@
+# L-TSC-BLIND — pregate tsc 무판정 — 종료 코드 0·1·2 밖 또는 빈 출력
+schema: recipe/1
+id: L-TSC-BLIND
+title: "pregate tsc 무판정 — 종료 코드 0·1·2 밖 또는 빈 출력"
+signals:
+  - { source: pulse, match: "pregate-blind" }
+  - { source: top-blocker, match: "pregate-blind" }
+  - { source: log, match: "TSC_EXIT=137" }
+  - { source: log, match: "TSC_EXIT=134" }
+words: ["tsc", "무판정", "OOM", "pregate"]
+check:
+  - "eln pulse throughput"
+device:
+  state: present
+  name: "throughput-controller L-TSC-BLIND 안전 카드(늘)"
+  evidence: "src/loops/throughput-controller.ts"
+manual:
+  - "다른 로컬 호스트에서 pregate.py <PR> --light --host <h> 재실행 · 빈 출력 = 실패"
+owner: "작성자 · GUARDIAN"
+lesson: "판정 없는 «clean» 은 main 을 깨뜨린다 — 출력 없음을 통과로 읽지 않는다"
+source:
+  date: "2026-11-26"
+  refs: ["#40321"]
+  absorbed: "FEATURE-SHIP-ACCELERATION §1e"

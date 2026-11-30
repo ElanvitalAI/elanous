@@ -1,4 +1,4 @@
-// JUDGE-NOT-OVERSTRICT (11-28) — the sign decision of the requirement-judge kit: doneCriterion ⊕ evidence → sign / refuse ⊕ FUs.
+// JUDGE-NOT-OVERSTRICT (11-28) — the sign decision of the requirement-judge kit: doneCriterion ⊕ evidence → sign ⊕ same-cell notes / refuse.
 //
 // S: #40661 (13:04) put doneCriterion decomposition + an LLM judgment in front of every butler sign. Any doubt refused:
 //    «doneCriterion 누락» · «분해 불확실» · «판단 불확실» · «필수 미충족» (the LLM, given only PR facts JSON, says a behavioural
@@ -10,9 +10,9 @@
 // A: the baseline (done-when.ts judgeCell: same-head receipt ⊕ focused exit 0 ⊕ no security-4) already counts as «must met».
 //    The LLM refuses only with a cited contradiction (verbatim clause ⊕ the evidence ids that show it is not met). Every
 //    other doubt — empty criterion · decomposition uncertain · LLM unavailable/forbidden · untrusted judgment · uncited
-//    «unmet» — signs on the baseline and files one FU «<cell>-FU» naming the part nobody verified. The policy is YAML
-//    (graphs/policies/judging.yaml `baseline` · `refuse_must_unmet_when` · `fallback` · `follow_up`); this file only applies it.
-import { createHash } from 'node:crypto';
+//    «unmet» — signs on the baseline with one line on the same cell naming the part nobody verified (NO-AUTO-PAPER-CELLS ·
+//    대표 11-29: no «-FU» / «-E4» / edge FU cell). The policy is YAML (graphs/policies/judging.yaml `baseline` ·
+//    `refuse_must_unmet_when` · `fallback`); this file only applies it.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -20,33 +20,24 @@ import {
   classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute, readJudgeLlmPolicy,
   type BoardEvidence, type BoardJudgmentInput, type BoardRequirement, type CriterionDecomposition, type RequirementJudgment, type SplitJudgment,
 } from './index.js';
+import { citedPrClasses, DEFAULT_SAME_PR_FIX, type SamePrFixClass, type SamePrFixPolicy } from './same-pr-fix.js';
 
 export type FallbackKind = 'empty_criterion' | 'judge_unavailable' | 'decomposition_uncertain' | 'judgment_untrusted' | 'must_unmet_uncited';
-export type FallbackAction = 'sign-with-fu' | 'refuse';
+export type FallbackAction = 'sign-with-note' | 'refuse';
 export interface JudgingSignPolicy {
   readonly version: string;
   readonly baseline: readonly string[];
   readonly refuse: { readonly gap: 'contradicted'; readonly requires: readonly string[] };
   readonly fallback: Readonly<Record<FallbackKind, FallbackAction>>;
-  readonly followUp: {
-    readonly id: string; readonly priority: string;
-    /** FU-FLOOD (OP 11-28): new FU cells this decision path may create per butler tick — over it the sign waits a tick. */
-    readonly maxNewPerTick: number;
-    /** Kinds whose unverified part is one evidence line on «<cell>-E4» (appended · created only when absent), not a new «<cell>-FU». */
-    readonly foldIntoE4: readonly FallbackKind[];
-    readonly titles: { readonly empty_criterion: string; readonly unverified: string; readonly e4: string };
-  };
+  /** NO-AUTO-PAPER-CELLS ①: the data-loss / money path classes a cited gap must touch to block (judging.yaml `same_pr_fix`). */
+  readonly samePrFix: SamePrFixPolicy;
 }
 /** The 대표 rule as a value — used when judging.yaml is unreadable (a broken policy file must not stop every green). */
 export const DEFAULT_SIGN_POLICY: JudgingSignPolicy = {
   version: '1', baseline: ['same-head receipt', 'focused exit 0'],
   refuse: { gap: 'contradicted', requires: ['clause', 'evidence_ids'] },
-  fallback: { empty_criterion: 'sign-with-fu', judge_unavailable: 'sign-with-fu', decomposition_uncertain: 'sign-with-fu', judgment_untrusted: 'sign-with-fu', must_unmet_uncited: 'sign-with-fu' },
-  followUp: { id: '{cell}-FU', priority: 'P2', maxNewPerTick: 3, foldIntoE4: ['must_unmet_uncited', 'decomposition_uncertain'], titles: {
-    empty_criterion: '{cell} — doneCriterion 채우기 (판정 집사가 같은 head 영수 + focused exit 0 으로 서명 · 기준이 비어 있었다)',
-    unverified: '{cell} — 판정 미확인 부분 검증: {detail} (서명 근거 = 같은 head 영수 + focused exit 0 · 미재현 추론 = FU)',
-    e4: '{cell} — E4 sim/test-universe evidence (green signed on same-head receipt + focused exit 0; 판정 미확인 부분 = 근거 줄)',
-  } },
+  fallback: { empty_criterion: 'sign-with-note', judge_unavailable: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' },
+  samePrFix: DEFAULT_SAME_PR_FIX,
 };
 const KINDS: readonly FallbackKind[] = ['empty_criterion', 'judge_unavailable', 'decomposition_uncertain', 'judgment_untrusted', 'must_unmet_uncited'];
 const policyFile = fileURLToPath(new URL('../../../graphs/policies/judging.yaml', import.meta.url));
@@ -58,26 +49,26 @@ export function loadJudgingSignPolicy(path: string = policyFile): JudgingSignPol
   let y: Record<string, unknown>;
   try { const parsed: unknown = parse(readFileSync(path, 'utf8')); if (!isRecord(parsed)) return DEFAULT_SIGN_POLICY; y = parsed; } catch { return DEFAULT_SIGN_POLICY; }
   const fb = isRecord(y.fallback) ? y.fallback : {};
-  const fu = isRecord(y.follow_up) ? y.follow_up : {};
-  const titles = isRecord(fu.titles) ? fu.titles : {};
+  const fix = isRecord(y.same_pr_fix) ? y.same_pr_fix : {};
+  const regexes = (v: unknown, d: readonly string[]): readonly string[] => (Array.isArray(v) && v.length && v.every(x => typeof x === 'string')
+    ? (v as string[]).filter(r => { try { new RegExp(r, 'u'); return true; } catch { return false; } }) : d);
   return {
     version: String(y.version ?? DEFAULT_SIGN_POLICY.version),
     baseline: Array.isArray(y.baseline) && y.baseline.every(x => typeof x === 'string') ? y.baseline as string[] : DEFAULT_SIGN_POLICY.baseline,
     refuse: DEFAULT_SIGN_POLICY.refuse, // the refusal bar is not loosenable/tightenable by data: contradicted ⊕ clause ⊕ evidence ids
-    fallback: Object.fromEntries(KINDS.map(k => [k, fb[k] === 'refuse' ? 'refuse' : 'sign-with-fu'])) as Record<FallbackKind, FallbackAction>,
-    followUp: { id: str(fu.id, DEFAULT_SIGN_POLICY.followUp.id), priority: str(fu.priority, DEFAULT_SIGN_POLICY.followUp.priority),
-      maxNewPerTick: typeof fu.max_new_per_tick === 'number' && Number.isInteger(fu.max_new_per_tick) && fu.max_new_per_tick >= 0 ? fu.max_new_per_tick : DEFAULT_SIGN_POLICY.followUp.maxNewPerTick,
-      foldIntoE4: Array.isArray(fu.fold_into_e4) ? fu.fold_into_e4.filter((k): k is FallbackKind => (KINDS as readonly unknown[]).includes(k)) : DEFAULT_SIGN_POLICY.followUp.foldIntoE4,
-      titles: { empty_criterion: str(titles.empty_criterion, DEFAULT_SIGN_POLICY.followUp.titles.empty_criterion), unverified: str(titles.unverified, DEFAULT_SIGN_POLICY.followUp.titles.unverified),
-        e4: str(titles.e4, DEFAULT_SIGN_POLICY.followUp.titles.e4) } },
+    // «sign-with-fu» (before NO-AUTO-PAPER-CELLS) reads as «sign-with-note»: the sign is the same, only no cell is made
+    fallback: Object.fromEntries(KINDS.map(k => [k, fb[k] === 'refuse' ? 'refuse' : 'sign-with-note'])) as Record<FallbackKind, FallbackAction>,
+    samePrFix: { dataLoss: regexes(fix.data_loss_paths, DEFAULT_SAME_PR_FIX.dataLoss), money: regexes(fix.money_paths, DEFAULT_SAME_PR_FIX.money) },
   };
 }
 
-/** mode «cell» = a FU cell (added when absent) · «e4-note» = one evidence line on «<cell>-E4» (the cell is added only when absent). */
-export interface SignFollowUp { readonly id: string; readonly title: string; readonly reason: FallbackKind | 'edge'; readonly mode: 'cell' | 'e4-note'; readonly line?: string }
+/** NO-AUTO-PAPER-CELLS (대표 11-29 17:0x «엣지 FU 는 만들지 않는다»): what the sign did not verify is ONE line on the signed
+ *  cell's own sign line — never a new cell («<cell>-FU» · «<cell>-E4» · «<cell>-FU-<sha8>» were 140 of 216 cells of 0.4.1). */
+export interface SignNote { readonly reason: FallbackKind | 'edge' | 'rejected'; readonly line: string }
 export type SignDecision =
-  | { sign: true; basis: 'criterion' | 'baseline'; note: string; semantic: string; followUps: SignFollowUp[]; policyVersion: string; model?: string }
-  | { sign: false; why: string; cited: Array<{ clause: string; evidenceIds: string[]; reason: string }>; model?: string };
+  | { sign: true; basis: 'criterion' | 'baseline'; note: string; semantic: string; notes: SignNote[]; policyVersion: string; model?: string }
+  /** `classes` = why the cited gap blocks (same-pr-fix.ts) — a cited gap off every class never refuses (it is a rejected finding). */
+  | { sign: false; why: string; cited: Array<{ clause: string; evidenceIds: string[]; reason: string }>; classes?: SamePrFixClass[]; model?: string };
 
 /** A «must unmet» row that meets the refusal bar: gap contradicted ⊕ a verbatim clause of the requirement ⊕ ≥1 real evidence id. */
 export function citedMustGap(row: RequirementJudgment, req: BoardRequirement, evidence: readonly BoardEvidence[]): boolean {
@@ -87,9 +78,21 @@ export function citedMustGap(row: RequirementJudgment, req: BoardRequirement, ev
   return row.evidenceIds.length > 0 && row.evidenceIds.every(id => evidence.some(e => e.id === id));
 }
 
+/** JUDGE-MAIN-RED-NOT-BLOCKING ① (11-30 10:40 · CHECKLIST-DOOR-LINT refused «focused exit 0 · the same-head receipt reports
+ *  focusedExit 1» on a FOCUSED_PREEXISTING_ONLY receipt): a requirement that only restates the baseline (`baseline` items ·
+ *  «same-head receipt» · «focused exit 0» ⊕ PR refs / «merged to main» / «판정 집사») was decided by done-when.ts judgeCell
+ *  before the LLM ran — incl. a focused stage red only on main-also failures. The LLM never re-judges it. */
+export function isBaselineClause(text: string, baseline: readonly string[]): boolean {
+  const norm = (t: string) => t.toLowerCase().replace(/#\d+/gu, ' ').replace(/[^a-z0-9가-힣]+/gu, '');
+  let rest = norm(text);
+  const items = baseline.map(norm).filter(Boolean);
+  if (!items.some(b => rest.includes(b))) return false;
+  for (const w of [...items, 'mergedtomain', 'merged', 'main', '판정집사', 'and', 'pr']) rest = rest.replaceAll(w, '');
+  return rest.length <= 2;
+}
+
 /** A line written onto another cell's evidence must not cite a PR or a receipt (it would bind / judge that cell). */
 export const evidenceSafe = (line: string): string => line.replace(/\s+/gu, ' ').replace(/#(\d)/gu, 'PR $1').replace(/pull\//giu, 'pull ').replace(/PREGATE-GREEN\//gu, 'PREGATE-GREEN ').replace(/\.json\b/giu, ' json');
-const fill = (t: string, cell: string, detail = ''): string => t.replaceAll('{cell}', cell).replaceAll('{detail}', detail);
 const clip = (s: string, n = 140): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const reasonLine: Record<FallbackKind, string> = {
   empty_criterion: 'doneCriterion 비어 있음', judge_unavailable: '판정 LLM 불가', decomposition_uncertain: 'doneCriterion 분해 불확실',
@@ -117,18 +120,13 @@ export async function assessCriterionForSign(input: AssessInput, deps: AssessDep
   const model = deps.model ?? (route?.ok ? `${route.provider}/${route.model}` : undefined);
   const cell = input.cellId;
   const baselineNote = policy.baseline.join(' + ');
-  const fuId = fill(policy.followUp.id, cell);
-  const fallback = (kind: FallbackKind, detail: string, extraFus: SignFollowUp[] = []): SignDecision => {
+  const fallback = (kind: FallbackKind, detail: string, edgeNotes: SignNote[] = []): SignDecision => {
     const why = `${reasonLine[kind]}${detail ? ` (${clip(detail, 160)})` : ''}`;
     if (policy.fallback[kind] === 'refuse') return { sign: false, why, cited: [], ...(model ? { model } : {}) };
-    // FU-FLOOD: an uncited «unmet» / an uncertain split is one line on the cell's «-E4» FU (an E4 cell itself keeps «-FU»)
-    const fold = policy.followUp.foldIntoE4.includes(kind) && !/-E4$/iu.test(cell);
-    const fu: SignFollowUp = fold
-      ? { id: `${cell}-E4`, title: fill(policy.followUp.titles.e4, cell), reason: kind, mode: 'e4-note', line: evidenceSafe(`판정 미확인 — ${why} (서명 근거 = ${baselineNote} · 미재현 추론 = FU)`) }
-      : { id: fuId, title: kind === 'empty_criterion' ? fill(policy.followUp.titles.empty_criterion, cell) : fill(policy.followUp.titles.unverified, cell, clip(why, 220)), reason: kind, mode: 'cell' };
-    const where = fold ? `E4 칸 ${fu.id} 근거 한 줄` : `FU ${fu.id}`;
-    return { sign: true, basis: 'baseline', note: `${why} → 기준 증거(${baselineNote})로 서명 · ${where}`, semantic: `doneCriterion policy ${policy.version}: baseline (${baselineNote}) · ${why} → ${where}`,
-      followUps: [...extraFus, fu], policyVersion: policy.version, ...(model ? { model } : {}) };
+    // the unverified part rides on this cell's own sign line — no «-FU» / «-E4» cell
+    const line = evidenceSafe(`판정 미확인 — ${why} (서명 근거 = ${baselineNote} · 미재현 추론 = 근거 줄 · 새 칸 없음)`);
+    return { sign: true, basis: 'baseline', note: `${why} → 기준 증거(${baselineNote})로 서명 · 근거 줄`, semantic: `doneCriterion policy ${policy.version}: baseline (${baselineNote}) · ${why} → 근거 줄`,
+      notes: [...edgeNotes, { reason: kind, line }], policyVersion: policy.version, ...(model ? { model } : {}) };
   };
   const criterion = input.criterion?.trim() ?? '';
   if (!criterion) return fallback('empty_criterion', '');
@@ -151,19 +149,26 @@ export async function assessCriterionForSign(input: AssessInput, deps: AssessDep
     seen.add(row.id);
   }
   const textOf = (id: string) => requirements.find(r => r.id === id)!.text;
-  const unmetMust = judgment.requirements.filter(x => x.classification === 'must' && !x.fulfilled);
+  // JUDGE-MAIN-RED-NOT-BLOCKING ①: a «must unmet» on the baseline itself is done-when's call (already «sign») — a line, never a refusal
+  const onBaseline = (x: RequirementJudgment) => isBaselineClause(textOf(x.id), policy.baseline) || (!!x.clause?.trim() && isBaselineClause(x.clause, policy.baseline));
+  const baselineNotes: SignNote[] = judgment.requirements.filter(x => x.classification === 'must' && !x.fulfilled && onBaseline(x)).map(x => ({ reason: 'rejected' as const,
+    line: evidenceSafe(`리젝된 지적(기준선): «${clip((x.clause ?? '').trim() || textOf(x.id), 120)}» — ${clip(x.reason, 120)} · 기준선 = done-when 결정 판정(같은 head 영수 ⊕ focused · main 기존 빨강만이면 통과)`) }));
+  const unmetMust = judgment.requirements.filter(x => x.classification === 'must' && !x.fulfilled && !onBaseline(x));
   const cited = unmetMust.filter(x => citedMustGap(x, requirements.find(r => r.id === x.id)!, input.evidence));
-  if (cited.length) {
-    return { sign: false, cited: cited.map(x => ({ clause: x.clause!.trim(), evidenceIds: x.evidenceIds, reason: x.reason })), ...(model ? { model } : {}),
+  // NO-AUTO-PAPER-CELLS ① — a cited gap refuses only on a security-4 / data-loss / money PR (the one judgment both callers share)
+  const classes = cited.length ? citedPrClasses(input.evidence, [...new Set(cited.flatMap(x => x.evidenceIds))], policy.samePrFix) : [];
+  if (cited.length && classes.length) {
+    return { sign: false, classes, cited: cited.map(x => ({ clause: x.clause!.trim(), evidenceIds: x.evidenceIds, reason: x.reason })), ...(model ? { model } : {}),
       why: `필수 미충족 — ${cited.map(x => `«${clip(x.clause!.trim(), 120)}» · 반대 근거 ${x.evidenceIds.join(',')}: ${clip(x.reason, 160)}`).join(' / ')}` };
   }
-  // a trusted split: every independent edge left unmet → its own FU (#40661 · «<cell>-FU-<hash>»)
-  const edgeFus: SignFollowUp[] = judgment.requirements.filter(x => x.classification === 'edge' && !x.fulfilled).map(x => {
-    const text = textOf(x.id);
-    return { id: `${cell}-FU-${createHash('sha256').update(text).digest('hex').slice(0, 8).toUpperCase()}`, title: `${cell} — ${text}`, reason: 'edge' as const, mode: 'cell' as const };
-  });
-  if (unmetMust.length) return fallback('must_unmet_uncited', unmetMust.map(x => `«${clip(textOf(x.id), 80)}»: ${clip(x.reason, 80)}`).join(' · '), edgeFus);
-  return { sign: true, basis: 'criterion', followUps: edgeFus, policyVersion: judgment.policyVersion, ...(model ? { model } : {}),
-    note: `doneCriterion 필수 ${requirements.filter(r => r.classification === 'must').length} 충족${edgeFus.length ? ` · 엣지 FU ${edgeFus.length}` : ''}`,
-    semantic: `doneCriterion policy ${judgment.policyVersion}: ${judgment.requirements.filter(x => x.fulfilled).map(x => `${x.id}=${x.evidenceIds.join(',')}`).join(' · ')}` };
+  const rejectedNotes: SignNote[] = [...baselineNotes, ...cited.map(x => ({ reason: 'rejected' as const,
+    line: evidenceSafe(`리젝된 지적: «${clip(x.clause!.trim(), 120)}» — ${clip(x.reason, 160)} (보안 4종·데이터 손실·돈 실결함 아님)`) }))];
+  // a trusted split: every independent edge left unmet → one line on this cell (대표 11-29: no edge FU cell)
+  const edgeNotes: SignNote[] = [...rejectedNotes, ...judgment.requirements.filter(x => x.classification === 'edge' && !x.fulfilled)
+    .map(x => ({ reason: 'edge' as const, line: evidenceSafe(`엣지 미확인(칸 없음): ${clip(textOf(x.id), 160)}`) }))];
+  const uncitedMust = unmetMust.filter(x => !cited.includes(x));
+  if (uncitedMust.length) return fallback('must_unmet_uncited', uncitedMust.map(x => `«${clip(textOf(x.id), 80)}»: ${clip(x.reason, 80)}`).join(' · '), edgeNotes);
+  return { sign: true, basis: 'criterion', notes: edgeNotes, policyVersion: judgment.policyVersion, ...(model ? { model } : {}),
+    note: `doneCriterion 필수 ${requirements.filter(r => r.classification === 'must').length - rejectedNotes.length} 충족${rejectedNotes.length ? ` · 리젝된 지적 ${rejectedNotes.length}` : ''}${edgeNotes.length > rejectedNotes.length ? ` · 엣지 미확인 ${edgeNotes.length - rejectedNotes.length} (근거 줄 · 칸 없음)` : ''}`,
+    semantic: `doneCriterion policy ${judgment.policyVersion}: ${[...judgment.requirements.filter(x => x.fulfilled).map(x => `${x.id}=${x.evidenceIds.join(',')}`), ...(rejectedNotes.length ? [`리젝된 지적 ${rejectedNotes.length}`] : [])].join(' · ')}` };
 }

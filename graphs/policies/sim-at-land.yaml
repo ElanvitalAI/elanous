@@ -1,0 +1,24 @@
+# SIM-AT-LAND-NOT-RAIL (대표 11-29 23:3x «무조건 시뮬 관문 통과해야 하는 건 아님 · 밖에서 돌리고 오는데 또 돌리면 중복»)
+# Simulation verification belongs at landing (land-global-checks), never as a pre-rail gate.
+# - Only PRs touching supervisors, graphs, or sim-world registry require same-head seed 1..5 both-engine receipts
+#   for their changed scenes. All other PRs skip simulation completely.
+# - Existing same-head receipts are reused without duplicate execution.
+# - Daily full-sweep main reds attribute incidents to the last PR author who modified the scene without holding the rail.
+version: 1
+seeds: [1, 2, 3, 4, 5]
+engines: [legacy, graph]
+pass_verdicts: [pass, promoted]
+trigger_prefixes:
+  - src/loop-agent/
+  - src/judge-butler/
+  - src/guardian-agent/
+  - src/land-graph/
+  - src/steward/
+  - src/supervision/
+  - src/graph-runner/
+  - graphs/
+  - src/ux-sim/worlds/
+  - src/ux-sim/sim-world/
+no_duplicate_run: true
+daily_main_red:
+  hold_rail: false

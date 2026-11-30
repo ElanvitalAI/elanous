@@ -33,6 +33,8 @@ export interface GraphLoopBudgetScope { readonly graphId: string; readonly runId
 export interface GraphRunState {
   graphId: string;
   runId: string;
+  /** Frozen effective capability ceiling; resume may only lower it. */
+  effectiveCap?: 0 | 1 | 2 | 3;
   /** Frozen at first start in the existing atomic run ledger; resume may only shorten its deadline. */
   s2CorrectionBudget?: S2CorrectionBudget;
   /** The first authenticated host owner; never replaced by resume input. */
@@ -155,6 +157,12 @@ export interface GraphRunState {
   /** GRAPH-RECIPE-PIN-FU — resume refusals from graph/recipes edition drift,
    *  recorded in the run ledger before any node effect executes. */
   sourcePinRefusals?: Array<{ at: string; reason: string; graphSha: string; recipesSha: string; pinnedGraphSha: string; pinnedRecipesSha: string }>;
+  /** GRAPH-CAP-ENFORCE — 층 RFC §1 상한 집행 원장: 거부는 상향(needs-human) 근거와 함께 남고,
+   *  L3 런에서 적용된 구조 변경은 판 해시 diff·제안 근거를 남긴다. */
+  capLedger?: Array<{ at: string; nodeId: string; change: 'growth'; requested: string; effective: string;
+    outcome: 'refused' | 'applied'; escalation?: 'needs-human'; reason?: string;
+    proposal?: { nodeId: string; kind: string };
+    edition?: { beforeGraphHash?: string; afterGraphHash: string; addedNode: string; kind: string } }>;
   /** GATE-HOST-EXECUTOR — every explicit input change a resume made (what was set and what it replaced), oldest first. */
   inputOverrides?: Array<GateExecutorOverride | GatePodPoolOverride | GateShardRerouteOverride>;
   executed: number;
@@ -220,6 +228,8 @@ export interface GraphRunOptions {
   unitContext?: { parentRunId: string; ancestors: readonly string[]; remainingSteps: number; entryNodeId?: string };
   /** Internal provider-call budget scopes inherited by child unit runs. */
   loopBudgetScopes?: readonly GraphLoopBudgetScope[];
+  /** Internal parent ceiling, propagated by the runner, never from graph input. */
+  inheritedCap?: 0 | 1 | 2 | 3;
   /**
    * RELEASE-LEDGER-UNIVERSE — stamp every cmd: child with this run's ledger root (`ELANOUS_STATE_DIR`).
    * Without it a child launched from a non-leader tree (`bun scripts/...` with cwd = that tree) re-resolves

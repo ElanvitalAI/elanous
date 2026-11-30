@@ -1,0 +1,17 @@
+# NO-AUTO-PAPER-CELLS ② (OP 11-30 06:2x) — caps of the two code paths that still register board cells on their own:
+#   cellless_auto_cell   — the land steward's CELLLESS-PR-AUTO-CELL (src/land-graph/main-cell-link.ts · auto-cell.ts)
+#   edge_creator_nightly — the nightly SIM-EDGE-CREATOR failure cells (src/ux-sim/edge-creator-nightly.ts)
+# Both register through the checklist door (release-loop/checklist.ts addItem) — the one place a cell is checked
+# (principles lint at the cell door · #40920). Over a cap nothing is lost: the auto-cell falls back to the OP «no cell» digest
+# line, the nightly cluster stays in unrecordedFailures (retried the next night). Read by src/kit/generator-caps; change a value
+# here, not in TS. Unreadable or missing = 0 (no new cell — fail toward fewer cells).
+version: 1
+cellless_auto_cell:
+  # new auto-cells in any rolling 24 h (sweep rows «auto-cell» with a registration basis)
+  per_day: 12
+  # same shape = the cell id the PR would get is already an open (yellow) auto-cell of this release → the PR is cited on that
+  # cell instead of a new «<id>-<PR>» cell
+  merge_same_shape: true
+edge_creator_nightly:
+  # the nightly runs once a day: new failure cells per run (clusters past it stay unrecorded → the next night)
+  max_new_cells_per_run: 3

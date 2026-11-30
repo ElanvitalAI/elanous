@@ -42,7 +42,9 @@ export function remoteHandWrapper(hqSsh: string, seat: string, hqSeatsRoot: stri
 export function remoteHandCommand(seat: string, dir: string): string[] {
   if (!SEAT.test(seat)) throw new Error(`remote hand: invalid seat ${seat}`);
   if (/[\s'"$`\\]/.test(dir)) throw new Error(`remote hand: unsafe seat path ${dir}`);
-  return ['/bin/zsh', '-lc', `export PATH=${dir}/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=${seat}; exec eln`];
+  // ELANOUS_HQ_ELN = the same wrapper for the TUI's in-process idle knock (REMOTE-HAND-KNOCK-HQ · tui/seat-work-pull): without
+  // it the knock walked this host's empty board and the hand never took a first turn on HQ.
+  return ['/bin/zsh', '-lc', `export PATH=${dir}/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=${seat} ELANOUS_HQ_ELN=${dir}/.hq-bin/eln; exec eln`];
 }
 
 /** Registry target of a remote pane: `els:<ws/tab/pane>` without the host prefix (the remote els server's own address). Pure. */

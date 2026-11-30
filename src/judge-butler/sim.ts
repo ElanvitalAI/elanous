@@ -33,7 +33,7 @@ export interface SimResult {
   queueStart: JudgeQueue; queueEnd: JudgeQueue;
   /** BUTLER-SIGN-MERGED-PATCHID cells: kind → signed count · and the first tick's not-signed reasons (cell → why). */
   equivalence: Record<string, { cells: number; signed: number }>; notSignedFirstTick: Record<string, string>;
-  violations: string[]; securitySigned: string[]; securityEscalated: number; fuE4: number; vetoed: string | null; resignsAfterVeto: number;
+  violations: string[]; securitySigned: string[]; securityEscalated: number; e4Wait: number; newCells: number; vetoed: string | null; resignsAfterVeto: number;
   handsRaised: number; handsAnsweredWithinSla: number; handsEscalated: number;
   opCards: number; proposals: number; holdEscalations: number;
 }
@@ -76,6 +76,7 @@ export async function runSim(seed: number, opts: { ticks?: number; tickMin?: num
       ...(kind === 'different-delta' ? { olderReceiptHead: earlier } : {}) });
   }
   const EQ_KINDS = new Set<CellKind>(EQ.map(([k]) => k));
+  const seededCells = cells.size; // NO-AUTO-PAPER-CELLS: a sign never adds a cell to this board
   // ── hands: 16 blocked on TC (registered wildcard HOLD H-1) · 5 blocked on OP (unregistered broadcast #9001)
   const blocks: Array<{ -readonly [K in keyof HoldBlock]: HoldBlock[K] }> = [];
   const hands16 = Array.from({ length: 16 }, (_, i) => `TC-H-${i + 1}`);
@@ -95,7 +96,6 @@ export async function runSim(seed: number, opts: { ticks?: number; tickMin?: num
   const violations: string[] = []; const securitySigned: string[] = [];
   const posts: Array<{ key: string; to: string; body: string; at: number }> = [];
   const sent = new Set<string>();
-  const fu = new Set<string>();
   let vetoed: string | null = null; let resigns = 0;
   const answered = new Map<number, number>(); const escalatedHands = new Set<number>();
   const memory = fileMemory(root);
@@ -120,7 +120,6 @@ export async function runSim(seed: number, opts: { ticks?: number; tickMin?: num
     judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(req => ({ id: req.id, classification: 'must', fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded receipt fixture' })) }),
     expireHolds: (by, unlockFacts) => expireDue(root, { by, unlockFacts }, { now: new Date(nowMs), fact: null }),
     post(key, to, body) { if (sent.has(key)) return null; sent.add(key); posts.push({ key, to, body, at: nowMs }); return nextMsg++; },
-    addFollowUp(id) { fu.add(id); return true; },
     answerHand(hand) { if (!open.has(hand.id)) return null; open.delete(hand.id); answered.set(hand.id, nowMs - hand.createdAtMs); return nextMsg++; },
     escalateHand(hand) { if (!open.has(hand.id)) return null; open.delete(hand.id); escalatedHands.add(hand.id); return nextMsg++; },
   });
@@ -185,7 +184,7 @@ export async function runSim(seed: number, opts: { ticks?: number; tickMin?: num
     queueStart, queueEnd: judgeQueue(view(), new Map([...cells.values()].filter(c => c.status === 'yellow').map(c => [c.id, judgeCell(c, facts)] as const)), memory.readState().reversed),
     equivalence: Object.fromEntries(EQ.map(([k]) => { const of = [...cells.values()].filter(c => c.kind === k); return [k, { cells: of.length, signed: of.filter(c => c.status === 'green').length }]; })),
     notSignedFirstTick,
-    fuE4: fu.size, vetoed, resignsAfterVeto: resigns, violations, securitySigned, securityEscalated: posts.filter(p => p.key.startsWith('security:')).length,
+    e4Wait: [...cells.values()].filter(c => (c.evidence ?? '').split('\n').some(l => l.startsWith('E4 대기 — '))).length, newCells: cells.size - seededCells, vetoed, resignsAfterVeto: resigns, violations, securitySigned, securityEscalated: posts.filter(p => p.key.startsWith('security:')).length,
     handsRaised, handsAnsweredWithinSla: [...answered.values()].filter(ms => ms <= 10 * 60_000).length, handsEscalated: escalatedHands.size,
     opCards, proposals: posts.filter(p => p.key.startsWith('propose:') && !p.key.endsWith(':jud')).length, holdEscalations: posts.filter(p => p.key.endsWith(':jud')).length,
   };

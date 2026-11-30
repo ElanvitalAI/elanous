@@ -3,6 +3,9 @@
 // so `--undo <receipt>` removes exactly those ack rows again.
 // Protected (skipped unless --include-protected): crown-directive mails · alert mails (kind or intent) · original ✋
 // NEED HUMAN mails. An escalated ✋ copy (`hand-escalated-from:` ref, intent decision) is NOT protected — that copy is the flood.
+// BLOCK-ANSWER-RUNNER-STATUS ④ (11-30 00:02Z BRD «JUD 요청은 수신 포화로 digest 에 접힘»): a fold never makes a question vanish —
+// folded questions / requests (structured kind · intent only) are counted on the card («미답 질문 N») and the recipient gets ONE
+// re-notice (kind question · `msg-clear:requeue`) listing them; a re-notice that is itself folded later is counted, not re-sent.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { canonicalMessageAddress, type Message, type MsgStore } from './msg-store.js';
@@ -26,6 +29,16 @@ export interface ClearPlan { to: string; selected: Message[]; protectedSkipped: 
 export interface ClearReceipt {
   version: 1; to: string; by: string; at: string; filters: ClearFilters; ids: number[];
   protectedIncluded: number[]; mode: 'ack' | 'fold-into-card'; cardId?: number; noticeId?: number;
+  /** BLOCK-ANSWER-RUNNER-STATUS ④ — the folded questions / requests and the one re-notice that lists them. */
+  openQuestionIds?: number[]; requeueId?: number;
+}
+
+export const REQUEUE_REF = 'msg-clear:requeue';
+const QUESTION_KINDS = new Set(['question', 'ask', 'decision', 'consult', 'request']);
+const QUESTION_INTENTS = new Set(['decision', 'request']);
+/** A mail that waits for an answer — structured fields only (kind · intent), never the body. */
+export function isOpenQuestionMail(m: Pick<Message, 'kind' | 'intent'>): boolean {
+  return QUESTION_KINDS.has((m.kind ?? '').trim().toLowerCase()) || QUESTION_INTENTS.has((m.intent ?? '').trim().toLowerCase());
 }
 
 export const CLEAR_PAGE = 1000;
@@ -121,18 +134,28 @@ export function applyClear(store: MsgStore, plan: ClearPlan, input: { filters: C
   const stamp = input.now.toISOString().replace(/[:.]/g, '-');
   const receiptPath = join(dir, `clear-${plan.to}-${stamp}.json`);
   let cardId: number | undefined;
+  const questions = input.foldIntoCard ? plan.selected.filter(isOpenQuestionMail) : [];
+  const fresh = questions.filter(m => !(m.refs ?? []).includes(REQUEUE_REF));
   if (input.foldIntoCard && ids.length) {
     const lines = plan.groups.slice(0, 10).map(g => `· ${g.count}× ${g.from}/${g.kind} «${g.head}»`);
+    const open = questions.length ? `\n미답 질문 ${questions.length} — ${questions.slice(0, 10).map(m => `#${m.id} ${m.from}`).join(' · ')}${questions.length > 10 ? ' · …' : ''} (다시 알림 1통)` : '';
     cardId = store.post({ from: input.by, to: plan.to, kind: 'info', intent: 'info', refs: ['msg-clear:card', `msg-clear-receipt:${receiptPath}`],
-      body: `[msg clear · folded ${ids.length} mails into this card]\n${lines.join('\n')}${plan.groups.length > 10 ? `\n· … ${plan.groups.length - 10} more groups` : ''}` }, { dedupe: false }).id;
+      body: `[msg clear · folded ${ids.length} mails into this card]${open}\n${lines.join('\n')}${plan.groups.length > 10 ? `\n· … ${plan.groups.length - 10} more groups` : ''}` }, { dedupe: false }).id;
   }
   if (ids.length) store.ackMessages(plan.to, ids);
+  // ④ the one re-notice: the folded questions stay asked (a question kind is kept by every later queue reset).
+  let requeueId: number | undefined;
+  if (fresh.length) {
+    requeueId = store.post({ from: input.by, to: plan.to, kind: 'question', intent: 'decision', refs: [REQUEUE_REF, `msg-clear-receipt:${receiptPath}`],
+      body: `[미답 질문 ${fresh.length} · 접힘에서 다시] 대기열 정리로 접힌 질문·요청 — 답이 필요하다: ${fresh.slice(0, 12).map(m => `#${m.id} ${m.from} «${headOf(m.body)}»`).join(' · ')}${fresh.length > 12 ? ` · … ${fresh.length - 12}` : ''} · 답 = eln msg post --to <보낸 이> --reply-to <id> · 원문 = eln msg list --thread <id>` }, { dedupe: false }).id;
+  }
   const notice = store.post({ from: input.by, to: plan.to, kind: 'info', intent: 'info', refs: ['msg-clear:notice', `msg-clear-receipt:${receiptPath}`],
     body: `[cleared ${ids.length} mails · ${filterLine(input.filters)} · receipt ${receiptPath}]` }, { dedupe: false });
   const receipt: ClearReceipt = {
     version: 1, to: plan.to, by: input.by, at: input.now.toISOString(), filters: input.filters, ids,
     protectedIncluded: plan.selected.filter(isProtectedMail).map(m => m.id),
     mode: input.foldIntoCard ? 'fold-into-card' : 'ack', ...(cardId ? { cardId } : {}), noticeId: notice.id,
+    ...(questions.length ? { openQuestionIds: questions.map(m => m.id) } : {}), ...(requeueId ? { requeueId } : {}),
   };
   writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
   return { receiptPath, receipt };

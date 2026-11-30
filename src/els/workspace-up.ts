@@ -44,7 +44,7 @@ export async function workspaceUp(config: WorkspaceConfig, deps: Deps): Promise<
       const after = await list();
       const ws = after.workspaces.find(w => w.name === space);
       if (!ws) return { exitCode: 1, message: `els up: workspace ${space} does not exist; tabs are not moved (earlier changes remain)` };
-      if (ws.coordinatorSeat !== spec.coordinator) {
+      if (spec.coordinator && ws.coordinatorSeat !== spec.coordinator) {
         const result = await deps.request({ op: 'coordinator', ws: ws.id, seat: spec.coordinator });
         if (result.exitCode) return { exitCode: result.exitCode, message: `els up: ${result.message}; stopped (earlier changes remain)` };
         deps.print(`${result.message}\n`);

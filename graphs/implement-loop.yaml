@@ -524,7 +524,7 @@ nodes:
     call: pre-impl@1
     budget: { inner_steps: 2 }
     terminal_stages: []
-    contract: { inputs: [pieces, requirements], tools: checklist-write, outputs: [core, edge_fus] }
+    contract: { inputs: [pieces, requirements], tools: read-only, outputs: [core, edges] }
 
   - node_id: post-impl
     group: verify
@@ -535,7 +535,7 @@ nodes:
     call: post-impl@1
     budget: { inner_steps: 2 }
     terminal_stages: []
-    contract: { inputs: [changed-files, requirements], tools: checklist-write, outputs: [judge_prediction, edge_fus] }
+    contract: { inputs: [changed-files, requirements], tools: checklist-write, outputs: [judge_prediction, pr_comment] }
 
 # ═══════════════════════════════════════════════════════════════════════
 # 엣지 — ⛔ 출처는 «코드 선언 ⊕ 원장 실측» 둘 다다. 어느 하나만 보면 틀린다.
@@ -746,12 +746,12 @@ edges:
   - from: decompose
     on: dev_review
     map:
-      pre: pre-impl                    # 구현 전 핵심/엣지 쪼개기 — 엣지 = FU 칸 선발행(판정 집사와 같은 id)
+      pre: pre-impl                    # 구현 전 핵심/엣지 쪼개기 — 엣지 = 기록만(칸 없음 · 대표 11-29)
     observed: 0
 
   - from: pre-impl
     on: outcome
-    map: { core: implement, split: implement, hold: needs-human }
+    map: { core: implement, hold: needs-human }
 
   - from: gate
     on: dev_review
@@ -761,4 +761,4 @@ edges:
 
   - from: post-impl
     on: outcome
-    map: { clean: review, fu: review, flagged: rework, untrusted: review }
+    map: { clean: review, rejected: review, fix: rework, untrusted: review }

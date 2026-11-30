@@ -12,6 +12,10 @@
 //      ≥ escalate_min → the case climbs ONCE up escalate_to (OP → CLAUDE-OP) — the same path as land-refusal / waiting-on-missing-party
 //                       · BLOCK-CHURN-AT-DOOR ④: to the first rung that is not the case owner (a block awaiting OP is OP's
 //                       case — «climb to OP» was a dead end for 107 blocks); no rung above the owner = no climb mail
+//                       · BLOCK-ANSWER-RUNNER-STATUS ③ (대표 11-30 09:2x «BRD 3 블록이 왜 OP 에게 안 갔나»): the climbs ride ONE
+//                       decision card per climb target per window («주인 TC 가 65분+ 무응답 블록 3건») — kind decision = the
+//                       router's wake-now «decision» = COS door tier ② (important · the 15-min card OP reads). Before, the
+//                       climb rode the routine notice digest (COS tier ③) and nobody saw it.
 //      ≥ release_min  → released: a resume row (by = the clock sender · reason clock-release) · one evidence line on the cell
 //                       · the case resolves «released by clock». The doors (kit/work-pull/block-view) already read a block
 //                       past release_min as released, so a missed sweep never holds a cell.
@@ -42,8 +46,8 @@ export interface BlockClockDeps {
   readonly isCoordinator: (seat: string) => boolean;
   /** The seat's coordinator (federation ladder) · null = unknown → escalate_to. */
   readonly coordinatorOf: (seat: string) => string | null;
-  /** One mail, idempotent by key · returns the row id or null. */
-  readonly post: (key: string, to: string, body: string) => number | null;
+  /** One mail, idempotent by key · returns the row id or null. `meta` = a climb's structured facts (the decision card reads it). */
+  readonly post: (key: string, to: string, body: string, meta?: ClimbMeta) => number | null;
   /** Close the block row (op: resume) · false = not written (the sweep retries next tick). */
   readonly release: (b: OpenBlockIn, reason: string) => boolean;
   /** One evidence line on the cell (idempotent on the exact line) · false = not written. */
@@ -112,14 +116,17 @@ export function syncBlockClock(blocks: readonly OpenBlockIn[], deps: BlockClockD
     if (moveCase(stateRoot, BLOCK_CLOCK_CASE_DOMAIN, c.id, 'resolved', { by: clock.sender, why: 'the block was answered or closed' }, now)) res.resolved.push(c.id);
   }
   // Past the case SLA (escalate_min since the block): climb once — to the first ladder rung that is not the owner.
+  const blockOf = new Map(blocks.map((b) => [blockCaseId(b), b] as const));
   for (const c of overdueCases(openCases(readCases(stateRoot, BLOCK_CLOCK_CASE_DOMAIN)), now)) {
     if (!live.has(c.id)) continue;
     const to = climbTarget(c.owner, clock.escalateLadder);
     if (!moveCase(stateRoot, BLOCK_CLOCK_CASE_DOMAIN, c.id, 'escalated', { by: clock.sender, why: `owner ${c.owner} did not answer within ${clock.escalateMin}m of the block${to ? ` → ${to}` : ' · no rung above the owner'}` }, now)) continue;
     res.escalated.push(c.id);
     if (to) {
+      const b = blockOf.get(c.id);
       deps.post(`${BLOCK_CLOCK_CASE_DOMAIN}:${c.id}:escalated`, to,
-        `[block 무응답 상향 · ${clock.escalateMin}분] ${c.subject} — 지명 책임자 ${c.owner} 무응답. ${clock.releaseMin}분이면 block 자동 해제 · 칸은 풀로.`);
+        `[block 무응답 상향 · ${clock.escalateMin}분] ${c.subject} — 지명 책임자 ${c.owner} 무응답. ${clock.releaseMin}분이면 block 자동 해제 · 칸은 풀로.`,
+        b ? { owner: up(c.owner), cell: b.cell, version: b.version, by: up(b.by), on: up(b.on), ageMin: ageMin(b, now) } : undefined);
     }
   }
   return res;
@@ -202,7 +209,7 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
   try {
     const out = syncBlockClock(inputs, {
       stateRoot: elanousStateRoot(), now, clock, isCoordinator, coordinatorOf,
-      post: (key, to, body) => { batch.push({ key, to: up(to), body }); return 0; },
+      post: (key, to, body, meta) => { batch.push({ key, to: up(to), body, ...(meta ? { meta } : {}) }); return 0; },
       release: (b, reason) => {
         try { appendFileSync(blocksFile, `${JSON.stringify({ op: 'resume', at: now.toISOString(), version: b.version, cell: b.cell, by: clock.sender, on: b.on, reason })}\n`); return true; } catch { return false; }
       },
@@ -218,6 +225,10 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
     for (const d of blockClockDigests(batch, inputs.filter((b) => !b.cellClosed), now, { clock, batchMs, owner: (on) => blockCaseOwner(on, { isCoordinator, coordinatorOf, clock }) })) {
       try { store.appendWithProvenance({ from: clock.sender, to: d.to, kind: 'notice', intent: 'info', body: d.body, refs: [`case:${BLOCK_CLOCK_CASE_DOMAIN}`] }, d.key); } catch { /* next batch */ }
     }
+    // BLOCK-ANSWER-RUNNER-STATUS ③ — the climbs as ONE decision card per climb target (COS door tier ② · the card OP reads).
+    for (const d of blockClimbCards(batch, now, { clock, batchMs })) {
+      try { store.appendWithProvenance({ from: clock.sender, to: d.to, kind: 'decision', intent: 'decision', body: d.body, refs: [`case:${BLOCK_CLOCK_CASE_DOMAIN}`] }, d.key); } catch { /* next batch */ }
+    }
     // 관측: one row per sweep (`eln logs --category block-clock`) — 20:2x the releases lived only in cell-blocks.jsonl.
     debug.log('block-clock', 'sweep', { open: inputs.length, unanswered: inputs.filter((b) => !b.answered && !b.cellClosed).length,
       released: out.released.length, closed: out.closed.length, opened: out.opened.length, escalated: out.escalated.length, resolved: out.resolved.length, digests: batch.length });
@@ -225,8 +236,34 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
   } finally { store.close(); }
 }
 
+/** A climb's structured facts (BLOCK-ANSWER-RUNNER-STATUS ③ — the decision card groups by owner from these, never the body). */
+export interface ClimbMeta { readonly owner: string; readonly cell: string; readonly version: string; readonly by: string; readonly on: string; readonly ageMin: number }
+
 /** One clock post the sweep wanted to send (notice or climb) — folded into the recipient's batch. */
-export interface BlockClockPost { readonly key: string; readonly to: string; readonly body: string }
+export interface BlockClockPost { readonly key: string; readonly to: string; readonly body: string; readonly meta?: ClimbMeta }
+
+/**
+ * BLOCK-ANSWER-RUNNER-STATUS ③ — this sweep's climbs (posts carrying {@link ClimbMeta}) as ONE decision card per climb target per
+ * batch window (idempotent key `…:climb:<to>:<window>`): «주인 TC 가 65분+ 무응답 블록 3건(최고 82분) · …» ⊕ the oldest cells ⊕
+ * the answer door. Pure.
+ */
+export function blockClimbCards(posts: readonly BlockClockPost[], now: Date, o: { clock: BlockClock; batchMs: number }): Array<{ key: string; to: string; body: string }> {
+  const window = Math.floor(now.getTime() / Math.max(60_000, o.batchMs));
+  const climbs = posts.filter((p): p is BlockClockPost & { meta: ClimbMeta } => p.meta !== undefined && p.key.endsWith(':escalated'));
+  const out: Array<{ key: string; to: string; body: string }> = [];
+  for (const to of [...new Set(climbs.map((p) => p.to))].sort()) {
+    const mine = climbs.filter((p) => p.to === to);
+    const owners = [...new Set(mine.map((p) => p.meta.owner))].sort((a, b) => mine.filter((p) => p.meta.owner === b).length - mine.filter((p) => p.meta.owner === a).length || a.localeCompare(b));
+    const lines = owners.map((owner) => {
+      const of = mine.filter((p) => p.meta.owner === owner).sort((a, b) => b.meta.ageMin - a.meta.ageMin);
+      const cells = of.slice(0, 5).map((p) => `${p.meta.cell}(${p.meta.by}→${p.meta.on} · ${p.meta.ageMin}m)`).join(' · ');
+      return `주인 ${owner} 가 ${o.clock.escalateMin}분+ 무응답 블록 ${of.length}건(최고 ${of[0]!.meta.ageMin}분) — ${cells}`;
+    });
+    out.push({ key: `${BLOCK_CLOCK_CASE_DOMAIN}:climb:${to}:${window}`, to, body:
+      `[block 무응답 상향 · ${o.clock.escalateMin}분] ${lines.join(' / ')} — 답: eln work answer <칸> --seat <주인> --text "<답>" · 수행선·판 질문이면 손이 --about runner|board 로 다시 막으면 즉시 자동 답 · ${o.clock.releaseMin}분이면 block 은 풀리고 칸은 풀로 간다` });
+  }
+  return out;
+}
 
 /**
  * BLOCK-AUTO-ANSWER ① — one digest mail per recipient per batch window (idempotent key `…:digest:<to>:<window>`): the open

@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseKnowhowItems } from '../../seat-loop/seat-knowhow.js';
 import { loadCard } from '../card.js';
-import { fileAgentMemory } from '../memory.js';
-import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
+import { emptyAgentState, fileAgentMemory } from '../memory.js';
+import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
+import { loadIncidentPolicy, readIncidents } from '../../kit/incident/index.js';
+import { isActionAnswer, tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, pairs, parseTarget, target, type Cell, type Hand, type HandStewardDeps, type Hint } from './hand-steward.js';
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
@@ -63,7 +65,7 @@ function harness(seed: number, opts: { brokenHint?: boolean; llm?: VoiceLlm } = 
 describe('hand-steward card', () => {
   test('card loads · address = id upper · knowhow parses', () => {
     const c = loadCard('hand-steward');
-    expect(c).toMatchObject({ id: 'hand-steward', address: 'HAND-STEWARD', supervisor: 'OP', name: '행정관', kpi: { name: 'idle_hands_with_ready_cells', dir: 'at_most', target: 0 } });
+    expect(c).toMatchObject({ id: 'hand-steward', address: 'DSP', supervisor: 'OP', name: 'DSP (배정자)', kpi: { name: 'idle_hands_with_ready_cells', dir: 'at_most', target: 0 } });
     expect(c.rights.actions).toEqual(['assign', 'unassign', 'claim-for', 'unclaim']);
     const kh = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/hand-steward/knowhow.md'), 'utf8');
     expect(parseKnowhowItems(kh, 'HAND-STEWARD').length).toBeGreaterThanOrEqual(3);
@@ -85,7 +87,7 @@ describe('hand-steward sim: idle hand → wake → pull hint → KPI', () => {
       const want = Math.min(h.nIdle, h.nReady);
       const r1 = await tickAgent(h.card, h.body, h.ports, T0);
       expect(r1.kpi).toBe(want); expect(r1.breach).toBe('new');
-      expect(r1.acted.length).toBe(Math.min(3, want));
+      expect(r1.acted.length).toBe(Math.min(7, want)); // max_per_tick 7 (ASSIGN-ACTIVE · was 3)
       expect(h.mails.every(m => /`eln work next`/u.test(m.body) && /model: (hard|easy)/u.test(m.body))).toBe(true);
       expect(h.models.length).toBe(r1.acted.length);
       // hinted hands are in progress: KPI already counts only unhinted pairs
@@ -142,5 +144,58 @@ describe('hand-steward voice (fake LLM)', () => {
     const r3 = await voiceAgent(deps, msg(3, 'OPC', 'RDY 칸 쪼개줘'));
     expect(r3.escalated).toBe(true);
     expect(h.posts.some(p => p.to === 'OP' && p.key.startsWith('voice-esc:'))).toBe(true);
+  });
+});
+
+// VOICE-BUDGET-NOT-ACTIONS (대표 11-30 09:4x): the voice budget (per_hour_max 6) is the REPORT budget. Live 21:12Z~: every hand
+// answering a hint folded «예산 초과(6/h)» — nobody could act on «return my cell to the pool».
+describe('voice budget = reports only (VOICE-BUDGET-NOT-ACTIONS)', () => {
+  test('isActionAnswer: a seat acted on inside the hour (CELL@SEAT · SEAT) — not planned rows, not older ones', () => {
+    const st = emptyAgentState();
+    st.acted = { 'assign:RDY-1@HAND-07': '2026-11-27T09:30:00.000Z', 'wake:HAND-09': '2026-11-27T09:59:00.000Z', 'planned:assign:RDY-2@HAND-11': '2026-11-27T09:59:00.000Z', 'assign:RDY-3@HAND-12': '2026-11-27T08:59:00.000Z' };
+    expect(['HAND-07', 'hand-09', 'HAND-11', 'HAND-12', 'OP', ''].map(s => isActionAnswer(st, s, T0))).toEqual([true, true, false, false, false, false]);
+  });
+  test('report budget spent by OP → OP folds · a hinted hand answering still gets its turn and its act · a stranger folds', async () => {
+    const h = harness(3, { llm: fakeLlm() });
+    const deps = { card: h.card, body: h.body, ports: h.ports, now: T0 };
+    const r0 = await tickAgent(h.card, h.body, h.ports, T0);
+    const hinted = Object.values(h.hints)[0]!.seat;
+    expect(r0.acted.length).toBeGreaterThan(0);
+    const up: boolean[] = [];
+    for (let i = 0; i < 7; i++) up.push((await voiceAgent(deps, msg(10 + i, 'OP', '지금 뭐 하고 있어?'))).folded);
+    expect(up).toEqual([false, false, false, false, false, false, true]);
+    const a = await voiceAgent(deps, msg(20, hinted, 'WIP 가 있어 못 잡는다 — 풀로 돌려 달라'));
+    expect(a.folded).toBe(false);
+    const b = await voiceAgent(deps, msg(21, 'PEER-SEAT-9', '상태 보고'));
+    expect(b.folded).toBe(true);
+    expect(b.reply).toContain('예산 초과(6/h)');
+  });
+  test('a hand answer that folds (no LLM) is an incident — voice-action-folded:<agent>, merged, never silent', async () => {
+    const h = harness(4);
+    const io = { stateRoot: h.root, policy: loadIncidentPolicy().policy! };
+    const ports = { ...h.ports, incidents: io };
+    await tickAgent(h.card, h.body, ports, T0);
+    const hinted = Object.values(h.hints)[0]!.seat;
+    const deps = { card: h.card, body: h.body, ports, now: T0 };
+    expect((await voiceAgent(deps, msg(30, hinted, '못 잡는다'))).folded).toBe(true);
+    expect((await voiceAgent(deps, msg(31, hinted, '다시: 못 잡는다'))).folded).toBe(true);
+    expect((await voiceAgent(deps, msg(32, 'OP', '상태?'))).folded).toBe(true);
+    const inc = readIncidents(io).filter(i => i.key === 'voice-action-folded:hand-steward');
+    expect(inc.length).toBe(1);
+    expect(inc[0]!.meta.count).toBe(2);
+    expect(inc[0]!.owner).toBe('DSP'); // DSP-DISPATCHER: the agent's address
+  });
+});
+
+// ASSIGN-ACTIVE ① (대표 11-30 09:5x): a claim-for with no turn for claim_start_min → unclaim → the next hand.
+describe('claimedWithoutTurn (kit/work-pull/claim-for)', () => {
+  const at = (m: number) => new Date(T0.getTime() + m * 60_000).toISOString();
+  const ms = (m: number) => T0.getTime() + m * 60_000;
+  test('idle since before the claim · past 10 min · inside the 45 min hold · not already unclaimed', () => {
+    const acted = { 'claim-for:C1@H1': at(0), 'claim-for:C2@H2': at(0), 'claim-for:C3@H3': at(5), 'claim-for:C4@H4': at(0), 'unclaim:C4@H4': at(11), 'claim-for:C5@H5': at(-50) };
+    const hands: Hand[] = [{ seat: 'H1', state: 'idle', since: ms(-30) }, { seat: 'H2', state: 'working' }, { seat: 'H3', state: 'idle', since: ms(-30) }, { seat: 'H4', state: 'idle', since: ms(-30) }, { seat: 'H5', state: 'idle', since: ms(-60) }];
+    expect(claimedWithoutTurn(acted, hands, ms(12), 10, 45).map(x => `${x.cell}@${x.seat}`)).toEqual(['C1@H1']);
+    // a pane that turned after the claim and is idle again started (since moved past the claim)
+    expect(claimedWithoutTurn({ 'claim-for:C1@H1': at(0) }, [{ seat: 'H1', state: 'idle', since: ms(3) }], ms(12), 10, 45)).toEqual([]);
   });
 });

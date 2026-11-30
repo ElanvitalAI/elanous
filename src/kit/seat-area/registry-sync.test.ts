@@ -106,11 +106,17 @@ describe('one scope rule — a ladder coordinator is its own board even with a d
     expect(workScopeOf('MVP-B', policy, l)).toEqual({ scope: 'MVP-B', source: 'coordinator' });
     expect(seatContract('MVP-B', { policy, ladder: l, defaultLeaseMin: 45, seatsRoot: '/x/hq' }).handRaise).toBe('OP');
     const hand = buildFederationLadder({ hq: 'OP', spaces: [{ coordinator: 'TC', seats: ['MVP-B'] }], declared: declaredSeatsOf(policy) });
-    expect(workScopeOf('MVP-B', policy, hand)).toEqual({ scope: 'TC', source: 'declared' });
+    expect(workScopeOf('MVP-B', policy, hand)).toEqual({ scope: 'TC', source: 'ladder' }); // DSP-DISPATCHER: no declared scope — the pane's ladder
   });
   test('ADMIN is declared: a hand outside the pool, its board OP', () => {
     const l = buildFederationLadder({ hq: 'OP', spaces: [], declared: declaredSeatsOf(policy) });
     const c = seatContract('ADMIN', { policy, ladder: l, defaultLeaseMin: 45, seatsRoot: '/x/hq' });
+    expect([c.registered, c.kind, c.pool, c.scope, c.handRaise]).toEqual([true, 'hand', false, 'OP', 'OP']);
+  });
+  // BRD = 판·피처 서브 조율자 (CEO 11-30 · was BOARD)
+  test('BRD is declared like ADMIN: a hand outside the pool, its board OP', () => {
+    const l = buildFederationLadder({ hq: 'OP', spaces: [], declared: declaredSeatsOf(policy) });
+    const c = seatContract('BRD', { policy, ladder: l, defaultLeaseMin: 45, seatsRoot: '/x/hq' });
     expect([c.registered, c.kind, c.pool, c.scope, c.handRaise]).toEqual([true, 'hand', false, 'OP', 'OP']);
   });
 });

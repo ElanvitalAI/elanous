@@ -171,3 +171,21 @@ export function startInboxHeartbeat(path: string, identity: { pid: number; host:
   const timer = schedule(beat, intervalMs);
   return { stop: () => cancel(timer) };
 }
+
+// LOOP-TAB-PARITY ⓔ (대표 11-30 «루프 에이전트와 탭 사이 큰 차이가 안 느껴지게»): a loop agent reads its mailbox on its tick, so its
+// «alive» is the age of its last tick (state.json lastTickAt ⊕ last-tick.json at — the files `eln loop agent list` reads), not an
+// inbox beat file it never writes (11-30: `msg route` said liveness=down for 7/7 loop agents that had ticked 1–10 min before).
+/** Live inside two of the slowest declared loop-agent max_wait (10 min) · stale up to an hour · older or none = down. */
+export const LOOP_TICK_LIVE_MS = 20 * 60_000; // not-policy: 2 × the slowest agent.yaml wake max_wait_min (10)
+export const LOOP_TICK_STALE_MS = 60 * 60_000; // not-policy: the longest agent cadence (retro aside) is under an hour
+export function loopAgentTickLiveness(agentHome: string, now: number): InboxLiveness {
+  const atOf = (file: string, field: string): number => {
+    try { const v = (JSON.parse(readFileSync(join(agentHome, file), 'utf8')) as Record<string, unknown>)[field]; return typeof v === 'string' ? Date.parse(v) : Number.NaN; }
+    catch { return Number.NaN; }
+  };
+  const last = Math.max(...[atOf('state.json', 'lastTickAt'), atOf('last-tick.json', 'at')].filter(Number.isFinite), Number.NEGATIVE_INFINITY);
+  if (!Number.isFinite(last)) return { state: 'down', ageMs: Number.POSITIVE_INFINITY };
+  const ageMs = now - last;
+  if (ageMs < 0) return { state: 'unknown', reason: 'future-beat' };
+  return { state: ageMs <= LOOP_TICK_LIVE_MS ? 'live' : ageMs <= LOOP_TICK_STALE_MS ? 'stale' : 'down', ageMs };
+}

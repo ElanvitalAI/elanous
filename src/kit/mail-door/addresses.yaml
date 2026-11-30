@@ -36,4 +36,19 @@ addresses:
   FED-ANALYST: { forward: GUARDIAN }
   RUN-SUPERVISOR: { forward: RUN-DOCTOR }
   AUTOPSY: { forward: RUN-DOCTOR }
-  SUPERVISOR-AUDITOR: { forward: JUDGE-BUTLER }
+  # AUD-SUP-REPRESENTATIVE (CEO 11-30 10:3x «AUD 좋습니다»): the supervisor auditor speaks as AUD — the SUP space representative
+  # (graphs/triggers/supervisor-auditor-agent.yaml body.address · `loop:supervisor-auditor` → AUD). It is still a demoted graph body
+  # with no inbox of its own: mail TO AUD is read by its owner supervisor (judge-butler, which keeps its KPI) · its reports are the
+  # «SUP 한 장» pages (seat-state/OPS/sup-report) · decisions stay OP's. SUPERVISOR-AUDITOR is its old address (old mail · scripts).
+  # ORG-CHANGE-ALWAYS-TO-OP: AUD also voices the org-change-notify graph (judge-butler supervises it).
+  AUD: { forward: JUDGE-BUTLER, guide: "AUD(SUP 대표 · 감독 감사관)는 우편 상자가 없는 그래프 몸이다 — 받는 우편은 주인 판정 집사(JUDGE-BUTLER)가 읽는다 · AUD 의 보고 = SUP 한 장(seat-state/OPS/sup-report) · 결정은 OP" }
+  SUPERVISOR-AUDITOR: { forward: JUDGE-BUTLER, guide: "SUPERVISOR-AUDITOR 는 옛 주소다 — 감독 감사관은 AUD(SUP 대표) · 받는 우편은 주인 판정 집사(JUDGE-BUTLER)" }
+  # COS-RENAME (CEO 11-30 07:3x «OP 비서실장도 2~3 글자로»): the OP chief of staff answers at COS (graphs/loop-agents/steward-mail
+  # identity.address · `loop:steward-mail` → COS). STEWARD-MAIL is its old address — old mail, scripts and code that still post
+  # there reach COS. The agent id and trigger id stay `steward-mail` (registry · KPI files · memory home).
+  STEWARD-MAIL: { forward: COS, guide: "STEWARD-MAIL 은 옛 주소다 — OP 비서실장은 COS(--to COS · loop:steward-mail)" }
+  # DSP-DISPATCHER (CEO 11-30 10:0x «디스패처 좋은 개념»): the hand steward became DSP (배정자) — the ONE owner of «who · when · which
+  # cell» for every worker kind (graphs/loop-agents/hand-steward identity.address · `loop:hand-steward` → DSP · graphs/policies/
+  # dispatch.yaml). HAND-STEWARD is its old address — old mail, scripts and code that still post there reach DSP. The agent id,
+  # trigger id and KPI files stay `hand-steward`.
+  HAND-STEWARD: { forward: DSP, guide: "HAND-STEWARD 는 옛 주소다 — 배정자는 DSP(--to DSP · loop:hand-steward)" }

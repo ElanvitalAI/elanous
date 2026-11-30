@@ -37,18 +37,28 @@ export function registerIndexCommand(loop: Command): void {
 
 /** `eln loop owners` — KPI-OWNERS: unowned KPIs · KPIs with two owners · detectors nobody owns · detect→act ratio (read-only). */
 export function registerOwnersCommand(loop: Command): void {
-  loop.command('owners').description('Accountability: KPIs without an owner supervisor · KPIs with two · detectors nobody owns · detect→act ratio (read-only)')
+  loop.command('owners').description('Accountability: KPIs without an owner supervisor · KPIs with two · detectors nobody owns · detect→act ratio · throughput lever owners (read-only)')
     .option('--repo <dir>', 'Repository root', resolve(import.meta.dir, '../../..'))
     .option('--state-root <dir>', 'State root (case ledger) — default the instance state root')
     .option('--window-h <n>', 'Detect→act window (hours)', '24').option('--json', 'Print JSON')
     .action(async (o: { repo: string; stateRoot?: string; windowH: string; json?: boolean }) => {
       const { elanousStateRoot } = await import('../../autopilot/state-paths.js');
-      const { accountability, detectActRatio, ownersLine } = await import('./owners.js');
+      const { accountability, detectActRatio, leverOwnerRows, loopMembership, ownerLabels, ownersLine, readAgents } = await import('./owners.js');
+      const { loadOrgMap } = await import('../../org/org-map.js');
+      const { LEVERS } = await import('../../loops/throughput-controller.js');
+      const { parseTopBlockerPolicy } = await import('../top-blocker/index.js');
       const a = accountability(o.repo);
+      // LOOP-AGENT-SPACE: which els space each loop agent is a member of (agent.yaml `space:` · else its L0 seat's space)
+      const members = loopMembership(readAgents(o.repo), loadOrgMap().org);
       const r = detectActRatio(o.stateRoot ?? elanousStateRoot(), new Date(), Number(o.windowH) || 24);
-      if (o.json) { console.log(JSON.stringify({ ...a, detectAct: r }, null, 2)); return; }
+      let blockerOwners: Record<string, string> = {};
+      try { blockerOwners = Object.fromEntries(Object.entries(parseTopBlockerPolicy(readFileSync(join(o.repo, 'graphs', 'policies', 'op-world.yaml'), 'utf8')).kinds).map(([k, v]) => [k, v.owner])); } catch { /* unreadable → «-» */ }
+      if (o.json) { console.log(JSON.stringify({ ...a, members, detectAct: r, levers: Object.fromEntries(Object.entries(LEVERS).map(([k, l]) => [k, { id: l.id, owner: l.owner, topBlockerOwner: blockerOwners[k] ?? null }])) }, null, 2)); return; }
+      const label = ownerLabels(readAgents(o.repo));
       console.log(ownersLine(a, r));
-      for (const k of a.kpis) console.log(`kpi\t${k.kpi}\t${k.owners.join(',') || '—'}\t${k.declaredBy.join(',')}`);
-      for (const d of a.detectors) console.log(`detector\t${d.graph}\t${d.owner ?? '—'}\t${d.ok ? 'ok' : 'UNOWNED'}\t${d.why}`);
+      for (const k of a.kpis) console.log(`kpi\t${k.kpi}\t${k.owners.map(label).join(',') || '—'}\t${k.declaredBy.join(',')}`);
+      for (const d of a.detectors) console.log(`detector\t${d.graph}\t${d.owner ? label(d.owner) : '—'}\t${d.ok ? 'ok' : 'UNOWNED'}\t${d.why}`);
+      for (const line of leverOwnerRows(LEVERS, blockerOwners)) console.log(line);
+      for (const m of members) console.log(`member\t${m.space}\t${label(m.id)}\t${m.declared ? 'space:' : `L0 ${m.l0}`}`);
     });
 }

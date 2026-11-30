@@ -44,6 +44,12 @@ export interface StewardMailPolicy {
   /** `case:<domain>` notices that ride the digest even as alerts · the block clock's source batch (minutes). */
   readonly caseDigest: { readonly domains: ReadonlySet<string>; readonly noticeBatchMs: number };
   readonly kpi: { readonly wakesPerHourMax: number };
+  /** SEAT-QUEUE-PRIORITY-LANES ④ — consecutive failed safety-net knocks per recipient that make one incident · its reader. */
+  readonly wakeConfirm: { readonly failuresToIncident: number; readonly incidentTo: string };
+  /** SEAT-QUEUE-PRIORITY-LANES — P1 (request · decision · question · result) waits at most this long at a busy turn boundary. */
+  readonly lanes: { readonly p1JoinWithinMs: number };
+  /** SEAT-QUEUE-RESET · automatic — unread above this for sustainMs → the steward resets (keep classes) · OUTCOME within outcomeMs. */
+  readonly queueReset: { readonly unreadOver: number; readonly sustainMs: number; readonly outcomeMs: number; readonly keep: readonly string[] };
   readonly blockAnswer: BlockAnswerPolicy;
   readonly digestMs: number;
   readonly duplicateWindowMs: number;
@@ -92,7 +98,22 @@ export function stewardMailPolicyFrom(doc: Record<string, unknown>, source: read
   const dirs = (raw: unknown, where: string): string[] => [...list(raw, (x) => x.trim(), where, problems)].filter(Boolean);
   const cd = (doc.caseDigest ?? {}) as Record<string, unknown>;
   const kpi = (doc.kpi ?? {}) as Record<string, unknown>;
+  const wc = (doc.wakeConfirm ?? {}) as Record<string, unknown>;
+  const failuresToIncident = typeof wc.failuresToIncident === 'number' && Number.isInteger(wc.failuresToIncident) && wc.failuresToIncident >= 1 ? wc.failuresToIncident : 3;
+  if (wc.failuresToIncident !== undefined && failuresToIncident !== wc.failuresToIncident) problems.push('wakeConfirm.failuresToIncident: a whole number ≥ 1');
+  const ln = (doc.lanes ?? {}) as Record<string, unknown>;
+  const p1Sec = typeof ln.p1JoinWithinSeconds === 'number' && ln.p1JoinWithinSeconds >= 0 && ln.p1JoinWithinSeconds <= 3600 ? ln.p1JoinWithinSeconds : 0;
+  if (ln.p1JoinWithinSeconds !== undefined && p1Sec !== ln.p1JoinWithinSeconds) problems.push('lanes.p1JoinWithinSeconds: seconds in [0, 3600]');
   return {
+    wakeConfirm: { failuresToIncident, incidentTo: upper(wc.incidentTo) || 'GUARDIAN' },
+    lanes: { p1JoinWithinMs: p1Sec * 1000 },
+    queueReset: (() => {
+      const qr = (doc.queueReset ?? {}) as Record<string, unknown>;
+      const over = typeof qr.unreadOver === 'number' && Number.isInteger(qr.unreadOver) && qr.unreadOver >= 1 ? qr.unreadOver : 30;
+      const keep = Array.isArray(qr.keep) ? qr.keep.filter((v): v is string => typeof v === 'string').map(lower).filter(Boolean) : ['crown', 'p0', 'p1', 'hand-raise', 'decision'];
+      return { unreadOver: over, sustainMs: minutes(qr.sustainMinutes, 20, 'queueReset.sustainMinutes', problems),
+        outcomeMs: minutes(qr.outcomeMinutes, 30, 'queueReset.outcomeMinutes', problems), keep };
+    })(),
     systemSenders: { cards: dirs(sys.cards, 'systemSenders.cards'), doors: dirs(sys.doors, 'systemSenders.doors'),
       cacheMs: typeof sys.cacheSeconds === 'number' && sys.cacheSeconds >= 0 ? sys.cacheSeconds * 1000 : 0 },
     caseDigest: { domains: list(cd.domains, lower, 'caseDigest.domains', problems), noticeBatchMs: minutes(cd.noticeBatchMinutes, 15, 'caseDigest.noticeBatchMinutes', problems) },
@@ -181,6 +202,31 @@ export interface StewardContext {
   readonly duplicateOf?: number | null;
   /** BLOCK-AUTO-ANSWER — the mail's `cell:` block is already answered by the blockAnswer table (or closed). */
   readonly blockAnswered?: boolean;
+  /** OP-CHIEF-OF-STAFF — the ✋'s `cause:` has a fixed answer in the queue pack (graphs/policies/steward-mail-queue.yaml) inside
+   *  its authority, and it is not a person-only ✋. Undefined = read the shipped pack ({@link fixedAnswerHand}). */
+  readonly fixedAnswer?: boolean;
+}
+
+/**
+ * OP-CHIEF-OF-STAFF (211-line order exception · 11-30 06:2x): a ✋ whose structured cause has a fixed answer in the chief-of-staff
+ * pack is answered and recorded by that agent (graphs/loop-agents/steward-mail · bell-triggered) — it does not wake the
+ * recipient. A ✋ only a person may close (isCeoOnlyHand: money · security · irreversible · policy) still wakes. Fail-closed: an
+ * unreadable pack answers nothing here (the ✋ wakes as before).
+ */
+export function fixedAnswerHand(mail: Pick<StewardMail, 'to' | 'refs'>): boolean {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { fixedAnswerCauses } = require('../../loop-agent/v3/mail-queue-kind.js') as typeof import('../../loop-agent/v3/mail-queue-kind.js');
+    const f = fixedAnswerCauses();
+    if (!f.recipients.has(upper(mail.to))) return false;
+    const refs = mail.refs ?? [];
+    const cause = refs.find(r => r.startsWith('cause:'))?.slice(6).trim() || (refs.some(r => r.startsWith('hand-ask:auto-continue:')) ? 'plan-limit' : '');
+    const reason = refs.find(r => r.startsWith('reason:'))?.slice(7).trim().toUpperCase() ?? '';
+    if (!(cause && f.causes.has(cause)) && !(reason && f.reasons.has(reason))) return false;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { isCeoOnlyHand } = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+    return !isCeoOnlyHand({ reason: '', refs });
+  } catch { return false; }
 }
 
 export interface StewardDecision {
@@ -208,7 +254,7 @@ export function classifyStewardMail(mail: StewardMail, ctx: StewardContext, poli
   const to = upper(mail.to);
   const d = (verdict: StewardVerdict, reason: StewardReason, askJev = false): StewardDecision => ({ verdict, reason, signal: 'structured', askJev });
   if (policy.wake.crown && (mail.crownDirective || mail.originDelegated || lower(mail.fromKind) === 'human' || isProxyLaneMail({ fromSeat: mail.from, refs: mail.refs ?? [] }))) return d('wake-now', 'crown');
-  if (policy.wake.hand && hasRef(mail.refs, 'block:') && hasRef(mail.refs, 'reason:')) return d('wake-now', 'hand');
+  if (policy.wake.hand && hasRef(mail.refs, 'block:') && hasRef(mail.refs, 'reason:')) return (ctx.fixedAnswer ?? fixedAnswerHand(mail)) ? d('record-only', 'auto-answered') : d('wake-now', 'hand');
   if (policy.record.selfMail && from === to) return d('record-only', 'self');
   if ((typeof mail.priority === 'number' && mail.priority >= policy.wake.priorityAtLeast) || policy.wake.p0Kinds.has(kind)) return d('wake-now', 'p0');
   if (policy.wake.decisionIntents.has(intent) || policy.wake.decisionKinds.has(kind)) return d('wake-now', 'decision');
@@ -233,7 +279,7 @@ export function classifyStewardMail(mail: StewardMail, ctx: StewardContext, poli
  * two exception cards from one steward, are different news (11-28 replay: 24 answered mails were folded by those keys).
  * No subject → only an identical body counts as a repeat.
  */
-export function stewardSubject(mail: StewardMail): string | null {
+export function stewardSubject(mail: Pick<StewardMail, 'refs'> & { readonly correlationId?: string | null }): string | null {
   for (const prefix of ['pr:', 'cell:', 'block:']) {
     const v = (mail.refs ?? []).find(r => r.startsWith(prefix));
     if (v) return v.toLowerCase();
@@ -245,14 +291,22 @@ export function stewardSubject(mail: StewardMail): string | null {
 
 const bodyKey = (body: string): string => createHash('sha256').update(body.replace(/\s+/gu, ' ').trim()).digest('hex').slice(0, 16);
 
+/**
+ * The keys a repeat is matched on — an identical body from the same sender, or the same sender ⊕ kind ⊕ subject.
+ * {@link findDuplicates} and the live queue fold (SEAT-QUEUE-PRIORITY-LANES ③ · notice-producers.ts) share them.
+ */
+export function stewardRepeatKeys(m: Pick<StewardMail, 'from' | 'kind' | 'body' | 'refs'> & { readonly correlationId?: string | null }): string[] {
+  const subject = stewardSubject(m);
+  return [`body|${upper(m.from)}|${bodyKey(m.body)}`, ...(subject ? [`subj|${upper(m.from)}|${lower(m.kind)}|${subject}`] : [])];
+}
+
 /** Repeat finder over mails in id order: returns, per mail id, the earlier mail it repeats (inside the window). */
 export function findDuplicates(mails: readonly StewardMail[], windowMs: number): Map<number, number> {
   const out = new Map<number, number>();
   const seen = new Map<string, { id: number; at: number }>();
   for (const m of mails) {
     const at = Date.parse(m.createdAt);
-    const subject = stewardSubject(m);
-    const keys = [`body|${upper(m.from)}|${bodyKey(m.body)}`, ...(subject ? [`subj|${upper(m.from)}|${lower(m.kind)}|${subject}`] : [])];
+    const keys = stewardRepeatKeys(m);
     for (const k of keys) {
       const prev = seen.get(k);
       if (prev && at - prev.at <= windowMs && !out.has(m.id)) out.set(m.id, prev.id);
@@ -421,7 +475,7 @@ export interface StewardLiveInput {
  * wake-now → 'turn' · digest / record-only → 'passive'. `blockAnswered` = is the mail's `cell:` block already answered
  * (caller reads the answer ledger). Pure.
  */
-export function stewardRoute(input: StewardLiveInput, policy: StewardMailPolicy, blockAnswered = false): { route: 'turn' | 'passive'; verdict: StewardVerdict; reason: StewardReason } | null {
+export function stewardRoute(input: StewardLiveInput, policy: StewardMailPolicy, blockAnswered = false): { route: 'turn' | 'passive'; verdict: StewardVerdict; reason: StewardReason; digestMs: number; repeatKeys: string[] } | null {
   const to = upper(input.to);
   if (!to || !policy.recipients.has(to)) return null;
   const mail: StewardMail = {
@@ -432,7 +486,9 @@ export function stewardRoute(input: StewardLiveInput, policy: StewardMailPolicy,
     resultState: input.resultState ?? null, replyToSender: input.replyToOwn ? to : null,
   };
   const d = classifyStewardMail(mail, { blockAnswered }, policy);
-  return { route: d.verdict === 'wake-now' ? 'turn' : 'passive', verdict: d.verdict, reason: d.reason };
+  // SEAT-QUEUE-PRIORITY-LANES — the digest window rides the verdict: the recipient's queue ripens the row on it.
+  return { route: d.verdict === 'wake-now' ? 'turn' : 'passive', verdict: d.verdict, reason: d.reason, digestMs: policy.digestMs,
+    repeatKeys: policy.record.duplicates ? stewardRepeatKeys(mail) : [] };
 }
 
 /** The live route at arrival (TUI notice producer): the shipped policy ⊕ the answer ledger. Never throws (null = router). */

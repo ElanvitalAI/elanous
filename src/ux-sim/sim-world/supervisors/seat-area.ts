@@ -170,7 +170,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     const ok = await seatAssign({ seat: 'MK', cellId: docs.id, actor: 'OP', caller: 'sim' }, d.deps);
     if (!ok.ok) return fail('door-docs-refused', `seed ${seed}: ${ok.reason}`);
     if (!d.mails[0]?.body.includes(`area match: cell ${docs.id} ~ DOCS-*`)) return fail('door-mail-no-area', `seed ${seed}: ${d.mails[0]?.body.split('\n').slice(0, 6).join(' | ')}`);
-    const forced = await seatAssign({ seat: 'MK', cellId: infra[0]!.id, actor: 'OP', caller: 'sim', force: true }, d.deps);
+    const forced = await seatAssign({ seat: 'MK', cellId: infra[0]!.id, actor: 'OP', caller: 'sim', force: true, why: 'OP: human override past the area guard' }, d.deps);
     if (!forced.ok || !d.mails[1]?.body.includes('area match: none — forced by OP')) return fail('door-force', `seed ${seed}: ${JSON.stringify(forced).slice(0, 160)}`);
     // pull
     const mkPull = pull(w, 'MK', policy);

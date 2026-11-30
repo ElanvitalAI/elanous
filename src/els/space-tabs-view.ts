@@ -131,7 +131,7 @@ export function paneEmoji(row: SpaceTabRow): string {
 }
 
 const markInput = (row: SpaceTabRow): SeatMarkInput =>
-  ({ word: wordOfState(row.state), ...(row.seatState ? { seatState: row.seatState } : {}), ...(row.seatReason ? { seatReason: row.seatReason } : {}), ...(row.seatSource ? { seatSource: row.seatSource } : {}), ...(row.unread ? { unread: row.unread } : {}) });
+  ({ word: wordOfState(row.state), ...(row.seatState ? { seatState: row.seatState } : {}), ...(row.seatReason ? { seatReason: row.seatReason } : {}), ...(row.seatSource ? { seatSource: row.seatSource } : {}), ...(row.seatDetail ? { seatDetail: row.seatDetail } : {}), ...(row.unread ? { unread: row.unread } : {}) });
 /** SIDETAB-TWO-MARKS: slot 1 (activity) glued to slot 2 (attention): «⚪✋», «⚪⏳», «🟢» — the unread «✉N» moved after the name. */
 /** SIDETAB-POLISH-1126 (대표 11-26 11:2x «안 읽은 수는 이름 뒤»): the agents panel leads with the activity dot (and ✋/⏳), and the
  *  unread count «✉N» trails the name — «🟢 OP terra ✉123». Still a badge: a narrow row cuts the name first, never the count. */
@@ -402,7 +402,7 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
         const child = !!row.parentPane && ordered.some((entry) => entry.row.pane === row.parentPane);
         const progress = workerProgress(row.pane, rows);
         const indent = child ? '  ↳ ' : '';
-        const entry = agentEntry({ name: `${row.seat ?? (row.agent && labelName(row) === row.agent ? space.name.toLocaleUpperCase() : labelName(row))}${row.remote ? `@${row.remote.toLowerCase()}` : ''}`, title: tabName(row.title), ...(row.agent ? { agent: row.agent } : {}), ...(row.model ? { model: row.model } : {}), ...(row.command ? { command: row.command } : {}), groupSpace: space.name, ...(row.remote ? { remote: row.remote } : {}), ...(row.lastEventAtMs ? { lastEventAtMs: row.lastEventAtMs } : {}) }, now);
+        const entry = agentEntry({ name: `${row.seat ?? (row.agent && labelName(row) === row.agent ? space.name.toLocaleUpperCase() : labelName(row))}${row.remote ? `@${row.remote.toLowerCase()}` : ''}`, title: tabName(row.title), ...(row.agent ? { agent: row.agent } : {}), ...(row.model ? { model: row.model } : {}), ...(row.command ? { command: row.command } : {}), groupSpace: space.name, ...(row.remote ? { remote: row.remote } : {}), ...(row.lastEventAtMs ? { lastEventAtMs: row.lastEventAtMs } : {}), ...(row.display ? { display: row.display } : {}) }, now);
         out.push({ text: badgedLine(` ${indent}${mark} ${isActing(row) ? '[OP 대행] ' : ''}${entry.head}`, `${row.stale ? '' : unreadBadge(row)}${child && workerDone(row) ? ' ✓' : ''}${progress ? ` ${progress.done}/${progress.total}` : ''}`, width - 1), pane: row.pane, ws: space.wsId, ...(row.spaceCoordinator || coordinator ? { bold: true } : {}), ...(coordinator ? { coordinator: true } : {}), ...(entry.model ? { dimTail: entry.model } : {}), ...(row.pane === selectedPane ? { mode: 'focus' as const } : {}) });
         if (twoLine && entry.detail) out.push({ text: headCells(`    ${child ? '    ' : ''}${entry.detail}`, width), mode: 'dim' });
       }
@@ -416,6 +416,10 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
       const made = new Map<string, Space>();
       const homeOf = (entry: { readonly space: Space; readonly row: SpaceTabRow }): Space => {
         if (!entry.row.remote) return entry.space;
+        // REMOTE-HAND-HND-POOL (대표 11-30 09:4x): a remote row whose own space has a local namesake (minim5's HND → HQ's HND) is
+        // drawn there — the remote hands sit in the one hand pool's group; the seat's first word is the fallback.
+        const named = entry.row.remoteSpace ? localByName.get(entry.row.remoteSpace.toLocaleUpperCase()) : undefined;
+        if (named) return named;
         const word = (entry.row.seat ?? '').split('-')[0]!.toLocaleUpperCase();
         const local = word ? localByName.get(word) : undefined;
         if (local) return local;

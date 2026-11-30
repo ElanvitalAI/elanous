@@ -11,7 +11,7 @@
  *   receipts.jsonl     — one line per lease/ready/reservation transition (start · stop · cost)
  * Every write is atomic (tmp + rename). Nothing here touches a machine: actuators live in res-nodes.ts.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const BURST_HOSTS = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'] as const;
@@ -50,12 +50,48 @@ function writeJson(path: string, value: unknown): void {
 }
 
 export const leasesPath = (root: string) => join(root, 'leases.json');
+export const leasesLockPath = (root: string) => join(root, 'leases.lock');
 export const readyPath = (root: string) => join(root, 'ready.json');
 export const reservationPath = (root: string) => join(root, 'reservation.json');
 export const burstHostsPath = (root: string) => join(root, 'burst-hosts.json');
 export const permitPath = (root: string, host: string) => join(root, 'rail-permits', `${host}.json`);
 
+export class LeaseLockError extends Error {
+  readonly code = 'LEASE_LOCK_CONTENTION';
+  constructor(message: string) {
+    super(message);
+    this.name = 'LeaseLockError';
+  }
+}
+
+/** Exclusive atomic directory lock around lease read-modify-write; fails closed on contention (never steals an active lock). */
+export function withLeaseLock<T>(root: string, holder: string, fn: () => T): T {
+  mkdirSync(root, { recursive: true });
+  const lockDir = leasesLockPath(root);
+  try {
+    mkdirSync(lockDir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST') throw new LeaseLockError(`leases.lock held (${lockDir})`);
+    throw err;
+  }
+  try {
+    writeFileSync(join(lockDir, 'owner.json'), `${JSON.stringify({ holder, pid: process.pid, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+    return fn();
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
 export function loadLeases(root: string): Lease[] { return readJson<Lease[]>(leasesPath(root), []); }
+/** Strict lease reader: throws on corrupt JSON instead of silently returning [] and overwriting live leases. */
+export function loadLeasesStrict(root: string): Lease[] {
+  const path = leasesPath(root);
+  if (!existsSync(path)) return [];
+  const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  if (!Array.isArray(parsed)) throw new Error(`corrupt leases.json: expected array at ${path}`);
+  return parsed as Lease[];
+}
 export function saveLeases(root: string, leases: Lease[]): void { writeJson(leasesPath(root), leases); }
 export function loadReady(root: string): Record<string, ReadyRow> { return readJson<Record<string, ReadyRow>>(readyPath(root), {}); }
 export function loadReservation(root: string): Reservation | null { return readJson<Reservation | null>(reservationPath(root), null); }

@@ -12,7 +12,8 @@ import type { MessageOrigin } from '../msg/msg-store.js';
 import { isDecisionMail } from './seat-mail-priority.js';
 import { createSeatMailAdapter, type SeatMailAdapter } from './turn-events/mail-adapter.js';
 import { isInfoSeatMail } from './seat-mail-digest.js';
-import { mkdirSync, realpathSync, statSync, unwatchFile, watch as fsWatch, watchFile } from 'node:fs';
+import { TRIAGE_MERGED_CANCEL_REASON } from './triage/merged-reason.js';
+import { mkdirSync, realpathSync, unwatchFile, watch as fsWatch, watchFile } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
@@ -96,14 +97,14 @@ export interface SeatBellOptions {
 }
 
 /**
- * The seat whose bell this process listens to = the seat this cwd holds (the same resolution the ledger reader uses,
- * gated on its seat-state folder). Baton acting is not observable here: the lease lives in the els server process and
+ * The seat whose bell this process listens to = the seat this cwd holds (the same identity door the ledger reader uses ·
+ * src/seat/seat-identity.ts). Baton acting is not observable here: the lease lives in the els server process and
  * its display snapshot is not a credential, and the reader only reads this cwd's seat — so own seat only.
  */
 export function resolveDefaultSeatBell(cwd: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): SeatBellOptions | null {
-  const seat = resolveSeatId(cwd, { env });
+  // SEAT-IDENTITY-WITHOUT-SEAT-STATE: the bell binds on the seat identity alone (no seat-state folder gate).
+  const seat = resolveSeatId(cwd, { env, home });
   if (seat === null) return null;
-  try { if (!statSync(join(home, 'elanous-hq', 'seat-state', seat)).isDirectory()) return null; } catch { return null; }
   return { dir: seatBellDir(join(elanousStateRoot(), 'msg', 'messages.db')), seat };
 }
 
@@ -166,6 +167,20 @@ export type SeatMailPollOutcome =
 export interface SeatMessageSource {
   read: (cwd: string, afterId: number) => SeatMailMessageRead | null;
   receipts?: SeatReceiptWriter;
+  /**
+   * SEAT-QUEUE-PRIORITY-LANES ⑤ (대표 11-30 06:4x «51개 쌓임»: 35 info mails bulk-acked by id stayed in the TUI queue — the
+   * idle-boundary recheck only read the contiguous cursor) — which of these ids the ledger already holds as acked/done for
+   * the seat (a per-id ack · `msg clear` · another turn). Absent = cursor-only recheck.
+   */
+  ackedIds?: (seat: string, ids: readonly number[]) => ReadonlySet<number>;
+  /**
+   * SEAT-QUEUE-RESET ③ — the outside reset's signal (`eln seat queue reset`): its folded ids leave at this boundary, and the
+   * boundary's before/after is written back as the OUTCOME (seat-queue-reset.ts). Absent = no reset door.
+   */
+  queueReset?: {
+    read: (seat: string) => { readonly foldedIds: readonly number[] } | null;
+    done: (seat: string, counts: { before: number; after: number; seatMailBefore: number; seatMailAfter: number; dropped: number }) => void;
+  };
 }
 
 /** The queue surface per-message mode needs on top of the notice surface — `onTransition` is the «seen» source. */
@@ -234,7 +249,7 @@ export interface SeatMailArrivalInfo {
 }
 
 /** MAIL-TRIAGE-TASKQUEUE — a queue cancel with this reason means «merged into an open task»: the mail is settled as absorbed. */
-export const TRIAGE_MERGED_CANCEL_REASON = 'triage-merged';
+export { TRIAGE_MERGED_CANCEL_REASON };
 
 export function createSeatMailArrivalWatcher(
   cwd: string,
@@ -430,13 +445,39 @@ export function createSeatMailArrivalWatcher(
     // an already-acknowledged notice does not start a second turn.
     if (source && queue.cancel && logicalItems().some(item => item.source === 'seat-mail' && typeof item.msgId === 'number')) {
       try {
-        const cursor = source.read(cwd, lastMsgId ?? 0)?.cursor;
+        const read = source.read(cwd, lastMsgId ?? 0);
+        const cursor = read?.cursor;
+        const isMail = (item: { source?: string; msgId?: number }): boolean => item.source === 'seat-mail' && typeof item.msgId === 'number';
+        const before = logicalItems().length;
+        const seatMailBefore = logicalItems().filter(isMail).length;
+        let dropped = 0;
+        const drop = (item: { id: string; msgId?: number }): void => {
+          queue.cancel!(item.id, 'mail-already-acknowledged');
+          dropped += 1;
+          try { turnLifeLog('turn-life:event-while-busy', { source: 'seat-mail', action: 'drop', reason: 'already-acknowledged', eventId: item.msgId, itemId: item.id }); } catch { /* observability is fail-open */ }
+        };
         if (typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0) {
           for (const item of logicalItems()) {
             if (item.source !== 'seat-mail' || typeof item.msgId !== 'number' || item.msgId > cursor) continue;
-            queue.cancel(item.id, 'mail-already-acknowledged');
-            try { turnLifeLog('turn-life:event-while-busy', { source: 'seat-mail', action: 'drop', reason: 'already-acknowledged', eventId: item.msgId, itemId: item.id }); } catch { /* observability is fail-open */ }
+            drop(item);
           }
+        }
+        // ⑤ — a per-id ack above the cursor (bulk `msg clear` · a fold card · another turn) leaves at this boundary too.
+        const seat = read?.seat;
+        const above = logicalItems().filter((item) => item.source === 'seat-mail' && typeof item.msgId === 'number' && item.status === 'queued');
+        if (seat && source.ackedIds && above.length > 0) {
+          const acked = source.ackedIds(seat, above.map((item) => item.msgId!));
+          for (const item of above) if (acked.has(item.msgId!)) drop(item);
+        }
+        // SEAT-QUEUE-RESET ③ — an outside reset's folded ids (already acked on the ledger by the reset) leave now too, and the
+        // boundary reports its before/after.
+        const signal = seat && source.queueReset ? source.queueReset.read(seat) : null;
+        if (seat && signal && source.queueReset) {
+          const folded = new Set(signal.foldedIds);
+          for (const item of logicalItems()) if (isMail(item) && item.status === 'queued' && folded.has(item.msgId!)) drop(item);
+          const after = logicalItems().length;
+          source.queueReset.done(seat, { before, after, seatMailBefore, seatMailAfter: logicalItems().filter(isMail).length, dropped });
+          log('seat-queue-reset-applied', { seat, before, after, dropped });
         }
       } catch (error) {
         (deps.onReadError ?? ((err: unknown) => debug.log('tui.next', 'seat-mail-read-error', { error: String(err) })))(error);

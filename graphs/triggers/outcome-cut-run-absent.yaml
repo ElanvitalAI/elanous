@@ -1,0 +1,52 @@
+# OUTCOME-CHECK-ONE «예정된 사건의 부재» ② (대표 11-30 05:4x · OCH-HOLES-1130 ②): the 0.3.40 cut at 04:00 never started (the
+# release graph target stayed on 0.3.39) and nothing noticed. One condition: the active release's cutAt + 10 min has passed
+# (and publishAt has not) while its graph is still in a rehearsal-* state (no cut step ever left pending) → one incident.
+# The key is the resolved instant (one fire per release). A release whose run is missing has no facts → the time atom is
+# unresolved and this never fires — the cut-trigger fix (발행국) owns «no run at all»; it registers its own result contract.
+graph_id: outcome-cut-run-absent
+version: 1
+supervisors:
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: release cut absent — cutAt + 10 min passed and the release graph never left rehearsal (absent)
+  root: 발행국
+  managed_by: trigger-registry
+  description: >-
+    Condition: time after release.cutAt + 10m (before release.publishAt) AND release.graph.state is still rehearsal-*.
+    Fires once per release (the key is the resolved cut instant). The node raises ONE kit/incident (owner OP · P0 · the
+    clock ladder climbs to the CEO card if nobody starts the cut). Live from the first tick (no shadow stage · CEO 11-29).
+    Done-when = the absent/mismatch receipt ledger has this window's line.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: all
+        of:
+          - { kind: time, after: 'release.cutAt + 10m', before: 'release.publishAt' }
+          - { kind: fact, fact: release.graph.state, in: [rehearsal-none, rehearsal-scheduled, rehearsal-started, rehearsal-passed, rehearsal-failed] }
+      cooldown_min: 60
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: raise
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: raise
+    kind: agent
+    recipe: 'cmd:trigger-outcome-incident'
+    max_visits: 1
+    input:
+      owner: OP
+      by: OUTCOME-CHECK
+      severity: P0
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      detail: '[부재 · 컷 시각 +10분 · 컷 런 없음] 판이 아직 예행 상태다 — eln release status 로 release.graph.version 과 컷 판 번호가 같은지 보고 컷을 시작한다(why 의 컷 시각).'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: raise, on: outcome, map: { ok: done, fail: failed, error: failed } }

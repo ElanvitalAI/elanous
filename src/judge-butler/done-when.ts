@@ -2,8 +2,9 @@
 // judging-evidence-not-overstrict «같은 head 영수 + focused exit 0 이면 충분 · 미재현 추론 = FU»): a 🟡 cell is green when EVERY
 // merged PR it cites has ① a same-head receipt (receipt head == the PR's landed head) and ② focused exit 0 (pass > 0 ∧ fail = 0,
 // or the receipt's focused step exit 0; a doc-only PR has no focused set) — and no PR touches a security-4 path / carries a
-// Terra security finding (those go to JUD/Terra). The E4 sim/test-universe line is NOT required: the body runs the title's
-// evidence command opportunistically, and a missing/failed E4 becomes one FU cell «<cell>-E4».
+// Terra security finding (those go to graphs/policies/judge-standards.yaml: real defect → veto HOLD · unreviewed → the author's review). The E4 sim/test-universe line is NOT required: the body runs the title's
+// evidence command opportunistically, and a missing/failed E4 is one «E4 대기» line on the same cell (NO-AUTO-PAPER-CELLS ·
+// 대표 11-29 · no «<cell>-E4» cell) — the butler runs it again itself and the E4 line lands on that cell.
 // BUTLER-SIGN-MERGED-PATCHID (11-27 · 26 «merged + receipt» cells, 0 signed): «same head» and «focused exit 0» are the land
 // graph's own receipt rules (src/land-graph/receipt-rules.ts — L0 doc-only · preexisting-on-main) ⊕ the #40358 patch-id reuse,
 // selected by graphs/loop-agents/judge-butler/goal.yaml `green_rules`; every refusal carries a one-line reason.
@@ -19,6 +20,8 @@ import { isDocOnly, noFocusedStage, preexistingOnly } from '../land-graph/receip
 import { bindsCell, ownEvidenceCite, type PrCellBinding } from '../land-graph/cell-link.js';
 import { boundPrs, PR_BINDING_POLICY } from '../land-graph/pr-binding.js';
 import { loadGreenRules, type FocusedOkRule, type GreenRules } from './cards.js';
+import { loadSimEvidencePolicy, syntheticOrLiveMarker, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
+import { loadJudgeStandards } from '../kit/judge-standards/index.js';
 
 export type Security4Class = 'auth' | 'secret' | 'remote-exec' | 'destroy';
 export type Security4Table = ReadonlyArray<{ cls: Security4Class; re: RegExp }>;
@@ -80,6 +83,9 @@ export interface PrFacts {
   readonly files: readonly string[] | null;
   /** Open Terra security-4 findings on that head. */
   readonly securityFindings: readonly string[];
+  /** JUD-LOOP-STANDARDS: the review verdict of the landed head (read only for security-4 paths) · absent/null = none on file.
+   *  A clear verdict (judge-standards.yaml security4.clear_verdicts) with no finding = the path is reviewed — no security-4 hold. */
+  readonly terraVerdict?: string | null;
   /** JUDGE-GREEN-PR-BINDING: what the PR says about itself (body «칸» · title · branch · its post-merge sweep row);
    *  null = unknown (body not read yet · not merged) → the PR counts for no cell. */
   readonly binding: PrCellBinding | null;
@@ -106,16 +112,25 @@ export interface ReceiptFacts {
 
 export type Verdict =
   | { readonly kind: 'sign'; readonly why: string; readonly evidence: readonly string[]; readonly e4: string | null }
-  | { readonly kind: 'security'; readonly why: string; readonly hits: readonly string[] }
+  /** JUD-LOOP-STANDARDS: `prs` = the bound PRs that hit · `findings` = their Terra security findings (a real defect → veto) */
+  | { readonly kind: 'security'; readonly why: string; readonly hits: readonly string[]; readonly prs?: readonly number[]; readonly findings?: readonly string[] }
   | { readonly kind: 'missing'; readonly why: string; readonly missing: readonly string[] };
 
 /** The receipt rules (goal.yaml `green_rules`) — read once per process. */
 export const GREEN_RULES: GreenRules = loadGreenRules();
+/** JUD-LOOP-STANDARDS: review verdicts that clear a security-4 path (judge-standards.yaml security4.clear_verdicts) · unreadable
+ *  policy → none (an unreviewed-equivalent: the path still needs the review, never a looser rule). */
+export const SEC4_CLEAR: readonly string[] = (() => { try { return loadJudgeStandards().security4.clearVerdicts; } catch { return []; } })();
 
-/** ③ — the structured evidence-run line for THIS cell with rc 0 (never body words). */
-export function simEvidenceLine(cell: CellIn): string | null {
+/** JUDGE-SYNTHETIC-AS-LIVE: the sim evidence policy (judging.yaml sim_evidence) — read once per process. */
+export const SIM_POLICY: SimEvidencePolicy = loadSimEvidencePolicy();
+
+/** ③ — the structured evidence-run line for THIS cell with rc 0 (never body words) · layers = judging.yaml
+ *  sim_evidence.synthetic_as_live.layers (test · sim · ops-synthetic). */
+export function simEvidenceLine(cell: CellIn, policy: Pick<SimEvidencePolicy, 'syntheticAsLive'> = SIM_POLICY): string | null {
   const id = cell.id.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  const re = new RegExp(`^E4 (?:test|sim) 층 — .*·\\s*칸 ${id}(?:\\s|·|$).*·\\s*rc 0(?:\\s|·|$)`, 'u');
+  const layers = policy.syntheticAsLive.layers.join('|'); // loader keeps only [a-z-] layer names (no regex metacharacters)
+  const re = new RegExp(`^E4 (?:${layers}) 층 — .*·\\s*칸 ${id}(?:\\s|·|$).*·\\s*rc 0(?:\\s|·|$)`, 'u');
   return (cell.evidence ?? '').split(/\r?\n|⏎/u).map(l => l.trim()).find(l => re.test(l)) ?? null;
 }
 
@@ -137,13 +152,23 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
   const merged = cited.filter(f => split.bound.includes(f.pr));
   // an E4 cell that cites no PR of its own closes on its own evidence run (an existing scene re-run · no code change)
   if (e4Cell && sim && (!refs.length || (cited.length && !merged.length))) { const runId = e4RunId(sim); return { kind: 'sign', why: `E4 ${runId} rc 0 (own evidence run · no PR)`, evidence: [`E4:${runId}`], e4: runId }; }
+  // JUDGE-SYNTHETIC-AS-LIVE (대표 11-30 05:5x «합성 이벤트까지 쳐서 green»): a cell citing NO PR whose criterion reads as a sim /
+  // synthetic event or a live measurement closes on its own E4 run line — the synthetic event is the same evidence as live
+  const marker = !refs.length && sim && SIM_POLICY.syntheticAsLive.noPrCell ? syntheticOrLiveMarker(cell.doneCriterion ?? '', SIM_POLICY) : null;
+  if (marker) { const runId = e4RunId(sim!); return { kind: 'sign', why: `E4 ${runId} rc 0 (own synthetic evidence run · no PR · live-equivalent «${marker}»)`, evidence: [`E4:${runId}`], e4: runId }; }
   if (!cited.length) return { kind: 'missing', why: refs.length ? `no merged PR among ${refs.map(p => `#${p}`).join(' ')}` : 'no PR in evidence', missing: ['merged PR'] };
   if (!merged.length) return { kind: 'missing', why: `no merged PR of ${cell.id} — ${notMine.join(' · ')} — the PR that does this cell carries «칸: ${cell.id}»`, missing: [`merged PR declaring «칸: ${cell.id}»`] };
   const missing: string[] = []; const evidence: string[] = []; const whys: string[] = []; const hits: string[] = [];
+  const hitPrs: number[] = []; const findings: string[] = []; const reviewed: string[] = [];
   for (const f of merged) {
+    const pathHits = f.files === null ? [] : security4Hits(f.files);
     if (f.files === null) missing.push(`#${f.pr} files unknown (security-4 check needs them)`);
-    else hits.push(...security4Hits(f.files));
+    // JUD-LOOP-STANDARDS (judge-standards.yaml security4.reviewed_clear): a security-4 path reviewed clear on this head binds nothing
+    else if (pathHits.length && !f.securityFindings.length && f.terraVerdict && SEC4_CLEAR.includes(f.terraVerdict.toLowerCase())) reviewed.push(`#${f.pr} 보안 4종 경로 Terra ${f.terraVerdict.toLowerCase()} 지적 0`);
+    else hits.push(...pathHits);
     hits.push(...f.securityFindings.map(s => `terra:${s}`));
+    findings.push(...f.securityFindings);
+    if (pathHits.length || f.securityFindings.length) hitPrs.push(f.pr);
     if (!f.landedHead) { missing.push(`#${f.pr} landed head unknown`); continue; }
     const landed12 = f.landedHead.slice(0, 12);
     if (!f.receipt) {
@@ -182,11 +207,11 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
     evidence.push(ref);
     whys.push(f.receipt.reusedFrom ? `${ref} (receipt of ${f.receipt.reusedFrom.slice(0, 12)} · PR-own patch-id equal)` : ref);
   }
-  if (hits.length) return { kind: 'security', why: `security-4: ${[...new Set(hits)].slice(0, 4).join(', ')} — JUD/Terra signs this one`, hits: [...new Set(hits)] };
+  if (hits.length) return { kind: 'security', why: `security-4: ${[...new Set(hits)].slice(0, 4).join(', ')} — ${findings.length ? '실결함 → 거부권(judge-standards)' : '리뷰 필요(judge-standards)'}`, hits: [...new Set(hits)], prs: [...new Set(hitPrs)], findings: [...new Set(findings)] };
   if (missing.length) return { kind: 'missing', why: missing.join(' · '), missing };
   const runId = sim ? e4RunId(sim) : null;
   const ignored = notMine.length ? ` · not this cell's: ${notMine.map(n => n.split(' ')[0]).join(' ')}` : '';
-  return { kind: 'sign', why: `${whys.join(' · ')}${runId ? ` · E4 ${runId} rc 0` : ' · E4 없음 → FU'}${ignored}`, evidence: [...evidence, ...(runId ? [`E4:${runId}`] : [])], e4: runId };
+  return { kind: 'sign', why: `${whys.join(' · ')}${reviewed.length ? ` · ${reviewed.join(' · ')}` : ''}${runId ? ` · E4 ${runId} rc 0` : ' · E4 없음 → E4 대기'}${ignored}`, evidence: [...evidence, ...(runId ? [`E4:${runId}`] : [])], e4: runId };
 }
 
 /** BUTLER-RESCAN: the judging rules' version — a change re-judges every cell the butler escalated as security-4. */
@@ -194,6 +219,6 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
 export const signWithoutE4 = (v: Verdict): boolean => v.kind === 'sign' && v.e4 === null;
 
 export const RULES_VERSION: string = (() => {
-  const src = [SECURITY4_PATHS.map(p => `${p.cls}:${p.re.source}`).join('|'), isNonExecutablePath.toString(), judgeCell.toString(), simEvidenceLine.toString(), JSON.stringify(GREEN_RULES), isE4Cell.toString(), bindsCell.toString(), boundPrs.toString(), ownEvidenceCite.toString(), JSON.stringify(PR_BINDING_POLICY)].join('\n');
+  const src = [SECURITY4_PATHS.map(p => `${p.cls}:${p.re.source}`).join('|'), isNonExecutablePath.toString(), judgeCell.toString(), simEvidenceLine.toString(), JSON.stringify(GREEN_RULES), isE4Cell.toString(), bindsCell.toString(), boundPrs.toString(), ownEvidenceCite.toString(), JSON.stringify(PR_BINDING_POLICY), JSON.stringify(SIM_POLICY.syntheticAsLive)].join('\n');
   return new Bun.CryptoHasher('sha256').update(src).digest('hex').slice(0, 12);
 })();

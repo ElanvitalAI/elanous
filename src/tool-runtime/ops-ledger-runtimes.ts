@@ -29,6 +29,7 @@ import { canonicalSeatId } from '../msg/msg-store.js';
 import { buildCommitmentCloseTool, dispatchCommitmentClose, type CommitmentCloseToolResult } from '../commitment/close.js';
 import { buildHandRaiseTool, dispatchHandRaise, type HandRaiseToolResult } from '../skills/tools/hand-raise-tool.js';
 import { buildSeatAssignTool, dispatchSeatAssign, type SeatAssignToolResult } from '../skills/tools/seat-assign-tool.js';
+import { hqBackedRuntime } from '../kit/remote-hand/hq-ledger.js';
 
 export const msgListRuntime: ToolRuntime<Record<string, unknown>, MsgListResult> = {
   id: 'msg_list',
@@ -142,6 +143,8 @@ export const seatAssignRuntime: ToolRuntime<Record<string, unknown>, SeatAssignT
   },
 };
 
+// REMOTE-HAND-HQ-STATE — a remote hand (ELANOUS_HQ_ELN) runs every ledger call on HQ through its wrapper; elsewhere the runtime
+// is unchanged. The HQ door (kit/remote-hand/hq-tool-door) runs the unwrapped `localRun`.
 export const ALL_OPS_LEDGER_RUNTIMES: ToolRuntime<any, any>[] = [
   msgListRuntime,
   msgPostRuntime,
@@ -156,4 +159,4 @@ export const ALL_OPS_LEDGER_RUNTIMES: ToolRuntime<any, any>[] = [
   commitmentCloseRuntime,
   handRaiseRuntime,
   seatAssignRuntime,
-];
+].map((rt) => hqBackedRuntime(rt as ToolRuntime<any, any>));

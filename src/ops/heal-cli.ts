@@ -20,7 +20,7 @@ export async function runOpsHeal(signal: string): Promise<number> {
         if (listChecklist(IMPROVEMENT_VERSION).items.some((item) => item.id === id)) return;
         addItem(IMPROVEMENT_VERSION, {
           id, title: `TB card improvement after three ${repeatedSignal} signals`, owner: card.owner,
-          priority: 'P1', dispatchKind: 'ops',
+          priority: 'P1', dispatchKind: 'ops', origin: { by: 'generator', generator: 'heal', purpose: 'work' },
         });
       },
     });

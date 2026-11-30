@@ -69,3 +69,22 @@ for (const id of SUPERVISOR_BODIES) registerBody(id, async () => ((await import(
 registerKindBody('fleet-audit.observe', async () => ((await import('./v3/fleet-audit-kind.js')) as { createFleetAuditBody: BodyFactory }).createFleetAuditBody);
 // RAIL-CANARY-AUTO-ROLLBACK — measure a build swap · roll back once per sha (agent.yaml ⊕ graphs/policies/<pack>.yaml · src/loop-agent/v3/canary-kind.ts).
 registerKindBody('canary.check', async () => ((await import('./v3/canary-kind.js')) as { createCanaryBody: BodyFactory }).createCanaryBody);
+// HAND-TAB-NORMALIZE / TA-LAND-NORMALIZE (대표 11-30 05:2x «책임소재 … 액션이 없지 않도록») — graph bodies on shared kinds:
+// hand tab health (kit/tab-health · owner loop:hand-steward) · TA run → landed rate (kit/ta-land · owner loop:run-doctor).
+registerKindBody('tab-health.observe', async () => ((await import('./v3/tab-health-kind.js')) as { createTabHealthBody: BodyFactory }).createTabHealthBody);
+registerKindBody('ta-land.observe', async () => ((await import('./v3/ta-land-kind.js')) as { createTaLandBody: BodyFactory }).createTaLandBody);
+// ORG-CHANGE-ALWAYS-TO-OP (대표 11-30 11:0x «보직 변경 등은 OP 가 무조건 알게») — 보직·배치 변경 → OP card ⊕ bus ⊕ pinned memory card
+// (graphs/triggers/org-change-notify.yaml · owner AUD · src/loop-agent/v3/org-change-kind.ts ⊕ kit/org-change).
+registerKindBody('org-change.observe', async () => ((await import('./v3/org-change-kind.js')) as { createOrgChangeBody: BodyFactory }).createOrgChangeBody);
+// OP-CHIEF-OF-STAFF — a recipient seat's queue (unacked mail ⊕ open ✋) kept to what only it decides (graphs/loop-agents/steward-mail ·
+// graphs/policies/steward-mail-queue.yaml · src/loop-agent/v3/mail-queue-kind.ts).
+registerKindBody('mail-queue.observe', async () => ((await import('./v3/mail-queue-kind.js')) as { createMailQueueBody: BodyFactory }).createMailQueueBody);
+// ADMIN-STEWARD-LOOP — a deadline ledger read on a calendar (graphs/loop-agents/admin · graphs/policies/admin-obligations.yaml ·
+// src/loop-agent/v3/obligation-kind.ts).
+registerKindBody('obligation-ledger.observe', async () => ((await import('./v3/obligation-kind.js')) as { createObligationBody: BodyFactory }).createObligationBody);
+// JUD-LOOP-REVIEW (대표 11-30 18:4x) — the review loop: review-required PRs inside the slot cap · review-mix reviewer · triage (보안 4종만 구속)
+// (graphs/loop-agents/review-loop · src/loop-agent/v3/review-loop-kind.ts ⊕ kit/review-loop).
+registerKindBody('review-loop.observe', async () => ((await import('./v3/review-loop-kind.js')) as { createReviewLoopBody: BodyFactory }).createReviewLoopBody);
+// QA-LEDGER-3H-RETRO (대표 11-30 09:3x «질문은 체계 전체의 신호 · 4시간마다 Bloom 4·5 회고») — the question ledger's retro as ONE shared kind
+// (graphs/triggers/qa-retro.yaml · owner loop:steward-mail = COS · graphs/policies/qa-retro.yaml · src/loop-agent/v3/qa-retro-kind.ts).
+registerKindBody('qa-retro.observe', async () => ((await import('./v3/qa-retro-kind.js')) as { createQaRetroBody: BodyFactory }).createQaRetroBody);

@@ -2,7 +2,7 @@
 // file reads the ledgers (cell-blocks.jsonl · the board · open PRs) and writes the answers (block-answers.jsonl · resume rows ·
 // one mail per block). Three callers, one path: the block door (`eln work block`, at once), the steward tick (every 10 min, the
 // blocks still open) and `eln work answer` (OP's batch: the same table by pattern, or a manual answer).
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
@@ -10,18 +10,20 @@ import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { appendBlockAnswer, blockAnswersPath, readBlockAnswers } from '../work-pull/block-answers.js';
 import { applyBlockAnswer, blockAnswerKpi, blockFacts, decideBlockAnswer, type Applied, type ApplyDeps, type BlockAnswerDecision, type BlockAnswerPolicy, type BlockFacts, type OpenBlock } from './block-answer.js';
 import { PACKAGE_ROOT } from './system-senders.js';
+import { blockRefIds, boardCanonLine, inferBlockAbout, runnerStatus, workWhoLines, type RunnerEvidence, type RunnerReceipt } from './runner-status.js';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const req = <T>(m: string): T => require(m) as T;
 
-/** The steward's mail address: graphs/triggers/steward-mail.yaml `loop.voice` (a declared system sender). */
+/** The steward's mail address: graphs/loop-agents/steward-mail/agent.yaml `identity.address` (OP-CHIEF-OF-STAFF · a declared system
+ *  sender · was graphs/triggers/steward-mail.yaml `loop.voice` before the trigger became the agent's tick shim). */
 export function stewardVoice(): string {
   try {
-    const doc = parseYaml(readFileSync(join(PACKAGE_ROOT, 'graphs', 'triggers', 'steward-mail.yaml'), 'utf8')) as { loop?: { voice?: unknown } };
-    const v = typeof doc?.loop?.voice === 'string' ? doc.loop.voice.trim().toUpperCase() : '';
+    const doc = parseYaml(readFileSync(join(PACKAGE_ROOT, 'graphs', 'loop-agents', 'steward-mail', 'agent.yaml'), 'utf8')) as { identity?: { address?: unknown } };
+    const v = typeof doc?.identity?.address === 'string' ? doc.identity.address.trim().toUpperCase() : '';
     if (v) return v;
   } catch { /* below */ }
-  return 'STEWARD-MAIL'; // the declared value (graphs/triggers/steward-mail.yaml) — used only when that file is unreadable
+  return 'COS'; // the declared value (graphs/loop-agents/steward-mail/agent.yaml) — used only when that file is unreadable
 }
 
 export function liveBlockAnswerPolicy(): BlockAnswerPolicy {
@@ -52,7 +54,8 @@ export function liveOpenBlocks(nowMs: number, root: string = effectiveInstanceRo
     for (const [cell, b] of open) {
       const c = items.find((i) => i.id === cell) ?? { id: cell };
       out.push({ version: v, cell, by: b.by, on: b.on, at: b.at, ...(b.kind ? { kind: b.kind } : {}), ...((b as { about?: string }).about ? { about: (b as { about?: string }).about } : {}),
-        ...(b.reason ? { reason: b.reason } : {}), answered: view.answeredAt(c) !== undefined, released: view.clockOf(c, nowMs) === 'released' });
+        ...(b.reason ? { reason: b.reason } : {}), ...((b as { refs?: string[] }).refs?.length ? { refs: (b as { refs?: string[] }).refs } : {}),
+        answered: view.answeredAt(c) !== undefined, released: view.clockOf(c, nowMs) === 'released' });
     }
   }
   return out;
@@ -80,7 +83,122 @@ export function liveFactsReader(nowMs: number): (b: OpenBlock) => BlockFacts {
     if (!c) { try { c = listChecklist(v).items as unknown as Cells; } catch { c = []; } boards.set(v, c); }
     return c;
   };
-  return (b) => blockFacts({ block: b, cells: cellsOf(b.version), prs: readPrs(), nowMs, pull });
+  const policy = liveBlockAnswerPolicy();
+  const lookups = liveLookups(nowMs, pull);
+  return (b) => {
+    const cells = cellsOf(b.version);
+    const lookupId = policy.lookups[(b.about ?? '').trim().toLowerCase()];
+    // A failed lookup is null (facts.runner 'unknown' → no E rule answers) · no lookup for the topic = undefined.
+    let lookup: { state?: 'none' | 'live' | 'stale'; line: string } | null | undefined;
+    if (lookupId) { try { lookup = lookups(lookupId, b, cells as unknown as LookupCell[], readPrs()); } catch { lookup = null; } }
+    return blockFacts({ block: b, cells, prs: readPrs(), nowMs, pull, ...(lookup !== undefined ? { lookup } : {}) });
+  };
+}
+
+/**
+ * `eln work who <cell>` (QA-WRITER-STATE-DOOR · 11-30 qa-retro: 1,355 of 2,439 questions in 24 h were «who writes this cell now ·
+ * HEAD · where is the raw output · may I take over»): the same lookup the E answer uses (the board's writer · open PRs · land ledger ·
+ * PREGATE-GREEN · `--ref run:`) — one door for the hand and for the run doctor's answer. No new store.
+ */
+export function liveWorkWho(cell: string, opts: { version: string; by?: string; refs?: readonly string[]; nowMs?: number }): { lines: string[]; state: string; ev: RunnerEvidence | null } {
+  const nowMs = opts.nowMs ?? Date.now();
+  const { listChecklist } = req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
+  const { livePullPolicy } = req<typeof import('../work-pull/index.js')>('../work-pull/index.js');
+  const { liveWorkNextContext } = req<typeof import('../work-pull/board-walk-live.js')>('../work-pull/board-walk-live.js');
+  const pull = livePullPolicy().policy;
+  let cells: LookupCell[] = [];
+  try { cells = listChecklist(opts.version).items as unknown as LookupCell[]; } catch { cells = []; }
+  let prs: Parameters<typeof blockFacts>[0]['prs'] = [];
+  try { prs = liveWorkNextContext(nowMs).openPrs(); } catch { prs = []; }
+  const block: OpenBlock = { version: opts.version, cell, by: (opts.by ?? '').toUpperCase(), on: '', at: new Date(nowMs).toISOString(), ...(opts.refs?.length ? { refs: opts.refs } : {}) };
+  const r = liveLookups(nowMs, pull)('runner-status', block, cells, prs);
+  if (!r?.ev) return { lines: [`${cell} (${opts.version}) — 조회 실패(원장 읽기 불가) · 칸 근거와 eln work answer 로`], state: 'unknown', ev: null };
+  return { lines: workWhoLines(cell, opts.version, r.ev, { state: r.state ?? 'none', line: r.line }, nowMs, liveBlockAnswerPolicy().successor), state: r.state ?? 'none', ev: r.ev };
+}
+
+/** The block door's --about when the hand named none (policy blockAnswer.inferAbout) · '' = leave it unset. Fail-soft. */
+export function liveInferBlockAbout(cell: string, version: string, seat: string, kind: string): string {
+  try {
+    const policy = liveBlockAnswerPolicy();
+    if (!policy.inferAbout.kinds.size) return '';
+    const { listChecklist } = req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
+    const { liveWorkNextContext } = req<typeof import('../work-pull/board-walk-live.js')>('../work-pull/board-walk-live.js');
+    const { prNamesCell } = req<typeof import('../../steward/space/cell-wait.js')>('../../steward/space/cell-wait.js');
+    const c = (listChecklist(version).items as unknown as LookupCell[]).find((x) => x.id === cell);
+    const otherWriter = !!c?.writer && c.writer.seat.trim().toUpperCase() !== seat.trim().toUpperCase();
+    let cellPr = false;
+    if (!otherWriter) { try { cellPr = liveWorkNextContext(Date.now()).openPrs().some((pr) => prNamesCell(pr, cell)); } catch { cellPr = false; } }
+    return inferBlockAbout({ kind, about: '', otherWriter, cellPr }, policy.inferAbout);
+  } catch { return ''; }
+}
+
+type LookupCell = { readonly id: string; readonly status: string; readonly owner?: string; readonly writer?: { readonly seat: string; readonly at: string } };
+
+/** BLOCK-ANSWER-RUNNER-STATUS — the live lookups (E runner-status · F board-canon) over the run doctor's ledgers. Every source
+ *  is fail-soft (unreadable = not counted · the line names only what was read). */
+function liveLookups(nowMs: number, pull: { writerLeaseMin: number; doorPrHoldMin: number }) {
+  const { pregateGreenDir } = req<typeof import('../../commitment/pregate-receipt-dir.js')>('../../commitment/pregate-receipt-dir.js');
+  const { prNamesCell } = req<typeof import('../../steward/space/cell-wait.js')>('../../steward/space/cell-wait.js');
+  let receiptNames: string[] | null = null;
+  const receiptsFor = (pr: number): RunnerReceipt[] => {
+    const dir = pregateGreenDir();
+    try { receiptNames ??= readdirSync(dir); } catch { receiptNames = []; }
+    const out: RunnerReceipt[] = [];
+    for (const name of receiptNames.filter((n) => n.startsWith(`${pr}-`))) {
+      const parts = name.split('-');
+      if (parts.length < 3 || Number(parts[0]) !== pr) continue;
+      let status = '?'; let head = parts[1]!; let host = parts[2]!; let atMs = 0;
+      try { atMs = statSync(join(dir, name)).mtimeMs; } catch { continue; }
+      try {
+        const j = JSON.parse(readFileSync(join(dir, name, 'SUMMARY.json'), 'utf8')) as Record<string, unknown>;
+        if (typeof j.status === 'string') status = j.status;
+        if (typeof j.head === 'string') head = j.head;
+        if (typeof j.host === 'string') host = j.host;
+      } catch { /* the name still carries pr/head/host */ }
+      out.push({ pr, head, host, dir: join(dir, name), status, atMs });
+    }
+    return out;
+  };
+  let landRows: Array<{ pr: number; at: string; head: string; event: string; synthetic?: boolean }> | null = null;
+  const landedFor = (prs: readonly number[]) => {
+    if (landRows === null) {
+      try {
+        const { elanousStateRoot } = req<typeof import('../../autopilot/state-paths.js')>('../../autopilot/state-paths.js');
+        landRows = req<typeof import('../../land-graph/land-graph.js')>('../../land-graph/land-graph.js').readLedger(elanousStateRoot()) as unknown as typeof landRows;
+      } catch { landRows = []; }
+    }
+    return (landRows ?? []).filter((r) => r.event === 'landed' && !r.synthetic && prs.includes(r.pr)).map((r) => ({ pr: r.pr, at: r.at, head: r.head }));
+  };
+  const runFor = (id: string) => {
+    try {
+      const { runLedgerDir } = req<typeof import('../../self-implement/run-ledger-paths.js')>('../../self-implement/run-ledger-paths.js');
+      const { summarizeRunLedger } = req<typeof import('../../loop-agent/bodies/run-lifecycle-shared.js')>('../../loop-agent/bodies/run-lifecycle-shared.js');
+      const path = join(runLedgerDir(), `${id}.jsonl`);
+      const s = summarizeRunLedger(id, readFileSync(path, 'utf8'));
+      return s ? [{ runId: id, lastAt: s.lastAt, terminal: s.terminal?.cls ?? null, path }] : [];
+    } catch { return []; }
+  };
+  return (id: string, b: OpenBlock, cells: readonly LookupCell[], prs: Parameters<typeof blockFacts>[0]['prs']): { state?: 'none' | 'live' | 'stale'; line: string; ev?: RunnerEvidence } | null => {
+    if (id === 'runner-status') {
+      const refs = blockRefIds(b.refs);
+      const named = prs.filter((pr) => prNamesCell(pr, b.cell) || refs.prs.includes(pr.number));
+      const prNums = [...new Set([...refs.prs, ...named.map((pr) => pr.number)])];
+      const cell = cells.find((c) => c.id === b.cell);
+      const writer = cell?.writer && cell.writer.seat.trim().toUpperCase() !== b.by.trim().toUpperCase() ? cell.writer : null;
+      const ev: RunnerEvidence = {
+        prs: named.map((pr) => ({ number: pr.number, branch: pr.branch, updatedAt: pr.updatedAt, ...(pr.draft ? { draft: true } : {}) })),
+        landed: landedFor(prNums), receipts: prNums.flatMap(receiptsFor), runs: refs.runs.flatMap(runFor), writer,
+      };
+      return { ...runnerStatus(ev, nowMs, { leaseMin: pull.writerLeaseMin, prHoldMin: pull.doorPrHoldMin }), ev };
+    }
+    if (id === 'board-canon') {
+      const { activeBoardVersion } = req<typeof import('../../ops-dashboard/current-version.js')>('../../ops-dashboard/current-version.js');
+      const active = activeBoardVersion();
+      const cell = cells.find((c) => c.id === b.cell) ?? null;
+      return { line: boardCanonLine({ active, blockVersion: b.version, cellId: b.cell, cell }) };
+    }
+    return null;
+  };
 }
 
 /** The live apply deps: answer rows · resume rows · mail through the msg store (idempotent by key). */
@@ -99,10 +217,20 @@ export function liveApplyDeps(now: Date, by: string, auto: boolean, source: 'ste
       } catch { return false; }
     },
     resume: (b, reason) => {
-      try { appendFileSync(cellBlocksPath(root), `${JSON.stringify({ op: 'resume', at: now.toISOString(), version: b.version, cell: b.cell, by, on: b.on, reason })}\n`); return true; } catch { return false; }
+      try { appendFileSync(cellBlocksPath(root), `${JSON.stringify({ op: 'resume', at: now.toISOString(), version: b.version, cell: b.cell, by, on: b.on, reason })}\n`); }
+      catch { return false; }
+      // ASSIGN-ONE-DOOR — «풀로 돌림» is a request at DSP's door (path cos-auto · graphs/policies/stage-ledger/assign.yaml): the
+      // cell leaves its last holder for the pool; DSP / the next `work next` gives it a writer.
+      if (auto) {
+        try {
+          const { recordAssign } = req<typeof import('../stage-ledger/assign.js')>('../stage-ledger/assign.js');
+          recordAssign({ version: b.version, cell: b.cell, via: 'swap', field: 'writer', actor: 'COS', reason: `${source} ${reason} — the cell goes to the pool (was ${b.by})`, from: b.by, to: null }, 'done', { now });
+        } catch { /* the ledger never blocks an answer */ }
+      }
+      return true;
     },
     post: (key, m) => {
-      try { store ??= new MsgStore(); return store.appendWithProvenance({ from: voice, to: m.to, kind: m.kind, intent: m.intent as 'request', body: m.body, refs: m.refs }, key).id; } catch { return null; }
+      try { store ??= new MsgStore(); return store.appendWithProvenance({ from: m.from ?? voice, to: m.to, kind: m.kind, intent: m.intent as 'request', body: m.body, refs: m.refs }, key).id; } catch { return null; }
     },
     close: () => { try { store?.close(); } catch { /* closed */ } },
   };

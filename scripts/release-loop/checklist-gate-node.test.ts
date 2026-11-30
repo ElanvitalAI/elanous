@@ -110,7 +110,7 @@ test('same carry evidence closes the original only when title and owner also mat
 test('publish gate output preserves blocking yellows and postpub yellows for auto-approval', () => isolated(() => {
   addItem('0.2.6', { id: 'BLOCKED', title: 'Blocked before publish' });
   setItem('0.2.6', 'BLOCKED', { disposition: 'block' }, 'TC');
-  addItem('0.2.6', { id: 'LIFECYCLE', title: 'Post-publish proof', kind: 'postpub' });
+  addItem('0.2.6', { id: 'LIFECYCLE', title: 'Post-publish proof', kind: 'postpub', doneProof: { universe: 'ops-synthetic', command: 'eln sim run postpub' } });
   const result = runChecklistGate(context('0.2.6'));
   expect(result.publishBlockingYellow).toEqual(['BLOCKED', 'LIFECYCLE']);
 }));

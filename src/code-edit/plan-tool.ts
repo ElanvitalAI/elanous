@@ -35,6 +35,8 @@ export interface PlanWake {
 export interface PlanStep {
   step: string;
   status: PlanStepStatus;
+  /** Explicit absolute paths of files the user requested this step to deliver. */
+  artifacts?: string[];
   /** Required when `blocked`: why a person (or something outside the plan) is needed. */
   reason?: string;
   /** SEAT-STATE-ENUM: optional code for a `blocked` step — what kind of block it is (the seat reports this code, not `reason`). */
@@ -148,8 +150,10 @@ export function parseUpdatePlanArgs(
       return { ok: false, reason: `step ${i}: a waiting step needs wake {kind, target} — what wakes it (no wake = nobody ever resumes)` };
     }
     const until = typeof wakeRaw?.until === 'string' && wakeRaw.until.trim() ? wakeRaw.until.trim() : undefined;
+    if (s.artifacts !== undefined && (!Array.isArray(s.artifacts) || s.artifacts.length > 32 || s.artifacts.some((p: unknown) => typeof p !== "string" || !p.startsWith("/") || p.length > 4096 || p.includes("\0")))) return { ok: false, reason: `step ${i}: artifacts must be absolute file paths` };
     steps.push({
       step, status: status as PlanStepStatus,
+      ...(Array.isArray(s.artifacts) ? { artifacts: s.artifacts as string[] } : {}),
       ...(status === 'blocked' ? { reason } : {}),
       ...(code ? { code } : {}),
       ...(cause ? { cause } : {}),
@@ -213,6 +217,7 @@ export function buildUpdatePlanTool(): LLMToolSpec {
                   + 'res-approval = waiting for an RES approval to run (the steward answers these four itself), '
                   + 'hold = a HOLD on this work (does it apply, who lifts it), cell-scope = what a cell covers or who decides its assignment.',
               },
+              artifacts: { type: 'array', items: { type: 'string' }, description: 'Absolute file paths explicitly requested as deliverables for this step. Retain them in every plan update, including completion. Do not infer paths.' },
               wake: {
                 type: 'object',
                 description: 'Required for `waiting`: what resumes the step.',

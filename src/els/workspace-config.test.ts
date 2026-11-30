@@ -29,10 +29,16 @@ describe('workspace declaration', () => {
 test('repeated keys report the actual mapping line in YAML and JSON', () => {
   const yaml = 'version: 1\nseats:\n  A:\n    runtime: eln\n  B:\n    runtime: wrong\n    runtme: eln\n';
   const result = parseWorkspaceConfig(yaml, '/tmp/federation.yaml');
-  expect(result.errors).toContain('error: seats.B.runtime must be one of eln, codex, claude, grok, shell (/tmp/federation.yaml:6)');
+  expect(result.errors).toContain('error: seats.B.runtime must be one of eln, codex, claude, grok, agy, shell (/tmp/federation.yaml:6)');
   expect(result.errors).toContain('error: unknown key "runtme" in seats.B (/tmp/federation.yaml:7)');
   const json = '{\n "version": 1,\n "seats": {\n "A": {"runtme": "eln"},\n "B": {"runtme": "eln"}\n }\n}';
   expect(parseWorkspaceConfig(json, '/tmp/federation.json').errors).toContain('error: unknown key "runtme" in seats.B (/tmp/federation.json:5)');
+});
+
+test('agy hand seats parse with runtime agy (12-01 · HAND-CONTRACT §2a)', () => {
+  const parsed = parseWorkspaceConfig('version: 1\nseats:\n  HAND-AGY-1:\n    runtime: agy\n', '/tmp/federation.yaml');
+  expect(parsed.errors).toEqual([]);
+  expect(parsed.config!.seats['HAND-AGY-1']!.runtime).toBe('agy');
 });
 
 test('role and tag select a unique coordinator with reserved sections', () => {
@@ -60,4 +66,24 @@ spaces:
 `, '/tmp/federation.yaml').config!;
   const plan = workspacePlan(cfg, { workspaces: [{id: 'w1', name: 'HQ', coordinatorSeat: 'OP'}], tabs: [{id:'t1', workspaceId:'w1',label:'OP'}], panes: [{tab:'t1',pane:'p1',title:'OP',seat:'OP'}, {tab:'t1',pane:'p2',title:'extra',seat:null}] });
   expect(plan).toEqual(['= ok OP in HQ', '? unlisted extra (p2) — left open']);
+});
+
+test('FEDERATION-ONE-SHOT-UP: services, loops and a space with no coordinator seat', () => {
+  const ok = parseWorkspaceConfig(`version: 1
+services: { els: { launchd: dev.elanous.els } }
+loops: { guardian: { space: SUP } }
+seats: { HAND-01: {} }
+spaces: { HND: { seats: [HAND-01] } }
+`, '/tmp/federation.yaml');
+  expect(ok.errors).toEqual([]);
+  expect(ok.config!.services).toEqual({ els: { launchd: 'dev.elanous.els' } });
+  expect(ok.config!.loops).toEqual({ guardian: { space: 'SUP' } });
+  expect(ok.config!.spaces.HND).toEqual({ coordinator: '', seats: ['HAND-01'] });
+  const bad = parseWorkspaceConfig(`version: 1
+services: { els: { launchd: 'bad label' } }
+loops: { Guardian: { space: SUP }, guardian: { spce: SUP } }
+`, '/tmp/federation.yaml');
+  expect(bad.errors.join('\n')).toContain('services.els.launchd must be a launchd label');
+  expect(bad.errors.join('\n')).toContain('invalid loop Guardian');
+  expect(bad.errors.join('\n')).toContain('unknown key "spce" in loops.guardian');
 });

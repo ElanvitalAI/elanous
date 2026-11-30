@@ -4,6 +4,8 @@
  *   self-wake   F · a seat's mail to itself → a scheduled wake the seat's TUI arms (ScheduleWakeup door)
  *   coach-note  F · a coach context injection → one note line per 30 min in the seat's next turn
  *   folded      G · a non-urgent post to a saturated receiver → one digest line in the receiver's next turn
+ *   proxy-digest · PROXY-LANE-P0-EXEMPT · a proxy info post at normal priority → ONE digest MAIL ROW (every body · the count)
+ *                 written when the receiver next starts a turn (`flushProxyDigest` in proxy-lane.ts) — never a coach line
  *   retro-turn  · a graph retro step (op-retro) → ONE internal turn (origin retro) the seat's TUI opens directly — never a
  *                 ScheduleWakeup entry, so the wake cap and late-wake folding cannot swallow it (11-25 OP retro loss)
  *
@@ -17,7 +19,7 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { coachNoteText, foldedDigestText } from '../kit/mail-route/digest.js';
 import { MAIL_ROUTE_POLICY_DEFAULTS, readMailRoutePolicy, windowDue } from '../kit/mail-route/policy.js';
 
-export type DivertedLedger = 'self-wake' | 'coach-note' | 'folded' | 'retro-turn';
+export type DivertedLedger = 'self-wake' | 'coach-note' | 'folded' | 'retro-turn' | 'proxy-digest';
 
 export interface DivertedEntry {
   /** Receiver seat (the ledger's owner). */

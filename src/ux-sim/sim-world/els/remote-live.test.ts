@@ -16,6 +16,8 @@ test('ELS remote live-turn, silent-host, busy-seat steer and shortcuts-popup sce
       ['E-SEAT-STEER-BUSY-SHELL', 'pass'], ['E-LIVE-CWD-OSC7', 'pass'],
       // ELS-SHORTCUTS-POPUP: the ctrl+b ? popup scenario.
       ['E-SHORTCUTS-POPUP', 'pass'],
+      // REMOTE-UPDATE-TRANSPORT: seatless remote tabs migrate · herdr skipped · a failed remote host is a guardian incident.
+      ['E-REMOTE-SEATLESS-MIGRATE', 'pass'], ['E-REMOTE-FAIL-INCIDENT', 'pass'],
     ]);
     for (const row of result.scenarios) {
       expect(existsSync(join(row.dir, 'events.jsonl'))).toBe(true);

@@ -41,6 +41,9 @@ describe('org map defaults = today', () => {
     expect(orgParentOf(DEFAULT_ORG, 'TC-ADV')).toBe('TC');
     expect(orgParentOf(DEFAULT_ORG, 'TC')).toBe('OP');
     expect(orgParentOf(DEFAULT_ORG, 'OP')).toBe('CEO');
+    // AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x): AUD leads the sup space · no duty · its parent is OP (OP decides)
+    expect([DEFAULT_ORG.seats.AUD!.role, DEFAULT_ORG.spaces.sup, orgParentOf(DEFAULT_ORG, 'AUD')]).toEqual(['steward', { leader: 'AUD' }, 'OP']);
+    expect(Object.entries(DEFAULT_ORG.duties).filter(([, s]) => s === 'AUD')).toEqual([]);
   });
   test('no federation.yaml → defaults; orgDuty never throws', () => {
     const root = mkdtempSync(join(tmpdir(), 'org-none-'));
@@ -104,7 +107,7 @@ describe('sim: org changes mid-run', () => {
     expect(m.duties.veto).toBe('JUD');
     expect(orgParentOf(m, 'JUD')).toBe('OP');
     expect(c.posted.filter(p => p.to === 'TC' && p.refs.some(r => r === 'forwarded:7' || r === 'forwarded:8')).length).toBe(2);
-    expect(c.posted.filter(p => p.body.startsWith('[org · 정보')).map(p => p.to).sort()).toEqual(['GUARDIAN', 'JUD', 'RELEASE-ROCKET', 'TC', 'TC', 'TC']);   // KPI-OWNERS: the kingdom leaders are the loop agents
+    expect(c.posted.filter(p => p.body.startsWith('[org · 정보')).map(p => p.to).sort()).toEqual(['GUARDIAN', 'RELEASE-ROCKET', 'TC', 'TC', 'TC', 'TRAIN-MANAGER']);   // KPI-OWNERS: the kingdom leaders are the loop agents
     expect(validateOrg(m)).toEqual([]);
   });
 
@@ -168,7 +171,7 @@ describe('sim: org changes mid-run', () => {
     expect(j.duties.brand).toBe('MK');
     expect(j.parents['TC-ADV']).toBe('TC');
     await c.run('org', 'show', '--status-row');
-    expect(c.outs.at(-1)!.startsWith('org · 9 seats · 7 spaces · 19 duties · default')).toBe(true);
+    expect(c.outs.at(-1)!.startsWith('org · 13 seats · 11 spaces · 19 duties · default')).toBe(true); // DSP-DISPATCHER + AUD-SUP-REPRESENTATIVE (AUD · sup) + RNR 착지 A (TRAIN-MANAGER · landing)
     expect(existsSync(join(root, 'state'))).toBe(false);
   });
 });

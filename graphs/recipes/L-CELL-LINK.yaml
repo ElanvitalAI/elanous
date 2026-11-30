@@ -1,0 +1,24 @@
+# L-CELL-LINK — 착지가 칸을 인용하지 않아 초록으로 안 흐름
+schema: recipe/1
+id: L-CELL-LINK
+title: "착지가 칸을 인용하지 않아 초록으로 안 흐름"
+signals:
+  - { source: pulse, match: "green-linkage" }
+  - { source: top-blocker, match: "green-linkage" }
+words: ["칸 닫음", "근거", "evidence"]
+check:
+  - "eln pulse throughput"
+  - "eln release checklist landed-but-yellow"
+device:
+  state: present
+  name: "throughput-controller L-CELL-LINK ⊕ land-graph main-cell-link"
+  evidence: "src/land-graph/main-cell-link.ts"
+manual:
+  - "착지 PR 을 칸 근거에 더함: eln release checklist evidence add <ID> 'PR #<N>'"
+  - "PR 본문에 «칸 닫음: <ID>» 한 줄"
+owner: "OP → 작성자"
+lesson: "칸을 인용하지 않는 착지는 영원히 초록이 되지 않는다"
+source:
+  date: "2026-11-26"
+  refs: ["#40321"]
+  absorbed: "docs/conductor/FEATURE-SHIP-ACCELERATION.md §1c 지렛대 표"

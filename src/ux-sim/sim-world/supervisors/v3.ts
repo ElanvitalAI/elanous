@@ -29,7 +29,7 @@ const V2: Readonly<Record<string, { kpi: string; target: number; max: number; co
   'run-doctor': { kpi: 're_success_ratio', target: 0.5, max: 4, cool: 30, esc: 120, l0: 'TC', body: { window_h: 24, settle_min: 60, retry_max_age_h: 6, loop_exception_min: 5, rail_window_min: 20, loop_normalize_attempts: 2, loop_case_sla_min: 60 } },
   'train-manager': { kpi: 'hot_file_churn_refusals', target: 0, max: 3, cool: 30, esc: 90, l0: 'TC', body: { churn_window_min: 60 } },
   'release-rocket': { kpi: 'late_milestones', target: 0, max: 2, cool: 60, esc: 30, l0: 'OP', body: { grace_min: 15, waiver_window_min: 120 } },
-  'hand-steward': { kpi: 'idle_hands_with_ready_cells', target: 0, max: 3, cool: 45, esc: 60, l0: 'OP', body: {} },
+  'hand-steward': { kpi: 'idle_hands_with_ready_cells', target: 0, max: 7, cool: 45, esc: 60, l0: 'OP', body: {} }, // max 7 = ASSIGN-ACTIVE (11-30)
 };
 
 function ports(stateRoot: string, id: string, supervisor: string) {
@@ -150,7 +150,9 @@ const deeper: readonly SimWorldScenario[] = [
           const breachCards = posts.filter(x => x.key.startsWith('kpi-breach:')).length;
           const lostCards = posts.filter(x => x.key.startsWith('subject-lost:')).length;
           if (breachCards > episodes || lostCards > lostEp) return fail('l0-flood', `${id} seed ${seed}: breach cards ${breachCards} > episodes ${episodes} or lost cards ${lostCards} > ${lostEp}`);
-          if (posts.some(x => x.to !== card.supervisor)) return fail('wrong-l0', `${id} seed ${seed}`);
+          // LOOP-READ-INCIDENT: subject-lost goes to its incident owner (GUARDIAN · the guardian's own → TC), everything else to the L0
+          const lostOwner = card.address === 'GUARDIAN' ? 'TC' : 'GUARDIAN';
+          if (posts.some(x => (x.key.startsWith('subject-lost:') ? x.to !== lostOwner : x.to !== card.supervisor))) return fail('wrong-l0', `${id} seed ${seed}`);
         }
       }
       ctx.recorder.event('sup:v3-soak', { agents: Object.keys(V2).length, seeds: 5, hours: 24 });

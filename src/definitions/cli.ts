@@ -22,7 +22,7 @@ function changes(a: unknown, b: unknown, prefix = ''): string[] {
 export function registerDefinitionCommands(program: Command): void {
   const def = program.command('def').description('Inspect supported YAML definitions');
   def.command('schema <kind>').description('Show available definition schema information').action((kind: string) => {
-    if (kind === 'ops-policy') { console.log(JSON.stringify({ kind, apiVersion: 'elanous.ai/ops-policy-v1', keys: ['apiVersion', 'mailRoute', 'allocationBudget'] }, null, 2)); return; }
+    if (kind === 'ops-policy') { console.log(JSON.stringify({ kind, apiVersion: 'elanous.ai/ops-policy-v1', keys: ['apiVersion', 'mailRoute', 'allocationBudget', 'msgLedgerLock'] }, null, 2)); return; }
     if (kind !== 'agent') {
       console.error(`schema unavailable for ${kind}; supported: agent (root keys only)`);
       process.exitCode = 1;

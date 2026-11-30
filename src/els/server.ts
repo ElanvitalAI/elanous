@@ -34,6 +34,7 @@ import { BatonLease, type BatonActor, type BatonAlert } from './baton.js';
 import { readUnreadCount } from '../msg/msg-store.js';
 import { createElsCore, type ElsCore, type ElsPty, type ElsResult } from './core.js';
 import { elsJournalPath, loadJournal, saveJournal } from './journal.js';
+import { LAYOUT_OPS, recordLayout } from './layout-audit.js';
 import { warmLoginEnv } from './login-env-handoff.js';
 import { holderPty, consumeScreenSnapshot, reattachHolder, restoreScreenFromSnapshot, sweepOrphanHolderResidue } from './holder.js';
 import { doPolicy, startElsHttp, type ElsHttpBind } from './http.js';
@@ -1314,6 +1315,17 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     void ready
       .then((core) => core ? dispatch(core, request, spawnParent, stateRoot, uid, pid, seatLookup, baseline, firstSeat, sendAuditDir, effectiveToolDoor, false, paneSeat, role.kind === 'hand' || (role.kind === 'op' && !isServerOwnerRole(role)) ? role.pane : undefined, (denied, reason) => guard?.audit(denied, effectiveRole, reason, pid, claimedPid), claimedPid, issued?.current, issued && (effectiveRole.kind === 'hand' || effectiveRole.kind === 'peer' ? effectiveRole.seat : effectiveRole.kind === 'op' ? 'OP' : undefined), guard ? r => guard.authorize(effectiveRole, r) : undefined) : { exitCode: 1, message: 'els: the server is stopping' } as ElsResult)
       .catch((error: unknown): ElsResult => ({ exitCode: 1, message: `els: ${error instanceof Error ? error.message : String(error)}` }))
+      // ORG-CHANGE-ALWAYS-TO-OP (대표 11-30 «배치도 그렇고요 els»): one layout-audit line per successful layout request — who
+      // moved / opened / closed what (ids only · fail-soft · src/els/layout-audit.ts)
+      .then(async (result) => {
+        if (LAYOUT_OPS.includes(request.op) && result.exitCode === 0) {
+          const issuedSeat = issued && (effectiveRole.kind === 'hand' || effectiveRole.kind === 'peer' ? effectiveRole.seat : effectiveRole.kind === 'op' ? 'OP' : undefined);
+          let actor = paneSeat ?? (issuedSeat || undefined);
+          if (!actor) { try { actor = (await firstSeat())?.seat; } catch { actor = undefined; } }
+          recordLayout(stateRoot, request, result, actor ?? (isServerOwnerRole(role) ? 'owner' : undefined));
+        }
+        return result;
+      })
       .then(answer);
   };
   const handleLine = (line: string): void => {

@@ -24,7 +24,7 @@ manifest:
     facts: []
   provides:
     agent: guardian
-    kpis: [unnormalized_cases, host_load_per_cpu, orphans_over_2h, hand_utilization, hand_ready_per_idle, hand_first_turn_fail_rate, land_slot_wait_p50, op_wakes_per_hour, block_auto_answer_share]
+    kpis: [unnormalized_cases, host_load_per_cpu, orphans_over_2h, hand_utilization, hand_ready_per_idle, hand_first_turn_fail_rate, land_slot_wait_p50]
     nodes: [guardian.pulse]   # tier ② — src/guardian-agent/pulse.ts runResidentPulse (+ its tests · guardian sims)
 identity:
   id: guardian
@@ -34,6 +34,9 @@ identity:
 supervisor:
   duty: resource-supervision   # L0 by duty = OP (org map: resource-supervision → OP · the RES seat has no reader since 11-25 · KPI-OWNERS 11-29) · 돈은 OP
   # CORE D18 — the graphs this agent supervises are the top-level `supervises:` (one place · lint checks the pair)
+# LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십»): the els space this agent is a member of — its `els ls` loop row and
+# its view tab (`els loop open guardian`) live there · absent = the space of the L0 seat. 감독 공간 SUP(loop-tabs.yaml 과 같은 공간) — L0 자리 GUARDIAN 은 루프 자리라 기본값이면 OP 로 올라간다.
+space: SUP
 goal: "호스트 load/ncpu ≤ 1.0 · 2시간 넘은 고아 0 · 미정상화 사건 0 — 자원이 늘 건강하게 있게"
 policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · change behaviour here, not in code)
   # ── 본체 KPI ──
@@ -44,10 +47,6 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   burst_hosts_ready_min: 1
   unnormalized_cases_max: 0   # kit/case-ledger: every case not resolved (open or escalated) — DETECT-TO-ACTION
   subs_kpi_breached_max: 0   # GUARDIAN-KPI-FROM: sub rows of the pulse snapshot (last-pulse.json kpi[]) whose own KPI is missed (ok false)
-  # BLOCK-AUTO-ANSWER (대표 11-29 20:5x) — the mail steward (graphs/triggers/steward-mail.yaml · supervised below) keeps OP's
-  # wakes per hour (wake-now ⊕ one per digest window · last hour) at most this, and answers most blocks on OP by its table
-  op_wakes_per_hour_max: 20
-  block_auto_answer_share_min: 50
   bus_reader_window_h: 24   # kit/bus-post (CONTEXT-BUS-FEDERATION ③): the L0 acked a bus digest within this window = it reads the bus (else mail)
   # ── 임대관 (손 수 · 제안 박자) ──
   scale_ratio: 2   # ready cells ≥ this × idle hands → propose remote hand tabs
@@ -70,6 +69,17 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   key_refresh_timeout_sec: 45   # one codex app-server refresh run is bounded by this (measured 0.3–0.6 s on a live home)
   key_refresh_card_every_h: 24   # refresh not verified → ONE relogin card (decisions) per home per this window
   key_unrefreshed_max: 0   # KPI: homes with access expiry inside key_refresh_before_h after the refresh
+  # REMOTE-CRED-MIRROR-FRESH (대표 11-30 05:2x «원격탭 codex 전체 자격 미러 · 수호자 책임»): every remote tab host (els/hosts.json)
+  # holds every owner codex account as a fresh access mirror and no lapsed static lease — proven on the remote disk each spawn
+  remote_cred_min_left_h: 72   # a mirrored access token with less than this left → push the owner's (the owner refreshes at key_refresh_before_h)
+  remote_cred_lag_min: 30   # the owner's token newer than the mirror's by more than this → the owner refreshed after the last push → push
+  remote_lease_renew_before_h: 12   # a live static lease with less than this left is renewed (a lapsed lease fails the remote key resolver closed)
+  remote_lease_ttl_h: 72   # the renewed lease's lifetime
+  remote_cred_retry_min: 30   # one push / renew try per host per this window
+  remote_cred_card_every_h: 6   # still abnormal after the try (or a config gap no port fixes) → one card per host per this window
+  remote_cred_probe_timeout_sec: 20   # one ssh metadata probe is bounded by this
+  remote_cred_push_timeout_sec: 120   # one owner-side mirror push / lease run is bounded by this
+  remote_cred_broken_max: 0   # KPI: remote tab hosts whose mirror is partial / stale or a lease lapsed after the try
   # ── 서브 박자 (cadence · TTL of one spawn line) ──
   pulse_every_min: 15
   pulse_ttl_min: 5
@@ -134,9 +144,6 @@ kpis:   # the first is the one the retro and the v3 reflection read (본다 → 
   - { name: land_slot_wait_p50, at_most: $policies.land_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.land.kpi.waitP50 } }
   # BURST-READY — the res-burst-lease snapshot (src/res-graphs/res-nodes.ts window-done · kpi_file) · a failed ready run = one incident (kit/incident)
   - { name: burst_hosts_ready, at_least: $policies.burst_hosts_ready_min, unit: "호스트", from: { file: burst-ready.json, path: ready } }
-  # BLOCK-AUTO-ANSWER — the mail steward's snapshot (src/kit/mail-route/steward-mail-shadow.ts writeStewardKpi · every 10 min)
-  - { name: op_wakes_per_hour, at_most: $policies.op_wakes_per_hour_max, unit: "깨움/h", from: { file: steward-mail.json, path: opWakesPerHour } }
-  - { name: block_auto_answer_share, at_least: $policies.block_auto_answer_share_min, unit: "%", from: { file: steward-mail.json, path: blockAutoAnswerShare } }
 done_when:
   - "두 맥박 연속 load/ncpu 1.0 넘는 호스트 없음"
   - "주인 없이 2시간 넘은 시험 우주 없음"
@@ -170,7 +177,8 @@ supervises:
   - { graph: hand-pool, kpis: [hand_utilization, hand_ready_per_idle, hand_first_turn_fail_rate] }   # 손 풀 (HAND-POOL-LEDGER-SCALE · 수요 신호 = hand-steward)
   - { graph: stage-slots, kpis: [land_slot_wait_p50] }   # 단계 슬롯 (STAGE-SLOTS-BY-PRESSURE · 착지 슬롯 ⊕ 원격 착지 레인 · 신호 = land graph)
   # ── KPI-OWNERS (대표 11-29 16:2x) — every live detector names one owner; this supervisor keeps these (each graph names loop:guardian@1 back) ──
-  - { graph: steward-mail, kpis: [unanswered_mail_past_sla, op_wakes_per_hour, block_auto_answer_share] }   # 우체국(post) · 조율자 우편 깨움 판정 · block 자동 답
+  # OP-CHIEF-OF-STAFF (11-30): steward-mail is a loop agent now (graphs/loop-agents/steward-mail) — it keeps op_wakes_per_hour ·
+  # block_auto_answer_share itself (KPI-OWNERS · a from_agent shim is owned by its agent); OP mail SLA stays here (cond-watch-sweep).
   - { graph: cond-watch-sweep, kpis: [unanswered_mail_past_sla] }    # 우체국(post) · 우편 조건 감시 R5
   - { graph: decision-bus, kpis: [unanswered_mail_past_sla] }        # 우체국(post) · 결정 → HQ 버스 포인터 · 미읽음 카드
   - { graph: rail-watch, kpis: [subs_kpi_breached] }                 # 우체국(post) sub absorbs: rail-watch (레일 회귀 즉시 카드)
@@ -179,6 +187,10 @@ supervises:
   - { graph: op-bulletin, kpis: [missing_heartbeats] }               # 연방 맥박 · 30분 공보
   - { graph: op-pulse, kpis: [missing_heartbeats] }                  # 연방 맥박 · OP 구조 박동
   - { graph: op-silence-absent, kpis: [missing_heartbeats] }         # 연방 맥박 · eln OP 침묵
+  # ── OUTCOME-CHECK-ONE (대표 11-30 05:4x «밤사이 구멍 14») — «예정된 사건의 부재» → kit/incident (each graph names loop:guardian@1 back) ──
+  - { graph: outcome-mail-unseen-absent, kpis: [unanswered_mail_past_sla] }   # 우체국(post) · eln OP 읽음 0 ⊕ 미읽음 (⑦)
+  - { graph: outcome-wake-unconfirmed, kpis: [unanswered_mail_past_sla] }     # 우체국(post) · 깨움 길 고장 (⑭) · op_wakes_per_hour 는 steward-mail 몫(OP-CHIEF-OF-STAFF)
+  - { graph: outcome-kpi-breach-unacted, kpis: [hand_ready_per_idle] }        # 손 풀 · KPI 위반 중 행동 없음 (⑥)
   - { graph: release-traffic, kpis: [host_load_per_cpu] }            # 임대관(lease) sub absorbs: release-traffic
   - { graph: res-burst-lease, kpis: [host_load_per_cpu, burst_hosts_ready] }   # 임대관(lease) sub absorbs: res-burst-lease · 유료 버스트 호스트 준비 상태
   - { graph: world-sweep, kpis: [unnormalized_cases] }               # 세계 원장 스윕
@@ -221,6 +233,10 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: refresh-key, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: relogin-card }   # eln loop guardian key-refresh --home <CODEX_HOME> (codex app-server account/read refreshToken · verified)
   - { id: relogin-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }   # one decisions card (category secret) with the exact relogin steps
   - { id: exposure-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
+  - { id: mirror-push, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: remote-cred-card }   # eln codex mirror push <host> (owner · refresh-free) → re-probe
+  - { id: lease-renew, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: remote-cred-card }   # eln secret lease <ENV> --to <host> (allow-list) → re-probe
+  - { id: remote-cred-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
+  - { id: owner-account-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: reap-run, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: retry-once, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: classify, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }
@@ -403,12 +419,12 @@ subs:   # 서브 루프 에이전트 7 (FEDERATION-ORG §2 · GUARDIAN §2) — 
     name: 열쇠지기
     duty: 자격·비밀 (메타만 · 값 0) · 노출 차단
     absorbs: [secret-exposure, cred-push, relogin-watch]
-    actions: [refresh-key, relogin-card, stale-key-card, exposure-card]
-    policies: [key_stale_days, key_alert_every_h, key_refresh_before_h, key_refresh_after_days, key_refresh_retry_min, key_refresh_timeout_sec, key_refresh_card_every_h, key_unrefreshed_max]
-    kpi: { text: "만료 사고 0 · 노출 0 · 만료 48h 이내 미갱신 0", name: key_incidents, at_most: $policies.key_incidents_max }
+    actions: [refresh-key, relogin-card, stale-key-card, exposure-card, mirror-push, lease-renew, remote-cred-card, owner-account-card]
+    policies: [key_stale_days, key_alert_every_h, key_refresh_before_h, key_refresh_after_days, key_refresh_retry_min, key_refresh_timeout_sec, key_refresh_card_every_h, key_unrefreshed_max, remote_cred_min_left_h, remote_cred_lag_min, remote_lease_renew_before_h, remote_lease_ttl_h, remote_cred_retry_min, remote_cred_card_every_h, remote_cred_probe_timeout_sec, remote_cred_push_timeout_sec, remote_cred_broken_max]
+    kpi: { text: "만료 사고 0 · 노출 0 · 만료 48h 이내 미갱신 0 · 원격 미러 부분/낡음·임대 만료 0", name: key_incidents, at_most: $policies.key_incidents_max }
     every_min: $policies.keys_every_min
     ttl_min: $policies.keys_ttl_min
-    events: [credential-expiring]
+    events: [credential-expiring, owner-credential-refreshed]   # owner-credential-refreshed = an owner home's last_refresh moved (push the new access token now)
     node: pulse
     kind: resource-check
     resource_check:
@@ -436,6 +452,58 @@ subs:   # 서브 루프 에이전트 7 (FEDERATION-ORG §2 · GUARDIAN §2) — 
               to: OP
               body: "[수호자·열쇠지기 · 자격 정지] {id} — {facts.why|or:stale} (마지막 갱신 {facts.lastRefresh|or:없음}). 재로그인/갱신은 주인 한 곳에서(memory codex-token-single-owner)."
               log: "stale {id}"
+        remote-mirror-fresh:   # REMOTE-CRED-MIRROR-FRESH — remote tab hosts (els/hosts.json) · the remote disk vs the owner's homes (metadata only)
+          rows: remote-credential
+          normal_if: { facts: { mirror: [ok, unreachable, config-missing] } }   # config-missing = a fact only: eln reads auth alone, the codex CLI launcher writes its own trust entry (no card · no question)
+          why:
+            normal: "{facts.why}"
+            abnormal: "{facts.why}{?act.ran: · {act.line|slice:160}}{!act.ran:{?act.tried: · retry after remote_cred_retry_min}}"
+          act: { action: mirror-push, when: { facts: { mirror: [partial, stale] } }, retry_min: $policies.remote_cred_retry_min, mark: "mirror-push:{id}", normalizes: true }
+          cards:
+            - action: remote-cred-card
+              when: { facts: { mirror: [partial, stale] } }
+              after_failed_act: true
+              every_h: $policies.remote_cred_card_every_h
+              mark: "remote-cred:{id}"
+              key: "guardian-remote-cred:{id}:{day}"
+              ref: key
+              to: OP
+              body: "[수호자·열쇠지기 · 원격 자격 미러 실패] {id} — {facts.why}{?act.line: · {act.line|slice:200}}. 주인 호스트에서 `eln codex mirror push {id}` 를 다시 돌리고 원격 ssh·설치본을 본다 · refresh 토큰은 옮기지 않는다(memory codex-token-single-owner)."
+              log: "remote-cred {id}"
+        owner-account-distinct:   # OWNER-ACCOUNT-DISTINCT — the owner's codex homes are different accounts (11-28 22:04: default overwritten with third)
+          rows: owner-account
+          normal_if: { status: [ok] }
+          why:
+            normal: "주인 홈 {facts.homes} 계정 서로 다름{?facts.unknown: · 계정 모름 {facts.unknown|join:,}}"
+            abnormal: "같은 계정 {facts.dups|join:,}"
+          cards:
+            - action: owner-account-card
+              when: { status: [duplicate] }
+              every_h: $policies.remote_cred_card_every_h
+              mark: "owner-account-dup"
+              key: "guardian-owner-account-dup:{facts.dups|join:+}:{day}"
+              ref: key
+              to: OP
+              body: "[수호자·열쇠지기 · 주인 홈 계정 겹침] {facts.dups|join:,} — 두 CODEX_HOME 이 같은 계정이다(한 계정 한도를 둘로 세고 회전이 무너진다). 덮인 홈을 원래 계정으로 재로그인(주인 호스트 · aside → 텔레그램) 뒤 미러를 다시 push. 값·id 는 옮기지 않았다(해시 비교)."
+              log: "owner-account-dup {facts.dups}"
+        remote-lease-live:   # an expired / soon-expiring static lease on a remote host fails its key resolver closed (every TUI turn)
+          rows: remote-credential
+          normal_if: { facts_not: { lease: [dead] } }
+          why:
+            normal: "{?facts.lease=unknown:not measured}{!facts.lease=unknown:no lapsed lease}"
+            abnormal: "{facts.deadLeases|join:,}{?act.ran: · {act.line|slice:160}}{!act.ran:{?act.tried: · retry after remote_cred_retry_min}}"
+          act: { action: lease-renew, when: { facts: { lease: [dead] } }, retry_min: $policies.remote_cred_retry_min, mark: "lease-renew:{id}", normalizes: true }
+          cards:
+            - action: remote-cred-card
+              when: { facts: { lease: [dead] } }
+              after_failed_act: true
+              every_h: $policies.remote_cred_card_every_h
+              mark: "remote-lease:{id}"
+              key: "guardian-remote-lease:{id}:{day}"
+              ref: key
+              to: OP
+              body: "[수호자·열쇠지기 · 원격 임대 만료] {id} — {facts.deadLeases|join:,}{?act.line: · {act.line|slice:200}}. 만료 임대는 그 호스트의 키 해석을 닫아 매 턴을 실패시킨다 — 허용 목록에 없으면 `eln secret lease <ENV> --to {id}` 의 허용 여부는 OP 결정."
+              log: "remote-lease {id}"
         secret-exposure:
           rows: exposure   # the secret-exposure scan (shadow) — a row is gone when the scan no longer sees it
           normal_if: { status: [ok] }
@@ -453,11 +521,16 @@ subs:   # 서브 루프 에이전트 7 (FEDERATION-ORG §2 · GUARDIAN §2) — 
         creds: { rows: credential }
         stale: { rows: credential, where: { status: [stale] } }
         exposures: { rows: exposure }
+        remote: { rows: remote-credential }
+        remoteBroken: { rows: remote-credential, where: { status: [partial, stale, lease-dead] } }
+        ownerDup: { rows: owner-account, where: { status: [duplicate] } }
       line:
-        value: "{rows.keys.facts.value} · 만료 {policies.key_refresh_before_h}h 이내 미갱신 {rows.keys.facts.soon|len}{?rows.keys.facts.soon: ({rows.keys.facts.soon})}"
+        value: "{rows.keys.facts.value} · 만료 {policies.key_refresh_before_h}h 이내 미갱신 {rows.keys.facts.soon|len}{?rows.keys.facts.soon: ({rows.keys.facts.soon})}{?count.remote: · 원격 미러 {count.remote} 중 고장 {count.remoteBroken}}{?count.ownerDup: · 주인 홈 계정 겹침 {count.ownerDup}}"
         ok:
           - { at_most: { path: rows.keys.facts.soon, max: $policies.key_unrefreshed_max } }
           - { zero: [count.stale, count.exposures], when_nonzero: [count.creds, count.exposures] }
+          - { at_most: { path: count.remoteBroken, max: $policies.remote_cred_broken_max } }
+          - { at_most: { path: count.ownerDup, max: $policies.remote_cred_broken_max } }
     detectors:
       - id: credential-expiring   # KEYS-PROACTIVE-REFRESH (대표 11-28 «가정이 아니라 증명»)
         normal: "every credential home (elanous codex rows ⊕ llm-accounts homes) has more than key_refresh_before_h of access left and refreshed within key_refresh_after_days — proven by last_refresh on disk"
@@ -469,6 +542,21 @@ subs:   # 서브 루프 에이전트 7 (FEDERATION-ORG §2 · GUARDIAN §2) — 
         normalize: []
         out_of_policy: "relogin happens at the token's single owner — the guardian never touches credential values"
         escalate: { to: OP, sla_min: $policies.key_alert_every_h }
+      - id: remote-mirror-fresh   # REMOTE-CRED-MIRROR-FRESH (대표 11-30 05:2x)
+        normal: "every remote tab host (els/hosts.json) holds every connected owner codex account as an access-only mirror with more than remote_cred_min_left_h left, not older than the owner's last refresh, — proven on the remote disk (a missing config.toml is named in the why, not a case)"
+        normalize: [mirror-push]
+        out_of_policy: "the owner-side push failed or the disk still lags — the host's ssh / install is OP's · the refresh token never leaves the owner"
+        escalate: { to: OP, sla_min: $policies.remote_cred_retry_min }
+      - id: owner-account-distinct
+        normal: "every owner codex home (default · named accounts) holds a different account — compared by a hash of the account id"
+        normalize: []
+        out_of_policy: "relogin of the overwritten home is the token owner's act (one card to OP)"
+        escalate: { to: OP, sla_min: $policies.remote_cred_retry_min }
+      - id: remote-lease-live
+        normal: "no remote tab host holds an expired (or inside remote_lease_renew_before_h) static lease — a lapsed lease fails its key resolver closed"
+        normalize: [lease-renew]
+        out_of_policy: "the lease is not allow-listed for that host (eln secret lease refuses) — whether it may go there is OP's decision"
+        escalate: { to: OP, sla_min: $policies.remote_cred_retry_min }
       - id: secret-exposure
         normal: "no secret-shaped string in logs · decisions · context"
         normalize: []

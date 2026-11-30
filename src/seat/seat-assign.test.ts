@@ -61,7 +61,7 @@ describe('seatAssign', () => {
     const { deps, calls } = harness({}, [live]);
     const result = await seatAssign({ seat: 'HAND-ELN-ELS', cellId: 'IDLE-1', actor: 'OP', force: true, why: 'reassign' }, deps);
     expect(result.ok).toBe(true);
-    expect(calls.assign).toEqual([['0.3.36', 'IDLE-1', 'HAND-ELN-ELS', { actor: 'OP', reason: 'reassign · force past live writer TC-H-CX-7 #40100' }]]);
+    expect(calls.assign).toEqual([['0.3.36', 'IDLE-1', 'HAND-ELN-ELS', { actor: 'OP', reason: 'reassign · force past live writer TC-H-CX-7 #40100', force: true }]]);
     expect(calls.logs).toEqual(['seat.assign.force-past-writer', 'seat.assign']);
   });
 

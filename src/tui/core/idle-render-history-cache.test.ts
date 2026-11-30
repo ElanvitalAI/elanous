@@ -6,6 +6,7 @@
  */
 import { expect, test } from 'bun:test';
 import type { SerializedMessage } from '../../session/index.js';
+import { createIdleSidetabTickGate } from '../../kit/tui-idle-cpu/index.js';
 import { createNextTuiPublicHistoryView } from '../entry.js';
 import { createNextTuiHistoryCache } from './render.js';
 
@@ -51,4 +52,23 @@ test('the memoised public view still reflects new messages, busy flips and tab e
   expect(grown).not.toBe(first);
   expect(grown.at(-1)?.content).toBe('새 질문');
   expect(publicView(messages, true)).not.toBe(grown);
+});
+
+test('idle sidetab 1s tick skips redundant redraws when snapshot is unchanged and repaints on state or busy change', () => {
+  const gate = createIdleSidetabTickGate();
+  let renders = 0;
+  const steadySnapshot = JSON.stringify({ selected: 0, rows: [{ id: 's-1', title: 'idle' }], rich: null });
+  for (let tick = 0; tick < 60; tick++) { // 출처: 내부 문서 `ELS-SIDETAB-SERVER` «기존 1초 갱신» — 60s idle window.
+    if (gate.shouldRender(steadySnapshot, false)) renders += 1;
+  }
+  expect(renders).toBe(1);
+  // Row change triggers exactly one redraw, then idle ticks stay silent again.
+  const updatedSnapshot = JSON.stringify({ selected: 0, rows: [{ id: 's-1', title: 'idle' }, { id: 's-2', title: 'new' }], rich: null });
+  expect(gate.shouldRender(updatedSnapshot, false)).toBe(true);
+  expect(gate.shouldRender(updatedSnapshot, false)).toBe(false);
+  // Busy turn continues painting each tick; returning to idle paints once then stops.
+  expect(gate.shouldRender(updatedSnapshot, true)).toBe(true);
+  expect(gate.shouldRender(updatedSnapshot, true)).toBe(true);
+  expect(gate.shouldRender(updatedSnapshot, false)).toBe(true);
+  expect(gate.shouldRender(updatedSnapshot, false)).toBe(false);
 });

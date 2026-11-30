@@ -1,7 +1,7 @@
-import { lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { seatHandoffStateRoot } from '../memory.js';
+import { resolveSeatIdentity } from '../seat/seat-identity.js';
 import { buildOpHandoffRecall } from '../seat-memory/seat-handoff-recall.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
@@ -59,33 +59,15 @@ export function readOpRolePackBootPrompt(seat: string): string | null {
   }
 }
 
-const SEAT_IN_PATH = /(?:^|\/)seats\/([A-Za-z][A-Za-z0-9_-]{0,63})(?=\/|$)/g;
-const SEAT_ID = /^[A-Z][A-Z0-9_-]{0,63}$/;
-
-/** cwd 의 `seats/<id>` 경로(없으면 COORD_ID)에서 자리 id 를 뽑는다 — 못 뽑으면 null. */
+/**
+ * The seat this cwd (⊕ env) belongs to — the one identity door (src/seat/seat-identity.ts · SEAT-IDENTITY-WITHOUT-SEAT-STATE):
+ * cwd `seats/<SEAT>` → ELANOUS_TRACK → ELANOUS_SEAT → registry(els pane) → COORD_ID. null = not a seat. No seat-state folder is read.
+ */
 export function resolveSeatId(
   cwd: string,
-  deps: { env?: NodeJS.ProcessEnv } = {},
+  deps: { env?: NodeJS.ProcessEnv; home?: string } = {},
 ): string | null {
-  const env = deps.env ?? process.env;
-  const seat = ([...cwd.matchAll(SEAT_IN_PATH)].at(-1)?.[1] ?? env.COORD_ID ?? '').trim().toUpperCase();
-  return SEAT_ID.test(seat) ? seat : null;
-}
-
-/** The seat's HQ seat-state folder (the one path rule the boot snapshot and {@link ensureSeatStateDir} share). */
-function seatStateDirOf(seat: string, home?: string): string { return join(home ?? homedir(), 'elanous-hq', 'seat-state', seat); }
-
-/**
- * IDLE-WITH-WORK-CLAIM-FOR ④ (11-30 HAND-16 · HAND-08 «mail watch not bound: no seat-state for this folder»): a pool hand tab
- * opened in seats/<SEAT> before anyone made ~/elanous-hq/seat-state/<SEAT> never bound its mail watch — the boot snapshot
- * returned null, so OP's assignments sat unread (HAND-16: 5 × SEAT-ASSIGN, 0 turns). The seat folder names the seat; boot
- * makes its seat-state folder (path segment only · never from env) so the watch binds. Fail-open: a failed mkdir = as before.
- */
-export function ensureSeatStateDir(cwd: string, deps: { home?: string } = {}): string | null {
-  const seat = ([...cwd.matchAll(SEAT_IN_PATH)].at(-1)?.[1] ?? '').trim().toUpperCase();
-  if (!SEAT_ID.test(seat)) return null;
-  const dir = seatStateDirOf(seat, deps.home);
-  try { mkdirSync(dir, { recursive: true }); return dir; } catch { return null; }
+  return resolveSeatIdentity({ cwd, env: deps.env ?? process.env, ...(deps.home ? { home: deps.home } : {}) })?.seat ?? null;
 }
 
 /** A small, read-only snapshot for the next TUI's first frame. */
@@ -101,16 +83,10 @@ export function readSeatMailSnapshot(
   // A seat can run an isolated checkout whose path contains another seats/ segment.
   // The innermost segment names the current seat, not the parent workspace —
   // resolveSeatId 가 같은 판정(내측 segments 우선·COORD_ID 폴백)을 수행한다.
-  const seat = resolveSeatId(cwd, { env });
+  // SEAT-IDENTITY-WITHOUT-SEAT-STATE: the seat-state folder is not consulted — a seat with no folder starts from the ledger
+  // (no ledger yet = 0 unread), never «not a seat» (11-30 HAND-03·04·11·13·16: 31–53 unread · 12 h without a turn).
+  const seat = resolveSeatId(cwd, { env, ...(deps.home ? { home: deps.home } : {}) });
   if (seat === null) return null;
-  const seatDir = seatStateDirOf(seat, deps.home);
-  try {
-    if (!statSync(seatDir).isDirectory()) return null;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    return { seat, unread: null };
-  }
   const msgPath = deps.msgPath ?? join(elanousStateRoot(), 'msg', 'messages.db');
   try {
     statSync(msgPath);
@@ -268,9 +244,7 @@ export function createSeatMailHeaderHook(
   plan?: { status(): SeatPlanStatus | null } | null,
   watcher?: { getStatus(): SeatMailWatchStatus } | null,
 ): (health: NextTuiSelfHealthSnapshot | null, wakeup: Pick<NextTuiWakeup, 'headline'> | null) => string | null {
-  const snapshot = readSeatMailSnapshot(cwd, deps);
-  const mail = seatMailLine(snapshot) ?? (resolveSeatId(cwd, { env: deps.env })
-    ? '⚠ mail watch not bound: no seat-state for this folder' : null);
+  const mail = seatMailLine(readSeatMailSnapshot(cwd, deps));
   return (health, wakeup) => {
     let watchLine: string | null = null;
     if (mail && watcher) {
@@ -301,7 +275,6 @@ export function createSeatMailPlanRuntime(
     mailAdapter?: SeatMailPlanWireOptions['mailAdapter'];
   }>,
 ): { header: ReturnType<typeof createSeatMailHeaderHook>; runtime: SeatPlanRuntime | null } {
-  ensureSeatStateDir(options.cwd, options.deps ?? {});
   const snapshot = readSeatMailSnapshot(options.cwd, options.deps ?? {});
   if (!snapshot || snapshot.unread === null) return { header: createSeatMailHeaderHook(options.cwd, options.deps ?? {}), runtime: null };
   let runtime: SeatPlanRuntime | null = null;

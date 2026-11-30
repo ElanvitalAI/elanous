@@ -51,8 +51,26 @@ function readClockStatuses(store: MsgStore, messages: Message[], recipient: stri
 }
 
 /** Register only msg list so the hot read route does not load post/watch/mirror producers. */
+/** LIAISON-MAP (D): a remote ledger's thread — that host's own `msg list --thread <id> --json` over the shared remote runner
+ *  (task-orchestrator defaultRemoteRun · ssh BatchMode). The host is a registered resource-facts host (checked by the caller). */
+export function remoteThread(host: string, id: number): Message[] {
+  const { defaultRemoteRun } = require('../task-orchestrator/surfaces/pod-pool.js') as typeof import('../task-orchestrator/surfaces/pod-pool.js');
+  const r = defaultRemoteRun(host, `${REMOTE_MSG_CLI} msg list --thread ${id} --json`);
+  if (r.status !== 0) throw new Error(`${host}:${id} — remote read failed (${(r.stderr || `exit ${r.status}`).trim().split('\n')[0]})`);
+  return JSON.parse(r.stdout) as Message[];
+}
+/** The installed CLI on a federation host (the same entrance the mail relay calls there). */
+const REMOTE_MSG_CLI = 'eln';
+/** Registered hosts (kit/resource-facts) — the host:id allow-list · [] when unreadable. */
+function registeredHosts(): string[] {
+  try { return (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).resourceFacts().hosts.map(h => h.host); } catch { return []; }
+}
+
 export function registerMsgListCommand(msg: Command, deps: {
   openStore?: () => MsgStore;
+  /** LIAISON-MAP (D): seam for the remote thread read (sims · tests). */
+  remote?: (host: string, id: number) => Message[];
+  hosts?: () => readonly string[];
   cacheReads?: boolean;
   out?: Pick<Console, 'log' | 'error'>;
   setExitCode?: (code: number) => void;
@@ -61,7 +79,7 @@ export function registerMsgListCommand(msg: Command, deps: {
   const out = deps.out ?? console;
   const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
   msg.command('list').description('List messages for one recipient or one thread without acknowledging them')
-    .option('--to <seat>').option('--thread <id>', 'request ID; list it and its replies, regardless of recipient')
+    .option('--to <seat>').option('--thread <id>', 'request ID (or host:id — a remote ledger\'s number, e.g. <host>:3440); list it and its replies, regardless of recipient')
     .option('--after <id>', 'exclusive message ID (default: acknowledged cursor for a recipient, 0 for a thread); includes acknowledged mail')
     .option('--all', 'include acknowledged mail from the first message, with each row\'s ack state')
     .option('--limit <count>', 'maximum messages (1–1000)').option('--json')
@@ -69,6 +87,24 @@ export function registerMsgListCommand(msg: Command, deps: {
       let store: MsgStore | undefined;
       try {
         if (opts.thread !== undefined && opts.to !== undefined) throw new Error('--thread cannot be used with --to');
+        // LIAISON-MAP (D): host:id — the relayed copy here (ref origin:host:id) · else the remote ledger itself
+        if (opts.thread !== undefined && opts.thread.includes(':')) {
+          const { parseHostId, originRef } = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
+          const hosts = (deps.hosts ?? registeredHosts)();
+          const hid = parseHostId(hosts, opts.thread);
+          if (!hid) throw new Error(`--thread ${opts.thread}: host:id needs a registered host (eln world facts hosts: ${hosts.join(' · ') || 'unreadable'})`);
+          store = open();
+          const local = store.db.query(`SELECT id FROM msg_messages WHERE refs_json LIKE ? ORDER BY id ASC LIMIT 1`).get(`%${JSON.stringify(originRef(hid.host, hid.id))}%`) as { id: number } | null;
+          const rows: Array<Message & { host?: string }> = local ? store.listThread(local.id, 0, 1000) : (deps.remote ?? remoteThread)(hid.host, hid.id).map(m => ({ ...m, host: hid.host }));
+          store.close(); store = undefined;
+          if (opts.json) out.log(JSON.stringify(rows));
+          else {
+            if (!rows.length) out.log('No messages.');
+            for (const m of rows) out.log(`${m.host ? `[@${m.host}] ` : ''}${formatMessage(m)}`);
+            out.log(local ? `(${hid.host}:${hid.id} = 본부 #${local.id} · 중계본)` : `(${hid.host}:${hid.id} · 원격 원장에서 읽음)`);
+          }
+          return;
+        }
         const to = opts.thread === undefined
           ? (opts.to === undefined ? (() => { throw new Error('--to is required'); })() : canonicalMessageAddress(opts.to))
           : undefined;
@@ -79,10 +115,26 @@ export function registerMsgListCommand(msg: Command, deps: {
         const after = explicitAfter ?? (opts.all ? 0 : undefined);
         const history = after !== undefined;
         store = open();
+        // PROXY-LANE-P0-EXEMPT — a pull reader (codex/Claude seat) starts its turn here: the queued proxy info posts become
+        // ONE digest mail row with every body before the list is read. Fail-open: the entries stay for the next read.
+        if (to !== undefined && !history && store.storePath !== ':memory:') {
+          const s0 = store;
+          try {
+            const { flushProxyDigest } = require('../msg/proxy-lane.js') as typeof import('../msg/proxy-lane.js');
+            const { divertedRootForStore } = require('../msg/post-gate.js') as typeof import('../msg/post-gate.js');
+            flushProxyDigest((row) => s0.post(row, { dedupe: false }), to, divertedRootForStore(s0.storePath));
+          } catch { /* fail-open */ }
+        }
         const cursor = to === undefined || after !== undefined ? null : store.getCursor(to);
         const key = { command: 'msg-list', to, threadId, after, cursor, history, sequence: store.latestId(), limit };
+        // COS 문: a history read of a door seat also lists the rows the door moved to its steward (`forwarded-from:<seat>`) —
+        // the original addressee stays auditable in its own list
+        const forwardedTo = (seat: string, from: number): Message[] => (store!.db.query(`SELECT id FROM msg_messages WHERE recipient <> ? AND id > ? AND refs_json LIKE ? ORDER BY id ASC LIMIT ?`)
+          .all(seat, from, `%${JSON.stringify(`forwarded-from:${seat}`)}%`, limit) as Array<{ id: number }>).map(r => store!.getMessage(r.id)).filter((m): m is Message => m !== null);
         const load = () => threadId === undefined
-          ? store!.list(to!, after ?? cursor!, limit, { includeAcked: history })
+          ? (history
+            ? [...store!.list(to!, after ?? cursor!, limit, { includeAcked: true }), ...forwardedTo(to!, after ?? 0)].sort((a, b) => a.id - b.id).slice(0, limit)
+            : store!.list(to!, after ?? cursor!, limit, { includeAcked: history }))
           : store!.listThread(threadId, after ?? 0, limit);
         const messages = deps.cacheReads === false ? load() : readQueryCache({
           root: join(elanousStateRoot(), 'cache', 'cli-read-query'), key,

@@ -71,8 +71,12 @@ export interface AgentState {
   lostSince?: string | null;
   /** this outage's reattach card already went out (one card per outage · reset when the subject reads again) */
   lostAlerted?: boolean;
+  /** LOOP-READ-INCIDENT: the incident key this outage raised (kit/incident · read-failure.ts) — resolved on the first readable tick. */
+  lostIncident?: string | null;
   /** SUPERVISOR-JOURNAL-DEFECTS: `${action}:${target}` → consecutive failures · since · parked at (no retry until the re-check). */
   failStreak?: Record<string, { n: number; since: string; parkedAt?: string; last?: string }>;
+  /** Body-owned «since when» marks (a condition's first tick · cleared when it ends) — e.g. hand-steward's idle-floor clock. */
+  marks?: Record<string, string>;
 }
 export const emptyAgentState = (): AgentState => ({ lastTickAt: null, ticks: 0, lastKpi: null, kpiOk: null, breachSince: null, kpiHistory: [], acted: {}, sent: {}, voiceTurns: [], patterns: {} });
 
@@ -275,7 +279,7 @@ const overlap = (a: Set<string>, text: string): number => { let n = 0; for (cons
 
 /** What every decision and voice turn loads: knowhow top-k ⊕ relevant active lessons ⊕ recent cases — whole items only, ≤ budget.
  *  Marks the lessons it used (hits · lastUsedAt) so unused ones decay. */
-export function recall(mem: AgentMemory, query: string, now: Date, opts: { budget?: number; k?: number; cases?: number; mark?: boolean } = {}): Recall {
+export function recall(mem: AgentMemory, query: string, now: Date, opts: { budget?: number; k?: number; cases?: number; mark?: boolean; common?: readonly string[] } = {}): Recall {
   const budget = opts.budget ?? RECALL_BUDGET_CHARS; const k = opts.k ?? 5;
   const q = tokens(query);
   const { items } = mem.knowhow();
@@ -291,6 +295,9 @@ export function recall(mem: AgentMemory, query: string, now: Date, opts: { budge
   for (const t of kh) if (push(t)) usedKh.push(t.split('\n')[0]!);
   if (ranked.length) push('## 교훈');
   for (const l of ranked) if (push(`- ${l.id} [${l.from}] ${l.text}`)) usedLessons.push(l);
+  // LOOP-TAB-PARITY ⑥: the seats' shared memory (_common — crown cards included) the message names (seatCommonRecall · ≤3 lines)
+  if (opts.common?.length) push('## 자리 공용 기억');
+  for (const line of opts.common ?? []) push(line);
   if (recent.length) push('## 최근 사건');
   for (const c of recent) if (push(`- ${c.at.slice(5, 16)} ${c.kind} ${c.subject} — ${c.why.slice(0, 140)}`)) usedCases += 1;
   if (opts.mark !== false && usedLessons.length) {
@@ -298,6 +305,36 @@ export function recall(mem: AgentMemory, query: string, now: Date, opts: { budge
     mem.writeLessons(rows);
   }
   return { text: out.join('\n'), knowhow: usedKh, lessons: usedLessons.map(l => l.id), cases: usedCases, chars: used };
+}
+
+/**
+ * LOOP-TAB-PARITY ⑥ (대표 11-30 «탭과 루프의 갭도 계속 좁혀라» · 기억층 서로 못 읽음): the loop → seat direction. The seats' shared
+ * memory store (_common — the same store `eln memory search` reads in a seat · crown cards are files there) searched with the
+ * seats' own keyword search; ≤ k lines `- [_common] <name>: <description>`. `dir` = test seam (default: the resolver's _common ·
+ * a test universe resolves to its own root). Never throws (no store = []).
+ */
+export function seatCommonRecall(query: string, k = 3, dir?: string): string[] {
+  try {
+    const sm = require('../seat-memory/seat-memory.js') as typeof import('../seat-memory/seat-memory.js');
+    const root = dir ?? (require('../seat-memory/memory-store.js') as typeof import('../seat-memory/memory-store.js')).commonMemoryDir();
+    if (!existsSync(root)) return [];
+    return sm.searchSeatMemories(query, root, k).slice(0, k)
+      .map(h => `- [_common] ${h.entry.name}: ${(h.entry.description || h.entry.body.split('\n').find(l => l.trim()) || '').replace(/\s+/gu, ' ').slice(0, 160)}`);
+  } catch { return []; }
+}
+
+/** LOOP-TAB-PARITY ⑥ (the seat → loop direction): the repo knowhow pack of an agent that has no home yet
+ *  (graphs/loop-agents/<id>/knowhow.md · `## K-<ID>-NNN` items) searched like grepMemory's knowhow rows. Pure over the text. */
+export function grepKnowhowText(id: string, text: string, query: string, limit = 10): Array<{ where: 'knowhow'; at: string; text: string; score: number }> {
+  const q = tokens(query);
+  if (!q.size) return [];
+  return parseKnowhowItems(text, knowhowSeat(id)).flatMap(i => { const s = overlap(q, i.text); return s ? [{ where: 'knowhow' as const, at: i.verifiedAt?.toISOString() ?? '-', text: i.text.split('\n')[0]!, score: s }] : []; })
+    .sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+/** One `eln memory search` / `eln self recall` row of a loop agent's memory — where it came from first (`loop:<id> · knowhow`). */
+export function loopRecallLine(h: { readonly agent: string; readonly where: string; readonly at: string; readonly text: string }): string {
+  return `  [loop:${h.agent} · ${h.where}${h.at && h.at !== '-' ? ` ${h.at.slice(0, 16).replace('T', ' ')}` : ''}] ${h.text.replace(/\s+/gu, ' ').slice(0, 160)}`;
 }
 
 /** Read-only grep over one agent's lessons ⊕ knowhow ⊕ cases (for `eln loop agent <id> memory --grep` and `eln self recall`). */

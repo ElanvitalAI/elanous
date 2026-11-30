@@ -153,3 +153,58 @@ describe('Terra r1 must-fix regressions (snapshot)', () => {
     expect(err.length).toBe(2);
   });
 });
+
+describe('LOOP-TAB-PARITY ② — loop agents as seat rows', () => {
+  const op = { seat: 'OP', coordinator: true, status: { state: 'IDLE' }, build: { sha: 'abc', desired: 'abc' }, unreadMail: { count: 0 } };
+  const cos = { agent: 'steward-mail', address: 'COS', space: 'OP', l0: 'OP', level: 'live', state: 'alive' as const, lastTickAt: ago(3),
+    unread: 2, oldestUnreadAt: ago(40), action: 'fold mail#227440 — 판정 우편 접음' };
+
+  test('a loop agent becomes a role=loop row (space · tick age · unread · action) and is not counted as a seat', () => {
+    const s = buildFedSnapshot(quiet({ panes: [op], loopAgents: [cos] }));
+    const row = s.seats.find(r => r.seat === 'COS')!;
+    expect(row.role).toBe('loop');
+    expect(row.workspace).toBe('OP');
+    expect(row.pane).toBe('LIVE');
+    expect(row.lastTurn).toEqual({ seat: 'COS', at: '2026-11-26T14:27:00.000Z', outcome: 'tick', why: 'fold mail#227440 — 판정 우편 접음' });
+    expect(row.mail).toEqual({ unacked: 2, oldestAgeMin: 40 });
+    expect(row.loop).toEqual({ agent: 'steward-mail', space: 'OP', l0: 'OP', level: 'live', state: 'alive', lastTickAgeMin: 3, action: 'fold mail#227440 — 판정 우편 접음' });
+    expect(s.totals.seats).toBe(1);
+    expect(s.totals.loopAgents).toBe(1);
+    const text = formatSnapshot(s);
+    expect(text).toContain('loop agents 1');
+    const line = text.split('\n').find(l => l.startsWith('COS'))!;
+    expect(line).toContain('tick 3m ago');
+    expect(line).toContain('OP/L0 OP · fold mail#227440 — 판정 우편 접음');
+    expect(s.anomalies.filter(a => a.rule === 'loop-stalled')).toEqual([]);
+  });
+
+  test('a pane of the same address keeps its pane facts and gains the loop field; the «↻ LOOPS» tab line hides unless --all', () => {
+    const s = buildFedSnapshot(quiet({
+      panes: [op, { seat: 'COS', status: { state: 'IDLE' }, unreadMail: { count: 5 } }, { seat: '↻ LOOPS (35)', status: { state: 'IDLE' } }],
+      loopAgents: [cos],
+    }));
+    const rows = s.seats.filter(r => r.seat === 'COS');
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.pane).toBe('IDLE');
+    expect(rows[0]!.mail).toEqual({ unacked: 5, oldestAgeMin: null });
+    expect(rows[0]!.loop?.agent).toBe('steward-mail');
+    expect(formatSnapshot(s)).not.toContain('↻ LOOPS (35)');
+    expect(formatSnapshot(s, { all: true })).toContain('↻ LOOPS (35)');
+    expect(formatSnapshot(buildFedSnapshot(quiet({ panes: [op, { seat: '↻ LOOPS (35)', status: { state: 'IDLE' } }] })))).toContain('↻ LOOPS (35)');
+  });
+
+  test('a live loop agent that stopped or never ticked is a yellow loop-stalled anomaly naming its L0; off is not', () => {
+    const s = buildFedSnapshot(quiet({ panes: [op], loopAgents: [
+      { ...cos, agent: 'guardian', address: 'GUARDIAN', space: 'OP', state: 'stalled', lastTickAt: ago(95), unread: 0, action: null },
+      { ...cos, agent: 'judge-butler', address: 'JUDGE-BUTLER', space: 'JUD', l0: 'JUD', state: 'never', lastTickAt: null, unread: null, action: null },
+      { ...cos, agent: 'rail-canary', address: 'RAIL-CANARY', level: 'off', state: 'off', lastTickAt: null, unread: 0, action: null },
+    ] }));
+    const stalled = s.anomalies.filter(a => a.rule === 'loop-stalled');
+    expect(stalled.map(a => [a.seat, a.severity, a.why])).toEqual([
+      ['GUARDIAN', 'yellow', 'GUARDIAN loop agent last tick 1h35m ago (L0 OP · space OP) — eln loop view guardian'],
+      ['JUDGE-BUTLER', 'yellow', 'JUDGE-BUTLER loop agent never ticked (L0 JUD · space JUD) — eln loop view judge-butler'],
+    ]);
+    expect(s.seats.find(r => r.seat === 'JUDGE-BUTLER')!.mail).toBeNull();
+    expect(s.seats.find(r => r.seat === 'RAIL-CANARY')!.pane).toBe('OFF');
+  });
+});

@@ -49,6 +49,20 @@ describe('proxy lesson draft', () => {
     expect(rows[0].next_signal).toBeNull();
     db.close();
   });
+  test('retro readback excludes signals after the review time', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'op-proxy-review-time-')); dirs.push(dir);
+    const path = join(dir, 'msg.db');
+    const store = new MsgStore(path);
+    const proxy = store.post({ from: 'CLAUDE-OP', to: 'OP', body: '[Claude OP 대행] 복구\n놓친 이유: 누락\n다음 감지 신호: test-signal\n행동: 확인' }, { dedupe: false });
+    const later = store.post({ from: 'A', to: 'OP', body: 'test-signal' }, { dedupe: false });
+    const db = new Database(path);
+    try {
+      db.query('UPDATE msg_messages SET created_at=? WHERE id=?').run('2030-01-01T00:00:00.000Z', later.id);
+      expect(proxyLessonReport(db, new Date('2029-01-01T00:00:00.000Z')).join('\n')).not.toContain(`관측 msg:${later.id}`);
+      expect(proxyLessonReport(db, new Date('2031-01-01T00:00:00.000Z')).join('\n')).toContain(`관측 msg:${later.id}`);
+      expect((db.query('SELECT count(*) AS n FROM op_proxy_lesson_drafts WHERE message_id=?').get(proxy.id) as { n: number }).n).toBe(1);
+    } finally { db.close(); store.close(); }
+  });
   test('rescans missed committed messages idempotently', () => {
     const dir = mkdtempSync(join(tmpdir(), 'op-proxy-rescan-')); dirs.push(dir);
     const path = join(dir, 'msg.db');
@@ -121,6 +135,41 @@ describe('proxy lesson draft', () => {
       expect(report).toContain(`msg:${incomplete.id}: 미작성`);
       expect(report).not.toContain(`msg:${complete.id}: 미작성`);
     } finally { db.close(); store.close(); }
+  });
+  test('card write failure rolls back the source mail and allows a clean retry', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'op-proxy-failure-')); dirs.push(dir);
+    const path = join(dir, 'msg.db');
+    const store = new MsgStore(path);
+    store.post({ from: 'CLAUDE-OP', to: 'OP', body: '[Claude OP 대행] initialize' }, { dedupe: false });
+    const db = new Database(path);
+    try {
+      db.exec("CREATE TRIGGER fail_proxy_card BEFORE INSERT ON op_proxy_lesson_drafts BEGIN SELECT RAISE(ABORT, 'injected card failure'); END");
+      expect(() => store.post({ from: 'CLAUDE-OP', to: 'OP', body: '[Claude OP 대행] failure test' }, { dedupe: false })).toThrow('injected card failure');
+      expect((db.query("SELECT count(*) AS n FROM msg_messages WHERE body = ?").get('[Claude OP 대행] failure test') as any).n).toBe(0);
+      db.exec('DROP TRIGGER fail_proxy_card');
+      const retried = store.post({ from: 'CLAUDE-OP', to: 'OP', body: '[Claude OP 대행] failure test' }, { dedupe: false });
+      expect((db.query('SELECT count(*) AS n FROM op_proxy_lesson_drafts WHERE message_id=?').get(retried.id) as any).n).toBe(1);
+    } finally { db.close(); store.close(); }
+  });
+  test('concurrent processes rescan one card and a restarted process reads it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'op-proxy-concurrent-')); dirs.push(dir);
+    const path = join(dir, 'msg.db');
+    const store = new MsgStore(path);
+    const mail = store.post({ from: 'CLAUDE-OP', to: 'OP', body: '[Claude OP 대행] concurrent' }, { dedupe: false });
+    store.close();
+    const db = new Database(path);
+    db.query('DELETE FROM op_proxy_lesson_drafts WHERE message_id=?').run(mail.id);
+    db.close();
+    const source = new URL('./op-proxy-lesson.ts', import.meta.url).pathname;
+    const script = `import { Database } from 'bun:sqlite'; import { rescanProxyLessons } from ${JSON.stringify(source)}; const db = new Database(process.argv[1]); db.exec('PRAGMA busy_timeout=5000'); console.log(JSON.stringify({ inserted: rescanProxyLessons(db), count: db.query('SELECT count(*) AS n FROM op_proxy_lesson_drafts WHERE message_id=?').get(Number(process.argv[2])).n })); db.close();`;
+    const run = () => Bun.spawn([process.execPath, '-e', script, path, String(mail.id)], { stdout: 'pipe', stderr: 'pipe' });
+    const first = run(); const second = run();
+    const read = async (proc: ReturnType<typeof run>) => ({ code: await proc.exited, out: await new Response(proc.stdout).text(), err: await new Response(proc.stderr).text() });
+    const results = await Promise.all([read(first), read(second)]);
+    expect(results.map(r => [r.code, r.err])).toEqual([[0, ''], [0, '']]);
+    expect(results.reduce((sum, r) => sum + JSON.parse(r.out).inserted, 0)).toBe(1);
+    const restart = await read(run());
+    expect([restart.code, restart.err, JSON.parse(restart.out).count]).toEqual([0, '', 1]);
   });
   test('rolls back a draft with its transaction', () => {
     const db = new Database(':memory:');

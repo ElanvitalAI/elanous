@@ -326,8 +326,8 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
           // then run typecheck and self gate (changed tests and PWA reach/build) at that exact pair.
           // The detached integration commit stays on the selected host and never changes the PR branch.
           argv: (sha) => ['sh', '-c',
-          'git -c user.name=elanous-gate -c user.email=gate@localhost -c commit.gpgsign=false merge --no-ff --no-edit "$1" && bash scripts/ci-typecheck-main-delta.sh "$1" && bun bin/elanous.mjs self gate --changed --base "$1" --local --shards 4 && bun scripts/pr-land-extra-remote-gates.ts "$1"',
-          'sh', sha(input.main)],
+          'git -c user.name=elanous-gate -c user.email=gate@localhost -c commit.gpgsign=false merge --no-ff --no-edit "$1" && bash scripts/ci-typecheck-main-delta.sh "$1" && bun bin/elanous.mjs self gate --changed --base "$1" --local --shards 4 && ELANOUS_LAND_PR="$2" ELANOUS_LAND_HEAD="$3" bun scripts/pr-land-extra-remote-gates.ts "$1"',
+          'sh', sha(input.main), String(input.pr), input.head],
         }, deps.runner ?? realGateRemoteRunner);
       } catch (error) {
         outcome = { kind: 'infra', reason: `exception: ${error instanceof Error ? error.message : String(error)}` };

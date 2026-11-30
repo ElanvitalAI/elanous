@@ -4,6 +4,7 @@
  */
 import { renderGauge, renderStatRow, renderStepList, type GaugeProps, type StatProps, type Step } from '../index.js';
 import { fit } from '../text.js';
+import { formatJudgeWeeklyBoardLines, type JudgeWeeklyComparison } from '../../../kit/judge-weekly/weekly-board.js';
 
 export interface FederationBoardSnapshot {
   /** e.g. «0.3.37». */
@@ -16,6 +17,8 @@ export interface FederationBoardSnapshot {
   readonly handsOpen: number;
   readonly hostLoad: { readonly host: string; readonly value: number; readonly max: number; readonly threshold: number };
   readonly releaseSteps: readonly Step[];
+  /** JUDGE-LOAD-EFFECT-MEASURE (M7) — optional weekly comparison block rendered when present. */
+  readonly judgeWeekly?: JudgeWeeklyComparison;
 }
 
 const toneOf = (value: number, target: number): StatProps['tone'] => (value >= target ? 'good' : value >= target / 2 ? 'warn' : 'bad');
@@ -31,10 +34,14 @@ export function renderFederationBoard(snapshot: FederationBoardSnapshot, width: 
     { label: 'Landings', value: snapshot.landedPerHour, max: Math.max(snapshot.landTarget, snapshot.landedPerHour) * 1.5, threshold: snapshot.landTarget, unit: '/h' },
     { label: `Load ${snapshot.hostLoad.host}`, value: snapshot.hostLoad.value, max: snapshot.hostLoad.max, threshold: snapshot.hostLoad.threshold },
   ];
+  const weeklyLines = snapshot.judgeWeekly
+    ? formatJudgeWeeklyBoardLines(snapshot.judgeWeekly).map((line) => fit(line, width))
+    : [];
   return [
     fit(`Federation Board · ${snapshot.release}`, width),
     ...renderStatRow(stats, width),
     ...gauges.map((gauge) => renderGauge(gauge, width)),
     ...renderStepList({ steps: snapshot.releaseSteps }, width),
+    ...weeklyLines,
   ];
 }

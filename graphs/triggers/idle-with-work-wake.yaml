@@ -65,8 +65,8 @@ nodes:
         claim_after_defers: 2
         far_wake_min: 120
         steward_answer_min: 15
-        stewards: [HAND-STEWARD, STEWARD-MAIL]
-        claim_by: HAND-STEWARD
+        stewards: [DSP, HAND-STEWARD, COS, STEWARD-MAIL]   # DSP = the dispatcher (HAND-STEWARD = its old address) · COS = the OP chief of staff (STEWARD-MAIL = its old address) — asks sent before 11-30
+        claim_by: DSP
         park_on: OP
         max_parked: 2
         ask_window_min: 240

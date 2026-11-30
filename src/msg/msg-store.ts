@@ -12,6 +12,7 @@ import { validateProvenance, type Provenance } from '../provenance/provenance.js
 import { currentReceiptState, hasReceiptTable, latestReceiptIdOn, receiptsCheckNeedsStart, TERMINAL_RECEIPT_STATES, legacyIntent, listReceiptsOn, MSG_RECEIPTS_SCHEMA, recordReceiptOn, type Receipt, type ReceiptInput, type ReceiptQuery, type ReceiptRecordOutcome, type ReceiptSource, type ReceiptState } from './msg-receipts.js';
 import { recordReceiptClock } from '../hq/msg-receipt-clock-sink.js';
 import { appendLedgerEvent } from './ledger-events.js';
+import { ensureLedgerWal, immediateWithLockRetry, openLedgerReadOnly } from './ledger-lock.js';
 import { ALL_SEAT_BELL, ringSeatBell } from './seat-bell.js';
 import { isLive, mayRetract } from './directive-expiry.js';
 import { appendedBody } from './outbound-coalesce.js';
@@ -20,6 +21,10 @@ import { readHandRoutes } from '../kit/mail-route/hand-routes.js';
 import { defaultNeedsAck } from '../kit/mail-route/notice.js';
 import { mailDoorOf, normalizeMailDoor } from '../kit/mail-door/index.js';
 import { addressVerdict, DeadAddressError, FORWARDED_FROM_REF, readMailAddressBook, type MailAddressBook } from '../kit/mail-door/addresses.js';
+import type { CosDoorPolicy } from '../kit/mail-door/cos-door.js';
+
+/** COS 문 for a sim / test store: the table ⊕ the steward's tick age (null = unknown → fail-open). */
+export interface CosDoorOption { readonly policy: CosDoorPolicy; stewardAgeMs(nowMs: number): number | null }
 import { OP_DIGEST_RECIPIENT, OP_DIGEST_SENDER, OP_DIGEST_TOP, needsDecision, opDigestFolds, renderOpDigest, landGraphException, type ParkedItem } from './op-machine-digest.js';
 
 /** Explicit cause identifiers are opaque and must be unambiguous; never infer one from mail text. */
@@ -625,6 +630,9 @@ export class MsgStore {
   /** MAIL-DEAD-ADDRESS-GUARD — the address book the write path reads: 'live' = addresses.yaml ⊕ override (the canonical
    *  ledger) · null = off (a scratch / test store opened at its own path, unless it passes a book). */
   private readonly addressBookOption: MailAddressBook | 'live' | null = null;
+  /** COS 문 (kit/mail-door/cos-door) — 'live' = graphs/policies/cos-door.yaml ⊕ the steward's tick age under this ledger's state
+   *  root (the canonical ledger) · an object = a sim / test door · null = off. */
+  private readonly cosDoorOption: CosDoorOption | 'live' | null = null;
   private archiveDb: Database | null = null;
 
   /** ELS-SERVER-EVENT-HUB-NO-DB-POLL — one best-effort sidecar line beside a COMMITTED ledger write; ':memory:' is exempt. */
@@ -676,7 +684,8 @@ export class MsgStore {
     const queuedAtEntry = this.pendingPostedEvents.length;
     let result: T;
     if (nested) this.db.exec(`SAVEPOINT ${savepoint}`);
-    try { result = nested ? write() : this.db.transaction(write).immediate(); }
+    // MSG-LEDGER-LOCK-CONTENTION — the outermost post retries a BEGIN that met a locked ledger (jittered · logged).
+    try { result = nested ? write() : immediateWithLockRetry(this.db, 'msg.post', write); }
     catch (error) {
       if (nested) {
         try { this.db.exec(`ROLLBACK TO ${savepoint}`); } catch { /* the failing write already unwound this savepoint */ }
@@ -728,17 +737,24 @@ export class MsgStore {
   /** MAIL-ANTI-FLOOD — the ledger file (its folder holds the diverted side ledgers). */
   get storePath(): string { return this.dbPath; }
 
-  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null } = {}) {
+  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null; cosDoor?: CosDoorOption | 'live' | null } = {}) {
     this.clock = options.now ?? (() => new Date());
     this.addressBookOption = options.addressBook !== undefined ? options.addressBook : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
+    this.cosDoorOption = options.cosDoor !== undefined ? options.cosDoor : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.readOnlyStore = options.readOnly === true;
     this.dbPath = path;
     this.dedupeWindowMs = resolveDedupeWindowMs(options.dedupeWindowMs);
     this.archivePathOption = options.archivePath ?? null;
     if (options.readOnly && (path === ':memory:' || !existsSync(path))) throw new Error('message ledger unavailable for read-only SSE service');
     if (!options.readOnly && path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    this.db = options.readOnly ? new Database(path, { readonly: true }) : new Database(path);
-    this.db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(options.busyTimeoutMs ?? MSG_BUSY_TIMEOUT_MS))}`);
+    const busyTimeoutMs = Math.max(0, Math.floor(options.busyTimeoutMs ?? MSG_BUSY_TIMEOUT_MS));
+    // MSG-LEDGER-LOCK-CONTENTION — WAL: readers never block the writer (and the reverse); see ./ledger-lock.ts.
+    if (options.readOnly) this.db = openLedgerReadOnly(path, busyTimeoutMs);
+    else {
+      this.db = new Database(path);
+      this.db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+      if (path !== ':memory:') ensureLedgerWal(this.db, busyTimeoutMs);
+    }
     if (!options.readOnly) this.db.exec(`CREATE TABLE IF NOT EXISTS msg_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       sender TEXT NOT NULL,
@@ -1059,6 +1075,46 @@ export class MsgStore {
    * automatic door posts; an old address with an answering party is forwarded. Rows only (kit/mail-door/addresses.yaml).
    */
   private addressed(msg: MessageEnvelope, seatTurn: boolean): MessageEnvelope {
+    return this.throughCosDoor(this.addressedByBook(msg, seatTurn));
+  }
+
+  /**
+   * COS 문 (대표 11-30 08:1x «메일 주도도 COS 로») — a post to the door seat (OP) whose arrival-router verdict is not wake-now goes
+   * to the steward's box with `forwarded-from:<seat>` ⊕ `door-tier:routine`; wake-now mail and every failure pass as addressed.
+   */
+  private throughCosDoor(msg: MessageEnvelope): MessageEnvelope {
+    if (this.cosDoorOption === null) return msg;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const door = require('../kit/mail-door/cos-door.js') as typeof import('../kit/mail-door/cos-door.js');
+      const opt: CosDoorOption | null = this.cosDoorOption === 'live'
+        ? (() => { const policy = door.readCosDoorPolicy(); const root = dirname(dirname(this.dbPath)); return policy ? { policy, stewardAgeMs: (nowMs: number) => door.stewardTickAgeMs(root, policy.stewardAgent, nowMs) } : null; })()
+        : this.cosDoorOption;
+      if (!opt || canonicalMessageAddress(msg.to) !== opt.policy.seat) return msg;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const sm = require('../kit/mail-route/steward-mail.js') as typeof import('../kit/mail-route/steward-mail.js');
+      const route = sm.stewardRoute({ id: 0, from: msg.from, to: msg.to, body: msg.body, kind: msg.kind ?? null, intent: msg.intent ?? null, needsAck: msg.needsAck ?? null,
+        priority: msg.priority ?? null, crownDirective: msg.crownDirective ?? null, originDelegated: msg.origin?.delegatedByCrown ?? null, fromKind: msg.origin?.kind ?? null,
+        refs: msg.refs ?? [], replyTo: msg.replyTo ?? null, doneWhen: msg.doneWhen ?? null, deadlineAt: msg.deadlineAt ?? null }, sm.readStewardMailPolicy());
+      const v = door.cosDoorVerdict(opt.policy, msg, route ? { verdict: route.verdict, reason: route.reason } : null, opt.stewardAgeMs(this.clock().getTime()));
+      if (v.action === 'pass') return msg;
+      if (v.action === 'agenda') {
+        // AUD-SUP-REPRESENTATIVE: stays at OP · the machine digest folds it (op-machine-digest.ts upward:fold → OP's 30-min card)
+        try { debug.log('msg', 'msg.cos-door', { tier: 'agenda', into: msg.to, from: msg.from, kind: msg.kind ?? null, reason: route?.reason ?? null }); } catch { /* fail-open */ }
+        const refs = [...(msg.refs ?? []), `${door.DOOR_TIER_REF}agenda`, door.UPWARD_CARD_REF];
+        try { return validateMessageEnvelope({ ...msg, refs }); } catch { return msg; }
+      }
+      if (v.action === 'open') {
+        try { debug.log('msg', 'msg.cos-door', { into: msg.to, open: v.why, from: msg.from, reason: route?.reason ?? null }, { level: 'warn' }); } catch { /* fail-open */ }
+        return msg;
+      }
+      try { debug.log('msg', 'msg.cos-door', { tier: v.tier, into: v.to, from: msg.from, kind: msg.kind ?? null, reason: route?.reason ?? null }); } catch { /* fail-open */ }
+      const refs = [...(msg.refs ?? []).filter((r) => !r.startsWith(FORWARDED_FROM_REF)), `${FORWARDED_FROM_REF}${canonicalMessageAddress(msg.to)}`, `${door.DOOR_TIER_REF}${v.tier}`];
+      try { return validateMessageEnvelope({ ...msg, to: v.to, refs }); } catch { return msg; }
+    } catch { return msg; }
+  }
+
+  private addressedByBook(msg: MessageEnvelope, seatTurn: boolean): MessageEnvelope {
     const book = this.addressBookOption === 'live' ? readMailAddressBook() : this.addressBookOption;
     if (!book) return msg;
     const v = addressVerdict(book, { from: msg.from, to: msg.to, kind: msg.kind ?? null, seatTurn });
@@ -2095,9 +2151,8 @@ export function readUnreadCount(recipient: string, path: string = defaultMsgStor
   const to = canonicalMessageAddress(recipient);
   if (to === 'ALL') throw new Error('ALL is a topic, not a recipient');
   if (!existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
   // Without a busy wait a reader fails at once while any writer commits (11-18: «database is locked» every few seconds).
-  db.exec(`PRAGMA busy_timeout = ${MSG_BUSY_TIMEOUT_MS}`);
+  const db = openLedgerReadOnly(path, MSG_BUSY_TIMEOUT_MS);
   try { return unreadCountOn(db, to); }
   finally { db.close(); }
 }
@@ -2107,8 +2162,7 @@ export function readUnreadSummary(recipient: string, path: string = defaultMsgSt
   const to = canonicalMessageAddress(recipient);
   if (to === 'ALL') throw new Error('ALL is a topic, not a recipient');
   if (!existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
-  db.exec(`PRAGMA busy_timeout = ${MSG_BUSY_TIMEOUT_MS}`);
+  const db = openLedgerReadOnly(path, MSG_BUSY_TIMEOUT_MS);
   try { return unreadSummaryOn(db, to); }
   finally { db.close(); }
 }
@@ -2125,8 +2179,7 @@ export function readUnreadMailBadge(recipient: string, path: string = defaultMsg
   const to = canonicalMessageAddress(recipient);
   if (to === 'ALL') throw new Error('ALL is a topic, not a recipient');
   if (!existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
-  db.exec(`PRAGMA busy_timeout = ${MSG_BUSY_TIMEOUT_MS}`);
+  const db = openLedgerReadOnly(path, MSG_BUSY_TIMEOUT_MS);
   try {
     const { where, params } = unreadWhereOn(db, to);
     const row = db.query(`SELECT COUNT(*) AS count, MIN(m.created_at) AS oldest_created_at FROM msg_messages m WHERE ${where}`)
@@ -2152,9 +2205,8 @@ export function readUnreadMailBadges(
   const empty = new Map<string, UnreadMailBadge | null>(seats.map((seat) => [seat, null]));
   if (seats.length === 0 || !existsSync(path)) return empty;
   let db: Database;
-  try { db = new Database(path, { readonly: true }); } catch { return empty; }
+  try { db = openLedgerReadOnly(path, busyTimeoutMs); } catch { return empty; }
   try {
-    db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))}`);
     return readUnreadMailBadgesOn(db, seats).badges;
   } catch { return empty; /* pragma failed: badges stay null */ } finally { db.close(); }
 }
@@ -2193,8 +2245,7 @@ export function readUnreadSource(recipient: string, path: string = defaultMsgSto
   const to = canonicalMessageAddress(recipient);
   if (to === 'ALL') throw new Error('ALL is a topic, not a recipient');
   if (!existsSync(path)) return null;
-  const db = new Database(path, { readonly: true });
-  db.exec(`PRAGMA busy_timeout = ${MSG_BUSY_TIMEOUT_MS}`);
+  const db = openLedgerReadOnly(path, MSG_BUSY_TIMEOUT_MS);
   try { return unreadSourceOn(db, to); }
   finally { db.close(); }
 }

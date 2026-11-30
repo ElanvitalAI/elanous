@@ -77,3 +77,17 @@ export function walkWorkflowGraph(graph: WorkflowGraph): string[] {
   }
   return order;
 }
+
+export {
+  createKnowledgeStoreReadRegistry,
+  lowerWorkflowDataToGraphV2,
+  runWf2gDataBindEquivalence,
+  type KnowledgeSearchFn,
+  type LowerWorkflowDataResult,
+  type LowerWorkflowDataResultOk,
+  type LoweredWorkflowDataNodeSummary,
+  type Wf2gDataBindReceipt,
+  type Wf2gFailureObservation,
+  type Wf2gNodeOutputComparison,
+  type WorkflowDataNodeKind,
+} from './wf-data-bind.js';

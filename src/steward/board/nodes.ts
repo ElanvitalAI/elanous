@@ -23,6 +23,10 @@ import { priorityOrderPath, readPriorityOrder } from '../space/work-next-cli.js'
 import { getUserConfig } from '../../user-config/reader.js';
 import { livePullRequiresDoneWhen } from '../../seat/seat-assign-wip1.js';
 import { BOARD_ACTOR, boardTick, type BoardDeps } from './tick.js';
+import { parsePaneSeatStatus } from '../../els/seat-status.js';
+import { loadOrgMap } from '../../org/org-map.js';
+import { readHandStuckPolicy, type HandBlockIn, type HandStuckPolicy } from '../../kit/hand-stuck/index.js';
+import { sweepStandingDecisions } from '../../kit/hand-stuck/live.js';
 import type { BoardCellIn, HandIn } from './model.js';
 
 const safe = <T>(fn: () => T, fallback: T): T => { try { return fn(); } catch { return fallback; } };
@@ -52,9 +56,16 @@ export function liveBoardDeps(input: { live: boolean; stateRoot: string; seatSta
     cells: (v) => safe(() => listChecklist(v).items as unknown as BoardCellIn[], [] as BoardCellIn[]),
     hands: () => safe(() => {
       const src = liveSources(undefined, now.getTime());
-      return parsePanes(src.panes(), now.getTime(), src.sessionActivity)
+      const raw = src.panes();
+      // SUPPLY-SIGNAL-TO-BRD — the seat status code of each pane (BLOCKED reason ⊕ detail), the same reading els marks use.
+      const status = new Map<string, { state: string; reason?: string; detail?: string }>();
+      for (const p of ((raw as { panes?: unknown[] })?.panes ?? []) as Array<{ seat?: unknown; status?: unknown }>) {
+        const st = typeof p.seat === 'string' ? parsePaneSeatStatus(p.status) : undefined;
+        if (st && typeof p.seat === 'string' && !status.has(p.seat.toUpperCase())) status.set(p.seat.toUpperCase(), { state: st.state, ...(st.reason ? { reason: st.reason } : {}), ...(st.detail ? { detail: st.detail } : {}) });
+      }
+      return parsePanes(raw, now.getTime(), src.sessionActivity)
         .filter((s) => !ladder || ladder.depthOf(s.seat) === 3)
-        .map((s): HandIn => ({ seat: s.seat, space: scopeOf(s.seat), idle: s.activity === 'idle' }));
+        .map((s): HandIn => ({ seat: s.seat, space: scopeOf(s.seat), idle: s.activity === 'idle', ...(status.get(s.seat) ?? {}) }));
     }, [] as HandIn[]),
     scopeOf,
     isCoordinator: (s) => !!ladder && ladder.depthOf(s) <= 2,
@@ -79,6 +90,9 @@ export function liveBoardDeps(input: { live: boolean; stateRoot: string; seatSta
     resetPhase: (phase: PulsePhase) => safe(() => writePulseState(pulseState, { lastPulseAt: null, lastPhase: phase }), undefined),
     returnCell: (v, id, owner) => safe(() => swapOwnerIf(v, id, { expectedOwner: owner, to: null, actor: BOARD_ACTOR, reason: 'WIP-1: extra cell returned to the board' }).outcome === 'swapped', false),
     owner: () => boardOwner(),
+    stuckPolicy: () => safe(() => readHandStuckPolicy(), null as HandStuckPolicy | null),
+    supplyTo: (space) => safe(() => loadOrgMap().org.spaces[space]?.leader ?? null, null),
+    supplyEvent: (key, to, line) => safe(() => { const st = openMsgStore(defaultMsgStorePath()); try { appendOnce(st, key, () => ({ from: 'ORCHESTRATOR', to, body: line, kind: 'request', intent: 'decision', refs: [key, 'board-steward'] })); } finally { st.close(); } }, undefined),
     requireDoneWhen: livePullRequiresDoneWhen,
     // ADMIN-RESOLVE-NOT-NAG — a board breach is a fact line, not an ask: steward-space r1 assigns free hands and wakes
     // holders on their own cells; to OP it rides the 30-min machine digest (SIGNAL-DIET), never as a decision item.
@@ -94,7 +108,10 @@ export function runBoardNode(ctx: Ctx, candidateCap: number | null = null, cardC
   const seatState = input.vars?.seatState ?? join(process.env.HOME ?? '', 'elanous-hq', 'seat-state');
   const live = input.stage === 'live';
   const dir = live ? join(effectiveInstanceRoot(), 'steward', 'board') : (input.shadowDir ?? join(stateRoot, 'loops', 'shadow', 'board-steward'));
-  const r = boardTick({ ...liveBoardDeps({ live, stateRoot, seatState, dir }), candidateCap: () => candidateCap, cardCap: () => cardCap });
+  const deps = liveBoardDeps({ live, stateRoot, seatState, dir });
+  // One els read for the board and the decision sweep (the hands with their seat status codes).
+  const boardHands = safe(() => deps.hands(), [] as HandIn[]);
+  const r = boardTick({ ...deps, hands: () => boardHands, candidateCap: () => candidateCap, cardCap: () => cardCap });
   const window = input.window ?? 'manual';
   // FEDERATION MAIL WATCH (CEO 11-26 23:xx) — ✋ escalation past a silent coordinator / OP (live only writes), unacked per
   // seat, coordinator broadcast holds with frozen hands. Fail-open: the board tick result stands either way.
@@ -110,15 +127,27 @@ export function runBoardNode(ctx: Ctx, candidateCap: number | null = null, cardC
       // HOLD-AS-LEDGER-OBJECT (eln OP 00:1x): an unscoped broadcast nobody registered → ONE OP card after 30 min (never «void»).
       const unregistered = safe(() => unregisteredCards(holds, readHoldLedger(stateRoot, new Date(now)), now), [] as ReturnType<typeof unregisteredCards>);
       if (live) for (const c of unregistered) safe(() => appendOnce(store, c.key, () => ({ from: 'HOLD-LEDGER', to: 'OP', kind: 'request', intent: 'decision', refs: [c.key, `hold-msg:${c.msgId}`], body: c.body })), null);
+      // STANDING-DECISION-EXPIRY (대표 11-30 17:4x) — lapsed decisions withdrawn (reader ⊕ citing hands) · hands a live decision
+      // blocks → one OP line per hour · ≥ review_hands_min → one OP review card (kit/hand-stuck · graphs/policies/hand-stuck.yaml).
+      const stuck = safe(() => {
+        const policy = readHandStuckPolicy();
+        const blockTexts = new Map<string, string[]>();
+        for (const b of safe(() => [...openBlocks(readCellBlockRows(cellBlocksPath(effectiveInstanceRoot())), activeBoardVersion()).values()], [] as Array<{ by: string; reason?: string }>))
+          if (b.reason) blockTexts.set(b.by.toUpperCase(), [...(blockTexts.get(b.by.toUpperCase()) ?? []), b.reason]);
+        const hands: HandBlockIn[] = boardHands.map((h) => ({ seat: h.seat, ...(h.state ? { state: h.state } : {}), ...(h.reason ? { reason: h.reason } : {}), ...(h.detail ? { detail: h.detail } : {}),
+          ...(blockTexts.has(h.seat.toUpperCase()) ? { blockTexts: blockTexts.get(h.seat.toUpperCase())! } : {}) }));
+        const r = sweepStandingDecisions(store, hands, { nowMs: now, policy, live, isDecider: (seat) => ladder.depthOf(seat) <= policy.decision.deciderDepthMax });
+        return { expired: r.expired, blocking: r.line, review: r.review };
+      }, { expired: [] as string[], blocking: 'unmeasured', review: [] as string[] });
       return { escalated: escalated.filter(e => e.fresh).map(e => `#${e.msgId} ${e.hop} ${e.waitedMin}m`), unacked: unackedLine(unacked),
         holds: holds.map(h => `${h.frozen.length} hands frozen by ${h.coordinator} #${h.msgId}${h.scoped ? '' : ' (no cells · no expiry)'}`),
-        unregisteredHolds: unregistered.map(c => `#${c.msgId}`) };
+        unregisteredHolds: unregistered.map(c => `#${c.msgId}`), stuck };
     } finally { store.close(); }
-  }, { escalated: [] as string[], unacked: 'unmeasured', holds: [] as string[], unregisteredHolds: [] as string[] });
+  }, { escalated: [] as string[], unacked: 'unmeasured', holds: [] as string[], unregisteredHolds: [] as string[], stuck: { expired: [] as string[], blocking: 'unmeasured', review: [] as string[] } });
   const ledger = join(stateRoot, 'loops', 'board-steward.jsonl'); mkdirSync(join(stateRoot, 'loops'), { recursive: true });
   appendFileSync(ledger, `${JSON.stringify({ goal: 'met', window, live, digest: r.digest, mail })}\n`);
   return { outcome: r.outcome, owner: r.owner, live, digest: r.digest, cards: r.cards.length, needsSpec: r.needsSpec.length, returned: r.returned.length, leaderFlag: r.leaderFlag, cut: r.cut?.counts ?? null, opened: r.opened?.version ?? null,
-    mail };
+    supply: r.supply ? { starved: r.supply.starved, ready: r.supply.ready, fire: r.supply.fire, reasons: r.supply.reasonsLine, event: r.supply.event?.key ?? null } : null, mail };
 }
 
 if (import.meta.main) {

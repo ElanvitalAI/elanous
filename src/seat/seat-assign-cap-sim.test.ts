@@ -98,7 +98,7 @@ describe('SIM assign cap — 25 idle hands × 39 cells (live 10:41)', () => {
     const sixth = await seatAssign({ seat: 'TC-H-SIM-1', cellId: 'CAP-6', actor: 'OP' }, w.deps);
     expect(sixth).toMatchObject({ ok: false, code: 'rate-folded' });
     expect(w.logs.filter(l => l.event === 'seat.assign.folded').map(l => l.data.why)).toEqual(['cap']);
-    expect((await seatAssign({ seat: 'TC-H-SIM-1', cellId: 'CAP-6', actor: 'OP', force: true }, w.deps)).ok).toBe(true);
+    expect((await seatAssign({ seat: 'TC-H-SIM-1', cellId: 'CAP-6', actor: 'OP', force: true, why: 'OP: human override' }, w.deps)).ok).toBe(true);
   });
 });
 

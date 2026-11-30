@@ -27,3 +27,12 @@ scenarios:
   - { id: GRD-KIND-RESOURCE-CHECK-PARAMS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: GRD-KIND-ROLLUP-PARAMS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: BURST-ACTUATES, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: GRD-KEYS-REMOTE-MIRROR, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: GRD-KEYS-REMOTE-LEASE, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ACTUATOR-ONE-T1H-UNIFIED, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ACTUATOR-ONE-CONCURRENT, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ACTUATOR-ONE-RESTART, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ACTUATOR-ONE-WRITE-FAIL, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: RES-LOOP-STABLE-24H, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: RES-LOOP-STABLE-FAULTS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: RES-LOOP-STABLE-EDGES, module: src/ux-sim/sim-world/guardian/scenarios.ts }

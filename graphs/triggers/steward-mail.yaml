@@ -1,41 +1,21 @@
+# Tick shim for the loop agent steward-mail — OP 비서실장 (OP-CHIEF-OF-STAFF · 대표 11-30 06:1x · YAML-SUPERVISORS-RUNTIME). The
+# trigger — wake (condition: OP's mail bell changed ⊕ max_wait 5 min) · failure · owner (L0 by duty) · goal — is defined ONLY in
+# graphs/loop-agents/steward-mail/agent.yaml `wake:`; the trigger registry builds it from there (src/loop-agent/v3/agent-trigger.ts).
+# This file only names the agent and runs one tick. Do not add loop.trigger here.
+# Was (#40879 · BLOCK-AUTO-ANSWER): a sorting tick every 10 min (cmd:trigger-steward-mail-shadow) supervised by the guardian. The
+# agent's tick runs that same sorting tick (block table A–D ⊕ verdict rows ⊕ KPI file) on its own cadence and then judges the
+# queue — same trigger id, no second resident. KPI-OWNERS (D18): a from_agent shim is owned by its agent (steward-mail keeps its
+# KPIs · was the guardian's supervises: row).
 graph_id: steward-mail
 version: 1
-# KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 조율자 우편 깨움 판정 — 우편 SLA 는 수호자 우체국(post) 몫 (unanswered_mail_past_sla).
-# Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
-supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  title: Mail steward (steward:mail) — live
-  root: 조율자
-  managed_by: trigger-registry
-  description: >-
-    STEWARD-MAIL (FEDERATION-STEWARDS §5b). Mail is data: each mail to a coordinator gets one verdict from
-    src/kit/mail-route/steward-mail.yaml — wake-now (✋ · CEO · P0 · decision) · digest (10-min batch) · record-only
-    (acks · self-mail · ledger echoes · repeats). Structured fields first; Jev only for mail whose fields cannot say
-    «act now», promote only. LIVE (BLOCK-AUTO-ANSWER · 11-29 20:5x · D-20261129-07 그림자 금지): the recipients' TUI router
-    takes the verdict at arrival (src/tui/core/notice-producers.ts). Every 10 min the tick also answers the open `eln work
-    block` rows waiting on a recipient by the blockAnswer table (A WIP → pool · B receipt standard · C writer · D launch path
-    · crown stakes → one wake), records the rows next to the router's route and the coordinator's reply
-    (steward/mail-shadow-<day>.jsonl), and rewrites the last-hour report ⊕ the guardian KPI file
-    (loop-agents/guardian/steward-mail.json: OP wakes/h · block auto-answer share). Done-when = steward/mail-shadow.json rewritten.
-  owner: OP
-  # The steward's mail address (block answers to hands · crown cards): a declared system sender (system-senders.ts).
-  voice: STEWARD-MAIL
-  trigger:
-    cron: '*/10 * * * *'
-  goal:
-    kind: file-mtime
-    path: '{stateRoot}/steward/mail-shadow.json'
-  failure:
-    goal_deadline_min: 8
-    max_attempts: 2
-    backoff_sec: [120]
+  from_agent: steward-mail
 entry_node: tick
 terminal_nodes: [done, failed]
 nodes:
   - node_id: tick
     kind: agent
-    recipe: 'cmd:trigger-steward-mail-shadow'
+    recipe: 'cmd:steward-mail-agent-tick'
     max_visits: 1
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }

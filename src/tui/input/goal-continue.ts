@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 // ── 골 이어가기 `goal-continue` (TURN-END-BEFORE-GOAL · 0.2.36 · 2026-10-22 · 대표 P0 «classic·next 둘 다») ──────
 //
 // 🚨 무엇을 푸는가: 사용자가 목적·결과물을 준 일에서, 모델이 결과물 없이 «…하겠습니다 / …해야 합니다 /
@@ -16,6 +17,7 @@
 //   힐링 = H2 로 «약속한 일을 지금 실행하라» 한 턴(화면 «↻ 자동 재개(goal-continue): …») · 상한 → 멈춤 ⊕ 'cap'
 
 import { compareTurnOutcome } from '../../commitment/turn-outcome-shadow.js';
+import { delegationResultFailed, delegationWasStopped } from '../../core-turn/delegation-fallback.js';
 import type { PlanTurnOutcome } from '../../code-edit/plan-outcome.js';
 import type { BlockReason, HandCause } from '../../agent-events/protocol.js';
 import { outcomeOfPlanWire, type PlanWire } from '../../code-edit/plan-wire.js';
@@ -158,10 +160,46 @@ const DELEGATION_TOOL_ROW_NAMES = new Set(['agent', 'task']);
  * changed nothing afterwards. Structured rows only — the reply's wording is not read.
  */
 export function turnDelegationFailedWithoutWork(rows: ReadonlyArray<ProgressRow>): boolean {
-  const failedDelegation = rows.some((m) => m.role === 'tool' && typeof m.toolName === 'string'
-    && DELEGATION_TOOL_ROW_NAMES.has(m.toolName.toLowerCase()) && !toolResultSucceeded(m.toolResult));
-  return failedDelegation && !turnMadeProgress(rows);
+  let failedAt = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.role !== 'tool' || !row.toolName || !DELEGATION_TOOL_ROW_NAMES.has(row.toolName.toLowerCase())) continue;
+    // A live background delegation may still own the work, regardless of row
+    // order. Do not launch a competing inline writer without a terminal receipt.
+    const result = parsed(row.toolResult);
+    if (typeof result === 'object' && result !== null
+      && 'background' in result && result.background === true
+      && toolResultSucceeded(result)) return false;
+    if (delegationResultFailed(result)) failedAt = i;
+    else if (result !== null && typeof result === 'object') failedAt = -1;
+  }
+  // Changes made before the failed delegation cannot be its inline fallback.
+  return failedAt >= 0 && !turnMadeProgress(rows.slice(failedAt + 1));
 }
+
+const FILE_WRITE_TOOL_NAMES = new Set(['write', 'edit', 'write_file', 'edit_file', 'multiedit', 'apply_patch', 'applypatch']);
+
+/** Explicit failed file writes remain unresolved until a successful write to the same path. */
+export function turnHasUnresolvedFileWrite(rows: ReadonlyArray<ProgressRow>): boolean {
+  const failures = new Set<string>();
+  for (const row of rows) {
+    if (row.role !== 'tool' || !row.toolName || !FILE_WRITE_TOOL_NAMES.has(row.toolName.toLowerCase())) continue;
+    const args = parsed(row.toolArgs);
+    if (!args || typeof args !== 'object' || Array.isArray(args)) continue;
+    const argRecord = args as Record<string, unknown>;
+    const path = typeof argRecord.file_path === 'string' && argRecord.file_path.trim()
+      ? argRecord.file_path
+      : typeof argRecord.path === 'string' && argRecord.path.trim() ? argRecord.path : undefined;
+    if (!path) continue;
+    const result = parsed(row.toolResult);
+    if (delegationWasStopped(result)) continue;
+    if (delegationResultFailed(result) || !toolResultSucceeded(result)) failures.add(path);
+    else failures.delete(path);
+  }
+  return failures.size > 0;
+}
+
+export const FILE_WRITE_FAILED_CONTINUE_PROMPT = '[artifact] A structured file write remains unresolved or a declared plan artifact is missing. Continue the original request: inspect the plan and any structured tool error, then create or repair the requested artifact if safe. Respect approval and security boundaries; if blocked, update the plan with the concrete reason.';
 
 export function formatGoalContinuePrompt(phrase: string): string {
   return `[골 이어가기] 방금 답이 «${phrase}» 로 끝났다 — 약속만 하고 턴을 끝내지 말고, 그 일을 지금 도구로 실행해 결과물을 만든다. `
@@ -265,6 +303,12 @@ function defaultDefer(fn: () => void, ms: number): void {
 /** First retry after a «turn-running» refusal at turn end (TURN-FIELD-BUG-5). OP #91474 (CX-7 diag): busy drops right after settle. */
 export const TURN_RUNNING_RETRY_BASE_MS = 50;
 
+/** Check only explicitly declared absolute file deliverables; never infer filenames from prose. */
+export function missingPlanArtifacts(plan: PlanWire | undefined): string[] {
+  const paths = new Set((plan?.steps ?? []).flatMap((step) => step.artifacts ?? []));
+  return [...paths].filter((path) => { try { return !statSync(path).isFile(); } catch { return true; } });
+}
+
 export function createGoalContinue(deps: GoalContinueDeps): GoalContinueController {
   const isEnabled = deps.isEnabled ?? (() => isGoalContinueEnabledByEnv());
   const cap = deps.consecutiveCap ?? DEFAULT_GOAL_CONTINUE_CAP;
@@ -280,7 +324,7 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
     return Number.isInteger(raw) && raw >= 0 && (process.env[SEAT_CAP_CONTINUE_ENV] ?? '').trim() !== '' ? raw : (deps.seatCapContinueLimit ?? DEFAULT_SEAT_CAP_CONTINUE_LIMIT);
   })();
   let seatCapConsecutive = 0;
-  type Armed = { tail: string; phrase: string; fingerprint: string; mode: 'pledge' | 'remaining' | 'seat-cap' | 'plan' | 'plan-nudge' | 'delegation-failed' };
+  type Armed = { tail: string; phrase: string; fingerprint: string; mode: 'pledge' | 'remaining' | 'seat-cap' | 'plan' | 'plan-nudge' | 'delegation-failed' | 'file-write-failed' };
   let armed: Armed | null = null;
   let planConsecutive = 0;
   // Progress is accumulated only within this cap window, not across human turns.
@@ -431,9 +475,15 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       log('tui.proactive', 'stop-cap', { reason: mode === 'remaining' ? 'work-remaining' : 'pledge', remainingDigest: fingerprint, autoTurn: consecutive, cap });
       return { opened: false, reason: 'cap' };
     }
-    const result = deps.startTurnIfIdle(mode === 'delegation-failed' ? DELEGATION_FAILED_CONTINUE_PROMPT : formatGoalContinuePrompt(phrase), {
+    const result = deps.startTurnIfIdle(mode === 'delegation-failed' ? DELEGATION_FAILED_CONTINUE_PROMPT : mode === 'file-write-failed' ? FILE_WRITE_FAILED_CONTINUE_PROMPT : formatGoalContinuePrompt(phrase), {
       origin: 'goal-continue',
-      reason: mode === 'remaining' ? CONTINUE_REASON.remainingPlan : mode === 'delegation-failed' ? CONTINUE_REASON.delegationFallback : CONTINUE_REASON.nextStep,
+      reason: mode === 'remaining'
+        ? CONTINUE_REASON.remainingPlan
+        : mode === 'delegation-failed'
+          ? CONTINUE_REASON.delegationFallback
+          : mode === 'file-write-failed'
+            ? CONTINUE_REASON.missingArtifact
+            : CONTINUE_REASON.nextStep,
     });
     if (result.opened) {
       armed = null;
@@ -441,10 +491,11 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       continuationOpen = true;
       consecutive += 1;
       openedFingerprints.add(fingerprint);
-      log('tui.goal-continue', 'decided', { opened: true, reason: 'pledge-without-result', phrase, tail, consecutive, turnId: result.turnId });
-      log('tui', 'turn.auto-continue', { opened: true, reason: mode === 'remaining' ? 'remaining-work' : mode === 'delegation-failed' ? 'delegation-failed' : 'declared-next-step', n: consecutive, limit: cap, turnId: result.turnId });
-      log('tui.proactive', 'continue', { reason: mode === 'remaining' ? 'work-remaining' : 'pledge-without-result', remainingDigest: fingerprint, autoTurn: consecutive, turnId: result.turnId });
-      return { opened: true, reason: 'pledge-without-result' };
+      const openReason = mode === 'file-write-failed' ? 'file-write-failed' : 'pledge-without-result';
+      log('tui.goal-continue', 'decided', { opened: true, reason: openReason, phrase, tail, consecutive, turnId: result.turnId });
+      log('tui', 'turn.auto-continue', { opened: true, reason: mode === 'remaining' ? 'remaining-work' : mode === 'delegation-failed' ? 'delegation-failed' : mode === 'file-write-failed' ? 'file-write-failed' : 'declared-next-step', n: consecutive, limit: cap, turnId: result.turnId });
+      log('tui.proactive', 'continue', { reason: mode === 'remaining' ? 'work-remaining' : openReason, remainingDigest: fingerprint, autoTurn: consecutive, turnId: result.turnId });
+      return { opened: true, reason: openReason };
     }
     log('tui.goal-continue', 'decided', { rejected: true, reason: result.reason, ...(result.detail ? { detail: result.detail } : {}), tail, consecutive });
     // 사람이 막 쳤거나(조용창) 아직 안 비켰다 — 무장은 남기고 조금 뒤 다시 잰다(그 사이 사람 턴이면 noteHumanTurn 이 푼다).
@@ -503,6 +554,20 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       }
       const tail = replyTailFromLines(end.lines);
       const planOutcome = outcomeOfPlanWire(end.plan);
+      const missingArtifacts = missingPlanArtifacts(end.plan);
+      const unresolvedFileWrite = turnHasUnresolvedFileWrite(end.rows ?? []);
+      // A completed plan cannot prove delivery when a file write is still unresolved or a declared artifact is absent.
+      // Preserve explicit blocked/waiting decisions and continue open plans as usual.
+      if (planOutcome.kind === 'done' && (unresolvedFileWrite || missingArtifacts.length > 0)) {
+        armed = {
+          tail: tail ?? '',
+          phrase: 'file write failed',
+          fingerprint: goalContinueFingerprint(`file-write-failed:${missingArtifacts.join(',')}:${tail ?? ''}`),
+          mode: 'file-write-failed',
+        };
+        log('tui.goal-continue', 'armed', { reason: 'file-write-failed', by: 'rows', missingArtifacts, unresolvedFileWrite });
+        return;
+      }
       if (planOutcome.kind !== 'gap') {
         // The plan state is the verdict — the wording of the reply is only compared against it (shadow).
         const legacy = classifyReplyTail(tail);
@@ -563,6 +628,10 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       if (!armed && turnDelegationFailedWithoutWork(end.rows ?? [])) {
         armed = { tail: tail ?? '', phrase: 'delegation did not start', fingerprint: goalContinueFingerprint(`delegation-failed:${tail ?? ''}`), mode: 'delegation-failed' };
         log('tui.goal-continue', 'armed', { reason: 'delegation-failed', by: 'rows' });
+      }
+      if (!armed && unresolvedFileWrite) {
+        armed = { tail: tail ?? '', phrase: 'file write failed', fingerprint: goalContinueFingerprint(`file-write-failed:${tail ?? ''}`), mode: 'file-write-failed' };
+        log('tui.goal-continue', 'armed', { reason: 'file-write-failed', by: 'rows', missingArtifacts, unresolvedFileWrite });
       }
     },
     noteGoalCompleted() {

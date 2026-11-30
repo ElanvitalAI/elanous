@@ -34,6 +34,11 @@ export interface WorldFacts {
   openBlocks?: string | null;
   /** OP-TURN-STATE-FIRST — the saved snapshot's top-blocker line ⊕ KPI line (the same lines all five overview tools print). */
   top?: string[] | null;
+  /** LIAISON-MAP (C) — the shared situation line ⊕ the weakest KPI-tree stage (kit/liaison · <snapshots>/situation.json) — the same
+   *  two lines every coordinator · loop agent · OP turn carries · absent / '' = not read. */
+  situation?: string | null;
+  /** RECIPE-BOOK — up to three recipe lines for the live signals (top blocker · anomalies · throughput verdict) · absent = not read. */
+  recipes?: string[] | null;
 }
 
 const UNKNOWN = 'unknown';
@@ -57,8 +62,11 @@ export function renderWorldBlock(f: WorldFacts, now: Date, tzOffsetMin: number =
   const t = (iso: string | null | undefined) => worldTime(iso, now, tzOffsetMin);
   const lines: string[] = [`## WORLD — computed from facts at ${t(now.toISOString())} (not hand-written · re-read sources before acting)`];
   // OP-TURN-STATE-FIRST — first: the ONE ranked blocker (AUTO = a door already handles it · OP = this turn's first action).
+  if (f.situation) lines.push(...f.situation.split('\n').map(l => `- 📊 ${l}`));
   if (f.top && f.top.length) lines.push(...f.top.map(l => `- ${l.trimStart()}`));
   else if (f.top === null) lines.push('- 🎯 Top blocker: unknown (no saved fed snapshot — eln fed snapshot)');
+  // RECIPE-BOOK — the recipes for the signals now ride right under the top blocker (graphs/recipes · eln recipe show <id>).
+  if (f.recipes && f.recipes.length) lines.push(...f.recipes);
   // WORK-BLOCK-CLOCK ③ — first: cells an open `work block` keeps off the pool, by awaited seat (supply OP owns).
   if (f.openBlocks) lines.push(`- ⛔ ${f.openBlocks} — an unanswered block opens a case (awaited coordinator), climbs to OP, then is released to the pool (graphs/policies/work-pull.yaml block.clock)`);
   // MAIL-DEAD-ADDRESS-GUARD ② — first: seats waiting on a party nobody answers for (the traffic mismatch OP owns).
@@ -123,6 +131,8 @@ export interface WorldDeps {
   /** Include the OP world card (cached · world-lens.ts). Default: only for the live roots (no explicit instanceRoot). */
   withLens?: boolean;
   coachCap?: number;
+  /** LIAISON-MAP (C) — where situation.json lives (default: the fed snapshots dir, for the live roots only). */
+  situationDir?: string;
 }
 
 const req = <T>(p: string): T => require(p) as T;
@@ -282,6 +292,38 @@ function readTop(now: Date): string[] | null {
   } catch { return null; }
 }
 
+/** LIAISON-MAP (C) — the shared situation lines (kit/liaison situationBlock) · null = unreadable. */
+export function readSituation(dir?: string): string | null {
+  try {
+    const k = req<typeof import('../kit/liaison/index.js')>('../kit/liaison/index.js');
+    const d = dir ?? req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js').snapshotDir();
+    return k.situationBlock(d) || null;
+  } catch { return null; }
+}
+
+/** RECIPE-BOOK — the live signals (saved fed snapshot top kind ⊕ anomaly rules ⊕ the pulse's last throughput verdict) → recipe lines. */
+function readRecipes(instanceRoot: string | null): string[] | null {
+  try {
+    const { snapshotDir } = req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js');
+    const { recipeContextLines } = req<typeof import('../kit/recipe-book/index.js')>('../kit/recipe-book/index.js');
+    const live: Array<{ source: 'top-blocker' | 'anomaly' | 'pulse'; value: string }> = [];
+    try {
+      const snap = JSON.parse(readFileSync(join(snapshotDir(), 'latest.json'), 'utf8')) as { top?: { kind?: string; route?: string } | null; anomalies?: Array<{ rule?: string }> };
+      if (snap.top?.kind && snap.top.route !== 'none') live.push({ source: 'top-blocker', value: snap.top.kind });
+      for (const a of snap.anomalies ?? []) if (typeof a.rule === 'string') live.push({ source: 'anomaly', value: a.rule });
+    } catch { /* no snapshot — the throughput verdict alone */ }
+    if (instanceRoot) {
+      try {
+        const text = readFileSync(join(instanceRoot, 'loops', 'throughput-controller.jsonl'), 'utf8');
+        const last = text.slice(-65_536 /* not-policy: tail bytes of the verdict ledger */).trim().split('\n').reverse().flatMap(l => { try { return [JSON.parse(l) as { verdict?: string; lever?: string }]; } catch { return []; } }).find(r => typeof r.verdict === 'string');
+        if (last?.verdict) live.push({ source: 'pulse', value: last.verdict });
+        if (last?.lever) live.push({ source: 'pulse', value: last.lever });
+      } catch { /* no verdict ledger */ }
+    }
+    return live.length ? recipeContextLines(live) : [];
+  } catch { return null; }
+}
+
 function readWaitingMissing(): string[] | null {
   try {
     const { snapshotDir } = req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js');
@@ -309,7 +351,8 @@ export function collectWorldFacts(deps: WorldDeps = {}): WorldFacts {
     org: readOrg(hqRoot),
     rate: landed1h === null && green1h === null ? null : { landed1h, green1h },
     handsOpen: readHandsOpen(now),
-    ...(deps.instanceRoot === undefined && deps.hqRoot === undefined ? { waitingMissing: readWaitingMissing(), openBlocks: readOpenBlocks(), top: readTop(now) } : {}),
+    ...(deps.instanceRoot === undefined && deps.hqRoot === undefined ? { waitingMissing: readWaitingMissing(), openBlocks: readOpenBlocks(), top: readTop(now), recipes: readRecipes(instanceRoot) } : {}),
+    ...(deps.situationDir !== undefined || (deps.instanceRoot === undefined && deps.hqRoot === undefined) ? { situation: readSituation(deps.situationDir) } : {}),
     coach: readCoach(instanceRoot, deps.seat ?? 'OP', deps.advanceCursor ?? false, deps.coachCap ?? 5),
     ...(lens !== undefined ? { lens } : {}),
   };

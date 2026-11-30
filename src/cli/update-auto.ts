@@ -49,6 +49,10 @@ export interface AutoUpdateResult {
   schedulers: string[];
 }
 
+/** RAIL-ACTOR-LEDGER: the auto-update service is the rail-ledger actor of its own installs (graphs/policies/stage-ledger/rail.yaml
+ *  refuses an actor-less install). A service installed before this line has no actor — `--auto on` again rewrites it. */
+export const UPDATE_ACTOR = 'AUTO-UPDATE';
+
 export function updateCommand(mode?: CatchUpMode): string[] {
   const run = nexusRunCommand();
   // nexusRunCommand = [bun, <elanous.mjs>, 'nexus', 'run'] — 앞 둘만 쓴다(폴백 ['elanous','nexus','run'] 도 같은 자리).
@@ -86,6 +90,11 @@ ${command.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
 ${schedule}
   <key>WorkingDirectory</key>
   <string>${xml(home)}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ELANOUS_ACTOR</key>
+    <string>${UPDATE_ACTOR}</string>
+  </dict>
   <key>StandardOutPath</key>
   <string>${xml(logPath)}</string>
   <key>StandardErrorPath</key>
@@ -110,6 +119,7 @@ Description=elanous self-update (auto)
 [Service]
 Type=oneshot
 WorkingDirectory=${home}
+Environment=ELANOUS_ACTOR=${UPDATE_ACTOR}
 ExecStart=${command.map(unitQuote).join(' ')}
 `,
     timer: `[Unit]

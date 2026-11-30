@@ -8,6 +8,7 @@ import { debug } from '../debug/log.js';
 import { cheapHandClassifier } from '../kit/mail-route/hand-classifier.js';
 import { liveHandCellLookups } from '../kit/mail-route/hand-cells.js';
 import { handAskAnswer } from '../kit/mail-route/hand-dedupe.js';
+import { memoryAnswerForRaise } from '../kit/hand-memory/live.js';
 import type { NeedsHumanDeps, NeedsHumanHandledBy } from './needs-human-push.js';
 
 /**
@@ -50,7 +51,8 @@ export function createNeedsHumanDeps(input: { cwd: string; resumeWith: (text: st
     cellOwnerOf: (cell) => liveHandCellLookups()?.cellOwnerOf(cell) ?? null,
     answerOf: (msgId, seat) => {
       const store = openMsgStore(defaultMsgStorePath());
-      try { return handAskAnswer(store, msgId, seat)?.body ?? null; } finally { store.close(); }
+      // HAND-ANSWER-MEMORY — no answer on this ask yet: the memory answers a same-fingerprint ✋ first (in policy only · 출처 in the text).
+      try { return handAskAnswer(store, msgId, seat)?.body ?? memoryAnswerForRaise(store, msgId, (event, data) => { debug.log('needhuman', event, data); }); } finally { store.close(); }
     },
     postMail: (envelope) => {
       const store = openMsgStore(defaultMsgStorePath());

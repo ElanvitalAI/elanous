@@ -1,0 +1,127 @@
+# 행정 집사 (admin · 주소 ADMIN) — LOOP-AGENT v3 YAML definition (ADMIN-STEWARD-LOOP · 대표 11-30 10:5x «ADMIN 은 2번 — 루프 에이전트로»).
+# The ADMIN eln tab (OP space) kept the company's administrative obligations ledger (filings · registrations · renewals · tax) but
+# nothing read it on a clock; this agent replaces the tab: a ledger read on a calendar, LLM 0 in the body.
+# A PLUGIN (대표 11-28 08:4x): this file is an instance of the shared executor kind `obligation-ledger.observe`
+# (src/loop-agent/v3/obligation-kind.ts ⊕ src/kit/obligation-ledger) — no agent-specific TS. Its vocabulary (card kind · status
+# words · where the ledger is) is graphs/policies/admin-obligations.yaml (obligations.pack).
+# PRIVATE DATA: the ledger and its documents are private — the repo holds no path, number or name of them. The ledger LOCATION is
+# an instance setting (the pack names the key; the value lives in this agent's home on the host). Cards are local mail to the L0
+# in a kind the public mirror never copies. The agent never edits the ledger or a document and never sends anything outside.
+# Schema: src/loop-agent/v3/agent-yaml.ts · executor: src/loop-agent/v3/supervisor.ts · lint: eln loop agent lint admin
+# The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/admin-agent.yaml is
+# only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen admin).
+apiVersion: elanous/loop-agent@3
+manifest:
+  name: admin
+  version: 1.0.0
+  description: "회사 행정 의무 원장을 하루 1회(⊕ 원장이 바뀌면 바로) 읽어 — 기한 확정 항목은 D-30·D-7·D-1 준비물 카드, 미확정은 주 1회 확인 질문 묶음 — 카드는 OP 앞 결정 우편(COS ② 중요 차선) 한 통씩 · 원장·원본 서류 수정 0 · 외부 전달 0"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [obligation-ledger.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate]
+    facts: []
+  provides:
+    agent: admin
+    kpis: [deadline_missed, d7_ready_pct]
+    nodes: []   # tier ② is the shared kind obligation-ledger.observe — nothing agent-specific
+identity:
+  id: admin
+  address: ADMIN
+  rank: supervisor
+  soul: soul.md
+supervisor:
+  duty: escalation-parent
+# LOOP-AGENT-SPACE: a member of the OP space (the ADMIN tab sat there) · L0 = OP by duty
+space: OP
+obligations:
+  pack: admin-obligations   # graphs/policies/admin-obligations.yaml — card kind · status words · the instance setting key of the ledger
+# v2 card fields that live only here — graphs/loop-agents/admin/goal.yaml is GENERATED from this file
+card:
+  name: 행정 집사
+  role: &purpose 회사 행정 의무 원장(인스턴스 설정이 가리키는 비공개 원장)을 달력으로 읽어, 기한이 확정된 의무는 D-30·D-7·D-1 에 근거 서류와 사람 단계 순서를 붙인 준비 카드로, 기한이 미확정인 의무는 주 1회 확인 질문 묶음으로 OP 에 올린다 — 로그인·서명·결제·제출은 사람이 한다
+  temperament: &voice 짧다. 의무 id · 기한 · D-숫자 · 다음 사람 단계 하나로 말한다. 모르는 날짜는 모른다고 쓴다
+  values: &values
+    - 근거로 확인된 날짜만 기한이다 — 날짜를 추측하지 않는다
+    - 사람이 할 일(로그인·서명·결제·제출)은 자료와 순서만 준비한다
+    - 원장과 원본 서류는 읽기만 한다
+    - 비공개 자료는 밖으로 나가지 않는다 — 카드는 OP 앞 우편 한 통
+  subject: 비공개 행정 의무 원장(항목 · 기한 · 주기 · 근거 서류 · 사람 단계 · 상태 · 영수) — 위치는 인스턴스 설정 키
+  actions:
+    - prep-card
+    - overdue-card
+    - questions
+  wake_events:
+    - 원장 파일이 바뀌면 (에이전트 집의 원장 링크 · 상태 변경)
+    - 하루 1회 (max_wait 1440분)
+  voice_role: coordinator
+  fallback_seat: OP
+goal: "기한 놓침 0 · 기한 D-7 안의 의무는 모두 준비 카드가 나가 있다 · 미확정 의무는 주 1회 확인 질문으로 묶여 OP 에 있다"
+policies:   # tier ① — the loop numbers (the kind reads them through pn() · the vocabulary lives in the pack)
+  rung_far_days: 30         # preparation rung D-30 — first card (evidence paths ⊕ human steps)
+  rung_mid_days: 7          # preparation rung D-7 — the readiness KPI window
+  rung_near_days: 1         # preparation rung D-1 — last reminder
+  question_every_days: 7    # unknown dates → one question batch this often (주 1회)
+  day_offset_min: 540       # the instance calendar (KST) — «today» for D-numbers
+  d7_ready_min_pct: 100     # KPI: of the open items inside D-7, the share with a preparation card out (or a person holding them)
+  deadline_missed_max: 0    # KPI: open items whose due date passed
+  max_per_tick: 12          # cards per tick (one per item × rung · one question batch)
+  cooldown_min: 1           # targets carry item × due × rung — the ledger of carded keys is the real once-only guard
+  escalate_after_min: 60    # its own KPI breach (a missed deadline) lasting this → one L0 card (the runtime ladder)
+  heartbeat_every_min: 1440 # one tick a day
+  subject_lost_ticks: 2     # instance setting / ledger unreadable this many ticks → reattach proposal to the L0
+kpis:
+  - { name: deadline_missed, at_most: $policies.deadline_missed_max, unit: "건" }
+  - { name: d7_ready_pct, at_least: $policies.d7_ready_min_pct, unit: "%", from: { file: obligations.json, path: kpi.d7_ready_pct } }
+done_when:
+  - "기한 확정 의무마다 D-30·D-7·D-1 준비 카드 한 장씩(항목×기한×단계당 1회)"
+  - "미확정 의무는 question_every_days 마다 확인 질문 묶음 한 장"
+never_auto: &never
+  - "로그인 · 서명 · 결제 · 제출 (사람만)"
+  - "원장 · 원본 서류 수정 (읽기만)"
+  - "외부 전달 (텔레그램 · 메일 · 공개 미러 종류의 우편) — 카드는 OP 앞 우편 한 통"
+  - "날짜 추측 · 미확정 항목을 기한 있는 의무로 다루기"
+soul:
+  purpose: *purpose
+  values: *values
+  do_not: *never
+  voice: *voice
+  serves:
+    - "OP (L0) — 행정 결정 · 외부 전달 승인"
+    - "대표 — 사람 단계만 남은 준비물"
+wake:
+  registered_as: admin-agent
+  trigger:
+    condition:
+      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/loop-agents/admin/ledger.link"}]}
+      cooldown_min: 1
+      max_wait_min: 1440
+      on_max_wait: fire
+  failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [300] }
+body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)
+  entry_node: observe
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: observe, kind: obligation-ledger.observe, max_visits: 1 }
+    - { node_id: act, kind: loop-agent.act, max_visits: 1 }
+    - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
+    - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: observe, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
+    - { from: act, on: outcome, map: { ok: learn } }
+    - { from: learn, on: outcome, map: { ok: judge } }
+    - { from: judge, on: outcome, map: { ok: finish } }
+    - { from: finish, on: outcome, map: { ok: done } }
+voice:   # «행정 뭐 남았어?» — one LLM turn when spoken to (role router · coordinator) · facts = counts and ids only
+  channel: loop:admin
+  speak_on: [kpi-breach, kpi-recovered, subject-lost]
+  mail: l0-only
+  per_hour_max: 2
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 2
+levels:
+  start: live
+  values: [live, L1, shadow, off]

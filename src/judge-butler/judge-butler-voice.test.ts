@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addHold, expireDue, readHolds } from '../hold-ledger/hold-ledger.js';
-import { voiceOnce, wakeButler } from './agent.js';
+import { makeCommands, voiceOnce, wakeButler } from './agent.js';
+import { planTick, runTick } from './body.js';
 import { judgeButlerVoiceAdapter, parseLoopVoiceInput, speakerOf } from './voice-channel.js';
 import type { ButlerPorts, ButlerView } from './body.js';
 import { loadCards } from './cards.js';
@@ -84,7 +85,7 @@ describe('judge-butler voice — one LLM turn per message, actions only through 
     expect(why!.text).toContain('V-1 는 완료 조건이 빠져 있어');
     expect(why!.text).toContain('V-1 [yellow] missing: #40501 same-head receipt');
     expect(why!.text).toContain('— 근거: mail:1');
-    expect(sign!.text).toContain('V-3 서명 거절 — security-4: secret:src/secret/vault.ts');
+    expect(sign!.text).toContain('V-3 서명 거절 — security-4 → author review (judge-standards) — security-4: secret:src/secret/vault.ts');
     expect(w.cells.get('V-3')!.status).toBe('yellow');
     expect(lift!.text).toContain('권한 밖');
     expect(w.posts.some(p => p.to === 'JUD' && p.body.includes('H-1 해제 요청'))).toBe(true);
@@ -130,23 +131,17 @@ describe('judge-butler voice — one LLM turn per message, actions only through 
   });
 });
 
-// JUDGE-NOT-OVERSTRICT (대표 §판정·증거 11-22): an unavailable criterion judgment is not an unmet must — the voice sign lands on
-// the baseline (same-head receipt ⊕ focused exit 0) and files «V-2-FU» with the reason; a FU that cannot be filed still refuses.
-test('voice sign with the criterion judgment unavailable → green on the baseline + «<cell>-FU»', async () => {
-  const w = world(); const fu: Array<[string, string]> = [];
-  const ports = { ...w.ports, judgeCriterion: undefined, addFollowUp: (id: string, title: string) => { fu.push([id, title]); return true; } };
+// JUDGE-NOT-OVERSTRICT (대표 §판정·증거 11-22) ⊕ NO-AUTO-PAPER-CELLS (대표 11-29): an unavailable criterion judgment is not an unmet
+// must — the voice sign lands on the baseline (same-head receipt ⊕ focused exit 0) with one line on V-2 naming the reason; no cell.
+test('voice sign with the criterion judgment unavailable → green on the baseline + one line on the cell (no FU cell)', async () => {
+  const w = world();
+  const before = w.cells.size;
+  const ports = { ...w.ports, judgeCriterion: undefined };
   const reply = await voiceOnce({ view: w.view(), ports, llm: fakeLlm([]), cards: loadCards() }, m(500, 'OP', 'V-2 서명해'));
   expect(reply.actions).toEqual(['sign:V-2']);
   expect(w.cells.get('V-2')!.status).toBe('green');
-  expect(fu).toEqual([['V-2-FU', 'V-2 — 판정 미확인 부분 검증: 판정 LLM 불가 (no judgment port) (서명 근거 = 같은 head 영수 + focused exit 0 · 미재현 추론 = FU)']]);
-});
-test('voice sign refuses when the criterion FU cannot be filed', async () => {
-  const w = world();
-  const ports = { ...w.ports, judgeCriterion: undefined };
-  const reply = await voiceOnce({ view: w.view(), ports, llm: fakeLlm([]), cards: loadCards() }, m(501, 'OP', 'V-2 서명해'));
-  expect(reply.actions).toEqual(['sign-refused:V-2']);
-  expect(reply.reply).toContain('판정 FU 생성 실패: V-2-FU');
-  expect(w.cells.get('V-2')!.status).toBe('yellow');
+  expect(w.cells.get('V-2')!.evidence).toContain('판정 미확인 — 판정 LLM 불가 (no judgment port) (서명 근거 = same-head receipt + focused exit 0 · 미재현 추론 = 근거 줄 · 새 칸 없음)');
+  expect(w.cells.size).toBe(before);
 });
 
 describe('els channel loop-voice contract (PR #40331) — {loop,from,channel,text,refs,messageId} → {text,evidence[],actions[]}', () => {
@@ -200,7 +195,7 @@ describe('SAFETY (Terra r1) — re-read and re-judge right before signing; answe
     expect(w.cells.get('V-2')!.status).toBe('yellow');
     expect(answered).toEqual([]);
     expect(escalated).toEqual([expect.stringContaining('V-2 서명 실패')]);
-    expect(w.posts.some(p => p.key === 'security:V-2' && p.to === 'JUD')).toBe(true);
+    expect(w.posts.some(p => p.key === 'security:V-2' && p.to === 'TC-H-2')).toBe(true); // JUD-LOOP-STANDARDS: unreviewed security-4 → the author's review
   });
 
   test('a confirmed sign answers the ✋ with «서명했다»', async () => {
@@ -248,7 +243,7 @@ describe('BUTLER-RESCAN — escalations re-judged when the rules change (or afte
 
 describe('BUTLER-E4-AUTORUN ⊕ TARGET-VERSION', () => {
   const e4line = (id: string) => `E4 test 층 — runId auto-${id} · event: checklist.evidence.run · 2026-11-27T01:00:00Z · host minim5 · 칸 ${id} · 명령: bun test x · rc 0 (evidence run · synthetic/test)`;
-  test('GREEN-DEFINITION-ONE: receipt + focused exit 0 signs without E4; the evidence command runs first (≤3 per tick, never blocks); no E4 → one FU cell', async () => {
+  test('GREEN-DEFINITION-ONE: receipt + focused exit 0 signs without E4; the evidence command runs first (≤3 per tick, never blocks); no E4 → «E4 대기» line, no cell · the butler attaches it later', async () => {
     const w = world();
     const h = 'c'.repeat(40);
     const facts = w.view().prFacts as Map<number, PrFacts>;
@@ -259,19 +254,32 @@ describe('BUTLER-E4-AUTORUN ⊕ TARGET-VERSION', () => {
       facts.set(pr, { pr, merged: true, landedHead: h, receipt: { head: h, dir: `PREGATE-GREEN/${pr}-cccccccccccc-minim5`, focusedFiles: 1, focused: { pass: 3, fail: 0 } }, files: [`src/x-${i}.ts`], securityFindings: [], binding: own(id) });
       (w.ports.merged as Set<number>).add(pr);
     }
-    const runs: string[] = []; const fu: string[] = [];
+    const runs: string[] = []; let failV5 = true;
     const ports = { ...w.ports,
       runEvidence: (cell: string, version: string) => {
         runs.push(`${cell}@${version}`);
-        if (cell === 'V-5') return { rc: 1, out: 'focused 1 fail' };
+        if (cell === 'V-5' && failV5) return { rc: 1, out: 'focused 1 fail' };
         const c = w.cells.get(cell)!; c.evidence = `${c.evidence}\n${e4line(cell)}`; return { rc: 0, out: 'rc 0' };
-      },
-      addFollowUp: (id: string, title: string) => { fu.push(`${id}|${title.includes('run failed') ? 'failed' : 'not-run'}`); return true; } };
+      } };
+    const before = w.cells.size;
     const r = await wakeButler({ view: w.view(), ports, cards: loadCards() });
     expect(runs).toEqual(['V-4@0.3.38', 'V-5@0.3.38', 'V-6@0.3.38']); // ≤3 per tick, the target version
     expect(r.tick.signed.sort()).toEqual(['V-2', 'V-4', 'V-5', 'V-6', 'V-7', 'V-8']); // rc 1 and «no command» sign anyway
-    expect(r.tick.e4).toEqual({ tried: 3, ok: 2, fail: 1, fu: 3, noCommand: 1, cooldown: 0, cap: 1 });
-    expect(fu.sort()).toEqual(['V-5-E4|failed', 'V-7-E4|not-run', 'V-8-E4|not-run']); // BUTLER-E4-FU-UNOWNED: no owner argument at all
+    expect(r.tick.e4).toEqual({ tried: 3, ok: 2, fail: 1, waiting: 3, noCommand: 1, cooldown: 0, cap: 1 });
+    expect(w.cells.size).toBe(before); // NO-AUTO-PAPER-CELLS: no «-E4» cell
+    const wait = (id: string) => w.cells.get(id)!.evidence.split('\n').filter(l => l.startsWith('E4 대기 — '));
+    expect([wait('V-4'), wait('V-5'), wait('V-7'), wait('V-8')]).toEqual([[],
+      ['E4 대기 — E4 실행 실패 · 판정 집사가 E4 를 스스로 돌려 이 칸에 붙인다(새 칸 없음)'],
+      ['E4 대기 — E4 아직 안 돌림 · 판정 집사가 E4 를 스스로 돌려 이 칸에 붙인다(새 칸 없음)'],
+      ['E4 대기 — E4 증거 명령 없음(제목·완료 조건) · 판정 집사가 E4 를 스스로 돌려 이 칸에 붙인다(새 칸 없음)']]);
+    // next tick: V-7 (waiting, never run) is run now · V-5 is inside its once-an-hour window · V-8 has no command
+    runs.length = 0; failV5 = false;
+    const r2 = await wakeButler({ view: w.view(), ports, cards: loadCards() });
+    expect(runs).toEqual(['V-7@0.3.38']);
+    expect(r2.tick.e4).toEqual({ tried: 1, ok: 1, fail: 0, waiting: 0, noCommand: 1, cooldown: 1, cap: 0 });
+    expect(w.cells.get('V-7')!.evidence).toContain(e4line('V-7')); // the E4 line lands on the same green cell
+    expect(w.cells.get('V-7')!.status).toBe('green');
+    expect(w.cells.size).toBe(before);
   });
 
   test('a view that is not the target release acts on nothing (no sign, no run) and says why once', async () => {
@@ -354,28 +362,30 @@ describe('JUDGE-BUTLER-E4-RESIGN-SCOPE — a parent focused receipt never signs 
     expect(judgeCell({ id: 'FED-FACT-OP-ACTIONS', status: 'yellow', evidence: '#40445 head 5d237548' }, facts)).toMatchObject({ kind: 'sign', e4: null });
   });
 
-  test('the two 11-27 cells stay yellow across ticks (no re-sign, no E4-of-E4 FU); the ordinary parent still signs once with one unowned FU', async () => {
+  test('the two 11-27 cells stay yellow across ticks (no re-sign); the ordinary parent still signs once with «E4 대기», no cell', async () => {
     const w = world(); parentFacts(w);
     w.cells.set('FED-FACT-OP-ACTIONS-E4-E4', child('FED-FACT-OP-ACTIONS-E4-E4', 'JUD #195542/#195728: 부모 #40445@5d237548c458 focused 51/0 및 E4 없음→FU 서명은 실 E4 실행 근거가 아님'));
     w.cells.set('CX3-LAND-VERSION-REVERT-E4-E4', child('CX3-LAND-VERSION-REVERT-E4-E4', 'JUD #195686: #40463@cd0d3495ec59 focused는 PR 전용 시험이며 E4 실행 영수가 아니다'));
     w.cells.set('FED-FACT-OP-ACTIONS', { id: 'FED-FACT-OP-ACTIONS', title: 'FED-FACT-OP-ACTIONS', doneCriterion: 'Merged change with passing receipt', status: 'yellow', owner: 'OP', evidence: '#40445 head 5d237548', updatedAt: '2026-11-27T00:10:00.000Z', updatedBy: 'OP' });
-    const fu: string[] = [];
-    const ports = { ...w.ports, addFollowUp: (id: string) => { fu.push(id); return true; } };
+    const ports = w.ports; const before = w.cells.size;
     const first = await wakeButler({ view: w.view(), ports, cards: loadCards() });
     expect(first.tick.signed.sort()).toEqual(['FED-FACT-OP-ACTIONS', 'V-2']);
     for (let i = 0; i < 3; i++) expect((await wakeButler({ view: w.view(), ports, cards: loadCards() })).tick.signed).toEqual([]); // same head, repeated ticks
     expect(w.cells.get('FED-FACT-OP-ACTIONS-E4-E4')!.status).toBe('yellow');
     expect(w.cells.get('CX3-LAND-VERSION-REVERT-E4-E4')!.status).toBe('yellow');
-    expect(fu).toEqual(['FED-FACT-OP-ACTIONS-E4']); // V-2 carries its E4 line · no «-E4-E4»
+    expect(w.cells.size).toBe(before); // no «-E4» / «-E4-E4» cell
+    expect(w.cells.get('FED-FACT-OP-ACTIONS')!.evidence).toContain('E4 대기 — ');
+    expect(w.cells.get('V-2')!.evidence).not.toContain('E4 대기 — '); // V-2 carries its E4 line
   });
 
-  test('an E4 cell signed on its own run never spawns an «-E4-E4» FU', async () => {
+  test('an E4 cell signed on its own run gets no «E4 대기» and no cell', async () => {
     const w = world(); parentFacts(w);
     w.cells.set('FED-FACT-OP-ACTIONS-E4', child('FED-FACT-OP-ACTIONS-E4', `#40445 merged\n${e4run('FED-FACT-OP-ACTIONS-E4')}`, 'TC'));
-    const fu: string[] = [];
-    const r = await wakeButler({ view: w.view(), ports: { ...w.ports, addFollowUp: (id: string) => { fu.push(id); return true; } }, cards: loadCards() });
+    const before = w.cells.size;
+    const r = await wakeButler({ view: w.view(), ports: w.ports, cards: loadCards() });
     expect(r.tick.signed).toContain('FED-FACT-OP-ACTIONS-E4');
-    expect(fu).toEqual([]);
+    expect(w.cells.size).toBe(before);
+    expect(w.cells.get('FED-FACT-OP-ACTIONS-E4')!.evidence).not.toContain('E4 대기 — ');
   });
 
   test('JUD\'s latest write on a yellow cell is an independent verdict: no sign on that evidence; one lesson per write; new evidence lifts it', async () => {
@@ -399,5 +409,88 @@ describe('JUDGE-BUTLER-E4-RESIGN-SCOPE — a parent focused receipt never signs 
     Object.assign(w.cells.get('V-2')!, { updatedBy: 'JUDGE-BUTLER', updatedAt: '2026-11-27T00:42:00.000Z' });
     expect((await wakeButler({ view: w.view(), ports: w.ports, cards: loadCards() })).tick.signed).toEqual(['V-2']);
     expect(w.memory.lessons()).toEqual([]);
+  });
+});
+
+
+describe('JUDGE-REJECT-TO-DOOR-GUARD synthetic request stream', () => {
+  test('three repeated requests per missing reason stop before the tick; compare actual baseline', async () => {
+    const w = world();
+    const facts = new Map(w.view().prFacts);
+    // Independent prerequisites: no receipt, failed focused test, and no cited PR.
+    facts.set(40502, { ...facts.get(40502)!, receipt: { ...facts.get(40502)!.receipt!, focused: { pass: 0, fail: 1 } } });
+    w.cells.get('V-3')!.evidence = '';
+    const view = { ...w.view(), prFacts: facts };
+    let entered = 0;
+    const memory = new Proxy(w.memory, { get(target, key, receiver) {
+      if (key === 'level') return (...args: []) => { entered++; return target.level(...args); };
+      return Reflect.get(target, key, receiver);
+    } });
+    const ports = { ...w.ports, memory, freshFacts: () => facts };
+    let baselineRejected = 0;
+    for (const id of ['V-1', 'V-2', 'V-3']) for (let n = 0; n < 3; n++) {
+      const r = await runTick(view, ports, { signOnly: id });
+      if (!r.signed.includes(id)) baselineRejected++;
+    }
+    const baselineEntries = entered; entered = 0;
+    const verdicts = planTick(view, memory.readState()).verdicts;
+    const commands = makeCommands(view, ports, verdicts);
+    const reasons = new Set<string>();
+    let doorBlocked = 0;
+    for (const id of ['V-1', 'V-2', 'V-3']) for (let n = 0; n < 3; n++) {
+      const r = await commands.sign(id);
+      expect(r.ok).toBe(false); reasons.add(r.line.replace(/^V-\d 서명 거절 — /u, '')); doorBlocked++;
+    }
+    expect(reasons.size).toBe(3);
+    expect(baselineRejected).toBe(9);
+    expect(baselineEntries).toBe(9);
+    expect(doorBlocked).toBe(9);
+    expect(entered).toBe(0);
+    console.log(`door synthetic: reasons=3 requests_per_reason=3 first_door_blocks=3 repeat_door_blocks=6 baseline_tick_entries=${baselineEntries} after_tick_entries=${entered} butler_repeat_rejections=0 reduction=${100 * (baselineEntries - entered) / baselineEntries}%`);
+  });
+
+  test('a repaired receipt is accepted, while the executor still rechecks changed facts', async () => {
+    const w = world(); const view = w.view();
+    const facts = new Map(view.prFacts);
+    const commands = makeCommands(view, { ...w.ports, freshFacts: () => facts }, planTick(view, w.memory.readState()).verdicts);
+    expect((await commands.sign('V-1')).ok).toBe(false);
+    const old = facts.get(40501)!; const good = facts.get(40502)!.receipt!;
+    facts.set(40501, { ...old, receipt: good });
+    expect((await commands.sign('V-1')).ok).toBe(true);
+    expect(w.cells.get('V-1')!.status).toBe('green');
+    let reads = 0;
+    const changing = { ...w.ports, freshFacts: () => { reads++; return reads === 1 ? facts : new Map([...facts].map(([k, f]) => [k, k === 40502 ? { ...f, receipt: null } : f])); } };
+    const r = await makeCommands(w.view(), changing, planTick(w.view(), w.memory.readState()).verdicts).sign('V-2');
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(r.ok).toBe(false);
+    expect(w.cells.get('V-2')!.status).toBe('yellow');
+  });
+});
+
+describe('automatic sign action door — stale plans', () => {
+  test('three repeated requests per missing reason stop before the sign executor or E4 run', async () => {
+    for (const reason of ['receipt', 'focused', 'citation'] as const) {
+      const w = world();
+      const c = w.cells.get('V-2')!;
+      const snapshot = { ...w.view(), cells: [{ ...c }], prFacts: new Map(w.view().prFacts), holds: [], blocks: [] };
+      const freshFacts = new Map(snapshot.prFacts);
+      const f = freshFacts.get(40502)!;
+      if (reason === 'receipt') freshFacts.set(40502, { ...f, receipt: null });
+      if (reason === 'focused') freshFacts.set(40502, { ...f, receipt: { ...f.receipt!, focused: { pass: 0, fail: 1 } } });
+      if (reason === 'citation') c.evidence = '';
+      let signs = 0; let evidenceRuns = 0;
+      const ports = { ...w.ports, freshFacts: () => freshFacts, sign: (...args: Parameters<typeof w.ports.sign>) => { signs++; return w.ports.sign(...args); }, runEvidence: () => { evidenceRuns++; return { rc: 0, out: '' }; } };
+      const messages: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const report = await runTick(snapshot, ports);
+        expect(report.signRefused).toHaveLength(0);
+        expect(report.signed).toHaveLength(0);
+        const notSigned = report.notSigned.find(x => x.cell === 'V-2');
+        expect(notSigned).toBeDefined();
+        messages.push(notSigned!.why);
+      }
+      expect(signs).toBe(0); expect(evidenceRuns).toBe(0);
+      console.log(`auto-door synthetic: reason=${reason} requests=3 blocked=3 signRefused=0 signs=${signs} evidenceRuns=${evidenceRuns} why=${messages[0]}`);
+    }
   });
 });

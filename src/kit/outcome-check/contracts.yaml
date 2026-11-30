@@ -1,0 +1,71 @@
+# kit/outcome-check contracts — OUTCOME-CHECK-ONE «결과 계약» (대표 11-30 05:4x «밤사이 관측·인지·힐링 구멍이 너무 많다» ·
+# seat-state/OP/evidence/20261130/OCH-HOLES-1130.md). Read by src/kit/outcome-check/index.ts (loadOutcomeContracts).
+#
+# Every supervisor action names the result it expects and the deadline: action → expect{source, within_min}. The loop-agent
+# runtime registers the contract on every acted action whose body did not declare its own readback; a CLI door (msg wake)
+# registers it with checker `auditor`. kit/incident's readback walk answers it with ONE generic probe (no body TS):
+# met → closed · past the deadline → one retry (the issuer re-runs the action) → an incident owned by the issuer ·
+# the same action · target failing again inside readback.repeat_window_h → the issuer's coordinator (kit/incident policy) ·
+# a source that cannot be read at the deadline → «미측정» incident (unmeasured:<id>), never «fine».
+#
+# expect sources (the trigger-conditions Occurrence grammar ⊕ receipt):
+#   receipt: { mail: '{refId}', state: seen }      — the mail the action sent has a seen-or-later receipt
+#   ledger: <jsonl>, match: {…}, at_field: at        — a matching row at/after the action
+#   file: <path>                                     — the file modified at/after the action
+#   json: <path>, field: <dot.path>                  — the JSON timestamp at/after the action
+#   mail: { from: <seat>, kind? }                    — a turn mail from the seat at/after the action
+#   seen: { by: <seat> }                             — the seat opened any mail at/after the action
+# Templates: {target} {ref} {refId} (the ref after its first «:») {stateRoot} {seatState} ⊕ the contract's target_parts
+# (target split on «@», e.g. CELL@SEAT → {cell} {seat}).
+# requires_ref: a ref of this kind (msg:<n> · cell:<id>) or the contract is not registered — the act is counted «미계약
+# (ref 없음)» in incidents/uncontracted.jsonl instead (visible on the auditor's fact line), so a missing ref never floods
+# the ladder on day one and never passes silently either.
+# Policy numbers live here; the code keeps only the shape. A malformed file → no contracts at all (every act counts as
+# uncontracted · the auditor's fact line names the parse error) — never a silent default.
+schema: outcome-contracts/1
+
+# The walker of readbacks whose issuer is not a loop agent (a CLI door · a trigger node): the supervisor auditor's tick.
+door_checker: auditor
+# How far back the auditor's fact line counts uncontracted acts.
+uncontracted_window_h: 24
+# Acts whose own return IS the result (a ledger write the act itself does · an undo step) — declared, so they are neither
+# contracted nor counted «미계약». Anything not here and not in contracts below is counted.
+self_evident: [report, unassign, unclaim, settle, classify, reap, reap-run, phase-set, org-current]
+
+contracts:
+  # ⑤ ⑦ ⑭ — a wake (msg wake door · silence-watch doorbell redeliver) is done when the woken seat SEES the mail, not when it is sent.
+  - id: wake-seen
+    actions: [wake, redeliver]
+    requires_ref: msg
+    expect: { receipt: { mail: '{refId}', state: seen } }
+    within_min: 5
+  # every card / proposal a supervisor mails (L0 · receiver) — done when the receiver has seen it.
+  - id: card-seen
+    actions: [reattach-proposal, scale-proposal, paid-vm-card, fuel-card, stale-key-card, relogin-card, exposure-card, reroute, rail-revert-proposal, owner-card, l0-hand, notify-red, bounce]
+    requires_ref: msg
+    expect: { receipt: { mail: '{refId}', state: seen } }
+    within_min: 30
+  # ③ — a pull hint is done when the hand CLAIMS the cell (work-next.jsonl `claimed` row by that seat), not when the hint is posted.
+  - id: assign-claimed
+    actions: [assign]
+    requires_ref: cell
+    target_parts: [cell, seat]
+    expect: { ledger: '{stateRoot}/steward/work-next.jsonl', match: { outcome: claimed, cell: '{cell}', seat: '{seat}' }, at_field: at }
+    within_min: 15
+  # ASSIGN-ACTIVE ② (대표 11-30 09:5x) — a claim-for is done when the hand STARTS: it opens its mail (a turn) after the claim. The
+  # claim itself is the door's own ledger row; a claimed hand that never turns is the 11-30 «배정했는데 아무도 안 움직임».
+  - id: claim-for-started
+    actions: [claim-for]
+    requires_ref: cell
+    target_parts: [cell, seat]
+    expect: { seen: { by: '{seat}' } }
+    within_min: 15
+  # the auditor's refire — done when the stalled agent ticks again (its last-tick.json moves).
+  - id: refire-ticked
+    actions: [refire]
+    expect: { file: '{stateRoot}/loop-agents/{target}/last-tick.json' }
+    within_min: 30
+
+# 연결 지점 (other hands own these fixes — each adds ONE `expectOutcome({ action, target, ref, by })` call and, when the
+# expected event is new, one contract row here): land (착지 줄 · ①⑬) · cut (컷 트리거 · ②) · sign/refuse (판정국 · ⑩) ·
+# open-cell (판정 생성기 · ⑪) · rail (레일 카나리아 · ⑨) · scale-apply (손 풀 압력 · ⑥).
