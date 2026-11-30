@@ -1,0 +1,22 @@
+# HUMAN-INPUT-FIRST policy (대표 P0 11-30 «이 입력기 턴 불편건은 크리티컬로») — src/tui/human-input-first.ts reads this.
+#
+# A person's line beats machine work: it steers a running automatic turn, opens the next turn before mail · notices ·
+# wakes, and survives an in-place restart. This file holds the one timing knob of that rule.
+#
+# Change it here, not in TypeScript. A missing / unreadable / malformed value falls back to the built-in below.
+version: 1
+
+# The boot window (seconds after the TUI is ready) in which a person's line does NOT steer the running automatic turn
+# (SEAT-NOTICE-BOOT-RACE: a boot-wake notice turn opens in the first seconds after ready — idle-stall 5 s ⊕ child
+# prewarm — before the person's first words; their words then vanished into that notice turn).
+# 20 s covers that first notice turn's opening. Live 11-30 11:51: without a window the hold never lifted on the
+# auto-driven OP seat (no own person turn after a restart) and the CEO's lines waited 3 min+.
+# The window also ends at once when any turn finishes or the person has a turn of their own.
+bootGuardSeconds: 20
+
+# PR-B ⑤ — a person's chat line that has waited this long (seconds) behind an AUTOMATIC turn (mail · wake · pull) makes
+# that turn yield: the waiting lines go as one urgent steer (the model stream stops, finished tool results stay, the
+# person's words are the next model request) — the same path as Ctrl+Enter, without the key. Person turns never yield.
+# 20 s: a normal steer joins at the next tool boundary (seconds); a line still waiting 20 s later is stuck behind a long
+# model stream or the boot hold. Live 11-30 11:51: the CEO waited 3 min+ before this rule. Remove the key = no yield.
+yieldAfterSeconds: 20

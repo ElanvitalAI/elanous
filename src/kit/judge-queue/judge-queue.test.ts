@@ -77,7 +77,7 @@ test('policy loader: the repo YAML reads · a missing rota = no wakes with the r
   const live = loadJudgeQueuePolicy();
   expect(live.error).toBeNull();
   expect(live.readbackMin).toBe(15);
-  expect(live.wakeFor).toEqual(['security-4', 'hold']);
+  expect(live.wakeFor).toEqual([]); // JUD-LOOP-STANDARDS: no judge tab is woken (judge-standards.yaml)
   const dir = mkdtempSync(join(tmpdir(), 'jq-'));
   writeFileSync(join(dir, 'p.yaml'), 'readback_min: 15\ntriage_fresh_min: 30\nrota: []\n');
   const bad = loadJudgeQueuePolicy(join(dir, 'p.yaml'));

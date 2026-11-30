@@ -1,0 +1,10 @@
+# Loop agent admin as a plugin (LOOP-AGENTS-AS-PLUGINS P3 · ADMIN-STEWARD-LOOP). The ONE definition is the agent.yaml this points at —
+# the plugin id · name · version · description are compiled from its manifest (src/plugins/core/plugin-yaml.ts readLoopAgentRef) and
+# are never repeated here. Its body is the shared executor kind obligation-ledger.observe and its vocabulary is the pack
+# graphs/policies/admin-obligations.yaml (no agent code in this package · no ledger path — that is an instance setting). Install
+# (eln plugin add plugins/admin --yes) bundles the package and its tick shim and registers the trigger; remove retires it.
+# plugin.json is GENERATED (bun scripts/plugins/generate-plugin-json.ts --plugin-dir plugins/admin).
+apiVersion: elanous.dev/plugin/v2
+loopAgent: ../../graphs/loop-agents/admin/agent.yaml
+trust: builtin
+capabilities: [proc:elanous]

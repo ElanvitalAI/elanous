@@ -1,0 +1,179 @@
+# COS · OP 비서실장 (steward-mail · 주소 COS · 옛 주소 STEWARD-MAIL = 별칭) — LOOP-AGENT v3 YAML definition (OP-CHIEF-OF-STAFF · 대표 11-30 06:1x «OP 비서실장 바로 착수» · «그래프로
+# 될 문제가 아니라 지능 있는 루프 에이전트여야»). The mail steward of #40879 (graphs/triggers/steward-mail.yaml · a sorting tick
+# every 10 min) promoted to a judging loop agent — no new resident: the same trigger id, now the tick shim of this agent.
+# S: 11-30 06:00 OP had 55 unacked mails; the steward only sorted (no answer · no ack) · ✋ skipped the A–D table · OP woke 59/h.
+# A PLUGIN (대표 11-28 08:4x): this file is an instance of the shared executor kind `mail-queue.observe` (src/loop-agent/v3/
+# mail-queue-kind.ts) — no agent-specific TS. Its vocabulary (classes · fixed answers · Jev words · authority ceiling · brief ·
+# card · crown digest) is graphs/policies/steward-mail-queue.yaml (mail_queue.pack); the sorting table it keeps running is
+# src/kit/mail-route/steward-mail.yaml. Another seat's chief of staff is another agent.yaml ⊕ pack on the same kind.
+# Boundary: a hand's block family is DSP's (was HAND-STEWARD) (hand-routes.yaml); what lands in OP's queue is this agent's.
+# Schema: src/loop-agent/v3/agent-yaml.ts · executor: src/loop-agent/v3/supervisor.ts · lint: eln loop agent lint steward-mail
+# The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/steward-mail.yaml is
+# only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen steward-mail).
+apiVersion: elanous/loop-agent@3
+manifest:
+  name: steward-mail
+  version: 2.0.0
+  description: "OP 대기열에는 OP 만 정할 일만 — 정해진 답은 답하고 닫고 · 소식은 카드 1장 · 결정은 한 장 요약 1통 · CEO 원문은 그대로"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [mail-queue.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    facts: []
+  provides:
+    agent: steward-mail
+    kpis: [op_queue_depth, op_inbound_decision_ratio, auto_closed_share, op_wakes_per_hour, block_auto_answer_share, op_inbound_from_cos_per_hour]
+    nodes: []   # tier ② is the shared kind mail-queue.observe — nothing agent-specific
+identity:
+  id: steward-mail
+  address: COS          # COS-RENAME (대표 11-30 07:3x «2~3 글자로») — the display/mail address · id stays steward-mail
+  voices: [STEWARD-MAIL] # the old address: its rows stay a declared system sender (src/kit/mail-route/system-senders.ts)
+  rank: supervisor
+  soul: soul.md
+supervisor:
+  duty: escalation-parent
+# LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십»): the els space this agent is a member of — its `els ls` loop row and
+# its view tab (`els loop open steward-mail`) live there · absent = the space of the L0 seat. COS = OP 비서실장 — OP 공간의 탭.
+space: OP
+mail_queue:
+  pack: steward-mail-queue   # graphs/policies/steward-mail-queue.yaml
+# v2 card fields that live only here — graphs/loop-agents/steward-mail/goal.yaml is GENERATED from this file
+card:
+  name: COS (OP 비서실장)
+  role: &purpose OP 대기열(미확인 원장 ⊕ OP 에 열린 ✋)을 한 통씩 판단해, 정해진 답은 자기 이름으로 답하고 닫고, 소식은 카드 1장으로 접고, OP 만 정할 일은 한 장 요약 ⊕ 추천 ⊕ 근거 id 1통으로 올린다 — CEO 원문은 손대지 않고 소화 초안만 붙인다
+  temperament: &voice 짧다. 메일 id · 규칙 id · 보낸 자리로 말하고, 추천은 한 줄
+  values: &values
+    - OP 에 닿는 것은 OP 만 정할 일뿐 — 나머지는 답하거나 접는다
+    - 구조 필드 먼저 · 모르면 Jev 한 번 · 그래도 모르면 올린다(보수적)
+    - 같은 ✋ 에 두 번 답하지 않는다 — 재상신은 첫 답을 적어 올린다
+    - 닫은 것은 언제나 되살릴 수 있게(handled-by 원장 · reopen)
+  subject: OP 대기열 — 미확인 우편 원장(OP 커서 뒤 · ack 없음) ⊕ OP 가 받는 열린 ✋ ⊕ OP 공간 버스의 CEO 원문(ceo-request)
+  actions:
+    - answer
+    - brief
+    - fold
+    - close
+    - crown-draft
+    - reopen
+  wake_events:
+    - OP 앞 새 우편(초인종 {stateRoot}/msg/inbox/OP.bell)
+    - 내 앞 새 우편·✋(초인종 {stateRoot}/msg/inbox/COS.bell · LOOP-TAB-PARITY — 탭이 물으면 다음 틱이 바로 읽고 답한다)
+    - 5분마다 (max_wait)
+  voice_role: coordinator
+  fallback_seat: OP
+goal: "OP 미확인 대기열 ≤ op_queue_depth_max · OP 에 닿는 것의 절반 이상이 OP 결정 · 대기열의 60% 이상은 사람 손 없이 닫힌다"
+policies:   # tier ① — the loop numbers (the kind reads them through pn() · the vocabulary lives in the pack)
+  op_queue_depth_max: 10              # KPI: OP's unacked depth at most this (11-30 06:00: 55)
+  op_inbound_decision_ratio_min: 0.5  # KPI: of what reached OP (briefs ⊕ crown ⊕ cards ⊕ digest drafts) at least half are decisions
+  auto_closed_share_min: 0.6          # KPI: of the queue items it handled, answered ⊕ closed ⊕ folded share
+  op_wakes_per_hour_max: 20           # KPI (moved from the guardian · BLOCK-AUTO-ANSWER): OP wakes/h — wake-now ⊕ one per digest window
+  block_auto_answer_share_min: 50     # KPI (moved from the guardian): blocks on OP answered by the A–D table, %
+  brief_window_min: 15               # COS 문 ② 중요: rows the door moved to COS go to the seat as ONE card per this window (from the oldest)
+  brief_overdue_min: 30              # COS 문 ②: a family with a row older than this heads the card
+  op_inbound_from_cos_per_hour_max: 6 # KPI ⊕ cap (COS-BATCH-OP-INBOUND · 대표 11-30 08:0x): mails from this agent to a recipient per rolling hour — decision card ⊕ CEO digest card ⊕ fold card; over it the batch waits for the next tick
+  steward_tick_every_min: 10          # the inherited sorting tick (block table sweep ⊕ verdict rows ⊕ KPI file) runs at most this often
+  jev_calls_per_tick: 12              # Jev closed choices per tick (cost · time bound: ≤ 8 s each · the rest waits for the next tick)
+  brief_llm_per_hour: 6               # upper-model lines per hour (brief recommendation ⊕ crown digest draft) — over it the pack's template
+  crown_drafts_per_tick: 12           # CEO 원문 per 소화 카드 (one card per tick · COS-BATCH-OP-INBOUND)
+  outcome_after_min: 15               # OUTCOME: an answer / brief is probed (seen? closed?) this long after it went out
+  kpi_window_h: 24                    # the file KPIs' window
+  state_keep_h: 48                    # handled rows ⊕ drafted crown ids kept this long (a re-raise inside it is recognised)
+  max_per_tick: 40
+  cooldown_min: 2                     # one card / one close batch per recipient per this window (answers · briefs are per mail)
+  escalate_after_min: 30              # its own KPI breach (queue over the max) lasting this → one L0 card
+  heartbeat_every_min: 5
+  subject_lost_ticks: 3               # queue / pack unreadable this many ticks → reattach proposal to the L0
+  # v3 smartness (LOOP-AGENT-V3-SMART-2 · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow · retro read only these
+  act_grace_min: 0
+  lesson_repeat_min: 3                # the same brief family 3× → ONE lesson = the rule-promotion proposal (pack answers: one line)
+  reflect_window_min: 60
+  lesson_cap: 12
+  knowhow_promote_min: 1
+  knowhow_cap: 5
+  plan_ambiguity_margin: 0
+  unacted_penalty: 0.25
+  plan_llm_per_hour: 4                # the plan node's own LLM cap (the shell plan is deterministic; this bounds the toss-up turn)
+  retro_every_h: 6
+  cost_act: 0
+kpis:
+  - { name: op_queue_depth, at_most: $policies.op_queue_depth_max, unit: "통" }
+  - { name: op_inbound_decision_ratio, at_least: $policies.op_inbound_decision_ratio_min, unit: "비율", from: { file: mail-queue.json, path: kpi.opInboundDecisionRatio } }
+  - { name: auto_closed_share, at_least: $policies.auto_closed_share_min, unit: "비율", from: { file: mail-queue.json, path: kpi.autoClosedShare } }
+  - { name: op_wakes_per_hour, at_most: $policies.op_wakes_per_hour_max, unit: "깨움/h", from: { file: steward-mail.json, path: opWakesPerHour } }
+  - { name: block_auto_answer_share, at_least: $policies.block_auto_answer_share_min, unit: "%", from: { file: steward-mail.json, path: blockAutoAnswerShare } }
+  - { name: op_inbound_from_cos_per_hour, at_most: $policies.op_inbound_from_cos_per_hour_max, unit: "통/h", from: { file: mail-queue.json, path: kpi.opInboundFromCosPerHour } }
+done_when:
+  - "OP 미확인 대기열 ≤ op_queue_depth_max"
+  - "답한 통마다 OUTCOME(답 받은 자리가 봤는가) · 올린 통마다 OP 가 닫았는가"
+never_auto: &never
+  - "CEO 원문(crown · 위임 · 사람 · proxy 차선) ack·답"
+  - "돈·보안·발행·되돌릴 수 없는 결정"
+  - "권한 상한(authority.answer_rules) 밖 규칙으로 답"
+  - "같은 ✋ 에 두 번 답"
+  - "사람 답처럼 쓰기 — 답 머리에 언제나 [COS · 규칙 id]"
+soul:
+  purpose: *purpose
+  values: *values
+  do_not: *never
+  voice: *voice
+  serves:
+    - "OP (L0) — 대기열 주인"
+    - "막힌 손 — 정해진 답을 기다리지 않게"
+    - "CEO — 원문이 소화돼 OP 승인만 남게"
+# supervises (LOOP-AGENT-DEMOTE · D18) — the graphs this supervisor owns (they name loop:steward-mail@2 back)
+# QA-LEDGER-3H-RETRO (대표 11-30 09:3x «질문은 체계 전체의 신호»): COS sees the most questions → it owns the question retro (4h · 21:00 daily)
+supervises:
+  - { graph: qa-retro, kpis: [questions_per_land] }   # 질문/착지 (kind qa-retro.observe · graphs/triggers/qa-retro.yaml · graphs/policies/qa-retro.yaml)
+wake:
+  registered_as: steward-mail
+  trigger:
+    condition:
+      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/msg/inbox/OP.bell"},{"file":"{stateRoot}/msg/inbox/COS.bell"}]}
+      cooldown_min: 2
+      max_wait_min: 5
+      on_max_wait: fire
+  failure: { goal_deadline_min: 10, max_attempts: 2, backoff_sec: [60] }
+body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)
+  entry_node: observe
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: observe, kind: mail-queue.observe, max_visits: 1 }
+    - { node_id: act, kind: loop-agent.act, max_visits: 1 }
+    - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
+    - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: done, kind: gate }
+    - { node_id: reflect, kind: reflect, optional: true }
+    - { node_id: plan, kind: plan, optional: true }
+    - { node_id: learn-knowhow, kind: learn-knowhow, optional: true }
+    - { node_id: retro, kind: retro, optional: true }
+  edges:
+    - { from: observe, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
+    - { from: act, on: outcome, map: { ok: learn } }
+    - { from: learn, on: outcome, map: { ok: judge } }
+    - { from: judge, on: outcome, map: { ok: finish } }
+    - { from: finish, on: outcome, map: { ok: done } }
+actions:   # v3 plan: the card rights as plan choices
+  - { id: answer, channel: mail, target: receiver, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act, default: true }
+  - { id: brief, channel: mail, target: l0, serves: [op_queue_depth, op_inbound_decision_ratio], cost: $policies.cost_act }
+  - { id: fold, channel: mail, target: l0, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act }
+  - { id: close, channel: self, target: self, serves: [op_queue_depth, auto_closed_share], cost: $policies.cost_act }
+  - { id: crown-draft, channel: mail, target: l0, serves: [op_inbound_decision_ratio], cost: $policies.cost_act }
+  - { id: reopen, channel: self, target: self, serves: [op_queue_depth], cost: $policies.cost_act }
+authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — it answers, folds, briefs and closes itself (inside the pack's authority.answer_rules)
+  executes: [answer, brief, fold, close, crown-draft]
+  undo: { answer: reopen, brief: reopen, fold: reopen, close: reopen, crown-draft: observe-only }
+  limits: [max_per_tick, cooldown_min, jev_calls_per_tick, brief_llm_per_hour, crown_drafts_per_tick, op_inbound_from_cos_per_hour_max, brief_window_min, brief_overdue_min]
+  respect_hold: true
+voice:   # «OP 대기열 어때?» — one LLM turn when spoken to (role router · coordinator) · facts = the queue lines
+  channel: loop:steward-mail
+  speak_on: [kpi-breach, kpi-recovered, subject-lost]
+  mail: l0-only
+  per_hour_max: 6
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 6
+levels:
+  start: live
+  values: [live, L1, shadow, off]

@@ -30,6 +30,21 @@
       "expect": "green",
       "greenSince": "ELS-SHORTCUTS-POPUP 0.3.39",
       "reason": "실제 overlay registry 와 실제 attach app 을 @xterm/headless 화면으로 읽는다. ctrl+b ? 로 Shortcuts 팝업(탭 키 먼저)이 열리고, 엉뚱한 키는 pane 에 닿지 않고, ↓ 가 한 줄씩 스크롤되고, Esc 가 닫고, 타일 위에서는 타일 키가 먼저 오고 ctrl+b ? 가 닫는다. 실제 터미널 캡처는 els pane read 로 따로 본다."
+    },
+    "els/E-REMOTE-SEATLESS-MIGRATE": {
+      "expect": "green",
+      "greenSince": "REMOTE-UPDATE-TRANSPORT 0.4.1",
+      "reason": "Parent and child updateAllElsTabs with the SSH hop as a device: seatless remote eln tabs (seat null in the parent listing) are named by their seats/<SEAT> folder on the remote child, migrated through runSeatControl to the desired build in the same session, accepted by the real translateRemoteRows, and the herdr pseudo-host is skipped (no remote update call, no failed herdr:* row). The real SSH run is separate evidence."
+    },
+    "els/E-REMOTE-FAIL-INCIDENT": {
+      "expect": "green",
+      "greenSince": "REMOTE-UPDATE-TRANSPORT 0.4.1",
+      "reason": "A remote host whose update fails 1-3 times (seeded) is one kit/incident case owned by GUARDIAN (same key merged on re-run, real policy.yaml and ledger in the universe root); the run that updates the host resolves the key once."
+    },
+    "els/E-REMOTE-CATCHUP-ACTOR": {
+      "expect": "green",
+      "greenSince": "UPDATE-ALL-REMOTE-ACTOR 0.4.1",
+      "reason": "The parent's real remoteUpdateCommand puts the caller actor (ELANOUS_ACTOR → ELANOUS_TRACK → els-update-all:<seat>, seeded) on the remote catch-up line; the real rail ledger door (shipped rail.yaml, universe ledger) fed exactly that line's env records a catch-up request with that actor and outcome ok, while the old actor-less env is refused with one rail-actor-missing incident and the work never runs."
     }
   }
 }

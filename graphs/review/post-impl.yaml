@@ -1,34 +1,36 @@
 # DEV-REVIEW-COMMON post-impl@1 — JUDGE-LOAD-REDUCTION §3 골 대조표 (구현 뒤 · 판정 전 1회) ⊕ §2 의 «해상도가 오른 뒤» 재확인.
 # On a PR's FIRST pregate receipt the criterion is re-checked against the PR's own facts by assessCriterionForSign — the judge
-# butler's sign decision itself (judging.yaml refuse_must_unmet_when · fallback · follow_up):
-#   flagged    — a cited contradiction: the judge WILL refuse → one evidence line on the cell now (the hand fills the must first)
-#   fu         — must met · unmet independent edges → their FU cells now (the judge's ids · the sign adds nothing)
+# butler's sign decision itself (judging.yaml refuse_must_unmet_when · fallback). NO-AUTO-PAPER-CELLS (대표 11-29 17:0x «엣지 FU 는
+# 만들지 않는다 · 과한 리뷰 지적 리젝 후 머지 · 보안4 실결함만»): no outcome creates a cell.
+#   fix        — a cited contradiction on a PR touching security-4 / data-loss / money paths (dev-review.yaml same_pr_fix) →
+#                one PR comment «같은 PR 안 수리 요청» ⊕ one evidence line on the cell (the hand fixes it in this PR)
+#   rejected   — edges left unmet, or a cited contradiction off those classes → ONE PR comment «리젝 사유» · nothing else
 #   clean      — the judge would sign on the criterion
-#   untrusted  — the judge LLM could not judge (it would sign on the baseline) → ledger row only
+#   untrusted  — the judge LLM could not judge (it would sign on the baseline) → one evidence line on the cell
 # Called by: implement-loop node `post-impl` (after the first gate) · graphs/triggers/dev-review-post-impl.yaml (first pregate).
 graph_id: post-impl
 version: 1
 unit:
   inputs: [cell, criterion, pr, head, facts]
-  outputs: [judge_prediction, edge_fus]
-  exits: [clean, fu, flagged, untrusted]
+  outputs: [judge_prediction, pr_comment]
+  exits: [clean, rejected, fix, untrusted]
 entry_node: check
-terminal_nodes: [clean, fu, flagged, untrusted]
+terminal_nodes: [clean, rejected, fix, untrusted]
 nodes:
   - node_id: check
     kind: judge
     recipe: 'handler:dev-review-post-check'
     max_visits: 1
-    contract: { inputs: [cell, criterion, pr, head, facts], tools: read-only, outputs: [judge_prediction, edge_fus] }
+    contract: { inputs: [cell, criterion, pr, head, facts], tools: read-only, outputs: [judge_prediction, pr_comment] }
   - node_id: record
     kind: agent
     recipe: 'handler:dev-review-record-post'
     max_visits: 1
-    contract: { inputs: [judge_prediction, edge_fus], tools: checklist-write, outputs: [judge_prediction, edge_fus] }
+    contract: { inputs: [judge_prediction, pr_comment], tools: checklist-write, outputs: [judge_prediction, pr_comment] }
   - { node_id: clean, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: fu, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: flagged, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: rejected, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: fix, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: untrusted, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: check, on: outcome, map: { clean: record, fu: record, flagged: record, untrusted: record, fail: record, error: record } }
-  - { from: record, on: outcome, map: { clean: clean, fu: fu, flagged: flagged, untrusted: untrusted, fail: untrusted, error: untrusted } }
+  - { from: check, on: outcome, map: { clean: record, rejected: record, fix: record, untrusted: record, fail: record, error: record } }
+  - { from: record, on: outcome, map: { clean: clean, rejected: rejected, fix: fix, untrusted: untrusted, fail: untrusted, error: untrusted } }

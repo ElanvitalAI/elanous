@@ -134,7 +134,10 @@ const da4: SimWorldScenario = {
       && JSON.stringify(first.opened) === JSON.stringify(['wait:SIM-HAND-2>SIM-DEAD-BOX']) && again.opened.length === 0 && again.escalated.length === 0
       && JSON.stringify(late.escalated) === JSON.stringify(['wait:SIM-HAND-2>SIM-DEAD-BOX'])
       && JSON.stringify(cases) === JSON.stringify([['wait:SIM-HAND-2>SIM-DEAD-BOX', 'SIM-LEAD', 'escalated']])
-      && JSON.stringify(posts) === JSON.stringify([['SIM-LEAD', 'waiting-on-missing-party:wait'], ['SIM-HQ', 'waiting-on-missing-party:wait']]);
+      && JSON.stringify(posts) === JSON.stringify([
+        // WAIT-TARGET-ANSWERS (#40999): the waiter hears whom to ask instead at open, and that its wait returns at the SLA.
+        ['SIM-HAND-2', 'waiting-on-missing-party:wait'], ['SIM-LEAD', 'waiting-on-missing-party:wait'],
+        ['SIM-HAND-2', 'waiting-on-missing-party:wait'], ['SIM-HQ', 'waiting-on-missing-party:wait']]);
     if (ok) return { ok: true };
     return fail('missing party not surfaced', JSON.stringify({ anomalies, first, again, late, cases, posts }));
   },

@@ -1,0 +1,7 @@
+# THROUGHPUT-TARGETS (CEO 11-30 17:5x «사실 시간당 목표수만 정하면 알아서 다 돌아가야 한다» · 11-22 «시간당 착지 20 · 초록 10 상시»).
+# The ONE place the hourly targets live. Readers: src/kit/stage-slots (the slot allocator's target link · behind_target) and
+# src/loops/throughput-controller-live.ts (`eln pulse throughput` · the hourly verdict). Change a number here and both follow.
+version: 1
+targets:
+  lands_per_hour: 20   # CEO 11-22 «시간당 착지 20»
+  greens_per_hour: 10  # CEO 11-22 «초록 10»

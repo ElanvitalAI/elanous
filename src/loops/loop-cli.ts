@@ -124,6 +124,8 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
   registerTriggerCommands(loop);
   (require('../kit/supervisor-index/cli.js') as typeof import('../kit/supervisor-index/cli.js')).registerIndexCommand(loop);
   (require('../kit/supervisor-index/cli.js') as typeof import('../kit/supervisor-index/cli.js')).registerOwnersCommand(loop);
+  // LOOP-AGENT-SPACE (대표 11-30 08:2x) — one loop agent's live view (its els tab · `els loop open <agent>`).
+  (require('../loop-agent/v3/loop-view-cli.js') as typeof import('../loop-agent/v3/loop-view-cli.js')).registerViewCommand(loop);
   // 판정 집사 (JUD-BUTLER · 0.3.38) — first loop agent v2.
   (require('../judge-butler/butler-cli.js') as typeof import('../judge-butler/butler-cli.js')).registerButlerCommands(loop);
   // 수호자 (guardian · 0.3.38) — second loop agent v2.

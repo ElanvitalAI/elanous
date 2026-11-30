@@ -35,5 +35,28 @@ export function liveIncidentIo(stateRoot: string, mail: (key: string, to: string
   const { policy } = loadIncidentPolicy();
   if (!policy) return null;
   return { stateRoot, policy, ...(opts.domain ? { domain: opts.domain } : {}),
-    notify(n) { try { if (n.kind === 'card') (opts.card ?? spawnIncidentCard)(n); else mail(n.dedupeKey, n.to, n.body); } catch { /* fail-soft */ } } };
+    notify(n) { try { if (n.kind === 'card') (opts.card ?? spawnIncidentCard)(n); else mail(n.dedupeKey, n.to, n.body); } catch { /* fail-soft */ } },
+    fanout(e) { liaisonBusFanout(stateRoot, e); } };
+}
+
+/** LIAISON-MAP (B): one context-bus line per subscriber of the incident's kind (graphs/policies/liaison-map.yaml events) — into
+ *  the subscriber's L0 bus space (a loop's L0 · a coordinator's own) · deduped by key (incident ⊕ episode ⊕ state ⊕ subscriber). */
+export function liaisonBusFanout(stateRoot: string, e: import('./index.js').IncidentFanout, deps: { post?: (to: string, line: { body: string; refs: readonly string[]; key: string }) => void } = {}): number {
+  try {
+    const { loadLiaisonMap, fanoutLines } = require('../liaison/index.js') as typeof import('../liaison/index.js');
+    const map = loadLiaisonMap();
+    if (!map) return 0;
+    const lines = fanoutLines(map, e);
+    if (!lines.length) return 0;
+    let post = deps.post;
+    if (!post) {
+      const { busPost } = require('../../op-context-bus/bus.js') as typeof import('../../op-context-bus/bus.js');
+      const { busL0Space } = require('../../op-context-bus/spaces.js') as typeof import('../../op-context-bus/spaces.js');
+      const { loadOrgMap } = require('../../org/org-map.js') as typeof import('../../org/org-map.js');
+      const org = loadOrgMap().org;
+      post = (to, l) => { busPost(stateRoot, { type: 'status', from: 'LIAISON', body: l.body, refs: l.refs, key: l.key }, { space: busL0Space(to, org) }); };
+    }
+    for (const l of lines) { try { post(l.to, l); } catch { /* one subscriber's line fails alone */ } }
+    return lines.length;
+  } catch { return 0; }
 }

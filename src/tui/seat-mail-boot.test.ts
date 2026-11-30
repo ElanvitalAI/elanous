@@ -7,14 +7,16 @@ import { createNextTuiWakeup } from '../tui-client/next-wakeup.js';
 import { createSeatMailHeaderHook, readSeatMailSnapshot, seatMailLine } from './seat-mail-boot.js';
 import { buildSeatBootSystemMessages, resetSeatBootCacheForTest } from '../seat/seat-boot-preamble.js';
 
-test('only an identified seat missing binding warns; track alone is not a seat', () => {
+test('SEAT-IDENTITY-WITHOUT-SEAT-STATE: the header binds on identity alone — no seat-state folder needed, no folder made', () => {
   const root = mkdtempSync(join(tmpdir(), 'mail-bind-'));
-  const deps = { home: root, msgPath: join(root, 'missing.db'), env: { ELANOUS_TRACK: 'OPC' } };
+  const deps = { home: root, msgPath: join(root, 'missing.db'), env: {} };
   try {
     expect(createSeatMailHeaderHook(join(root, 'project'), deps)(null, null)).toBeNull();
-    expect(createSeatMailHeaderHook(join(root, 'seats', 'OPC'), deps)(null, null)).toContain('mail watch not bound: no seat-state for this folder');
-    mkdirSync(join(root, 'elanous-hq', 'seat-state', 'OPC'), { recursive: true });
-    expect(createSeatMailHeaderHook(join(root, 'project'), { ...deps, env: { ...deps.env, COORD_ID: 'OPC' } })(null, null)).toBe('OPC · mail 0');
+    expect(createSeatMailHeaderHook(join(root, 'seats', 'OPC'), deps)(null, null)).toBe('OPC · mail 0');
+    // outside a seat folder the els seat-pane stamp (ELANOUS_TRACK) names the seat
+    expect(createSeatMailHeaderHook(join(root, 'project'), { ...deps, env: { ELANOUS_TRACK: 'OPC' } })(null, null)).toBe('OPC · mail 0');
+    expect(createSeatMailHeaderHook(join(root, 'project'), { ...deps, env: { COORD_ID: 'OPC' } })(null, null)).toBe('OPC · mail 0');
+    expect(existsSync(join(root, 'elanous-hq', 'seat-state', 'OPC'))).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

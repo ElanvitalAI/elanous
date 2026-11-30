@@ -24,6 +24,7 @@
 //          the same `eln work next` door (writer/owner lease · work-pull writer.lease_min) and wakes it once — never a second
 //          hint. Undo = unclaim (compare-and-set back) · the lease also lapses by itself. A HOLD over the cell → no claim.
 import { areaCellOf, pickByArea } from '../../kit/seat-area/index.js';
+import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
 import type { AgentCard } from '../card.js';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
@@ -63,6 +64,9 @@ export interface HandStewardDeps {
   modelFor(seat: string, cell: Cell, now: Date): { line: string; tier: string };
   /** One mail (the runtime's ports.post, deduped). */
   post(key: string, to: string, body: string): number | string | null;
+  /** SEAT-IDENTITY-WITHOUT-SEAT-STATE ⓓ — did `seat` see mail `mailId` (msg receipt seen or later)? null = unknown.
+   *  The assign / claim-for mail counts as «sent» only on this receipt; no receipt by kit/incident `mail-seen` → incident. */
+  mailSeen?(mailId: number, seat: string): boolean | null;
   /** One wake through the shared wake ledger (types into an idle pane). */
   wake(seat: string, cell: string, mailId: number | string): Promise<string> | string;
   /** SUPERVISORS-EXECUTE-NOT-PROPOSE: claim the hand's next cell through `eln work next` (the hinted cell ranks first for it) —
@@ -113,6 +117,11 @@ export const target = (cell: string, seat: string): string => `${cell}@${seat.to
 /** Seats the steward claimed a cell for within claim_hold_min (their work is in flight even if the pane still reads idle). */
 const claimedSeats = (acted: Readonly<Record<string, string>>, nowMs: number, holdMin: number): Set<string> =>
   new Set(Object.entries(acted).filter(([k, at]) => k.startsWith('claim-for:') && nowMs - Date.parse(at) < holdMin * 60_000).map(([k]) => (parseTarget(k.slice('claim-for:'.length))?.seat ?? '')));
+/** The guardian — the hand-pool owner (graphs/loop-agents/guardian/agent.yaml identity.address): an assignment failure is told
+ *  to it as «not a scale-up» so it does not answer idle hands with more hands. */
+const GUARDIAN = 'GUARDIAN';
+const IDLE_FLOOR_MARK = 'idle-floor';
+
 /** The steward's own hints a hand has not taken for claim_after_hint_min (the hand still idle, the cell still ready). */
 function staleHints(hints: Record<string, Hint>, acted: Readonly<Record<string, string>>, hands: readonly Hand[], cells: readonly Cell[], nowMs: number, graceMin: number): Array<{ cell: Cell; hand: Hand; ageMin: number }> {
   const closed = new Set(cells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
@@ -126,9 +135,14 @@ function staleHints(hints: Record<string, Hint>, acted: Readonly<Record<string, 
 }
 export const parseTarget = (t: string): { cell: string; seat: string } | null => { const m = /^(.+)@([A-Za-z0-9._-]+)$/u.exec(t.trim()); return m ? { cell: m[1]!, seat: m[2]!.toUpperCase() } : null; };
 
+/** SEAT-IDENTITY-WITHOUT-SEAT-STATE ⓓ (11-30: wake mails to folderless hands counted «sent» while 31–53 sat unread) — the
+ *  receipt a steward mail expects: the recipient saw it. Deadline = kit/incident policy `readback.deadline_min.mail-seen`. */
+const mailSeenReadback = (seat: string, mailId: number | string) => ({ action: 'mail-seen', target: seat.toUpperCase(), ref: `mail:${mailId}` });
+
 export function createBody(env: BodyEnv, deps: HandStewardDeps = liveDeps(env.stateRoot, env.card)): AgentBody {
   let lastHands: readonly Hand[] = []; let lastCells: readonly Cell[] = []; let lastHints: Record<string, Hint> = {}; let lastVersion = '';
   let lastStale: Array<{ cell: Cell; hand: Hand; ageMin: number }> = [];
+  let lastNoStart: Array<{ cell: string; seat: string; ageMin: number }> = [];
   return {
     async observe(ctx): Promise<Observation> {
       const nowMs = ctx.now.getTime();
@@ -145,6 +159,7 @@ export function createBody(env: BodyEnv, deps: HandStewardDeps = liveDeps(env.st
       const claimed = deps.claimFor ? claimedSeats(ctx.state.acted, nowMs, pn('claim_hold_min')) : new Set<string>();
       const idle = hands.filter(h => h.state === 'idle' && !h.judge && !h.cell && !claimed.has(h.seat.toUpperCase()));
       lastStale = !deps.claimFor ? [] : staleHints(hints, ctx.state.acted, hands, board.cells, nowMs, pn('claim_after_hint_min'));
+      lastNoStart = !deps.claimFor ? [] : claimedWithoutTurn(ctx.state.acted, hands, nowMs, pn('claim_start_min'), pn('claim_hold_min'));
       const idleFree = idle.filter(h => !hintedSeats.has(h.seat.toUpperCase()));
       const ready = board.cells.filter(c => isReady(c, closed));
       const readyFree = ready.filter(c => !hints[c.id]);
@@ -159,19 +174,41 @@ export function createBody(env: BodyEnv, deps: HandStewardDeps = liveDeps(env.st
         ...Object.entries(hints).map(([cell, h]) => ({ id: target(cell, h.seat), kind: lastStale.some(x => x.cell.id === cell) ? 'hint-stale' : 'hinted', summary: `until ${h.until.slice(11, 16)}Z` })),
       ];
       if (lastStale.length) facts.push(`안 잡힌 힌트 ${lastStale.length}(${pn('claim_after_hint_min')}분+) → 대신 잡음`);
-      return { kpi: Math.min(idleFree.length, readyFree.length), subjects, facts };
+      if (lastNoStart.length) facts.push(`대신 잡았는데 턴 없음 ${lastNoStart.length}(${pn('claim_start_min')}분+) → 풀어서 다음 손`);
+      // ASSIGN-ACTIVE ②: idle panes ≥ idle_floor_hands next to ready cells for idle_floor_min → an incident to the guardian:
+      // «assignment failed, not a scale-up» (assign first, add hands after). The clock lives in the agent state (marks).
+      const idlePanes = hands.filter(h => h.state === 'idle' && !h.judge).length;
+      // a bare observe (no runtime state or no policy context — replay harnesses driving the body directly) keeps no clock:
+      // it reads no floor policy rather than inventing one (bodies hold no default)
+      const floor = ctx.state ? (() => { try { return { hands: pn('idle_floor_hands'), min: pn('idle_floor_min') }; } catch { return null; } })() : null;
+      const marks: Record<string, string> = floor ? (ctx.state.marks ??= {}) : {};
+      const floorOn = !!floor && ready.length > 0 && idlePanes >= floor.hands;
+      if (!floorOn) delete marks[IDLE_FLOOR_MARK];
+      else marks[IDLE_FLOOR_MARK] ??= ctx.now.toISOString();
+      const floorMin = floorOn ? (nowMs - Date.parse(marks[IDLE_FLOOR_MARK]!)) / 60_000 : 0;
+      const incidents = floor && floorOn && floorMin >= floor.min ? [{ key: 'assign-failure:idle-hands-with-ready-cells', owner: GUARDIAN,
+        detail: `증설이 아니라 배정 실패 — 쉬는 손 ${idlePanes} · 준비 칸 ${ready.length} · ${Math.round(floorMin)}분 지속(판 ${board.version} · 힌트 ${Object.keys(hints).length} · 안 잡힌 힌트 ${lastStale.length} · 턴 없는 대신 잡기 ${lastNoStart.length}) · 손 풀 증설 전에 배정 문(hint → claim-for → work next WIP) 점검 · ${AGENT_ID}`,
+        refs: [`loop:${AGENT_ID}`] }] : [];
+      if (incidents.length) facts.push(`배정 실패 사건 → ${GUARDIAN}(쉬는 손 ${idlePanes} · ${Math.round(floorMin)}분)`);
+      return { kpi: Math.min(idleFree.length, readyFree.length), subjects, facts, ...(incidents.length ? { incidents } : {}) };
     },
     plan(_obs, ctx): PlannedAction[] {
       // an untaken hint → claim it for the hand (never a second hint); the other idle hands get their first hint
+      const release = lastNoStart.map(({ cell, seat, ageMin }) => ({ action: 'unclaim', target: target(cell, seat), why: `${seat} 가 대신 잡은 ${cell} 를 ${Math.round(ageMin)}분 시작 안 함 — 풀어서 다음 손` }));
       const claim = lastStale.map(({ cell, hand, ageMin }) => ({ action: 'claim-for', target: target(cell.id, hand.seat), why: `${hand.seat} 가 ${cell.id} 힌트를 ${Math.round(ageMin)}분 안 잡음 — 대신 잡고 깨움` }));
       const claimed = deps.claimFor ? claimedSeats(ctx.state.acted, ctx.now.getTime(), pn('claim_hold_min')) : new Set<string>();
       const hands = lastHands.filter(h => !claimed.has(h.seat.toUpperCase()));
       const fit = deps.seatFit ? (seat: string, cell: Cell) => deps.seatFit!(seat, cell) : undefined;
-      return [...claim, ...pairsFitting(hands, lastCells, lastHints, fit).map(({ hand, cell }) => {
+      return [...release, ...claim, ...pairsFitting(hands, lastCells, lastHints, fit).map(({ hand, cell }) => {
         const f = fit?.(hand.seat, cell);
         return { action: 'assign', target: target(cell.id, hand.seat),
           why: `${hand.seat} idle · ${cell.id} ${cell.priority ?? '-'} 준비(${cell.coordinatorHeld ? `조율자 ${cell.owner} 보유` : '주인 없음'} · 선행 닫힘)${f?.ok ? ` · area match: ${f.rule}` : ''}` };
       })];
+    },
+    readback(rb) {
+      if (rb.action !== 'mail-seen' || !deps.mailSeen) return null;
+      const id = Number((rb.ref ?? '').replace(/^mail:/u, ''));
+      return Number.isSafeInteger(id) && id > 0 ? deps.mailSeen(id, rb.target) : null;
     },
     actions: {
       assign: {
@@ -193,9 +230,10 @@ export function createBody(env: BodyEnv, deps: HandStewardDeps = liveDeps(env.st
           // This is a pull request, not an ownership claim. Give the recipient a concrete response deadline.
           const due = new Date(ctx.now.getTime() + 30 * 60_000).toISOString();
           const id = deps.post(`hand-steward:${cell.id}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
-            `[${ctx.card.name} · pull] ${cell.id} «${cell.title.slice(0, 80)}» (${lastVersion}) 를 \`eln work next\` 로 잡아라 · 담당 ${p.seat} · 기한 ${due}${area} · ${model.line}`);
+            `[${ctx.card.address} · pull] ${cell.id} «${cell.title.slice(0, 80)}» (${lastVersion}) 를 \`eln work next\` 로 잡아라 · 담당 ${p.seat} · 기한 ${due}${area} · ${model.line}`);
           const woke = id !== null ? await deps.wake(p.seat, cell.id, id) : 'mail deduped · no wake';
-          return { ok: true, line: `${cell.id} → ${p.seat} 힌트 · ${model.tier}${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}` };
+          return { ok: true, line: `${cell.id} → ${p.seat} 힌트 · ${model.tier}${id !== null ? ` · 우편 #${id} 보냄(수신 확인 대기)` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
+            ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
         },
       },
       'claim-for': {
@@ -210,10 +248,11 @@ export function createBody(env: BodyEnv, deps: HandStewardDeps = liveDeps(env.st
           if (!c.ok) return { ok: false, line: `${t}: 대신 잡기 실패 — ${c.line}` };
           deps.unhint(p.cell); // the hint did its job (or another cell was first for the hand) — never re-hinted
           const id = deps.post(`hand-steward-claim:${c.cell}:${p.seat}`, p.seat,
-            `[${ctx.card.name} · 대신 잡음] ${c.cell} 를 네 이름으로 잡았다(${lastVersion} · 힌트 ${Math.round(st.ageMin)}분 무응답 · 임대 ${pn('claim_hold_min')}분 — 진행 신호가 없으면 보드로 돌아간다). 지금 시작: eln release checklist evidence ${c.cell} --json · 못 하면 eln work block ${c.cell}`);
+            `[${ctx.card.address} · 대신 잡음] ${c.cell} 를 네 이름으로 잡았다(${lastVersion} · 힌트 ${Math.round(st.ageMin)}분 무응답 · 임대 ${pn('claim_hold_min')}분 — 진행 신호가 없으면 보드로 돌아간다). 지금 시작: eln release checklist evidence ${c.cell} --json · 못 하면 eln work block ${c.cell}`);
           const woke = id !== null ? await (deps.wakeClaimed ?? deps.wake)(p.seat, c.cell, id) : 'mail deduped · no wake';
           return { ok: true, line: `${c.cell} → ${p.seat} 대신 잡음(${c.line})${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`, ref: `cell:${c.cell}`, undo: `unclaim ${target(c.cell, p.seat)}`,
-            before: `hint ${p.cell}@${p.seat} ${Math.round(st.ageMin)}분 무응답`, after: `claimed ${c.cell} by ${p.seat}` };
+            before: `hint ${p.cell}@${p.seat} ${Math.round(st.ageMin)}분 무응답`, after: `claimed ${c.cell} by ${p.seat}`,
+            ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
         },
       },
       unclaim: {
@@ -267,7 +306,11 @@ export function liveDeps(stateRoot: string, card?: AgentCard): HandStewardDeps {
    *  version once its cut is done) — readCells, claim-for (`eln work next`) and unclaim read the same one. */
   const boardVersion = (): string => (require('../../release-loop/working-version.js') as typeof import('../../release-loop/working-version.js')).workingBoardVersion();
   return {
-    recordDemand: (d) => { (require('../../kit/hand-pool-scale/live.js') as typeof import('../../kit/hand-pool-scale/live.js')).recordDemandSignal(d); },
+    recordDemand: (d) => {
+      (require('../../kit/hand-pool-scale/live.js') as typeof import('../../kit/hand-pool-scale/live.js')).recordDemandSignal(d);
+      // ASSIGN-ONE-DOOR — a vacancy DSP did not refill within the SLA becomes a case for DSP's L0 (once per vacancy).
+      try { (require('../../kit/stage-ledger/assign.js') as typeof import('../../kit/stage-ledger/assign.js')).escalateOverdueVacancies(); } catch { /* signal only */ }
+    },
     async readHands(now) {
       try {
         const { liveHandPool } = require('../../seat/hand-pool-live.js') as typeof import('../../seat/hand-pool-live.js');
@@ -307,7 +350,9 @@ export function liveDeps(stateRoot: string, card?: AgentCard): HandStewardDeps {
           paths: (() => { try { return cl.parseChecklistTargetPaths([i.body ?? '', i.doneCriterion ?? ''].join('\n')); } catch { return []; } })(),
           ...(() => { try { const sa = require('../../kit/seat-area/index.js') as typeof import('../../kit/seat-area/index.js'); const p = sa.cellAreaPaths({ id: i.id, title: i.title, body: i.body ?? '', doneCriterion: i.doneCriterion ?? '' }); return p.length ? { areaPaths: p } : {}; } catch { return {}; } })(),
         }));
-        return { version, cells };
+        // ASSIGN-ONE-DOOR — open vacancies of this board first.
+        const vacant = (() => { try { return new Set((require('../../kit/stage-ledger/assign.js') as typeof import('../../kit/stage-ledger/assign.js')).liveOpenVacancies(nowMs).filter(v => v.version === version).map(v => v.cell)); } catch { return new Set<string>(); } })();
+        return { version, cells: (require('../../kit/stage-ledger/assign.js') as typeof import('../../kit/stage-ledger/assign.js')).withVacancyRank(cells, vacant) };
       } catch { return null; }
     },
     readHints(now) {
@@ -368,6 +413,17 @@ export function liveDeps(stateRoot: string, card?: AgentCard): HandStewardDeps {
       return false;
     },
     post: (key, to, body) => post(key, to, body, 'coord'),
+    mailSeen(mailId, seat) {
+      try {
+        const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
+        const { receiptReaches } = require('../../msg/msg-receipts.js') as typeof import('../../msg/msg-receipts.js');
+        const store = new MsgStore(defaultMsgStorePath(), { readOnly: true });
+        // seen = a seen-or-later receipt for this seat, or its ack cursor already past the mail (cursor acks write no row).
+        try { return store.listReceipts({ messageId: mailId }).some(r => r.recipient.toUpperCase() === seat.toUpperCase() && receiptReaches(r.state, 'seen')) || store.getCursor(seat) >= mailId; }
+        finally { store.close(); }
+      } catch { return null; }
+    },
     async wake(seat, cell, mailId) {
       try {
         const { claimSeatWake, defaultWakeLedgerPath } = require('../../seat/wake-ledger.js') as typeof import('../../seat/wake-ledger.js');

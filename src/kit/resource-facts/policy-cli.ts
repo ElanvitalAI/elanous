@@ -51,6 +51,7 @@ export function registerPolicyCommands(program: Command): void {
       const hm = loaded.pack?.handModels;
       if (hm) {
         console.log(`  hand models fallback ${hm.fallback.join(' → ')} [${loaded.leafSources['hand_models.fallback'] ?? 'pack'}]`);
+        if (hm.protectSubscription) console.log(`  hand protect_subscription ${hm.protectSubscription.payers.join(',')} last in ${hm.protectSubscription.tiers.join(',')}`);
         for (const [t, ids] of Object.entries(hm.tiers)) console.log(`  hand ${t}: ${ids.map(id => `${hm.models[id]!.provider}/${hm.models[id]!.model}`).join(' → ')} [${loaded.leafSources[`hand_models.tiers.${t}`] ?? 'pack'}]`);
       }
       for (const [p, c] of Object.entries(dec.creditRoute)) console.log(`  credit route ${p} (${c.order} [${loaded.leafSources[`providers.${p}.credit_order`] ?? 'pack'}]): ${c.accounts.join(' → ') || '(none)'}`);

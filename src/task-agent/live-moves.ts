@@ -216,9 +216,10 @@ export async function defaultPrHead(pr: number, cwd?: string, gh: GhRun = runGh)
   } catch { return null; }
 }
 
-/** TA live reviews use the independent Claude ACP reviewer; self review owns same-head GLM fallback. */
+/** TA live reviews carry no reviewer flags: `self review` asks the ONE review-mix policy (graphs/policies/review-mix.yaml ·
+ *  REVIEW-MIX-CLAUDE-ACP-HALF — terra | claude-acp by PR number, never GLM). */
 export function liveReviewArgs(entry: string, configDir: string, pr: number, intent: string): string[] {
-  return [resolve(entry), '--config-dir', configDir, 'self', 'review', String(pr), '--json', '--intent', intent, '--acp', '--acp-backend', 'claude'];
+  return [resolve(entry), '--config-dir', configDir, 'self', 'review', String(pr), '--json', '--intent', intent];
 }
 
 /** Use the configured node-b checkout for heavy TA workers; absence of parentHost preserves the legacy local path. */
@@ -255,7 +256,7 @@ export async function defaultRequestReview(pr: number, intent: string, cwd?: str
     [TA_REVIEW_COMPLETION_STATE_ENV]: opts.statePath,
     [TA_REVIEW_COMPLETION_RESULT_ENV]: opts.resultPath,
   } : undefined;
-  const workerCommand = remote ? remoteTaWorkerCommand(remote, ['self', 'review', String(pr), '--json', '--intent', intent, '--acp', '--acp-backend', 'claude']) : null;
+  const workerCommand = remote ? remoteTaWorkerCommand(remote, ['self', 'review', String(pr), '--json', '--intent', intent]) : null;
   const command = remote ? 'ssh' : process.execPath;
   const workerArgs = remote ? ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', remote.host, workerCommand!] : args;
   if (!opts.resultPath) { await spawnDetachedConfirmed(base, command, workerArgs, undefined, cwd); return; }

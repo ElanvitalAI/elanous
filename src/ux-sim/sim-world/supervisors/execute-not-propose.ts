@@ -6,25 +6,21 @@
 //   TRAIN-PIN   churn 2 on a hot lane → the pin is APPLIED (runtime pin · TTL) · TC gets one FYI line, no proposal · the land
 //               graph walks it · 70 min on KPI 0 · past the TTL it is gone · a closed lane releases it
 //   TRAIN-GUARD a wildcard HOLD → nothing applied (journal «held») · 6 hot lanes → 3 per tick (max_per_tick), 4 at most (pins_active_max)
-//   HAND-CLAIM  a hint untaken 20 min (grace 15) → the steward claims the cell for the hand and wakes it once · no second hint · KPI 0
-//   HAND-GUARD  a HOLD naming the cell → no hint, no claim · 4 untaken hints → 3 claims per tick (max_per_tick)
+//   HAND-CLAIM  a hint untaken 20 min (grace 10 · ASSIGN-ACTIVE) → the steward claims the cell for the hand and wakes it once · no second hint · KPI 0
+//   HAND-GUARD  a HOLD naming the cell → no hint, no claim · 9 untaken hints → 7 claims per tick (max_per_tick 7)
 //   BUTLER-RUN  a criterion naming a sim scene without a receipt → the butler runs the scene itself and signs in the same tick ·
 //               4 such cells → 3 runs per tick (e4_runs_per_tick), the 4th waits
 //   BUTLER-GUARD a security-4 cell → JUD, never self-signed, no run · a cell a HOLD names → not signed, no run
-//   BUTLER-FU-LINE a new FU cell has NO evidence — the first line is written (the old '' snapshot was refused every tick) ·
-//               the done-when's test file is the E4 command when the title has none
-//   BUTLER-FU-FALLBACK the FU line cannot be written at all (17:4x · 25 refusals «판정 FU 근거 줄 쓰기 실패») → the sign still lands,
-//               the line rides on the parent's sign line («FU <cell>-E4: …» · revocable with the sign by a JUD veto)
+//   (BUTLER-FU-LINE · BUTLER-FU-FALLBACK retired by NO-AUTO-PAPER-CELLS · 대표 11-29: a sign writes no FU cell, so there is no FU line
+//    to write — supervisors/no-auto-paper-cells.ts holds the scenes)
 // Five seeds per scene, both engines (legacy = the v2 step order with the agent.yaml card · graph = supervisorTick, the path
 // the trigger runs). Expectations are independent literals (rule 11).
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import type { Hold } from '../../../hold-ledger/hold-ledger.js';
 import type { SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
 import { loadLivePolicy, readRuntimePins } from '../../../kit/lane-pins/index.js';
 import { putRuntimePin, releaseRuntimePin } from '../../../kit/lane-pins/index.js';
-import { classifyBoardRequirements } from '../../../kit/requirement-judge/index.js';
 import { tickLand, type LedgerRow, type PrInfo } from '../../../land-graph/land-graph.js';
 import { pinOrder } from '../../../land-graph/lane-order.js';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -33,7 +29,6 @@ import { tickAgent, type AgentBody, type AgentPorts, type TickReport } from '../
 import { cardFromCompiled, lintSupervisor, supervisorTick } from '../../../loop-agent/v3/supervisor.js';
 import { createBody as trainBody, type TrainManagerDeps } from '../../../loop-agent/bodies/train-manager.js';
 import { createBody as handBody, type Cell, type Hand, type HandStewardDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
-import { addItem, appendEvidenceLine, criterionEvidenceCommand, listChecklist, setItemIfSnapshot } from '../../../release-loop/checklist.js';
 import type { SimWorldEngine, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 import { landWorld, pr } from './delegates.js';
 import { head, row, same, wake, yellow } from './judge-binding.js';
@@ -180,7 +175,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-EXEC-HAND-CLAIM',
-    title: 'hand-steward: hint at 0 · untaken at 10 (grace 15 · no second hint) · at 20 the steward claims the cell for the hand through the claim door and wakes it once · at 25 KPI 0',
+    title: 'hand-steward: hint at 0 · untaken at 5 (grace 10 · no second hint) · at 20 the steward claims the cell for the hand through the claim door and wakes it once · at 25 KPI 0',
     async run(ctx) {
       return scene(ctx, 'hand-claim', async (seed) => {
         const root = join(ctx.universeRoot, `hc-${ctx.engine}-${seed}`);
@@ -188,7 +183,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const body = handBody({ stateRoot: root, card: loadCard('hand-steward') }, w.deps);
         const r0 = await tick(ctx.engine, 'hand-steward', body, g.p, at(0));
         if (r0.kpi !== 1 || !same(r0.acted, ['assign:EXEC-SIM-1@UX-H1'])) return fail('no-hint', `seed ${seed} ${ctx.engine}: kpi ${r0.kpi} acted ${JSON.stringify(r0.acted)}`);
-        const r1 = await tick(ctx.engine, 'hand-steward', body, g.p, at(10));
+        const r1 = await tick(ctx.engine, 'hand-steward', body, g.p, at(5));
         const sent = (): number => w.mails.length; // re-read each time (TS narrows the property after a comparison)
         if (r1.acted.length || sent() !== 1) return fail('second-hint', `seed ${seed} ${ctx.engine}: acted ${JSON.stringify(r1.acted)} mails ${w.mails.length}`);
         const r2 = await tick(ctx.engine, 'hand-steward', body, g.p, at(20));
@@ -204,7 +199,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-EXEC-HAND-GUARD',
-    title: 'hand-steward: a HOLD naming the cell → no hint and no claim (journal «held») · 4 untaken hints → 3 claims per tick (max_per_tick)',
+    title: 'hand-steward: a HOLD naming the cell → no hint and no claim (journal «held») · 9 idle hands → 7 hints then 2 · 9 untaken hints → 7 claims per tick (max_per_tick 7 · ASSIGN-ACTIVE)',
     async run(ctx) {
       return scene(ctx, 'hand-guard', async (seed) => {
         const rootH = join(ctx.universeRoot, `hh-${ctx.engine}-${seed}`);
@@ -213,13 +208,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const rh = await tick(ctx.engine, 'hand-steward', bh, gh.p, at(0));
         if (rh.acted.length || Object.keys(wh.hints).length || !(rh.deferred ?? []).some(d => d.includes('HOLD HOLD-OP-2'))) return fail('hold-ignored', `seed ${seed} ${ctx.engine}: acted ${JSON.stringify(rh.acted)} hints ${JSON.stringify(wh.hints)}`);
         const rootC = join(ctx.universeRoot, `hk-${ctx.engine}-${seed}`);
-        const wc = handWorld(4); const gc = rig(rootC, 'hand-steward', 'OP', () => null);
+        const wc = handWorld(9); const gc = rig(rootC, 'hand-steward', 'OP', () => null);
         const bc = handBody({ stateRoot: rootC, card: loadCard('hand-steward') }, wc.deps);
         const a0 = await tick(ctx.engine, 'hand-steward', bc, gc.p, at(0));
         const a1 = await tick(ctx.engine, 'hand-steward', bc, gc.p, at(5));
         const a2 = await tick(ctx.engine, 'hand-steward', bc, gc.p, at(20));
         const kinds = [a0, a1, a2].map(r => r.acted.map(x => x.split(':')[0]!));
-        if (!same(kinds, [['assign', 'assign', 'assign'], ['assign'], ['claim-for', 'claim-for', 'claim-for']]) || wc.claims.length !== 3) return fail('cap-ignored', `seed ${seed} ${ctx.engine}: ${JSON.stringify(kinds)} claims ${wc.claims.length}`);
+        const n = (k: string, c: number): string[] => Array.from({ length: c }, () => k);
+        if (!same(kinds, [n('assign', 7), n('assign', 2), n('claim-for', 7)]) || wc.claims.length !== 7) return fail('cap-ignored', `seed ${seed} ${ctx.engine}: ${JSON.stringify(kinds)} claims ${wc.claims.length}`);
         return null;
       });
     },
@@ -247,7 +243,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-EXEC-BUTLER-GUARD',
-    title: 'judge-butler: a security-4 cell (src/els/server-auth.ts) → JUD, never self-signed, no run · a cell a registered HOLD names → not signed, no run',
+    title: 'judge-butler: a security-4 cell (src/els/server-auth.ts) without a review → one review request to its author (JUD-LOOP-STANDARDS · not a judge tab), never self-signed, no run · a cell a registered HOLD names → not signed, no run',
     async run(ctx) {
       return scene(ctx, 'butler-guard', async (seed) => {
         const { stem, pr: base } = row(seed);
@@ -259,49 +255,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           { files: n => (n === base ? ['src/els/server-auth.ts'] : [`src/sim-${n}.ts`]), holds: [activeHold('HOLD-OP-3', 'OP', [held])],
             ports: { runSimScene: (_w, sc) => { runs.push(sc); return { rc: 0, out: '' }; }, post: (key, to) => { posts.push({ key, to }); return posts.length; } } });
         if (out.signed.length || runs.length) return fail('guard-broken', `seed ${seed} ${ctx.engine}: signed ${JSON.stringify(out.signed)} runs ${JSON.stringify(runs)}`);
-        if (!same(posts.filter(p => p.key === `security:${sec}`).map(p => p.to), ['JUD'])) return fail('security-not-jud', `seed ${seed} ${ctx.engine}: ${JSON.stringify(posts)}`);
+        if (!same(posts.filter(p => p.key === `security:${sec}`).map(p => p.to), ['TC'])) return fail('security-not-author', `seed ${seed} ${ctx.engine}: ${JSON.stringify(posts)}`);
         const hw = out.why[held] ?? 'none';
-        if (!hw.startsWith(`a registered HOLD names this cell — #${base + 1}@${head(base + 1).slice(0, 12)} ${base + 1}-${head(base + 1).slice(0, 12)}-`) || !hw.endsWith(' focused 7/0 · E4 없음 → FU')) return fail('hold-line', `seed ${seed} ${ctx.engine}: ${hw}`);
-        return null;
-      });
-    },
-  },
-  {
-    id: 'SUP-EXEC-BUTLER-FU-LINE',
-    title: 'judge-butler: a new FU cell has NO evidence — the first line is written (the old \'\' snapshot was refused «판정 중 칸 변경» every tick) · a done-when naming src/…/x.test.ts is the E4 command when the title has none',
-    async run(ctx) {
-      return scene(ctx, 'butler-fu-line', async (seed) => {
-        const prev = getElanousConfigDirOverride();
-        setElanousConfigDir(join(ctx.universeRoot, `fu-${ctx.engine}-${seed}`), 'programmatic');
-        try {
-          const v = '9.9.9'; const id = `EXEC-FU-${seed}-E4`; const line = `판정 미확인 부분 ${seed}: sim scene`;
-          addItem(v, { id, title: `${id} — E4 FU`, priority: 'P2', source: 'judge-butler' });
-          const before = listChecklist(v).items.find(i => i.id === id)!;
-          let oldRefused = '';
-          try { setItemIfSnapshot(v, id, { evidence: line }, 'JUDGE-BUTLER', { title: before.title, status: before.status, evidence: '' }); } catch (e) { oldRefused = e instanceof Error ? e.message : String(e); }
-          if (!oldRefused.startsWith('판정 중 칸 변경')) return fail('old-snapshot', `seed ${seed} ${ctx.engine}: «${oldRefused}»`);
-          if (!appendEvidenceLine(v, id, line, 'JUDGE-BUTLER') || listChecklist(v).items.find(i => i.id === id)!.evidence !== line) return fail('fu-line', `seed ${seed} ${ctx.engine}`);
-          if (!appendEvidenceLine(v, id, line, 'JUDGE-BUTLER') || listChecklist(v).items.find(i => i.id === id)!.evidence !== line) return fail('fu-line-twice', `seed ${seed} ${ctx.engine}`);
-          const cmd = criterionEvidenceCommand(`#40586 착지 · src/loop/cond-${seed}.test.ts focused 0 fail · condition-watch.test.ts · 합성 주입`);
-          if (cmd !== `bun test src/loop/cond-${seed}.test.ts`) return fail('e4-command', `seed ${seed} ${ctx.engine}: ${cmd}`);
-          if (criterionEvidenceCommand('focused 0 fail · 합성 주입') !== null) return fail('e4-command-none', `seed ${seed} ${ctx.engine}`);
-          return null;
-        } finally { resetElanousConfigDir(); if (prev) setElanousConfigDir(prev, 'programmatic'); }
-      });
-    },
-  },
-  {
-    id: 'SUP-EXEC-BUTLER-FU-FALLBACK',
-    title: 'judge-butler: the «<cell>-E4» FU line cannot be written → the sign is NOT refused · the line rides on the parent\'s sign line «FU <cell>-E4: 판정 미확인 — …» (revocable with the sign)',
-    async run(ctx) {
-      return scene(ctx, 'butler-fu-fallback', async (seed) => {
-        const { stem, pr: base } = row(seed); const cell = `${stem}-NOLINE`;
-        const uncited = async () => JSON.stringify({ requirements: [{ id: 'R1', classification: 'must', fulfilled: false, evidenceIds: [], reason: 'not shown', gap: 'not-shown', clause: '' }] });
-        const out = await wake(ctx, `exec-fu-${ctx.engine}-s${seed}`, ctx.engine, [yellow(cell, `#${base}`)], [declared(base, cell)], [], undefined,
-          { decomposeCriterion: async () => ({ trusted: true, requirements: [{ id: 'R1', text: 'core works', classification: 'must' }] }), judgeCriterion: input => classifyBoardRequirements(input, { callLLM: uncited }), fus: new Map() },
-          { ports: { appendEvidence: () => false } });
-        if (!same(out.signed, [cell]) || Object.keys(out.refused).length) return fail('fu-line-blocks-sign', `seed ${seed} ${ctx.engine}: signed ${JSON.stringify(out.signed)} refused ${JSON.stringify(out.refused)}`);
-        if (!out.evidence[cell]!.includes(`FU ${cell}-E4: 판정 미확인 — `)) return fail('fu-memo', `seed ${seed} ${ctx.engine}: ${out.evidence[cell]}`);
+        if (!hw.startsWith(`a registered HOLD names this cell — #${base + 1}@${head(base + 1).slice(0, 12)} ${base + 1}-${head(base + 1).slice(0, 12)}-`) || !hw.endsWith(' focused 7/0 · E4 없음 → E4 대기')) return fail('hold-line', `seed ${seed} ${ctx.engine}: ${hw}`);
         return null;
       });
     },

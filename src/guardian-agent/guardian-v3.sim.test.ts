@@ -67,10 +67,10 @@ function harness(opts: { deadSupervisor?: boolean; badSupervisor?: boolean; stal
 const cardsTo = <P extends { key: string; to: string }>(posts: readonly P[], prefix: string): P[] => posts.filter(p => p.key.startsWith(prefix));
 
 describe('V3-LINT — the guardian is one agent.yaml · 8 packages lint clean · detectors must act or escalate', () => {
-  test('every shipped agent.yaml lints ok (8 after LOOP-AGENT-DEMOTE · guardian included · rail-canary) · the guardian declares 7 subs with detectors', () => {
+  test('every shipped agent.yaml lints ok (9: 8 after LOOP-AGENT-DEMOTE · guardian included · rail-canary ⊕ steward-mail OP-CHIEF-OF-STAFF ⊕ admin ADMIN-STEWARD-LOOP ⊕ review-loop JUD-LOOP-REVIEW = 11) · the guardian declares 7 subs with detectors', () => {
     const root = join(REPO, 'graphs', 'loop-agents');
     const ids = readdirSync(root).filter(n => existsSync(join(root, n, 'agent.yaml'))).sort();
-    expect(ids).toEqual(['guardian', 'hand-steward', 'judge-butler', 'land-steward', 'rail-canary', 'release-rocket', 'run-doctor', 'train-manager']);
+    expect(ids).toEqual(['admin', 'guardian', 'hand-steward', 'judge-butler', 'land-steward', 'rail-canary', 'release-rocket', 'review-loop', 'run-doctor', 'steward-mail', 'train-manager']);
     for (const id of ids) { const r = lintSupervisor(id, root, { parity: true }); expect(`${id}:${r.ok}:${r.errors.join('|')}`).toBe(`${id}:true:`); }
     // LOOP-AGENT-DEMOTE (D18): the guardian owns four demoted graphs ⊕ the hand pool — each names loop:guardian@1 back (the lint checked the pair)
     expect(lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph).slice(0, 5)).toEqual(['watchers-check-agent', 'silence-watch-agent', 'macrophage-agent', 'fed-analyst-agent', 'hand-pool']);

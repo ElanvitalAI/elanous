@@ -24,9 +24,8 @@ async function butlerSmart(ctx: { store: import('../../msg/msg-store.js').MsgSto
     const { loadButlerSmart } = await import('../../judge-butler/smart.js');
     const { cfg } = loadButlerSmart();
     if (!cfg) return null;
-    const { supervisorSeat } = await import('./agent-yaml.js');
     const { fileAgentMemory } = await import('../memory.js');
-    const l0 = supervisorSeat({ duty: 'veto' }, 'JUD');
+    const l0 = (await import('../../kit/judge-standards/index.js')).standardsL0(); // JUD-LOOP-STANDARDS: judge-standards.yaml ladder.l0 (OP)
     const shell = fileAgentMemory(ctx.stateRoot, 'judge-butler', l0);
     return {
       cfg, l0, router: llm,
@@ -66,20 +65,36 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
     const dir = cardsDir();
     const policies = lintAgentDir(dir, { triggersDir: join(dir, '..', '..', 'triggers') }).compiled?.policies ?? {};
     const smartIn = await butlerSmart(ctx, llm);
-    const res = await withPolicies(policies, () => wakeButler({ view: ctx.view, ports: ctx.ports, inbox: ctx.inbox, llm, cards, smart: smartIn }));
+    // LOOP-TAB-PARITY step 2: the butler's own mail goes through the SAME pass as every loop agent (own-inbox-pass.ts — bus read ·
+    // delivered → seen · questions first, newest first · one line ⊕ 근거 msg · bus decision/commitment · ✋ outcome · backlog fold),
+    // not its private oldest-first inbox (11-30: 21 of 131 questions answered, 0 inside 15 min, 0 receipts). Same voice turn (voiceOnce).
+    const res = await withPolicies(policies, () => wakeButler({ view: ctx.view, ports: ctx.ports, inbox: null, llm, cards, smart: smartIn }));
+    const { voiceOnce } = await import('../../judge-butler/agent.js');
+    const { liveOwnInboxPass } = await import('../own-inbox-pass.js');
+    const { BUTLER_SEAT } = await import('../../judge-butler/memory.js');
+    const l0 = (await import('../../kit/judge-standards/index.js')).standardsL0(); // JUD-LOOP-STANDARDS: the ladder's L0, not a judge tab
+    const inbox = await withPolicies(policies, () => liveOwnInboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: 10, fallback: { address: BUTLER_SEAT, l0 }, l0,
+      acts: !['off', 'shadow'].includes(ctx.ports.memory.level().level),
+      voice: (m) => voiceOnce({ view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn }, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, res.tick.frozenHands) }));
     // heartbeat (watchers-check judges DEAD after 2× cadence): saw = yellow cells judged this tick
     beatSafe({ name: 'judge-butler', saw: ctx.view.cells.filter(c => c.status === 'yellow').length, everyMin: 10, last: new Date().toISOString() });
     // JUDGE-BUTLER-V3-LISTED: the KPI values agent.yaml `kpis[].from` reads (greens/h = the same count `eln loop butler status` shows)
     const mem = fileMemory(ctx.stateRoot); const st = mem.readState();
     const q = res.tick.queueKpi; // JUD-LOOP-SIGN: judge queue lanes ⊕ wait age (judge_queue_median_wait reads judgeQueueMedianWaitMin)
-    const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, Date.now(), HOUR_MS), frozenHands: res.tick.frozenHands,
+    // PRINCIPLES-LINT KPI live_wait_cells (goal 0): open live-wait cells without a synthetic E4 proof or an exception row
+    let liveWaitCells: number | null = null;
+    try {
+      const [{ liveWaitCellCount }, { listChecklist }, { activeBoardVersion }] = await Promise.all([import('../../kit/principles-lint/live.js'), import('../../release-loop/checklist.js'), import('../../ops-dashboard/current-version.js')]);
+      liveWaitCells = liveWaitCellCount(listChecklist(activeBoardVersion()).items);
+    } catch { liveWaitCells = null; /* observation */ }
+    const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, Date.now(), HOUR_MS), frozenHands: res.tick.frozenHands, liveWaitCells,
       ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}) };
-    const summary = { ...res.tick, kpi, ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })) };
+    const summary = { ...res.tick, kpi, ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
     mkdirSync(butlerHome(ctx.stateRoot), { recursive: true });
     writeFileSync(join(butlerHome(ctx.stateRoot), 'last-tick.json'), JSON.stringify(summary));
     await (await import('../live.js')).liveJournalRollup('judge-butler'); // SUPERVISOR-CORRECTION-JOURNAL
     const reasons = res.tick.notSigned.slice(0, 12).map(x => `\n  not signed ${x.cell} — ${x.why.slice(0, 200)}`).join('');
-    return { summary, text: `judge-butler ${res.tick.level} · signed ${res.tick.signed.length}${res.tick.signed.length ? ` (${res.tick.signed.slice(0, 8).join(',')})` : ''} · refused ${res.tick.signRefused.length} · not signed ${res.tick.notSigned.length} · HOLD expired ${res.tick.expired.length} · proposed ${res.tick.proposed.length} · ✋ answered ${res.tick.answered.length} · → JUD ${res.tick.escalated.length}${q ? ` · queue butler ${q.butler}·JUD ${q.jud}·evidence ${q.evidence} (median wait ${q.judgeQueueMedianWaitMin}m) · woke ${res.tick.woke?.length ?? 0}` : ''} · freed ${res.tick.freed.length} · frozen ${res.tick.frozenHands} · voice ${res.voice.length}${reasons}` };
+    return { summary, text: `judge-butler ${res.tick.level} · signed ${res.tick.signed.length}${res.tick.signed.length ? ` (${res.tick.signed.slice(0, 8).join(',')})` : ''} · refused ${res.tick.signRefused.length} · not signed ${res.tick.notSigned.length} · HOLD expired ${res.tick.expired.length} · proposed ${res.tick.proposed.length} · ✋ answered ${res.tick.answered.length} · → ${l0} ${res.tick.escalated.length}${q ? ` · queue butler ${q.butler}·JUD ${q.jud}·evidence ${q.evidence} (median wait ${q.judgeQueueMedianWaitMin}m) · woke ${res.tick.woke?.length ?? 0}` : ''} · freed ${res.tick.freed.length} · frozen ${res.tick.frozenHands} · voice ${inbox ? `${inbox.answered}/${inbox.read} · ✋ ${inbox.hands.resolved.length + inbox.hands.escalated.length}/${inbox.hands.open} · fold ${inbox.fold.seen}` : res.voice.length}${reasons}` };
   } catch (e) { beatSafe({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
   finally { ctx.close(); lock.release(); }
 };

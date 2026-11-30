@@ -41,13 +41,19 @@ async function listedOf(id: string, stateRoot: string): Promise<import('./v3/lis
 }
 
 /** Read-only recall across every agent home (for `eln self recall` and `eln loop agent list --grep`). */
-export function loopAgentRecall(query: string, limit = 8, stateRoot = liveStateRoot()): Array<{ agent: string; where: string; at: string; text: string; score: number }> {
+export function loopAgentRecall(query: string, limit = 8, stateRoot = liveStateRoot(), repoCards: string | null = (() => { try { return (require('./card.js') as typeof import('./card.js')).cardsRoot(); } catch { return null; } })()): Array<{ agent: string; where: string; at: string; text: string; score: number }> {
   const dir = join(stateRoot, 'loop-agents');
-  if (!existsSync(dir)) return [];
+  const homes = existsSync(dir) ? readdirSync(dir).filter(id => CARD_ID_RE.test(id)) : [];
   const out: Array<{ agent: string; where: string; at: string; text: string; score: number }> = [];
-  for (const id of readdirSync(dir)) {
-    if (!CARD_ID_RE.test(id)) continue;
+  for (const id of homes) {
     try { for (const h of grepMemory(fileAgentMemory(stateRoot, id, 'OP'), query, limit)) out.push({ agent: id, ...h }); } catch { /* skip a broken home */ }
+  }
+  // LOOP-TAB-PARITY ⑥: an agent the repo declares but that has no seeded home yet — its repo knowhow pack (K-ids) is searched too
+  if (repoCards && existsSync(repoCards)) {
+    const { grepKnowhowText } = require('./memory.js') as typeof import('./memory.js');
+    for (const id of readdirSync(repoCards).filter(x => CARD_ID_RE.test(x) && !homes.includes(x))) {
+      try { const f = join(repoCards, id, 'knowhow.md'); if (existsSync(f)) for (const h of grepKnowhowText(id, (require('node:fs') as typeof import('node:fs')).readFileSync(f, 'utf8'), query, limit)) out.push({ agent: id, ...h }); } catch { /* skip */ }
+    }
   }
   return out.sort((a, b) => b.score - a.score).slice(0, limit);
 }
@@ -107,18 +113,16 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         // LOOP-AGENT v3: graphs/loop-agents/<id>/agent.yaml (when present and clean) is the definition — policies · step graph · L0 by duty.
         // A refused agent.yaml → the v2 card ⊕ one deduped L0 card (supervisorTick — the same entry the sims drive).
         const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now);
-        // its own mail (address · loop:<id>): the voice answers ≤5 per tick (L1/off/shadow fold inside voiceAgent)
-        let mailed = 0;
+        // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
+        // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤5 per tick in one line → seen (= ack) → decision / commitment on the
+        // L0's bus → each open ✋ to it gets ONE outcome → the backlog past the 6 h window is folded (undo line) → bus cursor ack
         try {
           const { voiceAgent } = await import('./runtime.js');
-          const { mailInbox, openLiveStore } = await import('./live.js');
-          const store = openLiveStore();
-          try {
-            const inbox = mailInbox(c.address, store);
-            for (const m of inbox.pending(now.getTime())) { const v = await voiceAgent({ card: def.card, body, ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m); inbox.reply(m, v.reply, v.refs); mailed += 1; }
-          } finally { store.close(); }
+          const { liveOwnInboxPass } = await import('./own-inbox-pass.js');
+          const inbox = await liveOwnInboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
+            voice: (m) => voiceAgent({ card: def.card, body, ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) });
+          if (inbox && (inbox.read || inbox.hands.open || inbox.fold.scanned || inbox.busRead)) Object.assign(r, { mailed: inbox.answered, inbox });
         } catch { /* mail is best-effort; the tick already counted */ }
-        if (mailed) Object.assign(r, { mailed });
         await (await import('./speak.js')).flushSpeakers(); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit
         mkdirSync(agentHome(stateRoot, id), { recursive: true });
         writeFileSync(join(agentHome(stateRoot, id), 'last-tick.json'), JSON.stringify(r));
@@ -169,6 +173,33 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       const { writeRetro } = await import('./runtime.js');
       const e = writeRetro({ memory: mem, card: { id, kpi: k, address: card?.address ?? id.toUpperCase(), supervisor: supervisorOf(id, card) }, actions: comp?.actions ?? [], now, windowH });
       print(e, o.json, retroLine(e)); return;
+    }
+    case 'inbox': {
+      // LOOP-TAB-PARITY step 2 — the own-inbox pass as a tab sees it: what waits (answers · ✋ · backlog fold) · `undo <run>` reverses
+      // one backlog fold exactly (its receipt and ack rows · the notes it sent stay).
+      const p = await import('./own-inbox-pass.js');
+      const { openLiveStore } = await import('./live.js');
+      const a = p.ownInboxAgent(id, { address: card?.address ?? id.toUpperCase(), l0: supervisorOf(id, card) });
+      const undoFile = join(agentHome(stateRoot, id), 'inbox-fold.jsonl');
+      const store = openLiveStore();
+      try {
+        if (args[0] === 'undo') {
+          const run = args[1] ?? p.foldRuns(undoFile).at(-1)?.run;
+          if (!run) throw new Error(`${id}: no fold run to undo (${undoFile})`);
+          const r = p.undoBacklogFold(store, run);
+          print({ run, ...r }, o.json, `${id} fold ${run} 되돌림 · 영수 ${r.receipts}행 · ack ${r.acks}행 삭제 · 보낸 정리 우편 ${r.notes.length}통은 남음(${r.notes.map(n => `#${n}`).join(' ') || '없음'})`);
+          return;
+        }
+        const { pendingOwnMail } = await import('./own-inbox.js');
+        const pending = pendingOwnMail(store, a.address, now.getTime(), 40);
+        const backlog = p.backlogRows(store, [a.address, ...a.aliases], now.getTime(), 100_000);
+        const runs = p.foldRuns(undoFile);
+        const v = { agent: id, address: a.address, aliases: a.aliases, l0: a.l0, space: a.space, pending: pending.map(m => m.id), backlog: { total: backlog.length, info: backlog.filter(b => !b.question && !b.answered).length, answered: backlog.filter(b => b.answered).length, questions: backlog.filter(b => b.question && !b.answered).length }, runs };
+        print(v, o.json, [`${a.address}${a.aliases.length ? ` (옛 ${a.aliases.join(',')})` : ''} · L0 ${a.l0} · 공간 ${a.space} · 답할 우편 ${pending.length}${pending.length ? ` (${pending.slice(0, 8).map(id2 => `#${id2}`).join(' ')})` : ''}`,
+          `창 밖 미읽음 ${v.backlog.total} = 정보성 ${v.backlog.info} · 답한 것 ${v.backlog.answered} · 질문 ${v.backlog.questions} — 다음 틱이 ≤${p.OWN_FOLD_MAX_PER_TICK} 접는다`,
+          ...runs.slice(-5).map(r => `  fold ${r.run} ${r.at.slice(0, 16)} seen ${r.seen} — 되돌리기: eln loop agent ${id} inbox undo ${r.run}`)].join('\n'));
+      } finally { store.close(); }
+      return;
     }
     case 'memory': {
       refreshHome(mem, id, card);
@@ -277,7 +308,7 @@ export function registerAgentCommands(loop: Command): void {
       } catch (e) { console.error(`loop body: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
   loop.command('agent <id> [verb] [args...]')
-    .description('LOOP-AGENT v2 (generic): `list` · `lint [<id>]` (v3 agent.yaml) · `gen [<id>]` (goal.yaml ← agent.yaml) · `room` (voices ⊕ ws:supervisors) · `journal <id> [--since 2h|ISO|today] | journal --all --today` (교정 일지 · rollup ⊕ KPI) · `<id> card|status|tick|voice|retro [ls] [--since 6h]|memory [--grep q]|knowhow ls|show|add|lesson ls|approve|reject|add|level <l>|policy [key value]`')
+    .description('LOOP-AGENT v2 (generic): `list` · `lint [<id>]` (v3 agent.yaml) · `gen [<id>]` (goal.yaml ← agent.yaml) · `room` (voices ⊕ ws:supervisors) · `journal <id> [--since 2h|ISO|today] | journal --all --today` (교정 일지 · rollup ⊕ KPI) · `<id> card|status|tick|voice|inbox [undo <run>]|retro [ls] [--since 6h]|memory [--grep q]|knowhow ls|show|add|lesson ls|approve|reject|add|level <l>|policy [key value]`')
     .option('--json').option('--all').option('--today').option('--since <when>').option('--by <seat>').option('--grep <q>').option('--reason <text>')
     .option('--title <t>').option('--situation <t>').option('--prescription <t>').option('--measure <cmd>').option('--kind <k>').option('--text <t>')
     .action(async (id: string, verb: string | undefined, args: string[], o: AgentOpts) => {

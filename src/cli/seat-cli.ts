@@ -9,7 +9,7 @@ import { redactSecretText } from '../debug/log.js';
 import { defaultMsgStorePath, readUnreadCount } from '../msg/msg-store.js';
 import { parseKnowhowItems, splitKnowhow } from '../seat-loop/seat-knowhow.js';
 import { scopeStopWarnings } from '../seat-scope/stop-expiry.js';
-import { auditSeatContracts, contractCardRows, contractLine, generalName, liveContractInputs, liveSeatContract, pruneCandidates, type SeatContract } from '../kit/seat-area/contract.js';
+import { auditSeatContracts, contractCardRows, contractLine, liveContractInputs, liveSeatContract, pruneCandidates, renameTargetName, type SeatContract } from '../kit/seat-area/contract.js';
 
 export const SEAT_ROLES = ['OP', 'TC', 'MK', 'UX'] as const;
 export type SeatRole = typeof SEAT_ROLES[number];
@@ -421,12 +421,12 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
   // HAND-NAME-GENERAL — rename a seat to a general name (seat-roles.yaml naming): the registry row keeps its binding and the
   // old name as an alias (mail · cell owners · a tab still under the old name follow it); seats/<new> is made with the old
   // AGENTS.local.md so `els seat <new>` opens the same seat. The old tab keeps running until it closes.
-  command.command('rename <from> <to>').description('Rename a seat to a general name (HAND-<nn> · JUD-<n>): registry row ⊕ alias ⊕ seats/<to> folder')
+  command.command('rename <from> <to>').description('Rename a seat to a general name (HAND-<nn> · JUD-<n>) or a seat seat-roles.yaml declares by name (BRD): registry row ⊕ alias ⊕ seats/<to> folder')
     .action(async (fromRaw: string, toRaw: string) => {
       const from = fromRaw.trim().toUpperCase(); const to = toRaw.trim().toUpperCase();
       const stateRoot = seatStateRootOf(options.home?.() ?? homedir());
       const inputs = liveContractInputs({ seatStateRoot: stateRoot });
-      const name = generalName(to, inputs.policy);
+      const name = renameTargetName(to, inputs.policy);
       if (!name.ok) { console.error(`seat rename: ${to}: ${name.reason}`); process.exitCode = 2; return; }
       let row;
       try { row = (await import('../loops/msg-wake.js')).renameSeatRegistryRow(from, to, { seatStateRoot: stateRoot }).row; }

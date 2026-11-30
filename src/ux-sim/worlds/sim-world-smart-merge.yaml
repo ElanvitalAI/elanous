@@ -36,3 +36,6 @@ scenarios:
   - { id: SM-GH-MIRROR-STALE-FALLBACK, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-SHIM-COOLDOWN-VIEW, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-SHIM-100-VIEWS, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: SM-LATEST-LOCAL-GIT-SOURCE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: SM-LATEST-LOCAL-GIT-FAIL-STALE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: SM-GH-GLOBAL-GRAPHQL-CAP, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }

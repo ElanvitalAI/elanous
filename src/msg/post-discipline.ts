@@ -186,7 +186,7 @@ export function postDestination(input: PostShapeInput & { needsReply?: boolean |
   // COACH-REPLY-AS-MAIL (OP #180740 re-ask loop · 11-26) — a coach post answering the receiver's own ask (replyTo a mail
   // the receiver sent, explicit or auto-threaded) is an answer, not an injection: it stays mail so the receiver's
   // reply-watch (`mail-from:<coach>` · `mail-reply:<id>`) closes, and it is outside the 30-min coach budget.
-  // CLAUDE-OP-PROXY-LANE — a (not disproven) proxy post of a lane kind is mail on the proxy lane; the gate budgets it.
+  // CLAUDE-OP-PROXY-LANE — a (not disproven) proxy post of a lane kind is mail on the proxy lane; the gate judges it by importance (never a count).
   if (COACH_SEATS.includes(from) && proxyLaneEligible(input)) return 'mailbox';
   if (COACH_SEATS.includes(from) && !keepsMail && input.needsReply !== true && input.answersReceiverAsk !== true) return 'coach-note';
   return 'mailbox';

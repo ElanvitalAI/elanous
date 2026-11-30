@@ -597,8 +597,17 @@ describe('ACP claude review routes through teamclaude', () => {
       expect(route.reason).toBe('teamclaude-base-url');
       expect(route.spawn?.env.ANTHROPIC_BASE_URL).toBe(BASE);
       expect(route.spawn?.env.ANTHROPIC_API_KEY).toBeUndefined();
-      expect(fakeBins.calls().map((c) => c.argv)).toEqual([['env', '--no-mitm']]);
+      expect(fakeBins.calls().map((c) => c.argv)).toEqual([['env', '--no-mitm'], ['status', '--json']]);
     });
+  });
+
+  it('a base URL whose proxy is down (status --json ≠ 0) is not a route · a pinned account home skips the proxy', () => {
+    const calls: string[][] = [];
+    const down = resolveTeamclaudeReviewRoute({ PATH: '/bin' }, (_c, args) => { calls.push(args); return args[0] === 'env' ? { status: 0, stdout: `export ANTHROPIC_BASE_URL=${BASE}\n` } : { status: 1, stdout: '' }; });
+    expect(down).toEqual({ reason: 'teamclaude-proxy-down', exit: 1 });
+    expect(calls).toEqual([['env', '--no-mitm'], ['status', '--json']]);
+    expect(resolveTeamclaudeReviewRoute({ PATH: '/bin', CLAUDE_CONFIG_DIR: '/h/.claude-second' }, () => { throw new Error('must not probe'); }))
+      .toEqual({ reason: 'account-home-pinned' });
   });
 
   it('the production resolver falls back when teamclaude is missing or prints no base-url', async () => {

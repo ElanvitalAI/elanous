@@ -1,0 +1,25 @@
+# L-SLOTS — 착지 슬롯 천장 — 준비는 넘치는데 슬롯이 모자람
+schema: recipe/1
+id: L-SLOTS
+title: "착지 슬롯 천장 — 준비는 넘치는데 슬롯이 모자람"
+signals:
+  - { source: pulse, match: "land-slots" }
+  - { source: top-blocker, match: "land-slots" }
+words: ["슬롯", "slots", "천장"]
+check:
+  - "eln pulse throughput"
+  - "eln land graph status"
+device:
+  state: present
+  name: "kit/stage-slots (압력 → 착지 슬롯 · 수호자)"
+  evidence: "src/kit/stage-slots/index.ts"
+manual:
+  - "eln config set land.graph.slots <n+1> — 같은 파일 PR 은 겹침 가드가 여전히 한 틱 하나"
+owner: "GUARDIAN (OP 손잡이)"
+lesson: "슬롯은 고정 숫자가 아니라 대기·경합·호스트 여유로 접는 값"
+source:
+  date: "2026-11-29"
+  refs: ["#40321", "STAGE-SLOTS-BY-PRESSURE"]
+  crown: "11-29 21:1x «각 단계 부하에 따라 조절»"
+  absorbed: "docs/conductor/FEATURE-SHIP-ACCELERATION.md §1c 지렛대 표"
+related: [L-SLOT-FLOOR-PINNED]

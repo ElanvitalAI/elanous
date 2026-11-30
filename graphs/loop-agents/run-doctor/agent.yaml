@@ -95,6 +95,9 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
 supervises:
   - { graph: run-supervisor-agent, kpis: [zombie_runs] }        # stall → close · the lowest rung under the re-run ladder
   - { graph: autopsy-agent, kpis: [unclassified_deaths] }       # death classification feeds this doctor's diagnosis
+  # TA-LAND-NORMALIZE (대표 11-30 05:2x «TA 정상화 … 책임소재 명확하게 어싸인 · 액션이 없지 않도록»): TA 런 → 착지 비율 = 이 닥터 몫
+  # (구현 손 = TC · 상류 칸 주인) — 막힌 꼴마다 기존 그래프 처방 한 번 → 같은 꼴 3회 = 상류 칸
+  - { graph: ta-land-rate, kpis: [ta_land_rate] }               # TA 착지율 (kind ta-land.observe · graphs/triggers/ta-land-rate.yaml)
 wake:
   registered_as: run-doctor-agent
   trigger:

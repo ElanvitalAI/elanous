@@ -82,7 +82,7 @@ describe('judgeCell through the collector — the two live cases replayed', () =
   test('STEWARD-MAIL citing #40586 (COND-WATCH) and #40591 (its own) → signed on #40591 only, #40586 named', () => {
     const v = judge('STEWARD-MAIL', '#40586 #40591');
     expect(v).toMatchObject({ kind: 'sign', evidence: [`#40591@${H(40591).slice(0, 12)} 40591-${H(40591).slice(0, 12)}-node-b focused 55/0`] });
-    expect(v.why).toBe(`#40591@${H(40591).slice(0, 12)} 40591-${H(40591).slice(0, 12)}-node-b focused 55/0 · E4 없음 → FU · not this cell's: #40586`);
+    expect(v.why).toBe(`#40591@${H(40591).slice(0, 12)} 40591-${H(40591).slice(0, 12)}-node-b focused 55/0 · E4 없음 → E4 대기 · not this cell's: #40586`);
   });
   test('no cells given / body never read → unbound (fail-closed); the fetch cap leaves the rest for the next tick', () => {
     expect(judge('STEWARD-MAIL', '#40591', deps({ cells: undefined })).why).toBe('no merged PR of STEWARD-MAIL — #40591 PR body not read yet (binding unknown · next tick) — the PR that does this cell carries «칸: STEWARD-MAIL»');

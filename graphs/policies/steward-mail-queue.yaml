@@ -1,0 +1,132 @@
+# OP 비서실장 (steward-mail) — the queue pack of the shared kind mail-queue.observe (OP-CHIEF-OF-STAFF · 대표 11-30 06:1x «OP 비서실장
+# 바로 착수 · 그래프로 될 문제가 아니라 지능 있는 루프 에이전트여야»).
+#
+# S: 11-30 06:00 OP had 55 unacked mails. The mail steward (#40879) only SORTED them (wake-now · digest · record): nothing was
+#    answered or closed, ✋ never went through the A–D table, OP woke 59/h (target 20), blocks auto-answered 19 %. 3.6 h of ✋ to
+#    OP (69): runner/worker/PID liveness unknown → «no duplicate run» 27 · plan-limit 13 · judgement/evidence 9 · `eln work
+#    block/next` refused → ✋ detour 8 · handover wait 4 · re-raise «answer did not unblock» 14.
+# C: most of those have a FIXED answer (a rule, a table row, a ledger). What reaches OP should be only what OP alone decides.
+# Q: per item in the recipient's queue (unacked ledger mail ⊕ open ✋ on it), which of: answer by rule · fold into one card ·
+#    one decision brief — and how cheaply?
+# A: this file. Structured fields first (src/kit/mail-route/steward-mail.ts classifyStewardMail · the ✋ cause ref) · Jev (kit/
+#    jev-decide · site mail-queue.triage · cheap closed choice) only for a ✋ / ask whose fields cannot say which · an answer only
+#    inside `authority.answer_rules` · everything else that needs a person climbs as ONE brief (decision = kit/decision-bus
+#    pointer ⊕ one mail) · crown words pass untouched · a ceo-request bus item gets a «소화 초안» card for OP to approve.
+#
+# The numbers of the loop (caps · windows · KPI targets) are graphs/loop-agents/steward-mail/agent.yaml policies:. This file is
+# the vocabulary: classes, answers, the Jev words, the authority ceiling. Change it here, not in TypeScript.
+version: 1
+
+# Whose queue (a recipient seat · the agent answers and closes AS `actor`, never as the recipient).
+# LOOP-TAB-PARITY (11-30): the actor's OWN address may be a recipient too — then only the open ✋ on it are triaged here (the same
+# ladder: answer rule → Jev → brief), and a brief becomes the ✋'s first response: escalated up the ladder at once with the judgment ⊕
+# recommendation (no 10-minute silence). Plain mail to the actor is answered by the shell door (src/loop-agent/own-inbox.ts).
+recipients: [OP, COS]
+actor: COS
+# Old actor addresses (COS-RENAME 11-30): its own earlier briefs · cards · drafts still sit in the recipient's queue under these —
+# never triaged again, like the actor's own. The address book forwards new mail to STEWARD-MAIL → COS.
+actor_aliases: [STEWARD-MAIL]
+
+# ⓐ fixed answers — `when` is structured only (the ✋ `cause:` ref · the Jev word for a ✋ whose fields say nothing). `door`:
+#   hand-resolve = the ✋ ladder outcome (msg/hand-raise-ladder applyHandOutcome · the hand resumes on the answer)
+#   writer-check = the space steward's resolver verdict (steward/space/writer-resolver resolveWriterCheck · its own answer text ·
+#                  the plan-limit door of SEAT-QUEUE-PRIORITY-LANES extends it — called, never copied)
+#   block-table  = the steward-mail blockAnswer table answer (src/kit/mail-route/steward-mail.yaml answers.<key>)
+answers:
+  - id: plan-limit
+    when: { cause: [plan-limit, res-approval, slot-isolation] }
+    door: writer-check
+  - id: runner-status
+    # «수행선(runner · worker · PID) 생사 몰라 중복 실행 금지» — 27 of 69 ✋ in 3.6 h. The answer is a lookup the hand can run.
+    when: { jev: [runner-status] }
+    door: hand-resolve
+    text: "수행선 상태는 원장이 답한다: eln work block <칸> --on <주인> --about runner --ref pr:<번호> --reason '<한 줄>' — 런 닥터가 열린 PR·런 원장·착지 원장·PREGATE-GREEN 영수에서 마지막 수행선(PR·호스트·head·영수 경로·생사)을 즉시 답한다(꼴 E). 읽기·결과 수거·별도 스냅샷 검증은 중복 실행이 아니다 — 원장에 살아 있는 수행선이 없으면 네가 이어서 한다(기존 가지·WIP 위에서). 살아 있으면 그 결과를 기다리지 말고 다음 칸(eln work next)."
+  - id: dependency-wait
+    # DEPENDENCY-WAIT-PARK (11-30 08:0x): 14 of 15 open ✋ were reason DEPENDENCY_WAIT («TC 발사 원장 확인 필요 · 재발사 금지»); OP could
+    # not close them in 10 min and the ladder carried them to CLAUDE-OP (proxied twice today). A fixed answer: park the wait on its
+    # owner (the seat named by the ✋ ref `waiting-on:<SEAT>`, else TC — the launch ledger's owner) for 60 min ⊕ the next cell now ⊕
+    # ONE «확인 요청» to that owner per hour (the same owner · the same rule are bundled).
+    when: { reason: [DEPENDENCY_WAIT] }
+    door: hand-resolve
+    owner: { ref: waiting-on, else: TC }
+    deadline_min: 60
+    # QA retro 11-30 09: 602 of 2,439 questions in 24 h were this ✋ — the answer starts with the writer-state door (C-proceed form).
+    text: "먼저 eln work who <칸> — 작성자·lease 나이·PR/HEAD·원출력·영수 경로가 한 번에 나온다. 작성자가 stale(lease 45분·PR 240분 지남)이면 단일 승계자 = 너: 인계 요청 1회 · 30분 무응답이면 보존 사본(가지 push 또는 diff+SHA)을 칸 근거에 남기고 인수(재발사 아님). 살아 있으면 기다림 주차 — 칸을 주차한다(eln work block <칸> --on <주인> --reason \"<기다리는 것 한 줄>\" — 주인이 답하면 칸이 네게 먼저 돌아온다). 지금은 eln work next 로 다음 칸. 읽기·결과 수거·스냅샷 검증은 중복 실행이 아니다 — 재발사만 금지. 주인이 답하면 이 칸으로 돌아온다."
+    notify:
+      every_min: 60
+      text: "이 손이 당신의 원장 확인(발사·수행선·결과 좌표)을 기다린다 — 한 줄로 답하거나 칸에 근거를 남겨 달라"
+  - id: work-refusal
+    # «eln work block/next 가 거절 → ✋ 로 우회» — 8. The A answer of the block table (release · one WIP at a time).
+    when: { jev: [work-refusal] }
+    door: block-table
+    key: A-release
+  - id: judgement-evidence
+    # «판정·증거 기다림» — 9. The B answer of the block table (OPS-RULES §판정·증거).
+    when: { jev: [judgement-evidence] }
+    door: block-table
+    key: B-proceed
+
+# A ✋ this agent already answered (same block / root) that comes back = the answer did not unblock it → never answered twice;
+# it climbs as a brief that names the first answer (the re-raise family · 14 in 3.6 h).
+reraise: brief
+
+# ⓑ structured verdicts (steward-mail classifyStewardMail reason) that close with no line, and that fold into the card.
+close_reasons: [ack, self, duplicate, ledger-fact, auto-answered]
+fold_reasons: [status-reply, info, no-kind, case-notice, routine-request]
+
+# ⓒ structured verdicts that always climb (one brief each) — never asked to Jev.
+brief_reasons: [p0, hq-reason]
+# Crown mail (대표 · delegated · a person · the proxy lane) and a ✋ only a person may close (money · security · irreversible ·
+# policy) pass untouched — the arrival router already woke the recipient for them.
+pass_reasons: [crown]
+
+# Jev (kit/jev-decide site mail-queue.triage) — asked for a ✋ with no fixed cause and for a decision-kind mail with no HQ reason.
+# One closed choice; the top word at or above min_probability decides; anything else (Jev down · timeout · low) → brief.
+jev:
+  site: mail-queue.triage
+  min_probability: 0.6
+  words:
+    runner-status: "the writer is blocked because it cannot tell whether another runner / worker / process (PID · host) for the same work is alive, so it refuses to start a duplicate run"
+    work-refusal: "the writer's `eln work block` or `eln work next` was refused (WIP limit · another yellow cell · lease) and it asks to be told what to do instead"
+    judgement-evidence: "the writer waits for a judgement, a green, a receipt or test evidence before it continues"
+    handover-wait: "the writer waits for another seat to hand over a worktree, a branch or a cell"
+    decision: "only the coordinator can decide this: money, security, credentials, a release, something irreversible, an owner conflict nobody else can settle, or the CEO's own words"
+    request: "a routine request or report a steward, a leader or the board can carry (review this, merge that, assign me) — the coordinator should see it in a summary, not decide it now"
+    info: "news: progress, a result, a status line, an acknowledgement — nothing to decide"
+  # what each word does when it is NOT an answer rule above
+  route: { handover-wait: brief, decision: brief, request: fold, info: fold }
+
+# The authority ceiling — the answer rules this agent may run itself. A rule that matched but is not listed → brief (권한 밖 → 올림).
+authority:
+  answer_rules: [plan-limit, runner-status, dependency-wait, work-refusal, judgement-evidence]
+  never: ["crown 원문 ack·답", "돈·보안·발행·되돌릴 수 없는 결정", "OP 이름으로 답(발신은 언제나 actor)", "같은 ✋ 에 두 번 답"]
+
+# ⓒ the brief — COS-BATCH-OP-INBOUND: ONE «결정 대기 N» card per tick per recipient (same shape = one line · top 3 ⊕ the close
+# command of each ⊕ a recommendation) ⊕ one kit/decision-bus pointer in the HQ space — recommendation per class
+# (the upper model may write one line instead, at most agent.yaml policies.brief_llm_per_hour · role below).
+brief:
+  space: HQ
+  role: coordinator
+  recommend:
+    p0: "추천: 사건 주인(GUARDIAN · 해당 손)이 쥐고 있는지 먼저 확인 — 주인 없으면 지금 배정"
+    hq-reason: "추천: 돈·보안·자격·우선순위 충돌 = OP 결정(필요하면 CEO) — 원문 근거 id 로 판단"
+    decision: "추천: 근거 id 원문을 보고 한 줄로 결정 — 같은 꼴이 3회면 규칙 승격(knowhow)"
+    handover-wait: "추천: 인계 주인 자리에 15분 기한 한 통 — 기한 지나면 이어받기(C-proceed)"
+    reraise: "추천: 앞선 자동 답이 풀지 못했다 — 답 규칙을 고치거나 칸을 쪼갠다"
+    jev-down: "추천: 분류기(Jev) 응답 없음 — 보수적으로 올림 · 원문 판단"
+    beyond-authority: "추천: 이 답은 비서실장 권한 밖 — OP 가 직접"
+
+# ⓑ the card (one per tick per recipient · only when something folded).
+card:
+  kind: info
+  top: 12   # lines quoted (newest first); the rest are counted per sender
+
+# 대표 원문 → «소화 초안» (대표 11-30 06:2x): a ceo-request item on the recipient's bus space with no draft yet → ONE card to the
+# recipient with a decision / commitment / memory draft and the approve commands (the recipient only approves).
+crown_digest:
+  space: OP
+  lookback_h: 12
+  # COS-BATCH-OP-INBOUND (대표 11-30 08:0x): the Claude OP digests its own conversation's originals and posts their decisions /
+  # commitments itself — those are not drafted again. An original a decision / commitment on the space already cites (ref
+  # bus:<id>) is skipped whatever its source; the rest go out as ONE info card per tick (an approval checklist).
+  exclude_sources: [claude-code]

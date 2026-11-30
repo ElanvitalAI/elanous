@@ -320,7 +320,7 @@ describe('taskAgent.liveMoves 해석 — config > env > 없음 · 모르는 항�
     expect(spawned[0]!.command).toBe(process.execPath);
     expect(spawned[0]!.args.slice(0, 8)).toEqual(['/repo/bin/elanous.mjs', '--config-dir', '/universe', 'self', 'review', '11', '--json', '--intent']);
     expect(spawned[0]!.args[8]).toContain('목표: feature ask');
-    expect(spawned[0]!.args.slice(9)).toEqual(['--acp', '--acp-backend', 'claude']);
+    expect(spawned[0]!.args.slice(9)).toEqual([]); // REVIEW-MIX-CLAUDE-ACP-HALF: no reviewer flags — the review-mix policy picks
     expect(spawned[0]!.options).toMatchObject({ detached: true, stdio: 'ignore', cwd: '/tmp/wt-live' });
   });
 
@@ -353,7 +353,7 @@ describe('taskAgent.liveMoves 해석 — config > env > 없음 · 모르는 항�
       expect(calls[0]!.args.slice(0, 5)).toEqual(['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']);
       expect(calls[0]!.args[5]).toBe('node-b');
       expect(calls[0]!.args[6]).toContain(`cd ${root} && ${worker} --config-dir ${root} self review 77 --json --intent`);
-      expect(calls[0]!.args[6]).toContain('--acp --acp-backend claude');
+      expect(calls[0]!.args[6]).not.toContain('--acp');
       expect(calls[0]!.args[6]).not.toContain('--model');
       expect(calls[0]!.options.stdio).toEqual(['ignore', expect.any(Number), 'ignore']);
       expect(JSON.parse(readFileSync(resultPath, 'utf8'))).toMatchObject({ pr: 77, headCommit: HEAD_A, verdict: 'pass' });
@@ -416,7 +416,7 @@ describe('taskAgent.liveMoves 해석 — config > env > 없음 · 모르는 항�
     const { existsSync, readFileSync, realpathSync } = await import('node:fs');
     for (let i = 0; i < 100 && !existsSync(out); i++) await new Promise((r) => setTimeout(r, 50));
     const written = JSON.parse(readFileSync(out, 'utf8')) as { argv: string[]; cwd: string };
-    expect(written.argv).toEqual(['--config-dir', join(dir, 'universe'), 'self', 'review', '13', '--json', '--intent', 'intent text', '--acp', '--acp-backend', 'claude']);
+    expect(written.argv).toEqual(['--config-dir', join(dir, 'universe'), 'self', 'review', '13', '--json', '--intent', 'intent text']);
     expect(realpathSync(written.cwd)).toBe(realpathSync(dir));
   });
 
@@ -477,7 +477,7 @@ describe('taskAgent.liveMoves 해석 — config > env > 없음 · 모르는 항�
   });
 
   test('기본 리뷰 요청 argv — 진입점 · 같은 우주 config-dir · Claude ACP', () => {
-    expect(liveReviewArgs('/repo/bin/elanous.mjs', '/universe', 9, 'intent')).toEqual(['/repo/bin/elanous.mjs', '--config-dir', '/universe', 'self', 'review', '9', '--json', '--intent', 'intent', '--acp', '--acp-backend', 'claude']);
+    expect(liveReviewArgs('/repo/bin/elanous.mjs', '/universe', 9, 'intent')).toEqual(['/repo/bin/elanous.mjs', '--config-dir', '/universe', 'self', 'review', '9', '--json', '--intent', 'intent']);
   });
 });
 

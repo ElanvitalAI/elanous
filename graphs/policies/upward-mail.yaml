@@ -1,0 +1,66 @@
+# 위로 올리는 우편 — 서브 조율자 내부 처리 (UPWARD-MAIL-SUBCOORD-FIRST · 정본 seat-state/OPS/OPS-RULES.md 맨 끝 같은 이름의 절).
+# Read by src/kit/mail-route/upward-mail.ts at the SENDER entrance (kit/mail-route/entrance.ts · `eln msg post` ⊕ the MsgPost tool),
+# before the store. The receiving side (graphs/policies/cos-door.yaml · OP's routine mail → COS) is a different door: this one
+# decides what a hand or a sub-coordinator may send UP to the HQ at all; the COS door decides where the HQ's routine mail lands.
+#
+# S: 11-30 08:0x OP received 151 mails in 30 min. Hands wrote to OP directly (HAND-04 7 · HAND-13 5 · HAND-05 4 · HAND-12 4 …),
+#    sub-coordinators sent progress (TC 5 · BRD 3) — each one a wake on the seat that should only decide.
+# A: ① a hand's non-urgent mail to the HQ goes to its own coordinator (ladder parent · a shared-pool hand: the owner of the cell
+#      it holds, else `hands.fallback`) — the row keeps `upward-routed-from:<HQ>`.
+#    ② a sub-coordinator's non-urgent mail to the HQ is sorted by WHAT it is, never counted (CEO 08:5x «시간당 2통 같은 애매한 수치는
+#      빼라»): (a) decision-shaped (`sub_coordinator.decision`) → stays addressed to the HQ, stamped intent decision ⊕
+#      `upward:decision`, so the COS door (cos-door.yaml) takes it to COS's ② important lane · (b) everything else (question ·
+#      request · coordination · report) → only the «서브 조율자 묶음» section of the HQ's next 30-min digest card (the existing
+#      digest cycle · ref `upward:fold`) · (c) status / progress → one bus status line in its own space (no mail).
+#    ③ a ✋ a sub-coordinator holds past the ladder's 10 minutes climbs to `hand_ladder.after_sub_coordinator` (not the HQ).
+#    Urgent mail (CEO directive · P0 · incident · security · money) is never touched — it goes to the HQ at once.
+# Missing / unreadable / refused file = the door is off (every post as addressed). Change a value here, not in TypeScript.
+version: 1
+
+# The HQ coordinator this door protects.
+hq: OP
+
+# Senders this door never touches: the HQ itself, its chief of staff, the CEO's proxy seat and the CEO. Machine senders
+# (loop agents · *-STEWARD · *-BUTLER) are folded by the HQ machine digest already (src/msg/op-machine-digest.ts).
+pass_senders: [OP, COS, CLAUDE-OP, CEO, HUMAN, STEWARD-MAIL]
+
+# Sub-coordinators by name, beside every ladder coordinator (seat-roles.yaml kind: coordinator · an els workspace lead).
+sub_coordinators: [TC, BRD, JUD, UX, MK]
+
+hands:
+  # Seats that are hands even when their pane sits under the HQ (the shared pool · HND). A seat whose ladder parent is a
+  # sub-coordinator is that coordinator's hand whatever its name.
+  seats: ['HAND-*', 'TC-H-*', 'HAND-TUI-*', 'MVP-B']
+  # A shared-pool hand with no coordinator and no owned cell: DSP (배정자 · was HAND-STEWARD) answers (it already owns plan-limit ✋).
+  fallback: DSP
+
+sub_coordinator:
+  # (c) Kinds that are a progress / status line: never mail to the HQ — one bus status line in the sender's own space.
+  status_kinds: [status, progress]
+  # (a) Decision-shaped = only the HQ (or the CEO) can decide it: outside the sender's area · money · security · release ·
+  #     irreversible · a conflict with another sub-coordinator. Structured fields only (no body text): any one matches.
+  decision:
+    kinds: [decision]
+    # a ✋ (block: ⊕ reason:) is a ladder item — it is never parked in a digest, whatever its reason
+    hand_raise: true
+    # `reason:<CODE>` refs (the steward router's HQ reasons)
+    reasons: [HUMAN_DECISION, CROSS_SCOPE, PRIORITY_CONFLICT, BUDGET, SECURITY, CREDENTIAL]
+    # ref prefixes: a `eln decisions raise` card (decision: · decision-card:) and the explicit topic refs
+    ref_prefixes: [decision, decision-card, release, irreversible, cross-scope, conflict]
+
+# Urgent = straight to the HQ, never rerouted, folded or counted. Beyond the shared P0 rule (kit/mail-route/policy.ts:
+# crown directive · goal · priority >= 1 · a body that starts with the siren mark · prio:P0 / urgent ref) and the machine
+# digest's main-broken / release-blocked / security / cost-incident kinds and refs.
+urgent:
+  kinds: [alert, incident, security, cost-incident, money, spend]
+  intents: [alert]
+  ref_prefixes: [incident, security, money, spend, cost, main-broken, release-blocked]
+
+hand_ladder:
+  # The rung after a sub-coordinator's 10 minutes on a ✋ (was: the HQ's beacon card). The HQ hears it only as the decision
+  # card after this rung (msg/hand-raise-ladder.ts sweep · hand-routes.yaml hqNext).
+  after_sub_coordinator: COS
+
+# KPI ledger (`eln msg upward-kpi --record`): one JSON line per reading under <state>/msg/.
+kpi:
+  ledger: upward-kpi.jsonl

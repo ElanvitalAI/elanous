@@ -43,7 +43,7 @@ export const STALE_PR_MS = 24 * 3_600_000;
 export type FinishKind = 'pregate' | 'refresh' | 'retarget' | 'pregate-retry' | 'rebuild' | 'autofix';
 export type FinishState = 'running' | 'pass' | 'failed' | 'refreshed' | 'conflict' | 'retargeted' | 'resolving' | 'fixed';
 export interface FinishJob {
-  pr: number; head: string; kind: FinishKind; state: FinishState; at: string; pid?: number; log?: string; newHead?: string; why?: string;
+  pr: number; head: string; kind: FinishKind; state: FinishState; at: string; settledAt?: string; pid?: number; log?: string; newHead?: string; why?: string;
   /** 'baseline' = the head already had a receipt without the A244 name diff: PASS needs a receipt that carries it. */
   need?: 'receipt' | 'baseline';
   /** pregate-retry: the host whose changed-tsc timed out (the retry runs elsewhere). */
@@ -61,7 +61,7 @@ export const jobKey = (pr: number, head: string, kind?: FinishKind) =>
 export const REFRESH_RETRY_MS = 60 * 60_000;
 /** Refresh jobs written before SMART-MERGE (plain merge, gave up on any conflict) have no `smart` mark: retried once. */
 const staleRefreshJob = (j: FinishJob, nowMs: number) => (j.kind === 'refresh' || j.kind === 'rebuild')
-  && (j.state === 'conflict' || j.state === 'failed') && (!j.smart || nowMs - Date.parse(j.at) > REFRESH_RETRY_MS);
+  && (j.state === 'conflict' || j.state === 'failed') && (!j.smart || nowMs - Date.parse(j.settledAt ?? j.at) > REFRESH_RETRY_MS);
 const bookPath = (stateRoot: string) => join(stateRoot, 'land-graph', 'finisher.json');
 
 export function readBook(stateRoot: string): FinishBook {
@@ -118,9 +118,9 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
   const nowMs = d.now().getTime();
   for (const j of Object.values(book.jobs)) {
     if (j.state === 'resolving') {
-      // LLM capsule: finished once its pid is gone (or past the bound) — a new head on the PR = it pushed a resolution.
-      const old = nowMs - Date.parse(j.at) > FINISH_JOB_MAX_MS;
-      if (typeof j.pid === 'number' && d.alive(j.pid) && !old) continue;
+      // A timeout does not stop a capsule: never retry while its process is still alive.
+      if (typeof j.pid === 'number' && d.alive(j.pid)) continue;
+      j.settledAt = d.now().toISOString();
       const now = d.headNow?.(j.pr);
       if (now && now !== j.head) { j.state = 'refreshed'; j.newHead = now; j.why = `LLM capsule resolved → ${now.slice(0, 12)} (pregate decides)`; }
       else { j.state = 'failed'; j.why = `LLM capsule left the conflict unresolved${j.log ? ` (log ${j.log})` : ''}`; }
@@ -131,8 +131,9 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
     const receipt = !!r && (j.need !== 'baseline' || r.baseline) && (j.kind !== 'pregate-retry' || !r.tscTimeout);
     const old = nowMs - Date.parse(j.at) > FINISH_JOB_MAX_MS;
     const alive = typeof j.pid === 'number' && d.alive(j.pid);
+    if (alive) continue; // A receipt or timeout does not stop a still-live writer.
     if (receipt) { j.state = 'pass'; j.why = 'same-head receipt on file'; done.push(j); continue; }
-    if (!alive || old) { j.state = 'failed'; j.why = old ? 'pregate ran past the bound' : `pregate exited without a green receipt${j.log ? ` (log ${j.log})` : ''}`; done.push(j); }
+    j.state = 'failed'; j.why = old ? 'pregate ran past the bound' : `pregate exited without a green receipt${j.log ? ` (log ${j.log})` : ''}`; done.push(j);
   }
   return done;
 }

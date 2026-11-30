@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { runSeatControl, SEAT_STOP_OWNER_WINDOW_MS } from '../cli/seat-control-cli.js';
-import { updateAllElsTabs, updatePreview, updateSummary, updateInstallProgress, updateResultsTable, type UpdateAllDeps, type UpdateSeatRow } from './update-all.js';
+import { remoteUpdateIncidents, updateAllElsTabs, updatePreview, updateSummary, updateInstallProgress, updateResultsTable, type UpdateAllDeps, type UpdateSeatRow } from './update-all.js';
 
 const desired = 'a'.repeat(40);
 const pane = (seat: string, address = `node-b:w/t/${seat}`) => ({ address, host: 'node-b', reach: 'local', seat, state: 'working', cwd: `/seats/${seat}`, pid: 10, kind: 'pty' });
@@ -447,3 +447,66 @@ for (const seed of [1, 2, 3, 4, 5]) {
     expect(result.rows.filter(row => moved.has(row.seat)).every(row => row.result === 'updated' && row.detail === desired.slice(0, 12))).toBe(true);
   });
 }
+
+// REMOTE-UPDATE-TRANSPORT (11-30): `herdr` is this Mac's herdr panes, not an SSH host — skipped, never a failed remote update.
+test('the herdr pseudo-host is skipped without a remote update call or a failed herdr:* row', async () => {
+  let remoteCalls = 0;
+  const result = await updateAllElsTabs({
+    sender: () => 'OP', target: () => ({ desired, installed: desired }),
+    list: async () => ({ hosts: [{ name: 'hosta', reach: 'local' }, { name: 'herdr', reach: 'up' }],
+      panes: [{ address: 'herdr:w1A/t1/p1', host: 'herdr', reach: 'up', state: 'working', cwd: '/seats/OP' }] }),
+    seats: () => [], migrate: async () => { throw new Error('unexpected migration'); },
+    remoteUpdate: async () => { remoteCalls++; throw new Error('registered host missing from listing snapshot'); },
+    sleep: async () => {}, now: () => 0,
+  });
+  expect(remoteCalls).toBe(0);
+  expect(result.rows).toEqual([{ tab: 'herdr:w1A/t1/p1', seat: '', result: 'skipped', detail: 'herdr pane on this Mac — not an ELS tab' }]);
+  expect(updateSummary(result.rows)).toBe('Done: migrated 0 · waiting 0 · unreachable 0\neln tabs: migrated 0 / waiting 0 / unreachable 0 · other runtimes: 0 (no migration needed)');
+});
+
+test('remote update incidents: a failed host raises its key with the failed tab count, an updated host resolves, herdr and local rows never', () => {
+  expect(remoteUpdateIncidents([
+    { tab: 'hostb:*', seat: '', result: 'failed', detail: 'remote update failed: hostb: remote SSH update transport not configured' },
+    { tab: 'hostb:w/t/1', seat: '', result: 'failed', detail: 'remote result unavailable' },
+    { tab: 'hostb:w/t/2', seat: '', result: 'failed', detail: 'remote result unavailable' },
+    { tab: 'hostc:*', seat: '', result: 'updated', detail: 'ok' },
+    { tab: 'herdr:*', seat: '', result: 'failed', detail: 'x' },
+    { tab: 'hosta:w/t/3', seat: 'TC', result: 'failed', detail: 'live TUI missing' },
+  ])).toEqual({
+    raise: [{ host: 'hostb', detail: 'els update-all: remote host hostb not updated — remote update failed: hostb: remote SSH update transport not configured · 2 tab(s) left on their old build' }],
+    resolve: ['hostc'],
+  });
+});
+
+// 12-01 01:49 rail: HAND-AGY-1·2·3 (agy · kind other) failed «live TUI missing» and 14 seatless eln tabs failed «unidentified tab» —
+// a good rail returned rc 1. Neither is a failed update.
+test('a non-eln runtime tab is skipped and a seatless old eln tab is listed as skipped; the run stays ok', async () => {
+  const result = await updateAllElsTabs({
+    sender: () => 'OP', target: () => ({ desired, installed: desired }),
+    list: async () => ({ hosts: [{ name: 'hosta', reach: 'local' }], panes: [
+      { address: 'hosta:w/t/agy', host: 'hosta', reach: 'local', seat: 'HAND-AGY-1', state: 'working', cwd: '/seats/HAND-AGY-1', pid: 20, kind: 'other' },
+      { address: 'hosta:w/t/x', host: 'hosta', reach: 'local', seat: null, state: 'idle', cwd: '/plain', pid: 21, kind: 'eln', build: { sha: 'b'.repeat(40), desired, age: 'older' } },
+      { address: 'hosta:w/t/TC', host: 'hosta', reach: 'local', seat: 'TC', state: 'idle', cwd: '/seats/TC', pid: 22, kind: 'eln' },
+    ] }),
+    seats: () => [{ id: 'tui:22', ownerPid: 22, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 's', build: { sha: desired, source: 'installed' } }],
+    migrate: async () => { throw new Error('unexpected migration'); }, sleep: async () => {}, now: () => 0,
+  });
+  expect(result.rows.map(row => `${row.tab}|${row.seat}|${row.runtime}|${row.result}|${row.detail}`)).toEqual([
+    'hosta:w/t/agy|HAND-AGY-1|other|skipped|runtime other — not an eln TUI',
+    'hosta:w/t/x||eln|skipped|unidentified tab — eln TUI with no seat identity on build bbbbbbbbbbbb (desired aaaaaaaaaaaa)',
+    'hosta:w/t/TC|TC|eln|updated|aaaaaaaaaaaa',
+  ]);
+  expect(result.ok).toBe(true);
+  expect(updateSummary(result.rows).split('\n').at(-1)).toBe('unidentified eln tabs: 1 (hosta:w/t/x) — no seat identity, not migrated');
+});
+
+test('a tab labelled other with a live eln TUI of its seat is still migrated, not skipped', async () => {
+  const result = await updateAllElsTabs({
+    sender: () => 'OP', target: () => ({ desired, installed: desired }),
+    list: async () => ({ hosts: [{ name: 'hosta', reach: 'local' }], panes: [
+      { address: 'hosta:w/t/TC', host: 'hosta', reach: 'local', seat: 'TC', state: 'idle', cwd: '/seats/TC', pid: 22, kind: 'other' }] }),
+    seats: () => [{ id: 'tui:22', ownerPid: 22, alive: true, kind: 'tui', seat: 'TC', workdir: '/seats/TC', sessionId: 's', build: { sha: desired, source: 'installed' } }],
+    migrate: async () => { throw new Error('unexpected migration'); }, sleep: async () => {}, now: () => 0,
+  });
+  expect(result.rows.map(row => `${row.result}|${row.detail}`)).toEqual(['updated|aaaaaaaaaaaa']);
+});

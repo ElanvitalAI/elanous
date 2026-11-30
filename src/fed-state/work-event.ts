@@ -65,9 +65,19 @@ export function handWorkEvents(facts: readonly Fact[]): WorkEvent[] {
 }
 
 /** HAND-RELEASE-SANITIZE — the one completion hook: a shared hand's ended cell (blocked · done · released) runs the return
- *  ritual (kit/hand-release · policy graphs/policies/hand-release.yaml decides which events and seats). Fail-open. */
-export function onHandWorkEnded(e: { seat: string; cell: string; event: 'blocked' | 'done' | 'released' }): void {
+ *  ritual (kit/hand-release · policy graphs/policies/hand-release.yaml decides which events and seats).
+ *  WORK-STIMULUS-PULL — a `done` event also reinforces the hand's skill threshold for the cell's area. Fail-open. */
+export function onHandWorkEnded(e: { seat: string; cell: string; event: 'blocked' | 'done' | 'released'; area?: string }): void {
   try { (require('../kit/hand-release/live.js') as typeof import('../kit/hand-release/live.js')).releaseHandLive(e); } catch { /* the ritual never blocks work */ }
+  if (e.event === 'done') {
+    try {
+      const { fileLearningStore } = require('../kit/work-pull/stimulus-learning.js') as typeof import('../kit/work-pull/stimulus-learning.js');
+      const { cellAreaOf } = require('../kit/work-pull/stimulus.js') as typeof import('../kit/work-pull/stimulus.js');
+      const { liveSeatRoles } = require('../kit/seat-area/index.js') as typeof import('../kit/seat-area/index.js');
+      const area = e.area ?? cellAreaOf({ id: e.cell, title: e.cell }, { seatRoles: liveSeatRoles().policy });
+      fileLearningStore(elanousStateRoot()).recordCompletion({ seat: e.seat, area, cellId: e.cell });
+    } catch { /* learning reinforcement never blocks work */ }
+  }
 }
 
 // ── pr-opened dedupe (seat × cell × PR, once) ─────────────────────────────────────────────────────────

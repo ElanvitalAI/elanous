@@ -222,7 +222,8 @@ export function liveCanaryDeps(env: BodyEnv): CanaryDeps {
   };
   const run = (argv: readonly string[], timeoutSec: number): RunResult => {
     const [cmd, ...args] = argv;
-    const out = spawnSync(cmd!, args, { encoding: 'utf8', timeout: timeoutSec * 1000, env: { ...process.env, NO_COLOR: '1' } });
+    // RAIL-ACTOR-LEDGER: the pack's doors (`eln self-update --rollback` · undo) are rail-ledger requests — this agent is their actor.
+    const out = spawnSync(cmd!, args, { encoding: 'utf8', timeout: timeoutSec * 1000, env: { ...process.env, NO_COLOR: '1', ELANOUS_ACTOR: env.card.address, ELANOUS_WHY: `${env.card.address} canary door (${args.slice(-3).join(' ')})`.slice(0, 200) } });
     return { code: out.status, stdout: out.stdout ?? '', stderr: out.stderr ?? (out.error ? String(out.error.message) : ''), timedOut: (out.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' };
   };
   return {

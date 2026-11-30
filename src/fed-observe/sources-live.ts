@@ -34,14 +34,15 @@ export function panesFromListing(listing: { panes: Record<string, unknown>[]; wo
     const title = typeof row.title === 'string' ? row.title : '';
     const seat = (typeof row.seat === 'string' && row.seat) ? row.seat : title.startsWith('↻') ? title : '';
     if (!seat) continue;
-    const status = row.status as { state?: string; since?: number } | undefined;
+    const status = row.status as { state?: string; since?: number; reason?: string; detail?: string; source?: string } | undefined;
     const build = row.build as { sha?: string; age?: string; stamp?: string } | undefined;
     const unread = row.unreadMail as { count?: number; oldestCreatedAt?: string | null } | undefined;
     out.push({
       seat: seat.startsWith('↻') ? seat : seat.toUpperCase(),
       ...(typeof row.workspace === 'string' ? { workspace: row.workspace } : {}),
       ...(typeof row.kind === 'string' ? { kind: row.kind } : {}),
-      ...(status ? { status: { ...(status.state ? { state: status.state } : {}), ...(typeof status.since === 'number' ? { since: status.since } : {}) } } : {}),
+      ...(status ? { status: { ...(status.state ? { state: status.state } : {}), ...(typeof status.since === 'number' ? { since: status.since } : {}),
+        ...(typeof status.reason === 'string' ? { reason: status.reason } : {}), ...(typeof status.detail === 'string' ? { detail: status.detail } : {}), ...(typeof status.source === 'string' ? { source: status.source } : {}) } } : {}),
       ...(build ? { build } : {}), stalled: row.stalled === true,
       ...(unread ? { unreadMail: unread } : {}),
       ...(typeof row.reach === 'string' ? { reach: row.reach } : {}),
@@ -237,10 +238,20 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
 
   // panes
   let panes: LivePane[] | null = null; let rawPanes: Record<string, unknown>[] | null = null;
+  let rawListing: { panes: Record<string, unknown>[]; workspaces: Record<string, unknown>[] } | null = null;
   try {
     const listing = await req<typeof import('../cli/els-cli.js')>('../cli/els-cli.js').federationListing();
-    if (listing) { rawPanes = listing.panes; panes = panesFromListing(listing, sessionResolver()); } else unmeasured.push('panes(els ls)');
+    if (listing) { rawListing = listing; rawPanes = listing.panes; panes = panesFromListing(listing, sessionResolver()); } else unmeasured.push('panes(els ls)');
   } catch (e) { unmeasured.push(`panes(${short(e)})`); }
+
+  // LOOP-TAB-PARITY ② — the loop agents as seat rows: the `els ls` kind=loop reader (loopElsRows · loopMembership) ⊕ the
+  // oldest unread past the cursor ⊕ the latest action (journal case · last tick). An empty listing still lists every agent.
+  let loopAgents: FedSources['loopAgents'] = null;
+  try {
+    const r = await req<typeof import('../cli/els-cli.js')>('../cli/els-cli.js').loopRowsForListing(rawListing ?? { panes: [], workspaces: [] });
+    if ('loopsError' in r) unmeasured.push(`loopAgents(${short(r.loopsError)})`);
+    else loopAgents = liveLoopAgents(r.loops as readonly import('../loop-agent/v3/loop-view.js').LoopElsRow[], stateRoot);
+  } catch (e) { unmeasured.push(`loopAgents(${short(e)})`); }
   const seatOfSession = new Map<string, string>(); const seatOfPid = new Map<number, string>();
   for (const p of panes ?? []) { if (p.sessionId) seatOfSession.set(p.sessionId, p.seat); if (p.pid) seatOfPid.set(p.pid, p.seat); }
 
@@ -449,7 +460,48 @@ export async function collectFedSources(now: Date = new Date(), opts: { windowMi
     finally { store.close(); }
   } catch (e) { unmeasured.push(`waits(${short(e)})`); }
 
-  return { panes: panes ?? [], sources: { now, installedSha, panes, pool, turns, errors, queues, mail, hands, blocks, holdLedger, landingFreeze, landHolds, commitments, land, judge, loops, release, kpi, world, overlap, budget, waits, addressBook, openBlocks, unmeasured } };
+  return { panes: panes ?? [], sources: { now, installedSha, panes, pool, turns, errors, queues, mail, hands, blocks, holdLedger, landingFreeze, landHolds, commitments, land, judge, loops, release, kpi, world, overlap, budget, waits, addressBook, openBlocks, loopAgents, unmeasured } };
+}
+
+/** The latest action of a loop agent in one line: its newest journal case, unless the last tick (acted · answered mail) is newer. */
+export function loopActionLine(lastTick: Record<string, unknown> | null, lastCase: { at: string; kind: string; subject: string; why: string } | null): string | null {
+  const caseLine = lastCase ? `${lastCase.kind} ${lastCase.subject} — ${lastCase.why}`.replace(/\s+/gu, ' ').trim() : null;
+  let tickLine: string | null = null;
+  if (lastTick) {
+    const acted = Array.isArray(lastTick.acted) ? lastTick.acted.map(String).filter(Boolean) : [];
+    const inbox = lastTick.inbox && typeof lastTick.inbox === 'object' ? lastTick.inbox as { read?: unknown; answered?: unknown } : null;
+    const parts = [...(acted.length ? [`행동 ${acted.slice(0, 4).join(', ')}`] : []),
+      ...(inbox && typeof inbox.answered === 'number' ? [`우편 답 ${inbox.answered}/${typeof inbox.read === 'number' ? inbox.read : '?'}`] : [])];
+    tickLine = parts.length ? parts.join(' · ') : typeof lastTick.kpiLine === 'string' && lastTick.kpiLine.trim() ? lastTick.kpiLine.trim() : null;
+  }
+  const tickAt = lastTick && typeof lastTick.at === 'string' ? Date.parse(lastTick.at) : NaN;
+  const caseAt = lastCase ? Date.parse(lastCase.at) : NaN;
+  if (tickLine && caseLine) return Number.isFinite(tickAt) && (!Number.isFinite(caseAt) || tickAt > caseAt) ? tickLine : caseLine;
+  return caseLine ?? tickLine;
+}
+
+/** `els ls` loop rows → the snapshot's loop agents (read-only: agent home files ⊕ one cursor read per address). */
+function liveLoopAgents(rows: readonly import('../loop-agent/v3/loop-view.js').LoopElsRow[], stateRoot: string): NonNullable<FedSources['loopAgents']> {
+  const readJson = (p: string): Record<string, unknown> | null => { try { const v = JSON.parse(readFileSync(p, 'utf8')) as unknown; return v && typeof v === 'object' ? v as Record<string, unknown> : null; } catch { return null; } };
+  let store: import('../msg/msg-store.js').MsgStore | null = null;
+  try { store = req<typeof import('../msg/msg-store.js')>('../msg/msg-store.js').openMsgStoreReadOnly(); } catch { store = null; }
+  try {
+    return rows.map(r => {
+      let action: string | null = null; let voice: { folded: number; answered: number } | null = null;
+      if (stateRoot) try {
+        const mem = req<typeof import('../loop-agent/memory.js')>('../loop-agent/memory.js');
+        const cases = mem.fileAgentMemory(stateRoot, r.agent, r.l0).cases(200);
+        action = loopActionLine(readJson(join(mem.agentHome(stateRoot, r.agent), 'last-tick.json')), cases.at(-1) ?? null);
+        // WAIT-TARGET-ANSWERS — does this agent's voice answer, or fold? (graphs: src/fed-state/waiting-missing.yaml window)
+        const wm = req<typeof import('../fed-state/waiting-missing.js')>('../fed-state/waiting-missing.js');
+        const win = wm.readWaitingPolicy().loopFoldWindowMinutes ?? 0;
+        if (Number.isFinite(win) && win > 0) voice = wm.voiceTally(cases, Date.now() - win * 60_000);
+      } catch { action = null; voice = null; }
+      let oldestUnreadAt: string | null = null;
+      if (store && (r.unread ?? 0) > 0) try { oldestUnreadAt = store.list(r.address, store.getCursor(r.address), 1)[0]?.createdAt ?? null; } catch { oldestUnreadAt = null; }
+      return { agent: r.agent, address: r.address, space: r.workspace, l0: r.l0, level: r.level, state: r.state, lastTickAt: r.lastTickAt, unread: r.unread, oldestUnreadAt, action, voice };
+    });
+  } finally { try { store?.close(); } catch { /* closed */ } }
 }
 
 // TRANSCRIPT-WINDOW (11-27 · «OP ran only 2 turns in the 00:18 window»): OP's transcript rows are large (mail bundles · tool

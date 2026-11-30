@@ -425,7 +425,7 @@ function escalationEnvelope(store: MsgStore, hand: HandMail, to: string, text: s
   return {
     from: hand.receiver, to, kind: 'request', intent: 'decision',
     ...(hand.correlationId ? { correlationId: hand.correlationId } : {}),
-    refs: [`block:${hand.blockId}`, `seat:${root.sender}`, `reason:${hand.reason}`, `hand-of:${root.id}`, `hand-escalated-from:${hand.id}`, `hand-escalation:${auto ? 'auto' : 'manual'}`, ...(hand.refs?.filter((r) => r.startsWith('cause:')) ?? [])],
+    refs: [`block:${hand.blockId}`, `seat:${root.sender}`, `reason:${hand.reason}`, `hand-of:${root.id}`, `hand-escalated-from:${hand.id}`, `hand-escalation:${auto ? 'auto' : 'manual'}`, ...(hand.refs?.filter((r) => r.startsWith('cause:') || r.startsWith('waiting-on:')) ?? [])],
     body: `${head} ${oneLine(text)} · from ${root.sender} #${root.id}: ${oneLine(root.body, 240)} · `
       + `Close it with one outcome: HandRaise(action=resolve|reject|escalate, msgId=<this mail>) or eln msg hand <this mail> resolve|reject|escalate "<text>"`,
   };
@@ -523,6 +523,17 @@ export function applyHandOutcome(store: MsgStore, input: { msgId: number; action
 
 export interface HandSweepAction { readonly msgId: number; readonly from: string; readonly to: string; readonly waitedMin: number; readonly mailId: number | null }
 
+/** HQ-NEXT-RUNG — hand-routes.yaml `hqNext` (null = none declared · unreadable table = none). */
+function hqNextRung(): string | null {
+  try { return (require('../kit/mail-route/hand-routes.js') as typeof import('../kit/mail-route/hand-routes.js')).readHandRoutes().hqNext; } catch { return null; }
+}
+
+/** Did `seat` already hold (receive or forward) a ✋ of this chain? Ledger read by the `hand-of:<root>` ref. */
+function chainVisited(store: Pick<MsgStore, 'db'>, rootId: number, seat: string): boolean {
+  const s = canon(seat);
+  return !!store.db.query(`SELECT 1 FROM msg_messages WHERE (recipient = ? OR sender = ?) AND (id = ? OR refs_json LIKE ?) LIMIT 1`).get(s, s, rootId, like(`hand-of:${rootId}`));
+}
+
 /**
  * Auto-escalate every open ✋ older than 10 min one level (exactly once per ✋), tell its receiver, log
  * `needhuman.auto-escalated`. Ledger-only and idempotent: any number of TUIs / `msg hand sweep` may run it.
@@ -548,9 +559,13 @@ export function sweepHandRaises(store: MsgStore, deps: HandLadderDeps & { readon
     if (hand.waitedMs < (lead ? lead.escalateAfterMs : HAND_AUTO_ESCALATE_AFTER_MS)) continue;
     if (canon(hand.receiver) === HAND_CEO_COPY_TO) continue; // the coach rung is the last tab rung
     const parent = deps.ladder.parentOf(hand.receiver);
-    // BEACON-LADDER ③: past HQ the CEO card is only for CEO-only categories; everything else goes to the Claude OP coach.
-    const to = parent === HAND_CEO && !isCeoOnlyHand(hand) ? HAND_CEO_COPY_TO : parent;
+    // BEACON-LADDER ③: past HQ the CEO card is only for CEO-only categories; everything else goes to the HQ next rung —
+    // HQ-NEXT-RUNG (hand-routes.yaml hqNext · COS) · the Claude OP coach only when no next rung is declared.
+    const next = hqNextRung();
+    const to = parent === HAND_CEO && !isCeoOnlyHand(hand) ? next ?? HAND_CEO_COPY_TO : parent;
     if (to === hand.receiver) continue;
+    // a chain that already passed the next rung stays with HQ (its beacon card) — never bounced back and forth
+    if (next && to === next && chainVisited(store, hand.rootId, next)) continue;
     // Escalation to HQ (OP) happens ONLY through the steward beacon card (one card per cause) — the timer never mails OP.
     if (canon(to) === canon(deps.ladder.hq)) continue;
     try {

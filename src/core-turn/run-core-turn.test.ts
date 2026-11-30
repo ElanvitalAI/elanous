@@ -650,3 +650,51 @@ describe('runCoreTurn auth rejection vs ordinary error', () => {
     expect(result.finalText).toBe('partial');
   });
 });
+
+describe('delegation recovery within the same turn', () => {
+  for (const scenario of ['failed', 'denied', 'background', 'aborted', 'direct', 'read'] as const) {
+    test(scenario, async () => {
+      const controller = new AbortController();
+      let calls = 0;
+      let recoveryTools: string[] = [];
+      let completionCount = 0;
+      spyOn(llmModule, 'streamLLMWithTools').mockImplementation(async (_messages, handlers, options) => {
+        calls++;
+        if (calls === 1) {
+          await handlers.dispatchTool('Agent', {}, { callId: 'a' });
+          if (scenario === 'background') await handlers.dispatchTool('Agent', {}, { callId: 'b' });
+          if (scenario === 'direct') await handlers.dispatchTool('Write', {}, { callId: 'w' });
+          if (scenario === 'read') await handlers.dispatchTool('Read', {}, { callId: 'r' });
+          if (scenario === 'aborted') controller.abort();
+          handlers.onTurnComplete?.([{ role: 'assistant', content: 'gave up' }]);
+          return 'gave up';
+        }
+        recoveryTools = (options?.tools ?? []).map(t => t.name);
+        await handlers.dispatchTool('Write', {}, { callId: 'recovery' });
+        handlers.onTurnComplete?.([{ role: 'assistant', content: 'done' }]);
+        return 'done';
+      });
+      let agentCalls = 0;
+      const result = await runCoreTurn({
+        sessionId: `delegation-recovery-${scenario}`,
+        messages: [{ role: 'user', content: 'Write a report' }],
+        userText: 'Write a report', signal: controller.signal,
+        tools: [{ ...tool, name: 'Agent' }, { ...tool, name: 'Write' }],
+        callbacks: { onTurnComplete: () => { completionCount++; } },
+        dispatchTool: async (name) => {
+          if (name === 'Write' || name === 'Read') return { success: true };
+          agentCalls++;
+          if (scenario === 'denied') return { denied: true };
+          if (scenario === 'background' && agentCalls === 2) return { status: 'running', taskId: 'task-1' };
+          return { success: false, error: 'spawn failed' };
+        },
+      });
+      expect(calls).toBe(scenario === 'failed' || scenario === 'read' ? 2 : 1);
+      if (scenario === 'failed' || scenario === 'read') {
+        expect(result.finalText).toBe('done');
+        expect(recoveryTools).not.toContain('Agent');
+        expect(completionCount).toBe(1);
+      }
+    });
+  }
+});

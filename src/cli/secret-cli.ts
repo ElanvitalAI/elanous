@@ -33,6 +33,7 @@ import type { SecretBackendId } from '../nexus/config/secrets/types.js';
 import { revokeAppSecretValues, setAppSecretValue, type AppSecretRevokeResult } from '../nexus/config/secrets/file-backend.js';
 import { credentialSlotTransferClass, deleteCredentialSlotAsync, listCredentialSlotsAsync, parseCredentialSlotId, setCredentialSlotAsync, setCredentialSlotBatchAsync } from '../nexus/config/secrets/cred-slots.js';
 import { credentialSlotWizardPlan, runCredentialSlotWizard } from '../nexus/config/secrets/cred-slot-wizard.js';
+import { savedSecretConfirmation, secretSetInputGuide } from '../nexus/config/secrets/secret-preview.js';
 
 export interface SecretCliDeps {
   isInteractive?: () => boolean;
@@ -455,7 +456,10 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
       }
       try {
         let value: string | undefined;
-        if (pipedFd === undefined) value = await cli.promptSecret('Secret value: ');
+        if (pipedFd === undefined) {
+          cli.output.error(secretSetInputGuide(id));
+          value = await cli.promptSecret('Secret value: ');
+        }
         else {
           let raw: string;
           try { raw = await cli.readValueFd(pipedFd); }
@@ -485,6 +489,8 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
           await cli.saveSecret(id, value);
         }
         cli.output.log(`saved ${id} · ${cli.storageBackend()}`);
+        // Masked echo (stderr) so a person can tell the right key went in; the full value never prints.
+        cli.output.error(savedSecretConfirmation(id, value));
         cli.setExitCode(0);
       } catch {
         cli.output.error('secret could not be stored');

@@ -16,6 +16,12 @@
 //    says the PR-own change is the same (`deps.carries` = src/kit/smart-merge/delta.ts carryProof — main merges only after it) — the
 //    land graph's smart-merge / direct-land merges moved the head and every honest receipt died. A run whose run id binds a
 //    PR head is also published to `publish.root` (the one shared receipt root every reader lists), wherever it ran.
+// JUDGE-MAIN-RED-NOT-BLOCKING (11-30 10:40 · greens 0/h for an hour): four cells were refused for reds that main has too —
+//    a scene red on every seed that is registered red on main (xfail · sim-world-expect.json «expect red»), a scene regression that
+//    main before the PR shows with the same verdict and reason, a PR sim test whose receipt focused stage failed only on
+//    main-also failures. `main_red` (judging.yaml) decides: such a scene is no gap of this cell — «main 기존 빨강 · PR 새 실패 0»
+//    — and it is handed back (`mainRed`) so the body routes it to one «main 빨강» cell. A PR comment / body that carries a sim
+//    world summary JSON of the PR head is read as a summary too (simSummariesInText).
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -23,6 +29,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { receiptNameBindsPrHead, receiptNameParts } from '../../land-graph/pr-binding.js';
+import { preexistingOnly } from '../../land-graph/receipt-rules.js';
 import type { SimWorldSummary } from '../../ux-sim/sim-world/types.js';
 import type { BoardEvidence } from './index.js';
 
@@ -44,6 +51,12 @@ export interface SimEvidencePolicy {
   /** JUDGE-SIM-TEST-IN-RECEIPT: a PR-own file is a sim test when it ends in `.test.ts` and starts with one of `paths` or ends in
    *  one of `suffixes` — run by the same-head receipt's focused stage, passed, it is the sim receipt of a criterion naming no scene. */
   readonly simTests: { readonly paths: readonly string[]; readonly suffixes: readonly string[] };
+  /** JUDGE-SYNTHETIC-AS-LIVE (대표 11-30): the E4 line layers that count · the live-measurement markers · whether a cell citing no
+   *  PR closes on its own E4 line when its criterion reads as a sim/synthetic event or a live measurement. */
+  readonly syntheticAsLive: { readonly layers: readonly string[]; readonly liveMarkers: readonly string[]; readonly noPrCell: boolean };
+  /** JUDGE-MAIN-RED-NOT-BLOCKING: `knownRedVerdicts` = verdicts that mean «registered red on main» (xfail) · `baselineRunId` = the
+   *  run id prefix of a main baseline run («main-{head12}» · same roots) — counts only on a main commit that does not carry the PR. */
+  readonly mainRed: { readonly knownRedVerdicts: readonly string[]; readonly baselineRunId: string };
 }
 export const DEFAULT_SIM_POLICY: SimEvidencePolicy = {
   roots: ['~/.elanous-test'], runIdBinding: '{pr}-{head12}', minSeeds: 5, engines: ['legacy', 'graph'], passVerdicts: ['pass', 'promoted'],
@@ -52,6 +65,8 @@ export const DEFAULT_SIM_POLICY: SimEvidencePolicy = {
   publish: { root: null, host: null },
   scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'], diffScenesMax: 6,
   simTests: { paths: ['src/ux-sim/'], suffixes: ['.sim.test.ts', '-sim.test.ts'] },
+  syntheticAsLive: { layers: ['test', 'sim'], liveMarkers: [], noPrCell: false },
+  mainRed: { knownRedVerdicts: ['xfail'], baselineRunId: 'main-{head12}' },
 };
 const policyFile = fileURLToPath(new URL('../../../graphs/policies/judging.yaml', import.meta.url));
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -79,8 +94,34 @@ export function loadSimEvidencePolicy(path: string = policyFile): SimEvidencePol
       scenePaths: strings(s.scene_paths, DEFAULT_SIM_POLICY.scenePaths),
       simTests: { paths: strings(isRecord(s.sim_tests) ? s.sim_tests.paths : undefined, DEFAULT_SIM_POLICY.simTests.paths), suffixes: strings(isRecord(s.sim_tests) ? s.sim_tests.suffixes : undefined, DEFAULT_SIM_POLICY.simTests.suffixes) },
       diffScenesMax: typeof s.diff_scenes_max === 'number' && Number.isInteger(s.diff_scenes_max) && s.diff_scenes_max >= 1 ? s.diff_scenes_max : DEFAULT_SIM_POLICY.diffScenesMax,
+      syntheticAsLive: (() => {
+        const l = isRecord(s.synthetic_as_live) ? s.synthetic_as_live : {};
+        const d = DEFAULT_SIM_POLICY.syntheticAsLive;
+        const layers = strings(l.layers, d.layers).filter(x => /^[a-z][a-z-]*$/u.test(x));
+        return { layers: layers.length ? layers : d.layers, liveMarkers: Array.isArray(l.live_markers) ? strings(l.live_markers, d.liveMarkers) : d.liveMarkers, noPrCell: l.no_pr_cell === true };
+      })(),
+      mainRed: (() => {
+        const m = isRecord(s.main_red) ? s.main_red : {};
+        const d = DEFAULT_SIM_POLICY.mainRed;
+        const known = Array.isArray(m.known_red_verdicts) && m.known_red_verdicts.every(x => typeof x === 'string') ? m.known_red_verdicts as string[] : d.knownRedVerdicts;
+        // a pass verdict is never «red»
+        return { knownRedVerdicts: known.filter(v => !['pass', 'promoted'].includes(v)),
+          baselineRunId: typeof m.baseline_run_id === 'string' && m.baseline_run_id.includes('{head12}') && !m.baseline_run_id.includes('{pr}') ? m.baseline_run_id : d.baselineRunId };
+      })(),
     };
   } catch { return DEFAULT_SIM_POLICY; }
+}
+
+const markerIn = (lower: string, m: string): boolean => {
+  const k = m.toLowerCase();
+  // an ASCII word marker («live») matches as a word only (not «deliver» · «olive»)
+  return /^[a-z0-9 ]+$/u.test(k) ? new RegExp(`(^|[^a-z0-9])${k.replace(/ /gu, '\\s+')}($|[^a-z0-9])`, 'u').test(lower) : lower.includes(k);
+};
+/** JUDGE-SYNTHETIC-AS-LIVE: the marker a criterion reads by — a sim / synthetic event (`markers`) or a live measurement
+ *  (`syntheticAsLive.liveMarkers`) · null = neither. */
+export function syntheticOrLiveMarker(criterion: string, policy: Pick<SimEvidencePolicy, 'markers' | 'syntheticAsLive'> = loadSimEvidencePolicy()): string | null {
+  const lower = criterion.toLowerCase();
+  return policy.markers.find(m => markerIn(lower, m)) ?? policy.syntheticAsLive.liveMarkers.find(m => markerIn(lower, m)) ?? null;
 }
 
 let sceneIndexMemo: ReadonlyMap<string, string> | null = null;
@@ -132,11 +173,13 @@ export function diffScenesOf(ownChange: string, index: ReadonlyMap<string, strin
 }
 
 /** JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files that its receipt's focused stage ran — only when that stage passed
- *  (raw pass > 0 ∧ fail 0, or the step exit 0). `files` = the PR's files · `focused` = receipt.json `focused`. */
+ *  (raw pass > 0 ∧ fail 0, or the step exit 0). `files` = the PR's files · `focused` = receipt.json `focused`.
+ *  JUDGE-MAIN-RED-NOT-BLOCKING: a focused stage whose every failure also fails on main (pregate focusedBaseline · newFailures [] ·
+ *  FOCUSED_PREEXISTING_ONLY) passed for this PR — the same «focused exit 0» done-when.ts and the land graph read. */
 export function simTestsInReceipt(files: readonly string[] | null, focused: readonly string[] | undefined, result: { readonly pass: number; readonly fail: number } | { readonly exit: number } | null, stepExit: number | null | undefined,
-  policy: Pick<SimEvidencePolicy, 'simTests'> = loadSimEvidencePolicy()): string[] {
+  policy: Pick<SimEvidencePolicy, 'simTests'> = loadSimEvidencePolicy(), baseline?: { readonly mine: number; readonly newFailures: readonly string[] } | null): string[] {
   if (!files?.length || !focused?.length) return [];
-  const passed = (result && 'pass' in result ? result.pass > 0 && result.fail === 0 : result && 'exit' in result ? result.exit === 0 : false) || stepExit === 0;
+  const passed = (result && 'pass' in result ? result.pass > 0 && result.fail === 0 : result && 'exit' in result ? result.exit === 0 : false) || stepExit === 0 || preexistingOnly(baseline);
   if (!passed) return [];
   const ran = new Set(focused);
   const isSim = (f: string) => f.endsWith('.test.ts') && (policy.simTests.paths.some(p => f.startsWith(p)) || policy.simTests.suffixes.some(x => f.endsWith(x)));
@@ -144,12 +187,41 @@ export function simTestsInReceipt(files: readonly string[] | null, focused: read
 }
 
 export interface SimSummaryIn { readonly runId: string; readonly summary: Pick<SimWorldSummary, 'scenarios'> & Partial<SimWorldSummary> }
+
+/** JUDGE-MAIN-RED-NOT-BLOCKING: the main commit (12 hex) a main baseline run id names (`main_red.baseline_run_id`) · null = not one. */
+export function mainBaselineHead(runId: string, policy: Pick<SimEvidencePolicy, 'mainRed'> = loadSimEvidencePolicy()): string | null {
+  const [pre, post] = policy.mainRed.baselineRunId.split('{head12}') as [string, string | undefined];
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const m = new RegExp(`^${esc(pre)}([0-9a-f]{12})${esc(post ?? '')}(?:-|$)`, 'iu').exec(runId);
+  return m ? m[1]!.toLowerCase() : null;
+}
+
+/** JUDGE-MAIN-RED-NOT-BLOCKING ③: sim world summaries a PR comment / body carries verbatim (a fenced JSON block of
+ *  `schema: sim-world.summary/1` with its runId and scenarios — what `eln --test sim world run` writes). Only the shape is read
+ *  here; whether a run id binds the PR head is assessSimEvidence's (the same run_id_binding as every summary on disk). */
+export function simSummariesInText(text: string | null | undefined): SimSummaryIn[] {
+  if (!text) return [];
+  const out: SimSummaryIn[] = [];
+  const take = (v: unknown) => {
+    if (!isRecord(v) || v.schema !== 'sim-world.summary/1' || typeof v.runId !== 'string' || !Array.isArray(v.scenarios)) return;
+    out.push({ runId: v.runId, summary: v as unknown as SimSummaryIn['summary'] });
+  };
+  for (const m of text.matchAll(/```[a-z]*\r?\n([\s\S]*?)```/giu)) {
+    try { const v: unknown = JSON.parse(m[1]!); if (Array.isArray(v)) v.forEach(take); else take(v); } catch { /* not JSON */ }
+  }
+  return out;
+}
+
+/** JUDGE-MAIN-RED-NOT-BLOCKING: a scene red for this PR that main shows red the same way — not this cell's gap. `basis` =
+ *  «expect-red» (registered red on main · xfail) or the main baseline commit(s) («main-<head12>»). */
+export interface MainRedScene { readonly scene: string; readonly world: string | null; readonly pr: number; readonly head: string; readonly verdicts: readonly string[]; readonly reasons: readonly string[]; readonly basis: readonly string[] }
 const expand = (root: string): string => (root.startsWith('~/') ? join(homedir(), root.slice(2)) : root);
 /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the test universe a self-run writes into — the first sim_evidence root (resolved), so the
  *  reader below finds its summaries. */
 export const simEvidenceRunRoot = (policy: SimEvidencePolicy = loadSimEvidencePolicy()): string => expand(policy.roots[0] ?? DEFAULT_SIM_POLICY.roots[0]!);
 
-/** Live reader: <root>/sim-world/<runId>/summary.json for runIds shaped like a PR-head binding («<digits>-<hex12>…»). */
+/** Live reader: <root>/sim-world/<runId>/summary.json for runIds shaped like a PR-head binding («<digits>-<hex12>…») or a main
+ *  baseline (`main_red.baseline_run_id` · «main-<hex12>…»). */
 export function readSimSummaries(policy: SimEvidencePolicy = loadSimEvidencePolicy()): SimSummaryIn[] {
   const out: SimSummaryIn[] = [];
   for (const root of policy.roots) {
@@ -158,7 +230,7 @@ export function readSimSummaries(policy: SimEvidencePolicy = loadSimEvidencePoli
     let names: string[] = [];
     try { names = readdirSync(dir); } catch { continue; }
     for (const runId of names) {
-      if (!/^\d+-[0-9a-f]{12}/iu.test(runId)) continue;
+      if (!/^\d+-[0-9a-f]{12}/iu.test(runId) && !mainBaselineHead(runId, policy)) continue;
       try {
         const summary = JSON.parse(readFileSync(join(dir, runId, 'summary.json'), 'utf8')) as SimSummaryIn['summary'];
         if (Array.isArray(summary?.scenarios)) out.push({ runId, summary });
@@ -178,7 +250,7 @@ export interface SimPrIn { readonly pr: number; readonly head: string | null; /*
 export interface SimEvidenceInput { readonly cellId: string; readonly criterion: string; /** the cell's E4 run line (done-when simEvidenceLine) */ readonly e4Line: string | null; readonly prs: readonly SimPrIn[] }
 export type SimEvidenceResult =
   | { readonly need: 'none' }
-  | { readonly need: 'met'; readonly rows: BoardEvidence[]; readonly note: string }
+  | { readonly need: 'met'; readonly rows: BoardEvidence[]; readonly note: string; /** scenes red on main the same way (no gap · routed to a main-red cell) */ readonly mainRed?: readonly MainRedScene[] }
   | { readonly need: 'missing'; readonly why: string; readonly request: string;
       /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the runs that would close it — scenes (world · scene) bound to the PR head the runIds
        *  must carry · absent = the cell's own E4 run (`request.e4`). */
@@ -189,7 +261,10 @@ export type SimEvidenceResult =
 export type SimCarry = (receiptHead: string, pr: number, head: string) => { readonly ok: boolean; readonly reason?: string };
 
 /** Pure: does the cell carry the sim / synthetic-event receipt its criterion asks for? */
-export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: readonly SimSummaryIn[]; index?: ReadonlyMap<string, string>; policy?: SimEvidencePolicy; carries?: SimCarry }): SimEvidenceResult {
+export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: readonly SimSummaryIn[]; index?: ReadonlyMap<string, string>; policy?: SimEvidencePolicy; carries?: SimCarry;
+  /** JUDGE-MAIN-RED-NOT-BLOCKING: does main commit `main12` NOT carry PR `pr`@`head` (src/kit/smart-merge/delta.ts landedIn)? Only
+   *  such a main run is a baseline for this PR · absent = no main baseline is read (registered xfail still is). */
+  mainIndependent?: (main12: string, pr: number, head: string) => boolean }): SimEvidenceResult {
   const policy = deps.policy ?? loadSimEvidencePolicy();
   const index = deps.index ?? simSceneIndex();
   let named = [...new Set([...scenesNamed(input.criterion, index), ...input.prs.flatMap(p => (p.scenes ?? []).filter(s => index.has(s)))])].sort();
@@ -219,8 +294,17 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   const first = input.prs.find(p => p.head);
   const fill = (t: string, scene: string) => t.replaceAll('{world}', index.get(scene) ?? '<world>').replaceAll('{scene}', scene).replaceAll('{cell}', input.cellId)
     .replaceAll('{pr}', String(first?.pr ?? '<pr>')).replaceAll('{head12}', first?.head?.slice(0, 12) ?? '<head12>').replaceAll('{seed}', '1..' + policy.minSeeds);
+  // JUDGE-MAIN-RED-NOT-BLOCKING: main baseline runs (same roots · «main-<head12>…»), read once
+  const mainRuns = deps.summaries.map(s => ({ s, main12: mainBaselineHead(s.runId, policy) })).filter((x): x is { s: SimSummaryIn; main12: string } => !!x.main12);
+  const indep = new Map<string, boolean>();
+  const independent = (main12: string, pr: number, head: string): boolean => {
+    if (!deps.mainIndependent) return false;
+    const k = `${main12}\0${pr}\0${head}`;
+    if (!indep.has(k)) { let ok = false; try { ok = deps.mainIndependent(main12, pr, head); } catch { ok = false; } indep.set(k, ok); }
+    return indep.get(k)!;
+  };
   if (named.length) {
-    const gaps: string[] = []; const rows: BoardEvidence[] = []; const notes: string[] = [];
+    const gaps: string[] = []; const rows: BoardEvidence[] = []; const notes: string[] = []; const mainRed: MainRedScene[] = [];
     for (const scene of named) {
       const recs = bound.flatMap(b => (b.summary.scenarios ?? []).filter(r => r.scenario === scene).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom })));
       if (!recs.length) {
@@ -232,6 +316,24 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       const good = recs.filter(x => policy.passVerdicts.includes(x.r.verdict));
       const seeds = new Set<number>(good.map(x => x.r.seed)); const engines = new Set<string>(good.map(x => x.r.engine));
       const lacking = policy.engines.filter(e => !engines.has(e));
+      // JUDGE-MAIN-RED-NOT-BLOCKING ②: every red record is red on main the same way → «main 기존 빨강 · PR 새 실패 0» (not a gap)
+      const prOf = bound.find(b => recs.some(x => x.runId === b.runId));
+      const basis = new Set<string>();
+      const onMain = (x: (typeof bad)[number]): boolean => {
+        if (policy.mainRed.knownRedVerdicts.includes(x.r.verdict)) { basis.add('expect-red'); return true; }
+        if (!prOf) return false;
+        const hit = mainRuns.find(m => independent(m.main12, prOf.pr, prOf.head) && (m.s.summary.scenarios ?? []).some(r => r.scenario === scene && r.engine === x.r.engine &&
+          r.verdict === x.r.verdict && (r.observedReason ?? null) === (x.r.observedReason ?? null)));
+        if (hit) basis.add(`main-${hit.main12}`);
+        return !!hit;
+      };
+      if (bad.length && prOf && bad.every(onMain)) {
+        mainRed.push({ scene, world: index.get(scene) ?? null, pr: prOf.pr, head: prOf.head, verdicts: [...new Set(bad.map(x => x.r.verdict))].sort(),
+          reasons: [...new Set(bad.map(x => x.r.observedReason ?? '').filter(Boolean))].sort(), basis: [...basis].sort() });
+        rows.push({ id: `SIM-MAINRED-${scene}`, text: JSON.stringify({ scene, world: index.get(scene) ?? null, mainRed: true, basis: [...basis].sort(), red: bad.length, newFailures: 0, runs: [...new Set(recs.map(x => x.runId))].sort() }) });
+        notes.push(`${scene} main 기존 빨강 ${bad.length}(${[...basis].sort().join('·')}) — PR 새 실패 0`);
+        continue;
+      }
       if (bad.length) { gaps.push(`장면 ${scene} regression ${bad.length} (${[...new Set(bad.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')})`); continue; }
       if (seeds.size < policy.minSeeds) { gaps.push(`장면 ${scene} 시드 ${seeds.size}/${policy.minSeeds}`); continue; }
       if (lacking.length) { gaps.push(`장면 ${scene} 엔진 ${lacking.join('·')} 없음`); continue; }
@@ -242,7 +344,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     }
     if (gaps.length) return { need: 'missing', why: `시뮬 영수 미충족${via} — ${gaps.join(' · ')}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
       ...(first?.head ? { runs: { pr: first.pr, head: first.head, scenes: named.filter(s => index.has(s)).map(scene => ({ world: index.get(scene)!, scene })) } } : {}) };
-    return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}` };
+    return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}`, ...(mainRed.length ? { mainRed } : {}) };
   }
   if (marker && !input.e4Line) {
     // JUDGE-SIM-TEST-IN-RECEIPT (11-30 · HAND-NAME-GENERAL · WEBHOOK-E4 · CX7 …): the PR's own sim test file ran in the same-head

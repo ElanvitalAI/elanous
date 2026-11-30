@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createNextTuiQueue, NEXT_TUI_NOTICE_CAP } from '../core/queue.js';
 import { createChildNoticeProducers } from '../core/notice-producers.js';
+import { readStewardMailPolicy } from '../../kit/mail-route/steward-mail.js';
 import { seatMailBundleText } from '../seat-mail-digest.js';
 import { seatMailOverflowNotice } from '../seat-mail-arrival.js';
 import { BULK_TRIAGE_HUMAN_MAX_ASKS, buildBulkTriageCard, humanTextNeedsTriage, splitHumanAsks, withBulkTriageCard, type BulkTriageMail } from './bulk-triage.js';
@@ -99,7 +100,8 @@ test('stable block id — feeding twice yields one block', () => {
 
 /** A burst through the REAL queue + producer: n mails arrive, one idle drain = one bundle = one card. */
 function burst(n: number, opts: { crownAt?: number } = {}) {
-  const queue = createNextTuiQueue({ log: () => {}, turnLifeLog: () => {} });
+  let t = 1_000_000;
+  const queue = createNextTuiQueue({ log: () => {}, turnLifeLog: () => {}, now: () => t });
   const producers = createChildNoticeProducers(queue);
   const ids: number[] = [];
   for (let i = 0; i < n; i += 1) {
@@ -114,6 +116,9 @@ function burst(n: number, opts: { crownAt?: number } = {}) {
   }
   const logs: Array<Record<string, unknown>> = [];
   let turns = 0;
+  // SEAT-QUEUE-PRIORITY-LANES — OP's info mail ripens on the steward window: the card is measured at the boundary after it,
+  // where every mail of the burst is ripe and leaves as ONE bundle (before it, only the action mail would go).
+  t += readStewardMailPolicy().digestMs;
   const drained = queue.drainNotices();
   if (drained.kind !== 'notices') throw new Error('no bundle');
   turns += 1;

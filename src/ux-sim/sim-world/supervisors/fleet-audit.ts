@@ -28,22 +28,22 @@ const AUDITOR = 'supervisor-auditor';
 const T0 = Date.parse('2026-11-28T08:00:00Z');
 const MIN = 60_000; // 출처: one minute in ms (scenario clock unit, not a bound)
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
-const at = (min: number) => new Date(T0 + min * MIN);
+const at = (min: number, t0 = T0) => new Date(t0 + min * MIN);
 
-interface FakeAgent {
+export interface FakeAgent {
   readonly id: string; readonly l0: string; readonly tickAgoMin: number; readonly kpiOk: boolean | null;
   readonly breachAgoMin?: number; readonly tickError?: string; readonly lessons?: number;
   readonly journal?: ReadonlyArray<{ readonly status: JournalRow['status']; readonly what: string; readonly agoMin: number }>;
 }
 
 /** Write one fake agent's home exactly as the runtime does (fileAgentMemory.writeState · last-tick.json · appendJournal). */
-function seedAgent(stateRoot: string, a: FakeAgent): void {
+export function seedAgent(stateRoot: string, a: FakeAgent, t0 = T0): void {
   const mem = fileAgentMemory(stateRoot, a.id, a.l0);
-  const tickAt = at(-a.tickAgoMin).toISOString();
+  const tickAt = at(-a.tickAgoMin, t0).toISOString();
   mem.writeState({ ...emptyAgentState(), lastTickAt: tickAt, ticks: 40, lastKpi: a.kpiOk === null ? null : a.kpiOk ? 0 : 3, kpiOk: a.kpiOk,
-    breachSince: a.breachAgoMin !== undefined ? at(-a.breachAgoMin).toISOString() : null, kpiHistory: [{ at: tickAt, v: a.kpiOk === null ? null : a.kpiOk ? 0 : 3 }] });
+    breachSince: a.breachAgoMin !== undefined ? at(-a.breachAgoMin, t0).toISOString() : null, kpiHistory: [{ at: tickAt, v: a.kpiOk === null ? null : a.kpiOk ? 0 : 3 }] });
   writeFileSync(join(agentHome(stateRoot, a.id), 'last-tick.json'), JSON.stringify({ id: a.id, at: tickAt, kpi: a.kpiOk ? 0 : 3, kpiOk: a.kpiOk, ...(a.tickError ? { error: a.tickError } : {}) }));
-  appendJournal(agentHome(stateRoot, a.id), (a.journal ?? []).map((j, i) => ({ v: 1 as const, at: at(-j.agoMin).toISOString(), agent: a.id, status: j.status, action: 'open-cell',
+  appendJournal(agentHome(stateRoot, a.id), (a.journal ?? []).map((j, i) => ({ v: 1 as const, at: at(-j.agoMin, t0).toISOString(), agent: a.id, status: j.status, action: 'open-cell',
     target: `cell-${i}`, what: j.what, why: 'sim', before: null, after: null, evidence: [], undo: null, source: 'tick' as const, by: a.id.toUpperCase() })));
   if (a.lessons) mem.writeLessons(Array.from({ length: a.lessons }, (_, i) => ({ id: `L-${i + 1}`, at: tickAt, text: 'sim lesson', pattern: 'sim', from: a.id, status: 'active' as const, hits: 1, lastUsedAt: null })));
 }

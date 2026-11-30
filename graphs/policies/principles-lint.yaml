@@ -1,0 +1,68 @@
+# PRINCIPLES-LINT — the ONE checker of the crown's standing principles, called at every step that writes a goal or a cell
+# (src/kit/principles-lint · CEO 11-30 05:5x «합성 이벤트 green 인정·live 완료조건 줄이기는 그림자 금지와 비슷한 형태다 —
+# 끝도 없이 쌓이니 어디에 어떻게 넣으면 강제화·로직화되는지 점검해라» · 06:0x «한 검사기 · 세 호출 지점 · 사본 금지»).
+#
+# S: each principle lived as prose (memory · OPS-RULES · agent prompts) and each supervisor re-judged it its own way — 0.4.1 had
+#    140 of 216 cells made by generators (E4 93 · edge FU 41) while «엣지 FU 금지» and «합성 = green» were standing orders.
+# C: a principle that is not at a door is re-violated by the next generator. The board is a ledger (not the repo), so a land
+#    ratchet never sees a cell — the doors that write goals and cells are the enforcement points.
+# A: ONE policy (this file) · ONE checker (lintPrinciples) · every stage calls the same baseline bundle; the stage column says
+#    what the finding does there (refuse = the write is refused with the fix line · warn = a printed line ⊕ debug event · absent
+#    = not checked at that stage). Stages (callers):
+#      goal       — goal authoring lint (src/self-implement/goal-author.ts lintGoalFile · before `harness ask`)
+#      claim      — before implementation: `eln work next` claim (src/steward/space/work-next-cli.ts)
+#      post-impl  — goal re-check after implementation (goal correction) — 이관 PRINCIPLES-LINT-ONE-MIGRATE
+#      round      — every review/judge round re-reads the goal — 이관 PRINCIPLES-LINT-ONE-MIGRATE
+#      split      — rework split (partial land ⊕ remainder cells) — its new cells pass `cell-door` already
+#      cell-door  — the checklist store (`eln release checklist add|add-bulk|set|retitle` ⊕ every generator: addItem/addItems ·
+#                   setItem doneCriterion/doneProof/kind/dispatchKind/owner) — no bypass: generators call the same store
+# Exceptions: a row { rule, subject, reason, expires: YYYY-MM-DD }. subject = cell id · goal id · generator id. An expired row
+# is refused (renew with a new reason or meet the rule). The list only shrinks.
+schema: 1
+
+# 기본 정책 묶음 — every stage calls this whole bundle. `check` names the implemented check in src/kit/principles-lint; a rule
+# with `enforced_by` is enforced elsewhere today (listed so the map stays one place) and has no stage here until it moves in.
+baseline:
+  live-wait-done:
+    principle: "live 완료조건 최소 · 합성 이벤트(E4) = green (CEO 11-30 05:5x · 11-22 «같은 head 영수 + focused 충분»)"
+    check: live-wait-done
+    stages: { goal: warn, claim: warn, cell-door: refuse }
+    # a cell is in the live-wait class by structure only: kind · dispatchKind · doneProof.universe (never the criterion text)
+    live_kinds: [postpub]
+    live_dispatch_kinds: [measure]
+    live_universes: [live]
+    synthetic_universes: [test, ops-synthetic, sim]
+    # goal REQUIRED EVIDENCE `- [tag]` vocabulary (the tag field, not the description)
+    goal_live_tags: [live, ops-live, postpub, real-event, live-count, prod]
+    goal_synthetic_tags: [e4, sim, synthetic, ops-synthetic, test-universe]
+    fix: "합성 E4 를 붙인다: --proof-universe test|ops-synthetic|sim --proof-command '<명령>' (골은 - [e4] <명령>) · 진짜 live 만 되는 이유면 graphs/policies/principles-lint.yaml exceptions 에 {rule: live-wait-done, subject, reason, expires}"
+  no-edge-fu:
+    principle: "엣지 FU 금지 · 서류 칸 자동 생성 금지 (CEO 11-29 17:0x «엣지 FU 는 만들지 않는다» · NO-AUTO-PAPER-CELLS)"
+    check: auto-paper-cell
+    stages: { cell-door: refuse, split: refuse }
+    # CellOrigin.purpose values a generator may NOT create a cell for (the edge stays one evidence line on its parent)
+    paper_purposes: [edge-fu, e4-paper]
+    fix: "새 칸 대신 부모 칸에 근거 한 줄(엣지 = 리젝 또는 근거 줄) · 사람 지시로 만드는 칸이면 graphs/policies/principles-lint.yaml exceptions 에 {rule: no-edge-fu, subject: <generator>, reason: «CEO 날짜 원문», expires}"
+  owner-valid:
+    principle: "없는 자리(RES·REL 등) 주소 금지 (CEO 11-29 16:0x «RES 가 없지 않나요?» · MAIL-DEAD-ADDRESS-GUARD)"
+    check: owner-valid
+    stages: { cell-door: refuse, claim: warn }
+    # the verdict is the mail-door address book (src/kit/mail-door/addresses.yaml ⊕ override) — no copy of the table here
+    fix: "주인을 답하는 자리로(예외 = graphs/policies/principles-lint.yaml exceptions): 주소 원장(src/kit/mail-door/addresses.yaml)의 guide 가 이름을 댄다 · 주인 없이 두면 풀(eln work next)"
+  core-edge:
+    principle: "코어/엣지 나누기 — 필수만 이번 PR · 엣지는 리젝 또는 근거 줄 (CEO 11-21 · 11-29 17:0x · 11-30 06:2x)"
+    enforced_by: "graphs/policies/judging.yaml split.must ⊕ src/kit/dev-review pre-impl — 이관 PRINCIPLES-LINT-ONE-MIGRATE"
+  sim-content:
+    principle: "골의 시뮬 내용 검토 — 장면·엣지 시나리오가 실제 위험을 덮고 합성 이벤트로 닫히는가 (CEO 11-30 06:2x)"
+    enforced_by: "없음 — 이관 PRINCIPLES-LINT-ONE-MIGRATE"
+  no-shadow-stage:
+    principle: "내장 그림자 단계 금지 (CEO 11-29 21:0x)"
+    enforced_by: "scripts/ratchets/no-shadow-stage.ts ⊕ graphs/policies/no-shadow-stage.yaml (착지 래칫)"
+  no-option-flags:
+    principle: "옵션·깃발·단계 스위치 금지 — 기본 동작으로 (CEO 11-18)"
+    enforced_by: "없음 — 이관 PRINCIPLES-LINT-ONE-MIGRATE"
+  plugin-only-supervisor:
+    principle: "신규 감독 = 플러그인(agent.yaml 인스턴스 + 공용 실행기 kind) · 에이전트별 TS 금지 (CEO 11-28)"
+    enforced_by: "graphs/loop-agents/*/agent.yaml lint (src/loop-agent/v3/agent-yaml.ts) — 신규 TS 몸 검사는 이관"
+
+exceptions: []

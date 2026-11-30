@@ -1,0 +1,31 @@
+# STAGE-LEDGER-1TO1 · REVIEW-STAGE-ONE-LEDGER (0.4.1 P1 · 대표 11-30 20:3x): the review stage — one ledger, one door,
+# one owner (REVIEW-LOOP). Read by src/kit/stage-ledger/review.ts via parseStagePolicy.
+#
+# Why: review state was scattered across five stores — land graph review-required rows, land-graph-cli readTerraReview
+# (review-results/*.json), review-loop verdicts.jsonl & triage-*.json, guardian stage-slots review signal, ReviewSlotLedger,
+# and direct `eln self review` bypassing slots. Now ONE ledger (`<stateRoot>/stage-ledger/review.jsonl`) holds every PR×head
+# lifecycle transition: requested → assigned → running → result → consumed(land · judge).
+# Write owner = REVIEW-LOOP (and direct `eln self review` enters through the same ledger + slot door).
+# Land graph, judge butler, guardian stage-slots, and situation board (SITUATION-REVIEW-QUEUE) are read-only projections.
+# Legacy files (`review-results/pr-*.json`, `review-results/triage-*.json`) are written solely as projections of this ledger.
+version: 1
+stage: review
+title: 리뷰(요청·배정·실행·판정·소비)
+owner: REVIEW-LOOP
+door: REVIEW-LOOP
+liaison_stage: 리뷰
+subscribers: [TRAIN-MANAGER, JUDGE-BUTLER, GUARDIAN, OP]
+paths:
+  - { id: review-loop, match: { via: review-loop } }
+  - { id: self-review, match: { via: self-review } }
+  - { id: land-graph,  match: { via: land-graph } }
+  - { id: judge,       match: { via: judge } }
+  - { id: other }
+states: [requested, assigned, running, result, consumed]
+slot:
+  required_paths: [review-loop, self-review]
+  stale_min: 15
+projections:
+  review_results_dir: review-results
+  pr_prefix: pr-
+  triage_prefix: triage-

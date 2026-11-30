@@ -1,6 +1,8 @@
 /** Gracefully move ELS seat tabs on this host and explicitly pinned remote hosts. */
 import { authorizeSeatControl } from '../seat/seat-control.js';
 import type { SeatControlExpected } from '../cli/seat-control-cli.js';
+import { seatOfFolder } from '../seat/seat-identity.js';
+import { HERDR_HOST_NAME } from './herdr-host.js';
 
 export interface UpdatePane {
   readonly address: string;
@@ -49,6 +51,9 @@ export interface UpdateAllDeps {
   readonly processTree?: () => ReadonlyMap<number, number> | undefined;
   /** Must call the existing seat-control migrate door, not write to a pane. */
   readonly migrate: (seat: string, expected: SeatControlExpected) => Promise<{ status: string; reason?: string }>;
+  /** SEAT-IDENTITY-WITHOUT-SEAT-STATE: register the seat on a live TUI row that booted without one (compare-and-set ·
+   *  true = written). Absent = such a row is reported, never migrated. */
+  readonly stampSeat?: (rowId: string, seat: string) => boolean;
   /** One pinned remote host runs its own local update path and returns rows for its exact listed panes. */
   readonly remoteUpdate?: (host: { readonly name: string; readonly reach: string }, panes: readonly UpdatePane[], desired: string) => Promise<{
     readonly result: UpdateResultRow['result']; readonly detail: string; readonly panes: readonly UpdateResultRow[]; readonly requested?: number;
@@ -140,7 +145,25 @@ export function updateSummary(rows: readonly UpdateResultRow[]): string {
   const others = rows.filter(row => ['codex', 'claude', 'grok', 'shell'].includes(row.runtime ?? '') && !row.tab.endsWith(':*')).length;
   const eln = rows.filter(row => !row.tab.endsWith(':*') && row.seat && !['codex', 'claude', 'grok', 'shell'].includes(row.runtime ?? ''));
   const tabCount = (result: UpdateResultRow['result']) => eln.filter(row => row.result === result).length;
-  return `Done: migrated ${migrated} · waiting ${waiting.length}${waiting.length ? ` (${waiting.map(([name, row]) => `${safe(name)}: ${safe(row.detail)}`).join(', ')})` : ''} · unreachable ${failed.length}${failed.length ? ` (${failed.map(([name]) => safe(name)).join(', ')})` : ''}${failedHosts.length ? ` · unreachable hosts ${failedHosts.length} (${failedHosts.join(', ')})` : ''}\neln tabs: migrated ${tabCount('updated')} / waiting ${tabCount('waiting')} / unreachable ${tabCount('failed')} · other runtimes: ${others} (no migration needed)`;
+  const unidentified = rows.filter(row => !row.tab.endsWith(':*') && !row.seat && row.detail.startsWith('unidentified tab')).map(row => safe(row.tab));
+  return `Done: migrated ${migrated} · waiting ${waiting.length}${waiting.length ? ` (${waiting.map(([name, row]) => `${safe(name)}: ${safe(row.detail)}`).join(', ')})` : ''} · unreachable ${failed.length}${failed.length ? ` (${failed.map(([name]) => safe(name)).join(', ')})` : ''}${failedHosts.length ? ` · unreachable hosts ${failedHosts.length} (${failedHosts.join(', ')})` : ''}\neln tabs: migrated ${tabCount('updated')} / waiting ${tabCount('waiting')} / unreachable ${tabCount('failed')} · other runtimes: ${others} (no migration needed)${unidentified.length ? `\nunidentified eln tabs: ${unidentified.length} (${unidentified.join(', ')}) — no seat identity, not migrated` : ''}`;
+}
+
+/** REMOTE-UPDATE-TRANSPORT ④ (11-30): a remote host whose update failed is an incident owned by the guardian (kit/incident ·
+ *  one key per host · idempotent) — not only an rc 1 line in a rail log. A host that updated this run resolves its key. */
+export const remoteUpdateIncidentKey = (host: string): string => `els-update-all-remote:${host}`;
+export function remoteUpdateIncidents(rows: readonly UpdateResultRow[]): { raise: { host: string; detail: string }[]; resolve: string[] } {
+  const raise: { host: string; detail: string }[] = []; const resolve: string[] = [];
+  for (const row of rows) {
+    if (!row.tab.endsWith(':*')) continue;
+    const host = row.tab.slice(0, -2);
+    if (!host || host === HERDR_HOST_NAME) continue;
+    if (row.result === 'failed') {
+      const panes = rows.filter(r => r.tab.startsWith(`${host}:`) && !r.tab.endsWith(':*') && r.result === 'failed').length;
+      raise.push({ host, detail: `els update-all: remote host ${host} not updated — ${row.detail} · ${panes} tab(s) left on their old build` });
+    } else if (row.result === 'updated') resolve.push(host);
+  }
+  return { raise, resolve };
 }
 
 /** A request returning "waiting" only means the running TUI accepted the turn-boundary wait. */
@@ -175,6 +198,12 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
     if (!host || typeof host.name !== 'string' || typeof host.reach !== 'string') return { ok: false, rows: [], reason: 'invalid-els-host' };
     if (host.reach === 'local' || deps.localOnly) continue;
     const remotePanes = listing.panes.filter(pane => pane.host === host.name);
+    // REMOTE-UPDATE-TRANSPORT (11-30): `herdr` is this Mac's herdr panes shown as one more host, not a registered SSH host —
+    // its panes are not ELS tabs and nothing here can migrate them. Listed as skipped, never a failed remote update.
+    if (host.name === HERDR_HOST_NAME) {
+      for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'skipped', detail: 'herdr pane on this Mac — not an ELS tab' });
+      continue;
+    }
     if (host.reach !== 'up' || !deps.remoteUpdate) {
       rows.push({ tab: `${host.name}:*`, seat: '', result: 'failed', detail: host.reach !== 'up' ? 'remote host unavailable' : 'remote update not configured' });
       for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'failed', detail: 'remote result unavailable' });
@@ -216,17 +245,45 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
     }
     return false;
   };
+  // SEAT-IDENTITY-WITHOUT-SEAT-STATE ⓒ (11-30 HAND-03·04·11·13·16): a live TUI in this pane whose row carries no seat (it booted
+  // when identity still needed the seat-state folder) is named by its own folder (identity door · env-free).
+  const liveRowsOf = (pane: UpdatePane) => Number.isSafeInteger(pane.pid) && pane.pid! > 0
+    ? seats.filter(row => row.kind === 'tui' && row.alive && row.workdir === pane.cwd && paneCoversOwner(row.ownerPid, pane.pid!)) : [];
   const requestPane = async (pane: UpdatePane): Promise<void> => {
-    const seat = pane.seat ?? '';
+    let seat = pane.seat ?? '';
     const index = rows.length;
     if (pane.reach !== 'local') return;
     if (pane.state === 'exited') { rows.push({ tab: pane.address, seat, result: 'skipped', detail: 'exited' }); return; }
     if (['codex', 'claude', 'grok', 'shell'].includes(pane.kind ?? '')) { rows.push({ tab: pane.address, seat, runtime: pane.kind, result: 'skipped', detail: `${pane.kind} tab, uses new install on next command` }); return; }
-    if (!seat) { rows.push({ tab: pane.address, seat, result: 'skipped', detail: 'not a seat tab' }); return; }
+    // UPDATE-ALL-NON-ELN-RUNTIME (12-01 01:49 · HAND-AGY-1·2·3): a tab running another runtime (agy · kind other) with no live eln
+    // TUI behind it has nothing to migrate — skipped, never «live TUI missing».
+    if (pane.kind && !['eln', 'pty'].includes(pane.kind) && liveRowsOf(pane).length === 0
+      && !seats.some(row => row.kind === 'tui' && row.alive && !!seat && row.seat === seat && row.workdir === pane.cwd)) {
+      rows.push({ tab: pane.address, seat, runtime: pane.kind, result: 'skipped', detail: `runtime ${safe(pane.kind)} — not an eln TUI` }); return;
+    }
+    if (!seat) {
+      const live = liveRowsOf(pane);
+      const named = [...new Set(live.map(row => row.seat || seatOfFolder(row.workdir ?? '') || ''))];
+      seat = named.length === 1 ? named[0]! : '';
+      // An eln TUI not on the desired build that no fact names is listed (row + summary line), never skipped silently — but it is
+      // not a failed update (12-01 01:49: 14 such tabs turned a good rail into rc 1). It needs a restart by hand; the rc stays 0.
+      if (!seat && (live.length > 0 || pane.kind === 'eln') && pane.build?.age !== 'current') {
+        rows.push({ tab: pane.address, seat: '', result: 'skipped', detail: `unidentified tab — eln TUI with no seat identity on build ${(pane.build?.sha ?? 'unknown').slice(0, 12)} (desired ${desired.slice(0, 12)})` }); return;
+      }
+      if (!seat) { rows.push({ tab: pane.address, seat, result: 'skipped', detail: 'not a seat tab' }); return; }
+    }
     if (!SEAT.test(seat)) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'invalid seat identity' }); return; }
     if (!Number.isSafeInteger(pane.pid) || pane.pid! <= 0) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'pane process identity unavailable' }); return; }
     if (!authorizeSeatControl({ sender, target: seat, sameHost: true })) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'seat control denied' }); return; }
-    const matches = seats.filter(row => row.kind === 'tui' && row.alive && row.seat === seat && row.workdir === pane.cwd && paneCoversOwner(row.ownerPid, pane.pid!));
+    let matches = seats.filter(row => row.kind === 'tui' && row.alive && row.seat === seat && row.workdir === pane.cwd && paneCoversOwner(row.ownerPid, pane.pid!));
+    if (matches.length === 0) {
+      const seatless = liveRowsOf(pane).filter(row => !row.seat && seatOfFolder(row.workdir ?? '') === seat);
+      if (seatless.length === 1) {
+        if (!deps.stampSeat?.(seatless[0]!.id, seat)) { rows.push({ tab: pane.address, seat, result: 'failed', detail: `seat not registered on its TUI row (${seatless[0]!.id}) — restart ${seat}` }); return; }
+        deps.progress?.(`Seat registered: ${safe(seat)} · ${safe(seatless[0]!.id)} (booted without a seat identity)`);
+        matches = [{ ...seatless[0]!, seat }];
+      }
+    }
     if (matches.length !== 1) { rows.push({ tab: pane.address, seat, result: 'failed', detail: matches.length ? 'ambiguous seat' : 'live TUI missing' }); return; }
     verifiedElnRows.add(index);
     const old = matches[0]!;

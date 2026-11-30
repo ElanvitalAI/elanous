@@ -22,7 +22,7 @@ export function workspacePlan(config: WorkspaceConfig, current: { hqCoordinatorS
       if (!ws || tab?.workspaceId !== ws.id) lines.push(`~ ${id} is outside ${space} — left in place (move out of scope)`);
       else lines.push(`= ok ${id} in ${space}`);
     }
-    if (ws?.coordinatorSeat !== spec.coordinator) lines.push(`* coordinator ${space} = ${spec.coordinator}`);
+    if (spec.coordinator && ws?.coordinatorSeat !== spec.coordinator) lines.push(`* coordinator ${space} = ${spec.coordinator}`);
   }
   for (const p of current.panes) if (!claimed.has(p.pane ?? p.tab)) lines.push(`? unlisted ${p.title} (${p.pane ?? p.tab}) — left open`);
   return lines;

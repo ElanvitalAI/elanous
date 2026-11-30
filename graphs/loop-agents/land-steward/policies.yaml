@@ -37,7 +37,7 @@ incident:
   skip: [main-moved-overlap, head-moved, gh-error, tsc-timeout]
   branch_owners:
     - { match: '^(tc|op|ux|mk|jud|res|rel)-h-(cx|cc|pool)-(\d+)/', seat: '$1-H-$2-$3' }
-    - { match: '^res-infra/', seat: RES-INFRA }
+    - { match: '^res-infra/', seat: TC }          # RES-INFRA has no seat (guardian loop · no PR hands) — the PR fix is a TC hand's
     - { match: '^hand-tui', seat: OPC }
     - { match: '^ux/', seat: UX }
     - { match: '^mk/', seat: MK }
@@ -45,7 +45,8 @@ incident:
     - { match: '^op/', seat: OP }
   fix:   # the top 5 refusal classes of 11-29 15:5x (pregate-red 22 · test-interference 17 · baseline-failing-focused 9 · base-not-main 8 · review-required 7); every other class = the refusal text + the land graph's default fixFor
     pregate-red: 'pregate RED: {extra} — run the red step on a test host (`bun run test:deterministic test/rules-contract.test.ts scripts/ratchets/*.test.ts` for rules-and-ratchets), fix, push, re-run pregate {pr} --light'
-    test-interference: 'ratchet preflight (always-ratchets suite) failed on the merge result: {extra} — fix the named ratchet rows (host / seat / threshold literals → resource-facts kit or the policy YAML), merge origin/main, push, re-run pregate {pr} --light'
+    test-interference: 'test-interference ratchet failed on the merge result: {extra} — run `bun scripts/ratchets/test-interference-patterns.ts` on changed test files, fix the named pattern (body-dynamic-import / chdir / env restore / act unmount / child timeout), merge origin/main, push, re-run pregate {pr} --light'
+    ratchet-preflight: 'ratchet preflight (always-ratchets suite) failed on the merge result: {extra} — fix the named ratchet rows (host / seat / model / expiry / path / threshold literals → resource-facts kit or policy YAML; gh → gh-cli door), merge origin/main, push, re-run pregate {pr} --light'
     baseline-failing-focused: 'focused tests fail ({extra}) — if they already fail on main, re-scope focused to the changed files'' tests; else fix them, push, re-run pregate {pr} --light'
     base-not-main: 'base is not main ({extra}) — land the base PR first or retarget: gh pr edit {pr} --base main'
-    review-required: 'security-4 path ({extra}) — needs a Terra PASS/WARN on head {head}: elanous self review {pr} --save pr with the Terra model (2 overload failures → grok fallback · never GLM)'
+    review-required: 'security-4 path ({extra}) — needs a review PASS/WARN on head {head}: elanous self review {pr} --save pr (graphs/policies/review-mix.yaml picks terra | claude-acp · both blocked → grok · never GLM)'

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { runPrLandExtraRemoteGates } from './pr-land-extra-remote-gates.js';
+import { runPrLandExtraRemoteGates, simContextFromEnv } from './pr-land-extra-remote-gates.js';
 
 const BASE = 'a'.repeat(40);
 
@@ -36,6 +36,20 @@ test('interference exception stays a warning after a measured global pass', asyn
     expect(warned.join('\n')).toContain('경고: 측정 불가');
     expect(logged.join('\n')).toContain('interference=unmeasured');
   } finally { console.warn = original; console.log = originalLog; }
+});
+
+test('forwards PR simContext from env into land-global-checks without running duplicate sim', async () => {
+  const head = 'b'.repeat(40);
+  const ctx = simContextFromEnv(BASE, { ELANOUS_LAND_PR: '41055', ELANOUS_LAND_HEAD: head });
+  expect(ctx).toEqual({ pr: 41055, head, base: BASE });
+  let receivedPr: number | undefined;
+  expect(await runPrLandExtraRemoteGates(BASE, '/repo', {
+    changedFiles: () => ['src/ux-sim/sim-world/supervisors/flow.ts'],
+    simContext: ctx,
+    runGlobal: (_files, _cwd, sim) => { receivedPr = sim?.pr; return true; },
+    runInterference: async () => 0,
+  })).toBe(0);
+  expect(receivedPr).toBe(41055);
 });
 
 test('interference runner unmeasurable result is recorded without blocking', async () => {

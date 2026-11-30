@@ -14,6 +14,8 @@ stages:
     # Start value when the guardian has no snapshot yet. Source: 4 = land.graph.slots before the 20:59 hand raise.
     start: 4
     # Never under / over. Source: floor 1 = the land graph's single-flight default · ceiling 12 = 8 (the 20:59 hand value) + two steps.
+    # No fresh signal never means «floor»: the allocator holds the last judged cap, at least start (STAGE-SLOTS-AUTO ② · 11-30 17:43
+    # the cap sat at 1 «no-signal» for 43 min with 6 ready PRs).
     floor: 1
     ceiling: 12
     # Up: every signal of the last sustain_min says waiting ÷ slots > wait_per_slot_up (대표 example «대기 ÷ 슬롯 > 2 가 10분»).
@@ -28,8 +30,16 @@ stages:
     step_down: 2
     # One change per cooldown (the next change re-measures). Source: 10 = sustain_min — one step per measured window.
     cooldown_min: 10
-    # A signal older than this is not «now» (the land graph ticks every 5 min · one missed tick allowed).
+    # A signal older than this is not «now» (the land graph ticks every 5 min · one missed tick allowed). A tick that holds the
+    # land lock (a 20–40 min live land) gets a carried row from the allocator each 5 min — busy is not silence.
     signal_max_age_min: 12
+    # No row at all for this long (no tick · reboot · trigger gone) → one incident to the land graph's owner (the train manager ·
+    # graphs/triggers/land-graph.yaml supervisors primary) · resolved when rows come back. Source: CEO 11-30 «신호 끊김 15분».
+    silence: { incident_after_min: 15, owner: TRAIN-MANAGER, severity: P2 }
+    # Target link (CEO 11-30 «목표 수만 정하면 슬롯이 따라온다»): lands/h (eln pulse throughput · graphs/policies/throughput-targets.yaml)
+    # under target × gap_ratio = a large gap · then a queue at a full cap means the slots bind → up at waiting ÷ slots >
+    # wait_per_slot_up (instead of 2) and step = max(step_up, ⌈waiting ÷ 2⌉ − slots). Source: gap 0.5 = «차이가 크다» (half the target).
+    behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
     # The conflict classes that count (src/land-graph RefusalClass · the train manager's hot-file churn set).
     conflict_classes: [stale-base-revert, merge-conflict, main-moved-overlap]
     # GitHub budget: no step up while the land graph's lane has less than this share of its hourly GraphQL budget left
@@ -50,8 +60,35 @@ stages:
   test: { wired: false }
   # 구현 (the hand pool · src/kit/hand-pool-scale · graphs/policies/burst-actuators.yaml hand_pool) — moves into this kit after test.
   impl: { wired: false }
-  # 리뷰 (Terra concurrent reviews) — after impl.
-  review: { wired: false }
+  # 리뷰 (concurrent PR reviews · graphs/policies/review-mix.yaml Terra : Claude ACP 50:50) — LIVE (STAGE-SLOTS-AUTO ③).
+  # Signal = one row per allocator tick, measured by the allocator itself (no consumer writes it): waiting = open PRs the land
+  # graph holds on `review-required` · inflight = occupied review slots (OP/review-acp-slots) · done = reviews saved since the
+  # last row · refused.overload = reviews that died on a provider overload since the last row. Consumer = the review slot
+  # ledger (src/agent-substrate/review-runner-guard.ts) — it reads this cap when the snapshot is fresh, else the K-EAST cap file.
+  review:
+    wired: true
+    # Source: start 2 = the K-EAST heavy-slot-review-cap.txt value in force on 11-30 · floor 1 · ceiling 8 = 2 halves × 4.
+    start: 2
+    floor: 1
+    ceiling: 8
+    wait_per_slot_up: 2
+    sustain_min: 10
+    step_up: 2
+    # Down: overload deaths ÷ (done + overload) over the window (the provider says «too many at once»).
+    conflict_rate_down: 0.3
+    conflict_window_min: 30
+    conflict_min_attempts: 3
+    step_down: 2
+    cooldown_min: 10
+    signal_max_age_min: 12
+    conflict_classes: [overload]
+    gh_min_share_left: 0
+    # Account bound: each review-mix half not blocked now (terra: codex level · claude-acp: the Claude pool's fuel) gives this many
+    # concurrent reviews; both blocked → 0 (grok fallback runs one at a time through the cap file).
+    per_reviewer_slots: 4
+    silence: { incident_after_min: 15, owner: GUARDIAN, severity: P3 }
+    # Reviews gate lands (security-4 PRs wait on them) — the land target is the one they serve.
+    behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
   # 발행 (release train slots) — last.
   release: { wired: false }
 

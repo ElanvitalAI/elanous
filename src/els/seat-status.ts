@@ -3,6 +3,7 @@
 // output clock, stall window). Nothing here reads a screen: a changed sentence on screen never changes a state.
 // 출처: seat-state/OP/orders/SEAT-STATE-ENUM-1123.md (SeatState · BlockReason 표 · pull 절).
 import { isSeatState, isBlockReason, seatStateNeedsReason, SEAT_STATES, type BlockReason, type SeatState } from '../agent-events/protocol.js';
+import { blockKindOf } from './seat-marks.js';
 
 /** What an eln pane reported last (the code event), kept per pane by the server. */
 export interface ReportedSeat { readonly state: SeatState; readonly reason?: BlockReason; readonly detail?: string; readonly at: number }
@@ -125,4 +126,43 @@ export function statusBoardLines(panes: readonly BoardPane[], nowMs: number): st
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
   const line = (cells: readonly string[]): string => cells.map((c, i) => i === cells.length - 1 ? c : c.padEnd(widths[i]!)).join('  ').trimEnd();
   return [line(head), ...rows.map(line)];
+}
+
+// HAND-RAISE-SEMANTICS ④ (대표 11-30 16:3x «OP 는 인지를 제대로 못 하나요?») — ONE line for OP's board: the seats that stopped, by what
+// they wait on, from the same reading the els marks use (graphs/policies/seat-marks.yaml ⊕ the ✋ ledger rung). The ✋ count of the
+// ledger and the ✋ of the sidebar no longer count different things: ✋ here = a person must act.
+export interface BlockedSeatsSummary {
+  readonly total: number;
+  /** ✋ — a person (대표 · OP) must act. */
+  readonly person: readonly string[];
+  /** ⏳ — waits on another party: owner → seats. */
+  readonly waiting: ReadonlyMap<string, readonly string[]>;
+  readonly oldest: { readonly seat: string; readonly ageMs: number } | null;
+}
+
+/** BLOCKED / WAITING_APPROVAL panes grouped by what they wait on. `rungOf(seat)` = the holder of the seat's open ✋ (ledger). */
+export function blockedSeatsSummary(panes: readonly BoardPane[], nowMs: number, rungOf: (seat: string) => string | undefined = () => undefined): BlockedSeatsSummary {
+  const person: string[] = []; const waiting = new Map<string, string[]>(); let oldest: BlockedSeatsSummary['oldest'] = null; let total = 0;
+  for (const pane of panes) {
+    const status = parsePaneSeatStatus(pane.status);
+    if (!status || (status.state !== 'BLOCKED' && status.state !== 'WAITING_APPROVAL')) continue;
+    const seat = typeof pane.seat === 'string' && pane.seat ? pane.seat : typeof pane.title === 'string' ? pane.title : '?';
+    const rung = rungOf(seat);
+    const block = blockKindOf({ seatState: status.state, ...(status.reason ? { seatReason: status.reason } : {}), seatSource: status.source, ...(status.detail ? { seatDetail: status.detail } : {}), ...(rung ? { handRung: rung } : {}) });
+    total += 1;
+    if (block.kind === 'wait') { const on = block.on ?? '?'; waiting.set(on, [...(waiting.get(on) ?? []), seat]); } else person.push(seat);
+    const ageMs = Math.max(0, nowMs - status.since);
+    if (!oldest || ageMs > oldest.ageMs) oldest = { seat, ageMs };
+  }
+  return { total, person, waiting, oldest };
+}
+
+/** «⏸ 막힌 자리 11 — ✋ 사람 2 (HAND-05 HAND-06) · ⏳ 대기 9 (GUARDIAN 4 · DSP 3 · TC 2) · 최장 HAND-29 13m» · none → «⏸ 막힌 자리 0». */
+export function blockedSeatsLine(s: BlockedSeatsSummary): string {
+  if (s.total === 0) return '⏸ 막힌 자리 0';
+  const age = (ms: number): string => { const m = Math.floor(ms / 60_000); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? `${m % 60}m` : ''}`; };
+  const waits = [...s.waiting].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([on, seats]) => `${on} ${seats.length}`);
+  const nWait = [...s.waiting.values()].reduce((n, seats) => n + seats.length, 0);
+  return `⏸ 막힌 자리 ${s.total} — ✋ 사람 ${s.person.length}${s.person.length ? ` (${s.person.slice(0, 5).join(' ')}${s.person.length > 5 ? ' …' : ''})` : ''}`
+    + ` · ⏳ 대기 ${nWait}${waits.length ? ` (${waits.join(' · ')})` : ''}${s.oldest ? ` · 최장 ${s.oldest.seat} ${age(s.oldest.ageMs)}` : ''}`;
 }

@@ -1703,11 +1703,22 @@ function paneSeat(pane: Pane): string | null {
   // Legacy seat tabs lack explicit identity. Hands run `…/bin/elanous --resume <id>`, `…/bun …/elanous.mjs …` or
   // `codex -p seat`, so any agent command in a seat directory is that seat — only a plain shell there is not.
   const executable = (args[0] ?? '').split('/').pop() ?? '';
-  return PLAIN_SHELLS.has(executable) ? null : seatOf(pane.cwd);
+  return PLAIN_SHELLS.has(executable) && !shellExecsAgent(args) ? null : seatOf(pane.cwd);
 }
 
 /** Interactive shells opened in a seat directory are terminals, not the seat (`-zsh`/`login` = login-shell argv0). */
 const PLAIN_SHELLS: ReadonlySet<string> = new Set(['sh', 'zsh', '-zsh', 'bash', 'fish', 'login']);
+
+/**
+ * REMOTE-HAND-HND-POOL (대표 11-30 09:4x): a shell that only runs a script which ends by `exec`-ing an agent is that agent, not an
+ * interactive terminal. The remote hand door (kit/remote-hand · `zsh -lc 'export PATH=… ELANOUS_TRACK=HAND-21 …; exec eln'`)
+ * opens every remote hand this way, so its pane listed `seat: null` and HQ saw 14 hands as «no pane» (fed snapshot · hand tab
+ * health). Only `<shell> -c|-lc <script>` with a trailing `exec <eln|elanous|codex|claude|grok>` counts — a bare `zsh` stays a terminal.
+ */
+export function shellExecsAgent(args: readonly string[]): boolean {
+  if (args.length !== 3 || !/^-[a-z]*c[a-z]*$/u.test(args[1] ?? '')) return false;
+  return /(?:^|[;&|\n]\s*)exec\s+(?:\S*\/)?(?:eln|elanous|codex|claude|grok)(?:\s[^;&|\n]*)?\s*$/u.test((args[2] ?? '').trim());
+}
 
 /** The seat a pane belongs to by its cwd (`…/seats/<SEAT>/…`), or null when the pane has no seat folder — the OP seat-mail badge (#22 주소록 cwd 규약). */
 function seatOf(cwd: string): string | null {

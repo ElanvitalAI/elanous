@@ -1194,7 +1194,7 @@ export interface SelfImplementSeams {
   goalDocumentPathByGoalId?: (goalId: string) => string | undefined;
   /** ★ 진단 합성 seam(#1·2026-07-22 대표 PLAN) — 재투입 전 raw 실패/리뷰 로그를 "왜 실패했고 어떻게 고칠지"
    *  1스텝 진단(luna/sol)으로. 사람이 하던 진단을 내부화 → fixing agent 가 근본부터 소화. 미주입=raw 폴백(무회귀). */
-  diagnose?: (ctx: { runId: string; note: string; kind: 'gate' | 'review'; round: number; cwd: string; goal: string; history: readonly string[]; supervisorDecisionHistory?: readonly { round: number; verdict: ReworkBudgetVerdict; reason: string }[]; judgePredictionAccuracy?: ReturnType<typeof judgePredictionAccuracy>; effectiveMax: number; priorRuns?: GoalPriorRuns | null; reviewFindingTelemetry?: { citedReviewSymbolOccurrences: readonly CitedReviewSymbolOccurrence[]; normalizedReviewFindingRepeatCounts: readonly NormalizedReviewFindingOccurrence[]; symbolKeyedReviewFindingCount: number; proseFallbackReviewFindingCount: number }; refutations?: readonly MustFixRefutation[]; refutationRound?: number; purpose?: 'budget' | 'escalation-triage' }) => Promise<string>;
+  diagnose?: (ctx: { runId: string; note: string; kind: SupervisionReworkSource; round: number; cwd: string; goal: string; history: readonly string[]; supervisorDecisionHistory?: readonly { round: number; verdict: ReworkBudgetVerdict; reason: string }[]; judgePredictionAccuracy?: ReturnType<typeof judgePredictionAccuracy>; effectiveMax: number; priorRuns?: GoalPriorRuns | null; reviewFindingTelemetry?: { citedReviewSymbolOccurrences: readonly CitedReviewSymbolOccurrence[]; normalizedReviewFindingRepeatCounts: readonly NormalizedReviewFindingOccurrence[]; symbolKeyedReviewFindingCount: number; proseFallbackReviewFindingCount: number }; refutations?: readonly MustFixRefutation[]; refutationRound?: number; purpose?: 'budget' | 'escalation-triage' }) => Promise<string>;
   /** Opt-in decomposition observer for terminal UNCONVERGEABLE runs; it never starts child execution. */
   decomposeShadowGoals?: (feature: string, options?: Pick<SelfDevDecomposeOptions, 'observation'>) => ReturnType<typeof decomposeSelfDevGoal>;
   /** Production provider for the declared rework-budget judgment contract. */
@@ -7127,12 +7127,30 @@ async function runSelfImplementInner(
     observe('review-round-triage', { ...pendingReviewTriage, decision, nextNode, effectiveMax });
     pendingReviewTriage = undefined;
   };
-  for (;;) {
+  // Keep each step in the run's scope and route retries back through rework.
+  type IterationOutcome = 'rework' | 'implement' | 'gate' | 'review' | 'land' | SelfImplementStage;
+  let iterationResult: Omit<SelfImplementResult, 'runId'> | undefined;
+  const finishIteration = (result: Omit<SelfImplementResult, 'runId'>): IterationOutcome => {
+    iterationResult = result;
+    return result.stage;
+  };
+  let roundDispatch!: {
+    feature: string;
+    effectiveMax: number;
+    reworkPromptNote: string;
+    escalateTier: EscalateTier;
+    dispatchedRefutationGuidance: boolean;
+  };
+  let gateRouteFiles: readonly string[] | undefined;
+  let runsGate: boolean;
+  let authoredSignal: ReturnType<typeof authoredSignalExecution>;
+
+  const reworkStep = async (): Promise<IterationOutcome> => {
     if (round > 0) {
       const stoppedBeforeRework = honorParentSoftStop('rework');
       if (stoppedBeforeRework) {
         finalizeSupervisorDeliveries('soft-stop-before-rework');
-        return { ...stoppedBeforeRework, ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(gate ? { gate } : {}), ...(review ? { review } : {}) };
+        return finishIteration({ ...stoppedBeforeRework, ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(gate ? { gate } : {}), ...(review ? { review } : {}) });
       }
       onNodeEntry(node('rework'), round);
     }
@@ -7490,7 +7508,7 @@ async function runSelfImplementInner(
             if (budgetDecision.exit === 'proceed') {
               finalizeSupervisorDeliveries('supervisor-rework-proceed');
               if (round > effectiveMax) reworkCapProceed = true;
-              break;
+              return 'land';
             }
             finalizeSupervisorDeliveries('supervisor-rework-blocked');
             const terminal = resolveRunOutcome({ termination: 'supervisor-abandoned', verdict: 'UNCONVERGEABLE', applied: true });
@@ -7508,14 +7526,14 @@ async function runSelfImplementInner(
               const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', verdict: parsedDecision.verdict, reason: parsedDecision.reason, gate, decomposition: terminalDecomposition, salvageStatusExpected: false });
               await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'review-blocked', unresolvedMustFix: review?.mustFix, decompositionPieces: terminalDecomposition?.pieces?.map((p) => p.feature), feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
               const quotaExhaustionAssessment = quotaExhaustionAssessmentForRun();
-              return { ok: false, node: 'rework', ...terminal, ...supervisorOutcome, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment, ...(lastSupervisorReason ? { supervisorReason: lastSupervisorReason } : {}), ...reviewBlockedResult(pr), detail: `${blockedDraftPrFailure ? `${blockedDraftPrFailure}; ` : ''}rework judged unconvergeable after ${round} rework round(s): ${parsedDecision.reason}` };
+              return finishIteration({ ok: false, node: 'rework', ...terminal, ...supervisorOutcome, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment, ...(lastSupervisorReason ? { supervisorReason: lastSupervisorReason } : {}), ...reviewBlockedResult(pr), detail: `${blockedDraftPrFailure ? `${blockedDraftPrFailure}; ` : ''}rework judged unconvergeable after ${round} rework round(s): ${parsedDecision.reason}` });
             }
             const baselineStop = noRetryBaseline();
             const reason = baselineStop.terminationReason ?? parsedDecision.reason;
             const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', verdict: parsedDecision.verdict, reason, gate, decomposition: terminalDecomposition, salvageStatusExpected: false });
             await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'gate-failed', decompositionPieces: terminalDecomposition?.pieces?.map((p) => p.feature), feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
             const quotaExhaustionAssessment = quotaExhaustionAssessmentForRun();
-            return { ok: false, stage: 'gate-failed', node: 'rework', ...terminal, ...supervisorOutcome, ...baselineStop, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment, ...(lastSupervisorReason ? { supervisorReason: lastSupervisorReason } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ?? `rework judged unconvergeable after ${round} rework round(s): ${parsedDecision.reason}` };
+            return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...terminal, ...supervisorOutcome, ...baselineStop, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment, ...(lastSupervisorReason ? { supervisorReason: lastSupervisorReason } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ?? `rework judged unconvergeable after ${round} rework round(s): ${parsedDecision.reason}` });
           }
         } else {
           const repeatedBlockingIds = repeatedBlockingFindingIds(currentBlockingFindings, previousBlockingFindings);
@@ -7549,9 +7567,9 @@ async function runSelfImplementInner(
               ...(review ? { review } : {}),
               quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(),
             };
-            return blockedStage === 'review-blocked'
+            return finishIteration(blockedStage === 'review-blocked'
               ? { ...common, ...reviewBlockedResult(pr), detail: reason }
-              : { ...common, stage: 'gate-failed' as const, ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason };
+              : { ...common, stage: 'gate-failed' as const, ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
           }
           throw error;
         }
@@ -7570,12 +7588,12 @@ async function runSelfImplementInner(
           if (reflectRejectedAudit.length && review) review.shouldFix = [...review.shouldFix, ...reflectRejectedAudit];
           const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', verdict: lastReworkVerdict, reason, gate, salvageStatusExpected: false });
           await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'review-blocked', unresolvedMustFix: review?.mustFix, feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
-          return { ok: false, node: 'rework', ...terminal, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...reviewBlockedResult(pr), detail: blockedDraftPrFailure ?? reason };
+          return finishIteration({ ok: false, node: 'rework', ...terminal, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...reviewBlockedResult(pr), detail: blockedDraftPrFailure ?? reason });
         }
         const baselineStop = noRetryBaseline();
         const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', verdict: lastReworkVerdict, reason: baselineStop.terminationReason ?? reason, gate, salvageStatusExpected: false });
         await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'gate-failed', feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
-        return { ok: false, stage: 'gate-failed', node: 'rework', ...terminal, ...baselineStop, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ?? reason };
+        return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...terminal, ...baselineStop, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ?? reason });
       }
       const terminal = resolveRunOutcome({ termination: 'budget-exhausted', ...(lastReworkVerdict ? { lastVerdict: lastReworkVerdict } : {}) });
       // ⛔⭐ **보존(=커밋·push) 뒤에 발사한다.** 종전엔 발사가 먼저라, 인수 자식이 `--base <그 브랜치>`
@@ -7631,7 +7649,7 @@ async function runSelfImplementInner(
                 ...(opts.goalFile ? { goalFile: opts.goalFile } : {}),
               }, s.followUp);
             }
-            return {
+            return finishIteration({
               ok: true,
               stage: 'pr-opened',
               node: 'open-pr',
@@ -7646,21 +7664,21 @@ async function runSelfImplementInner(
               followUpMustFixCount: acceptance.decision.unresolvedMustFix.length,
               ...(acceptance.pr ? { prUrl: acceptance.pr.url, prNumber: acceptance.pr.number } : {}),
               detail: `${reason}; accepted with ${acceptance.decision.unresolvedMustFix.length} follow-up must-fix item(s)`,
-            };
+            });
           }
         } else podDecision(false);
         recordPendingReviewTriage('follow-up', 'review-blocked', effectiveMax);
         const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', reason, gate, salvageStatusExpected: true });
         const salvage = blockedDraftNoChanges || blockedDraftPrFailure ? 'parked' : await salvageHardCap(canSalvage, pr);
         const disposition = { ...terminal, ...(salvage ? { salvage } : {}) };
-        return { ok: false, node: 'rework', ...disposition, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...reviewBlockedResult(pr), detail: blockedDraftPrFailure ?? reason };
+        return finishIteration({ ok: false, node: 'rework', ...disposition, sessionId, worktreePath: wt.path, branch: wt.branch, gate, review, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...reviewBlockedResult(pr), detail: blockedDraftPrFailure ?? reason });
       }
       const baselineStop = noRetryBaseline();
       const reason = baselineStop.terminationReason ?? `gate failed after ${round - 1} rework round(s)`;
       const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate, salvageStatusExpected: !baselineStop.terminationReason });
       const salvage = baselineStop.terminationReason ? 'parked' : await salvageHardCap(canSalvage, pr);
       const disposition = { ...terminal, ...(salvage ? { salvage } : {}), ...baselineStop };
-      return { ok: false, stage: 'gate-failed', node: 'rework', ...disposition, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason };
+      return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...disposition, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
     }
 
     const reworkPromptNote = reworkNote;
@@ -7763,6 +7781,12 @@ async function runSelfImplementInner(
     }
     reworkParts = [];
     reworkNote = '';
+    roundDispatch = { feature, effectiveMax, reworkPromptNote, escalateTier, dispatchedRefutationGuidance };
+    return 'implement';
+  };
+
+  const implementStep = async (): Promise<IterationOutcome> => {
+    const { feature, effectiveMax, reworkPromptNote, escalateTier } = roundDispatch;
     if (reworkPromptNote && supervisorDeliveryUpdates.length) {
       for (const { update } of supervisorDeliveryUpdates) update?.('prompt-included');
     }
@@ -8334,7 +8358,7 @@ async function runSelfImplementInner(
       catch { /* observation is fail-soft */ }
     }
     const evidenceChecks = runBudgetedEvidenceChecks(roundGoal, wt.path, runId, evidenceHead);
-    const authoredSignal = authoredSignalExecution(roundGoal, evidenceChecks);
+    authoredSignal = authoredSignalExecution(roundGoal, evidenceChecks);
     const tagCoverage = coverRequiredEvidence(requiredEvidence, offDiffEvidence.items);
     // EVIDENCE-WIRING-EXEMPT — a requirement whose own `|| bun test …` check passed is covered by what the harness measured.
     const settledByCheck = settleUncoveredEvidence(tagCoverage.uncovered, { checks: evidenceChecks, required: requiredEvidence });
@@ -8420,24 +8444,23 @@ async function runSelfImplementInner(
         ...(abort.terminalStatus ? { terminalStatus: abort.terminalStatus } : {}),
       });
       const implementationStop = impl.summary.split(/\r?\n/u, 1)[0]?.trim().slice(0, 240);
-      return { ok: false, stage: 'aborted', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }),
+      return finishIteration({ ok: false, stage: 'aborted', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }),
         ...(tddEvidenceFailure ? { terminationReason: tddEvidenceFailure.reason, tddEvidenceFailure }
           : goalOnlyReworkExhausted ? { terminationReason: 'goal-only-rework-exhausted' as const }
             : { terminationReason: implementationStop || 'implementation-did-not-converge', terminationDetail: implementationStop || 'implementation did not converge' }),
         sessionId, worktreePath: wt.path, branch: wt.branch, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(impl.completionDisposition ? { completionDisposition: impl.completionDisposition } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: blockedDraftPrFailure ?? impl.summary,
-        ...(blockedDraftPrFailureKind ? { detailKind: blockedDraftPrFailureKind } : {}) };
+        ...(blockedDraftPrFailureKind ? { detailKind: blockedDraftPrFailureKind } : {}) });
     }
 
     if (finishedChildCommitMissing) {
       finalizeSupervisorDeliveries('finished-child-commit-missing');
       const detail = `finished child changes could not be committed: ${finishedChildCommitFailure ?? 'commit failed'}`;
       progress('aborted', detail);
-      return { ok: false, stage: 'aborted', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, detail };
+      return finishIteration({ ok: false, stage: 'aborted', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, detail });
     }
 
     // Measure the existing declared-target boundary after implementation, before gate/PR.
     // Unknown declaration or changed files cannot justify an invented choice.
-    let gateRouteFiles: readonly string[] | undefined;
     try { gateRouteFiles = (s.changedFilesForGateRoute ?? changedFiles)(wt.path); } catch { gateRouteFiles = undefined; }
     scopeExpansion = undefined;
     if (opts.goalFile) {
@@ -8490,13 +8513,17 @@ async function runSelfImplementInner(
             ...(!decision.accept ? { stopReasons: decision.reasons, deleted: decision.deleted, protectedPaths: decision.protectedPaths, cap: SCOPE_EXPANSION_CAP } : {}),
             files: decision.expansion.files });
           if ('parked' in result) progress('parked', `critical 질문 ${result.questionId} 미응답 — 이 런만 대기`);
-          return { ok: false, stage: 'parked' in result ? 'parked' : 'soft-stopped', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch,
+          return finishIteration({ ok: false, stage: 'parked' in result ? 'parked' : 'soft-stopped', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch,
             outOfScopeEdits, ...(!decision.accept ? { scopeStopReasons: decision.reasons } : {}), nameCapReached: scope.nameCapReached, outsideCount: scope.outsideCount,
-            detail: 'parked' in result ? `critical-unanswered: ${result.questionId}` : 'Out-of-scope edits held in the worktree; gate and publication skipped.' };
+            detail: 'parked' in result ? `critical-unanswered: ${result.questionId}` : 'Out-of-scope edits held in the worktree; gate and publication skipped.' });
         }
       }
     }
 
+    return 'gate';
+  };
+
+  const gateStep = async (): Promise<IterationOutcome> => {
     // ⛔⭐ 이 템플릿이 `gate` 노드를 «안 가지면» 그 단계는 돌지 않는다.
     //   📌 research-loop 이 그렇다 — 문서만 바뀐 판에는 «변경 파일 범위» 게이트가 돌 시험이 없다.
     //   ⚠️ 꺼진 상태에서는 언제나 implement-loop 이라 참이다 ⇒ 오늘과 «같은» 걸음이다.
@@ -8505,7 +8532,7 @@ async function runSelfImplementInner(
     // ⛔⭐ 라우터가 판정한다 — 값은 «코드»가 낸다(RFC §4.3 ⑵). 「모른다」는 «돌린다» 쪽이다.
     //   🚨 이 줄이 2026-09-08 승격의 구멍 ⓐ 를 닫는다: research 골이 «코드»를 만지면 시험이 돈다.
     const gateRoute = routeGate(graphTemplate, gateRouteFiles);
-    const runsGate = gateRoute.runsGate;
+    runsGate = gateRoute.runsGate;
     progress('gating', !runsGate
       ? `gate 건너뜀 — 이 그래프(${graphTemplate.graphId})는 gate 노드를 갖지 않는다`
       : deferGateToLand
@@ -8516,7 +8543,7 @@ async function runSelfImplementInner(
         const stoppedBeforeGate = honorParentSoftStop('gate');
         if (stoppedBeforeGate) {
           finalizeSupervisorDeliveries('soft-stop-before-gate');
-          return { ...stoppedBeforeGate, ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(review ? { review } : {}) };
+          return finishIteration({ ...stoppedBeforeGate, ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(review ? { review } : {}) });
         }
         onNodeEntry(node('gate'), round);
         if (deferGateToLand) {
@@ -8658,7 +8685,7 @@ async function runSelfImplementInner(
         debug.log('self-implement.gate-env-retry', 'harvestable', { runId, round, kind: envKind, branch: wt.branch });
         progress('gate-failed', `중단 — 환경 결손(${envKind})이 재측정 뒤에도 남음 · 구현 유지 · 수확 대기`);
         const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate, salvageStatusExpected: false });
-        return { ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }), harvestable: true, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason };
+        return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }), harvestable: true, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
       }
       if (isTimeoutOnlyUnmeasuredGate(facts)) {
         observe('gate-timeout-only-continued-to-review', {
@@ -8724,7 +8751,7 @@ async function runSelfImplementInner(
           ? '중단 — baseline 예산 초과로 gate 실패(자식과 무관, 재작업 없이 사람 판단 대기)'
           : '중단 — 환경 결손으로 gate 실패(자식과 무관, 재작업 없이 사람 판단 대기)');
         const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate, salvageStatusExpected: false });
-        return { ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason };
+        return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
       }
       // ⭐ 반복 열쇠 = 미검증 집합. 실패 시험 0건인데 직전 gate 실패와 «같은» 집합이면 재작업이 그 신호를 못 바꾼다
       //   (run-7dd4cce6: 리뷰 지적 비교는 incomparable · 점수 1/3 · 예산 판정 EXTEND 로 헛돌았다).
@@ -8740,7 +8767,7 @@ async function runSelfImplementInner(
         }, { level: 'warn' });
         progress('gate-failed', `중단 — 실패 시험 0건 · 같은 미검증 파일 ${unverifiedFiles.length}개가 되풀이(재작업으로 안 바뀐다 · 사람 판단 대기)`);
         const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate, salvageStatusExpected: false });
-        return { ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason };
+        return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
       }
       lastGateUnverifiedKey = unverifiedRepeatKey(gate.unverified);
       roundSummaryEntries.push({ round, kind: 'gate', tried: impl.summary.replace(/\s+/g, ' ').trim().slice(0, 200),
@@ -8748,10 +8775,15 @@ async function runSelfImplementInner(
         filesTouched: gateRouteFiles,
       });
       round++;
-      continue;
+      return 'rework';
       }
     }
 
+    return 'review';
+  };
+
+  const reviewStep = async (): Promise<IterationOutcome> => {
+    const { effectiveMax, dispatchedRefutationGuidance } = roundDispatch;
     // ⭐ 한 번 계산해 재사용한다(리뷰 should-fix — 종전엔 조건과 값에서 두 번 호출했다).
     let behind: number | undefined;
     try {
@@ -8889,7 +8921,7 @@ async function runSelfImplementInner(
         const stoppedBeforeReview = honorParentSoftStop('review');
         if (stoppedBeforeReview) {
           finalizeSupervisorDeliveries('soft-stop-before-review');
-          return { ...stoppedBeforeReview, ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun() };
+          return finishIteration({ ...stoppedBeforeReview, ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun() });
         }
         onNodeEntry(node('review'), round);
         progress('reviewing', '내부 리뷰 (리뷰어 비평)…');
@@ -9011,19 +9043,19 @@ async function runSelfImplementInner(
               disposition: 'preserve-for-recovery',
             });
             const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', reason, gate, salvageStatusExpected: false });
-            return { ok: false, stage: 'review-blocked', node: 'rework', ...resolveRunOutcome({ termination: 'budget-exhausted' }),
+            return finishIteration({ ok: false, stage: 'review-blocked', node: 'rework', ...resolveRunOutcome({ termination: 'budget-exhausted' }),
               sessionId, worktreePath: wt.path, branch: wt.branch, gate,
               quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(),
-              ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason };
+              ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
           }
           if (!gate.passed || goalSlotFill === 'rejected') {
             finalizeSupervisorDeliveries('goal-slot-remeasure-gate-failed');
             const reason = `goal-slot remeasurement ${!gate.passed ? 'failed' : goalSlotFill === 'rejected' ? 'rejected' : 'unmeasured'} · evidence ${goalSlotDeficit.evidenceId}`;
             const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate, salvageStatusExpected: false });
-            return { ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }),
+            return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }),
               sessionId, worktreePath: wt.path, branch: wt.branch, gate,
               quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(),
-              ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason };
+              ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
           }
         }
         observe('goal-slot-fill', { round, result: goalSlotFill, gatePassed: gate.passed, reviewVerdict: review.verdict,
@@ -9039,10 +9071,10 @@ async function runSelfImplementInner(
           const pr = await preserveBlockedArtifacts({ stage: 'review-blocked', reason, gate, salvageStatusExpected: false });
           await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'review-blocked',
             unresolvedMustFix: [reason], feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
-          return { ok: false, stage: 'review-blocked', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }),
+          return finishIteration({ ok: false, stage: 'review-blocked', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }),
             sessionId, worktreePath: wt.path, branch: wt.branch, gate, review,
             quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(),
-            ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason };
+            ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
         }
       }
       const evidenceFacts: ReflectEvidenceFacts = evidenceCoverage
@@ -9193,7 +9225,7 @@ async function runSelfImplementInner(
           observe('review-reflect', { round, converged: true, allRejected: true });
           // ⭐ 「fail 이었는데 왜 병합되나」의 답을 «그 자리»에 적는다 — 다음 줄이 자동 병합이다.
           progress('reviewed', '리뷰: fail → warn (반사가 must-fix 를 «전부» 기각 — 사유는 위 줄과 PR 코멘트에)');
-          break;
+          return 'land';
         }
         const reviewDecision = decideReviewRound({ verdict: review.verdict, mustFix: effectiveMustFix, round, effectiveMax });
         const reviewTriage = {
@@ -9261,7 +9293,7 @@ async function runSelfImplementInner(
         // 60000자 절단은 본문 «뒤»를 자른다 — reviewer 태그를 must-fix 목록 «앞»에 둬 절단에도 남긴다.
       bufferPrComment(round, 'reviewer', `Round ${round}: reviewer requested ${effectiveMustFix.length} must-fix change(s).`, [...(completedReviewerTag(review) ? [completedReviewerTag(review)!] : []), ...effectiveMustFix]);
         round++;
-        continue;
+        return 'rework';
       }
       if (!reviewTriageRecorded && !pendingReviewTriage) {
         observe('review-round-triage', {
@@ -9301,7 +9333,7 @@ async function runSelfImplementInner(
         ]);
       }
       round = nextRound;
-      continue;
+      return 'rework';
     }
     bufferPrComment(round, 'author', `Round ${round}: child implementation completed.`, [
       `Child completion: ${impl.summary.trim() || '(summary unavailable)'}`,
@@ -9317,7 +9349,20 @@ async function runSelfImplementInner(
       }
     }
     finalizeSupervisorDeliveries('no-next-rework-round');
-    break;
+    return 'land';
+  };
+
+  iteration: for (let outcome: IterationOutcome = 'rework'; ;) {
+    switch (outcome) {
+      case 'rework': outcome = await reworkStep(); break;
+      case 'implement': outcome = await implementStep(); break;
+      case 'gate': outcome = await gateStep(); break;
+      case 'review': outcome = await reviewStep(); break;
+      case 'land': break iteration;
+      default:
+        if (iterationResult === undefined) throw new Error(`self-implement iteration ended at '${outcome}' without a result`);
+        return iterationResult;
+    }
   }
 
   if (review && reflectRejectedAudit.length) review.shouldFix = [...review.shouldFix, ...reflectRejectedAudit];

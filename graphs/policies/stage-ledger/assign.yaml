@@ -1,0 +1,49 @@
+# ASSIGN-ONE-DOOR (0.4.1 P0 · 대표 11-30 20:4x «제안대로 + 해소 활동» · 우산 STAGE-LEDGER-1TO1) — the assignment stage of the
+# stage ledger: ONE ledger (`<state>/stage-ledger/assign.jsonl`) · ONE door (DSP) · ONE owner (DSP). Read by src/kit/stage-ledger
+# (assign.ts) only. Change a value here, not in TS.
+#
+# S: five paths wrote a cell's writer / owner (DSP pull hint ⊕ claim-for · OP `eln seat assign --force` · a hand's own
+#    `eln work next` / `release checklist claim` · the COS mail steward's «풀로 돌림» answer · old TC assignment) — each with its own
+#    reason text in the checklist history and no shared view of «who moved it, why, on whose word».
+# C: 11-30 LAND-AUTHOR-ATTRIBUTION lost its writer twice (the hand moved to another P0 cell · nobody knew) · `eln work claim` did
+#    not exist (briefs and hands guessed) · a remote hand read «work next = an umbrella cell» and «work block = refused» (HAND-23).
+# Q: who may move a cell's writer / owner, and how does everyone else see it?
+# A: every write is a REQUEST at DSP's door (actor · reason · approval) — the checklist primitives (claimItem · assignItem ·
+#    swapOwnerIf · setWriterIf) append the request and its result to this stage's ledger, whatever path asked. A forced request
+#    without a reason is refused (a refused row, no write). A writer that empties on a P0 cell (return · block · release · a hand
+#    moving to another cell) is a VACANCY event — DSP reassigns within `vacancy.reassign_within_min` (vacated cells rank first
+#    on DSP's board) · past it the vacancy is overdue (a case to DSP's L0).
+#
+# 세 얼굴: 관측 = `<state>/stage-ledger/assign.jsonl` (request → result rows · vacated events) ⊕ `eln work who <cell>` ⊕ projection
+#          (requests by path · open vacancies · overdue) / 판단 근거 = this file (paths · force rule · vacancy SLA) / 수복과 인계 =
+#          a vacancy → DSP (first rank on its next tick) · overdue → case `assign-vacancy` owned by DSP's L0 (OP).
+version: 1
+stage: assign
+owner: DSP
+door: DSP
+
+# The paths that ask the door. The first row whose `match` fits a request names its path (`via` = which checklist primitive
+# wrote · `actors` = the requesting seat · `self` = the actor writes itself in). The last row (no match) is the catch-all.
+paths:
+  - { id: dsp, match: { actors: [DSP, HAND-STEWARD, STEWARD-HQ] } }          # DSP pull hint ⊕ claim-for · unclaim
+  - { id: cos-auto, match: { actors: [COS, STEWARD-MAIL, BLOCK-CLOCK] } }     # the mail steward's «풀로» answer · block clock release
+  - { id: tc-legacy, match: { actors: [TC] } }                                # old TC assignment (TC is out of assignment · DSP-DISPATCHER)
+  - { id: op-assign, match: { via: [assign] } }                               # `eln seat assign` (OP / a coordinator · --force)
+  - { id: op-force, match: { force: true } }                                  # `release checklist claim --force` (OP signed)
+  - { id: self-claim, match: { self: true } }                                 # a hand takes it itself (`work next` · `work claim` · `claim`)
+  - { id: other }                                                             # return · block · release · board WIP-1 return …
+
+# A forced request (it replaces another holder on a human's word) carries a reason, or the door refuses it.
+force:
+  require_reason: true
+
+# A cell whose writer / hand owner empties is a vacancy for DSP. Priorities listed here only (P0 = the board's must-land cells).
+vacancy:
+  priorities: [P0]
+  reassign_within_min: 10
+  # Past the SLA the open vacancy becomes a case (kit/case-ledger domain assign-vacancy) owned by DSP's L0.
+  overdue_case_owner: OP
+
+# `eln work next` / `eln work claim` never hand out or keep these dispatch kinds (= graphs/policies/dispatch.yaml
+# never_dispatch_kinds — the kit lint keeps the two lists equal).
+never_dispatch_kinds: [umbrella, decision]

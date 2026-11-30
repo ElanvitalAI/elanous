@@ -8,7 +8,8 @@
  *   retro-turn → ONE internal turn (origin retro) through the internal-turn door — never ScheduleWakeup, so the wake cap
  *                and late-wake folding cannot swallow it · a refused open leaves the entry for the next tick · older
  *                than RETRO_TURN_STALE_DROP_MS = dropped with one line (the graph already wrote the measured draft)
- *   turn start → a turn stamp (G reads «mail-opened turns in the last hour» from it · RAIL30 ①)
+ *   turn start → a turn stamp (G reads «mail-opened turns in the last hour» from it · RAIL30 ①) ⊕ the proxy digest
+ *                (PROXY-LANE-P0-EXEMPT: queued proxy info posts → ONE mail row with every body · `flushProxyDigest`)
  *   new folds  → handed to the seat's Q9 flood meter (RAIL30 ②: a folded post is still an arrival for the flood rule)
  *
  * 세 얼굴: 관측 = debug.log('msg', 'msg.diverted.drained', {seat, ledger, count}) · 인지 = the ledger cursors ·
@@ -53,6 +54,8 @@ export interface SelfWakeCoachFeedDeps {
   /** Queue one passive notice (rides the next turn). */
   enqueuePassive(line: string): void;
   log?: (event: string, data: Record<string, unknown>) => void;
+  /** PROXY-LANE-P0-EXEMPT — write the queued proxy info posts as one digest mail row (turn start). Absent = not flushed here. */
+  flushProxyDigest?: () => number;
   /** RAIL30 ② — posts G folded since the last tick (the Q9 flood meter counts them as arrivals). */
   onFoldedArrivals?: (entries: readonly DivertedEntry[]) => void;
 }
@@ -163,6 +166,11 @@ export function createSelfWakeCoachFeed(deps: SelfWakeCoachFeedDeps): SelfWakeCo
       if (out.wakes + out.coach + out.folded + out.retro > 0) log('msg.diverted.drained', { seat: deps.seat, ...out });
       return out;
     },
-    noteTurnStarted(mailOpened = true) { noteTurnStamp(deps.seat, now(), root, mailOpened); },
+    noteTurnStarted(mailOpened = true) {
+      noteTurnStamp(deps.seat, now(), root, mailOpened);
+      if (deps.flushProxyDigest) {
+        try { deps.flushProxyDigest(); } catch (error) { log('msg.diverted.drain-failed', { seat: deps.seat, ledger: 'proxy-digest', error: String(error).slice(0, 160) }); }
+      }
+    },
   };
 }

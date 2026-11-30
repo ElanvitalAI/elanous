@@ -1,4 +1,5 @@
 import { routeAtEntrance } from '../kit/mail-route/entrance.js';
+import { postUpwardStatus, readUpwardMailPolicy } from '../kit/mail-route/upward-mail.js';
 import { handAskReference } from '../kit/mail-route/hand-dedupe.js';
 import { randomUUID } from 'node:crypto';
 import { goalSetterRefusal, goalSetterVerdict } from '../session-autopilot/crown-goal-apply.js';
@@ -8,7 +9,9 @@ import { formatMessage, registerMsgListCommand } from './msg-list-cli.js';
 import { readUnreadCount } from '../msg/msg-store.js';
 import { registerMsgWaitForCommands } from './msg-wait-for-cli.js';
 import { registerStewardShadowCommand } from '../kit/mail-route/steward-mail-cli.js';
+import { readStewardMailPolicy } from '../kit/mail-route/steward-mail.js';
 import { registerMsgHandCommands } from './msg-hand-cli.js';
+import { registerMsgUpwardCommand } from './msg-upward-cli.js';
 import { registerMsgClearCommand, registerMsgQuestionCommand, registerMsgResetCommand } from './msg-clear-cli.js';
 import { registerMsgRequirementCommands } from './msg-requirement-cli.js';
 import { registerMsgReceiptsCommands } from './msg-receipts-cli.js';
@@ -18,7 +21,7 @@ import { dirname, join } from 'node:path';
 import { ensureAuthToken } from '../auth/acp-token.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { knownSeats } from '../msg/msg-reset.js';
-import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, openMsgStore, openMsgStoreReadOnly, type Message, type MessageEnvelope, type MsgStore } from '../msg/msg-store.js';
+import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, LOOP_AGENT_SEATS, openMsgStore, openMsgStoreReadOnly, type Message, type MessageEnvelope, type MsgStore } from '../msg/msg-store.js';
 import { archiveDeliveredRows, defaultArchivePath, MSG_ARCHIVE_DEFAULT_DAYS } from '../msg/msg-archive.js';
 import { buildMsgHookOutput, seatFromCwd, type MsgHookEvent, type MsgHookFormat } from '../msg/msg-hook.js';
 import { SEAT_AGENT_RUNTIMES, type SeatAgentRuntime } from '../loops/seat-registry.js';
@@ -63,7 +66,9 @@ async function readHookStdinWithLimit(readStdin: () => Promise<string>, limitMs:
 import type { AgentReplyAddress, AgentReplyInput, AgentReplyResult } from '../loops/agent-reply.js';
 import { noReplyBodyNotice, unsupportedLoopAddressNotice } from '../loops/msg-address.js';
 import { isLocalWakeHost, messageReplyBodyFor, registerSeatPaneAddress, registrySnapshot, resolveElsSeat, resolveHerdrSeatLiveness, resolveRemoteSeatLiveness, resolveSeatStateRoot, resolveWake, seatDeliveryView, seatRouteHint, isLiveWakeUniverse, wakeRecipient, type WakeDeps, type WakeOutcome } from '../loops/msg-wake.js';
-import { classifySeatInbox, seatInboxAlivePath } from '../loops/inbox-liveness.js';
+import { classifySeatInbox, loopAgentTickLiveness, seatInboxAlivePath } from '../loops/inbox-liveness.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { V2_AGENT_SEATS } from '../loop-agent/seats.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { RoleLlmSpec } from '../user-config/types.js';
 import { postReleaseOpCommand, postReleaseOpQuestion } from '../release-loop/op-channel.js';
@@ -82,6 +87,8 @@ export interface MsgCliDeps {
   followUp?: typeof import('../msg/msg-follow-up.js').armMessageFollowUp;
   /** 60s eln-mail safety net launcher (default: detached `eln msg mail-fallback` in the live universe only). */
   spawnMailFallback?: (input: { messageId: number; recipient: string; from: string }) => void;
+  /** OUTCOME-CHECK-ONE: register the «seen within the wake contract» readback of an unconfirmed wake (live: kit/outcome-check expectDoorWake). Returns the line appended to the warning. */
+  expectWake?: (input: { from: string; to: string; messageId: number }) => string;
   /** `mail-fallback` sleep seam. */
   fallbackSleep?: (ms: number) => Promise<void>;
   openStore?: () => MsgStore;
@@ -150,6 +157,13 @@ export interface MsgCliDeps {
 
 type CommonOptions = { json?: boolean };
 type RecipientOptions = CommonOptions & { to?: string; after?: string; limit?: string; thread?: string };
+
+/** LOOP-TAB-PARITY ⓔ — the loop agent behind a mail address (its home holds the last tick) · null = not a loop agent. */
+function loopAgentIdOf(address: string): string | null {
+  const name = address.trim().toUpperCase();
+  const hit = Object.entries({ ...LOOP_AGENT_SEATS, ...V2_AGENT_SEATS }).find(([, seat]) => seat === name);
+  return hit ? hit[0] : null;
+}
 
 /**
  * MSG-WAIT-CONTRACT ① — the envelope threaded onto the recipient's newest unanswered question/decision (or a mail the
@@ -552,6 +566,8 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       } catch { /* observability is fail-open */ }
       const result = await runMailFallback({ messageId: integer(opts.msg, '--msg', 0, 1, Number.MAX_SAFE_INTEGER), recipient: canonicalSeatId(opts.to), from: canonicalSeatId(opts.from) }, {
         openStore: open, waitMs: integer(opts.waitMs, '--wait-ms', MAIL_FALLBACK_MS, 0, 3_600_000),
+        // SEAT-QUEUE-PRIORITY-LANES ④ — 3 failed knocks in a row = one incident (steward-mail.yaml wakeConfirm).
+        ...(() => { try { return { wakeConfirm: readStewardMailPolicy().wakeConfirm }; } catch { return {}; } })(),
         ...(deps.fallbackSleep ? { sleep: deps.fallbackSleep } : {}),
         wake: (address, msgId, message) => (deps.wake ?? wakeRecipient)(address, msgId, message, deps.wakeDeps ?? {}),
       });
@@ -674,7 +690,8 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       const expiry = postExpiry({ kind: announce !== null ? ANNOUNCE_KIND : opts.kind ?? null, crownDirective: opts.crownDirective ?? null, goal: opts.goal ?? null,
         senderAbove: (() => { try { return senderAboveOnLadder(loadFederationLadder(), from, to) === true; } catch { return false; } })(),
         ...(opts.expires === undefined ? {} : { expires: opts.expires }), ...(opts.standing ? { standing: true } : {}),
-        ...(opts.expiry === false ? { expiry: false } : {}), now: (deps.now ?? (() => new Date()))() });
+        ...(opts.expiry === false ? { expiry: false } : {}), now: (deps.now ?? (() => new Date()))(),
+        decisionTtlMs: (await import('../kit/hand-stuck/index.js')).decisionTtlMs() });
       const envelope = { from, to, body: text, ...origin,
         ...(expiry.expiresAt === undefined ? {} : { expiresAt: expiry.expiresAt }),
         ...(retracts === undefined ? {} : { supersedes: retracts }),
@@ -692,11 +709,24 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       // goes to the live reader instead (JUD · OP digest) unless the wake resolver finds a live reader for it (KIT
       // mail-route · LA-R2); the sender gets one line. A keyed relay is never rerouted.
       if (opts.originKey === undefined) {
-        // KIT mail-route entrance — ✋ hand routing by root (WIP → TC · JUD verdict → JUDGE-BUTLER · env → GUARDIAN), then dormant.
-        for (const move of await routeAtEntrance(envelope, { ...(deps.wakeDeps ? { wakeDeps: deps.wakeDeps } : {}), ...(deps.classifyHand !== undefined ? { classifyHand: deps.classifyHand } : {}),
-          ...(deps.handCells !== undefined ? { cells: deps.handCells } : {}) })) {
-          debug.log(move.kind === 'hand-route' ? 'msg.hand-route' : 'msg.dormant-reroute', 'rerouted', { from, to: move.to, into: move.into, ...(move.digest === undefined ? {} : { digest: move.digest }), ...(move.root ? { root: move.root } : {}) });
+        // KIT mail-route entrance — ✋ hand routing by root (WIP → TC · JUD verdict → JUDGE-BUTLER · env → GUARDIAN), then the
+        // upward-mail rule (a hand's / sub-coordinator's non-urgent mail to the HQ · graphs/policies/upward-mail.yaml), then dormant.
+        const entranceMoves = await routeAtEntrance(envelope, { ...(deps.wakeDeps ? { wakeDeps: deps.wakeDeps } : {}), ...(deps.classifyHand !== undefined ? { classifyHand: deps.classifyHand } : {}),
+          ...(deps.handCells !== undefined ? { cells: deps.handCells } : {}) });
+        for (const move of entranceMoves) {
+          debug.log(move.kind === 'hand-route' ? 'msg.hand-route' : move.kind === 'dormant-reroute' ? 'msg.dormant-reroute' : 'msg.upward', 'rerouted', { from, to: move.to, into: move.into, kind: move.kind, ...(move.digest === undefined ? {} : { digest: move.digest }), ...(move.root ? { root: move.root } : {}) });
           out.error(`msg post: ${move.note}`);
+        }
+        // UPWARD-MAIL ② — a sub-coordinator's status to the HQ is one bus status line in its own space, not a mail (a bus
+        // refusal posts the mail as addressed: never lost).
+        const busMove = entranceMoves.find(m => m.kind === 'upward-bus');
+        const upwardPolicy = busMove ? readUpwardMailPolicy() : null;
+        if (busMove?.busSpace && upwardPolicy) {
+          try {
+            const id = postUpwardStatus(withStore(store => dirname(dirname(store.storePath))), upwardPolicy, envelope, busMove.busSpace);
+            emit({ bus: id, space: busMove.busSpace, to }, opts.json, () => out.log(`msg post: bus status ${id} in space ${busMove.busSpace} (not mailed to ${to})`));
+            return;
+          } catch (error) { out.error(`msg post: bus status refused (${error instanceof Error ? error.message : String(error)}) — mailed as addressed`); }
         }
       }
       // #38516 r2 MF3: a per-attempt token goes into this INSERT, so recovery after an ambiguous write can name THIS
@@ -883,8 +913,19 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       try {
         const woke = await (deps.wake ?? wakeRecipient)(posted.to, posted.id, { from, ...(opts.kind === undefined ? {} : { kind: opts.kind }) },
           { ...deps.wakeDeps, warn: noBody ? () => {} : line => out.error(line) });
-        if (woke?.wake === 'els' && woke.result !== 'injected')
-          out.error(`msg wake: ${to} ${woke.result === 'busy' ? 'deferred' : 'not confirmed; check before retry'} (${woke.result}${woke.reason ? `: ${woke.reason}` : ''}); message #${posted.id} remains stored`);
+        if (woke?.wake === 'els' && woke.result !== 'injected') {
+          // OUTCOME-CHECK-ONE (11-30 ⑭): an unconfirmed wake is a result contract, not a printed line — the seat must SEE the
+          // mail within the wake contract, or the auditor raises an incident owned by the sender (the 2nd one → its coordinator).
+          let contract = '';
+          if (woke.result !== 'busy') try {
+            contract = (deps.expectWake ?? ((input) => isLiveWakeUniverse(deps.wakeDeps) ? (require('../kit/outcome-check/live.js') as typeof import('../kit/outcome-check/live.js')).expectDoorWake(input) : ''))({ from, to: posted.to, messageId: posted.id });
+          } catch { /* the contract never fails a post */ }
+          // SEAT-QUEUE-PRIORITY-LANES ② — `eln-mail-watch` is the eln seat's normal door (its own watcher queues the mail; P0 joins
+          // the running turn as a steer · the rest at the next turn boundary), not an unconfirmed wake: «not confirmed; check before
+          // retry» there made senders re-post (Claude OP 11-30: 5 in a row while OP steered them). The contract still binds it.
+          if (woke.result === 'eln-mail-watch') out.error(`msg wake: ${to} reads it through its own mail watch (${woke.reason ?? 'eln-seat-mail-queue'}) — urgent mail joins the running turn, the rest the next turn boundary; message #${posted.id} stored · receipts: eln msg receipts ${posted.id}${contract ? ` · ${contract}` : ''}`);
+          else out.error(`msg wake: ${to} ${woke.result === 'busy' ? 'deferred' : 'not confirmed; check before retry'} (${woke.result}${woke.reason ? `: ${woke.reason}` : ''}); message #${posted.id} remains stored${contract ? ` · ${contract}` : ''}`);
+        }
         // ELS verified wake has opened a turn; record delivery, never seen or done.
         if (woke?.wake === 'els' && woke.result === 'injected') {
           try { withStore(store => store.recordReceipt({ messageId: posted.id, recipient: to, state: 'delivered', source: 'cli', evidence: woke.target ?? 'els:unknown' })); }
@@ -924,8 +965,12 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       const herdrLiveness = els.liveness?.state === 'live' || remoteLiveness || !isLocalWakeHost(wake.host, shared)
         ? undefined : await resolveHerdrSeatLiveness(to, shared);
       const primaryLiveness = els.liveness?.state === 'live' ? els.liveness : remoteLiveness ?? (herdrLiveness?.state === 'live' ? herdrLiveness : els.liveness ?? herdrLiveness);
-      const liveness = primaryLiveness?.state === 'unknown' && (legacyLiveness?.state === 'live' || legacyLiveness?.state === 'stale')
-        ? legacyLiveness : primaryLiveness ?? legacyLiveness;
+      // LOOP-TAB-PARITY ⓔ: a loop agent's address is alive by its last tick (it reads its mailbox there), not by a tab beat
+      const loopAgentId = wake.source === 'loop-table' ? loopAgentIdOf(to) : null;
+      const liveness = loopAgentId
+        ? loopAgentTickLiveness(join(deps.wakeDeps?.stateRoot ?? effectiveInstanceRoot(), 'loop-agents', loopAgentId), Date.now())
+        : primaryLiveness?.state === 'unknown' && (legacyLiveness?.state === 'live' || legacyLiveness?.state === 'stale')
+          ? legacyLiveness : primaryLiveness ?? legacyLiveness;
       const row = { msgAddress: to, replyBody: messageReplyBodyFor(to, shared), ...wake, ...delivery, ...(liveness ? {
         liveness: liveness.state,
         livenessAgeMs: 'ageMs' in liveness && Number.isFinite(liveness.ageMs) ? Math.round(liveness.ageMs) : undefined,
@@ -935,6 +980,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         + `${wake.host ? `\thost=${wake.host}` : ''}${wake.target ? `\ttarget=${wake.target}` : ''}${wake.optIn === undefined ? '' : `\toptIn=${wake.optIn ? 'yes' : 'no(주입 0)'}`}`
         + `${delivery.runtime ? `\truntime=${delivery.runtime}` : ''}${delivery.delivery ? `\tdelivery=${delivery.delivery}` : ''}${delivery.session ? `\tsession=${delivery.session}` : ''}`
         + `${liveness ? `\tliveness=${liveness.state}` : ''}`
+        + `${loopAgentId ? `\tlastTick=${row.livenessAgeMs === undefined ? '없음' : `${Math.round(row.livenessAgeMs / 60_000)}m`}` : ''}`
         + `\t(${wake.source}${wake.reason ? `: ${wake.reason}` : ''})`));
     })());
 
@@ -1009,6 +1055,8 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
   registerMsgRequirementCommands(msg, { out, setExitCode });
   // HAND-RAISE-LADDER — every ✋ ends in one outcome: hand <msgId> resolve|reject|escalate · sweep · board · list.
   registerMsgHandCommands(msg, { openStore: open, out, setExitCode, ...(deps.now === undefined ? {} : { now: deps.now }) });
+  // UPWARD-MAIL-SUBCOORD-FIRST ④ — upward cadence KPI (per sub-coordinator up / closed · hands' direct HQ mail · HQ inbound/h).
+  registerMsgUpwardCommand(msg, { openStore: open, out, setExitCode, ...(deps.now === undefined ? {} : { now: deps.now }) });
   // MSG-CLEAR (CEO 11-25) — bulk-ack by filters (receipt · undo) ⊕ reset = delete by seat/space/federation (snapshot · restore).
   registerMsgClearCommand(msg, { openStore: open, out, setExitCode, ...(deps.now === undefined ? {} : { now: deps.now }) });
   registerMsgQuestionCommand(msg, { openStore: open, out, setExitCode });

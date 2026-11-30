@@ -67,6 +67,29 @@ test('waiting keeps quiet with its wake, and a finished plan does not continue',
   expect(done.planArgs.at(-1)).toMatchObject({ version: 2, steps: [{ status: 'completed' }, { status: 'completed' }] });
 });
 
+test('a completed plan cannot close when a declared artifact is missing', () => {
+  const h = harness();
+  h.gc.noteTurnEnded({ lines: ['done'], plan: plan([{ status: 'completed', step: 'write result', artifacts: ['/tmp/hand05-nonexistent-contract-1796004959'] }]) });
+  expect(h.gc.check().opened).toBe(true);
+  expect(h.opened[0]?.text).toContain('declared plan artifact is missing');
+  expect(h.planOutcomes).toEqual([]);
+});
+
+test('a completed plan cannot close over an unresolved structured file write', () => {
+  const failed = { role: 'tool', toolName: 'Write', toolArgs: { file_path: '/tmp/result' }, toolResult: { ok: false, error: 'disk full' } };
+  const repaired = { role: 'tool', toolName: 'Write', toolArgs: { file_path: '/tmp/result' }, toolResult: { ok: true } };
+  const done = plan([{ status: 'completed', step: 'write result' }]);
+  const h = harness();
+  h.gc.noteTurnEnded({ lines: ['done'], plan: done, rows: [failed] });
+  expect(h.gc.check().opened).toBe(true);
+  expect(h.opened[0]?.text).toContain('[artifact]');
+  expect(h.planOutcomes).toEqual([]);
+  const fixed = harness();
+  fixed.gc.noteTurnEnded({ lines: ['done'], plan: done, rows: [failed, repaired] });
+  expect(fixed.gc.check().opened).toBe(false);
+  expect(fixed.planOutcomes.at(-1)).toEqual({ kind: 'done' });
+});
+
 test('plan continues are bounded, a person resets them, and an untouched plan never counts as progress', () => {
   const h = harness();
   const open = plan([{ status: 'pending', step: 'a' }]);

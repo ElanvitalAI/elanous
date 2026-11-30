@@ -161,6 +161,21 @@
       "expect": "green",
       "greenSince": "2026-11-29 SMART-MERGE-ONE",
       "reason": "one kit/smart-merge API: list append merged · LLM within cap sees both features · over cap and FEATURE-CLASH cards with nothing pushed · hand-busy · needs-force · one of two concurrent · intended line vs genuine revert · same test changed on both sides → no append-union, unparsable answer → card, nothing pushed"
+    },
+    "smart-merge/SM-LATEST-LOCAL-GIT-SOURCE": {
+      "expect": "green",
+      "greenSince": "2026-11-30 LATEST-LOCAL-GIT-SOURCE",
+      "reason": "latest-refresh syncs origin/main and refs/pull/N/head (API 0): head, changed files, file overlap, and main landing match locally; land tick uses 0 gh pr view calls"
+    },
+    "smart-merge/SM-LATEST-LOCAL-GIT-FAIL-STALE": {
+      "expect": "green",
+      "greenSince": "2026-11-30 LATEST-LOCAL-GIT-SOURCE",
+      "reason": "fetch failure and stale local-git or open-PR snapshot fail closed (never false latest), record durable failure reason, and record recovery on next good refresh"
+    },
+    "smart-merge/SM-GH-GLOBAL-GRAPHQL-CAP": {
+      "expect": "green",
+      "greenSince": "2026-11-30 LATEST-LOCAL-GIT-SOURCE",
+      "reason": "global GraphQL sum cap across seats and reserved lanes refuses reads once reached while writes and REST still pass"
     }
   }
 }

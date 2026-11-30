@@ -76,7 +76,11 @@ export async function liveHandPoolDoors(opts: { ledger?: string } = {}): Promise
 export function writeHandPoolSnapshot(tick: PoolTick, extra: { stage: string; actions: readonly string[] }, path = handPoolSnapshotPath()): boolean {
   try {
     mkdirSync(dirname(path), { recursive: true });
-    const body = { at: tick.usage.at, stage: extra.stage, line: poolKpiLine(tick.usage), kpi: tick.usage.kpi, waiting: tick.usage.waiting,
+    // OUTCOME-CHECK-ONE (11-30 ⑥ ready/idle 19 with no scale act): the last tick that acted, carried across ticks — the
+    // `outcome-kpi-breach-unacted` trigger reads its absence while the KPI is over the line.
+    const prev = (() => { try { return (JSON.parse(readFileSync(path, 'utf8')) as { lastActedAt?: unknown }).lastActedAt; } catch { return undefined; } })();
+    const lastActedAt = extra.actions.length ? tick.usage.at : typeof prev === 'string' ? prev : null;
+    const body = { at: tick.usage.at, stage: extra.stage, line: poolKpiLine(tick.usage), kpi: tick.usage.kpi, waiting: tick.usage.waiting, lastActedAt,
       plan: { up: tick.plan.up, close: tick.plan.close, awaitingRelease: tick.plan.awaitingRelease, quarantined: tick.plan.quarantined, blocked: tick.plan.blocked ?? null, spentTodayUsd: tick.plan.spentTodayUsd, why: tick.plan.why },
       anomalies: tick.usage.anomalies, actions: extra.actions };
     writeFileSync(`${path}.tmp`, `${JSON.stringify(body, null, 2)}\n`);

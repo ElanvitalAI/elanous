@@ -54,7 +54,8 @@ test('a BLOCKED report becomes pane.status {state, reason, since} and `els ls --
 
 test('the agents column marks a person-needed BLOCKED as «⚪✋» (SIDETAB-TWO-MARKS) from the code, while the screen text is never consulted', () => {
   const w = world();
-  w.send(w.blocked, { kind: 'state', state: 'blocked', code: 'BLOCKED', reason: 'OWNER_UNKNOWN' });
+  // HAND-RAISE-SEMANTICS (대표 11-30): ✋ = a person decides (HUMAN_DECISION) — OWNER_UNKNOWN is DSP's call and reads ⏳.
+  w.send(w.blocked, { kind: 'state', state: 'blocked', code: 'BLOCKED', reason: 'HUMAN_DECISION' });
   w.send(w.working, { kind: 'turn', phase: 'start', id: 't1' });
   w.send(w.working, { kind: 'state', state: 'waiting-input', code: 'WAITING_APPROVAL', reason: 'APPROVAL_PENDING' });
   const json = w.core.list().message;

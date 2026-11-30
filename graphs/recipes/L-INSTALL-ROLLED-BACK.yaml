@@ -1,0 +1,24 @@
+# L-INSTALL-ROLLED-BACK — 설치본이 옛 판으로 되돌아감 — 주체 미상
+schema: recipe/1
+id: L-INSTALL-ROLLED-BACK
+title: "설치본이 옛 판으로 되돌아감 — 주체 미상"
+signals:
+  - { source: log, match: "self-update" }
+  - { source: anomaly, match: "stale-build" }
+words: ["설치본", "되돌림", "rollback", "버전"]
+check:
+  - "eln logs --grep self-update --since 6h"
+  - "eln world"
+device:
+  state: missing
+  name: "설치본 쓰기 주체 원장 (누가 · 언제 · 어느 sha)"
+  cell: "INSTALL-WRITER-LEDGER"
+manual:
+  - "eln --version 과 desiredSha 를 대조 → 레일 한 번(rail-now) · 같은 시각 launchd/cron 실행 목록을 eln world 로 확인"
+owner: "REL"
+lesson: "주체를 모르는 쓰기는 같은 사고를 또 낸다 — 설치본을 바꾸는 모든 길은 원장 한 줄"
+source:
+  date: "2026-11-30"
+  refs: ["17:29 설치본 되돌림 관측"]
+  crown: "11-30 «주체 미상»"
+related: [L-RAIL-RC-MASKED]

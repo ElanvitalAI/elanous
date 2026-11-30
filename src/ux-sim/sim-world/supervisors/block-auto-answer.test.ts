@@ -44,6 +44,8 @@ test('blockAnswer policy: a bad rule is skipped with a problem · first match wi
 
 test('system senders are read from declarations (no names in code)', () => {
   expect(cardAddresses({ identity: { address: 'judge-butler', voices: ['X-VOICE'] }, loop: { voice: 'LAND-GRAPH' } })).toEqual(['JUDGE-BUTLER', 'X-VOICE', 'LAND-GRAPH']);
+  // AUD-SUP-REPRESENTATIVE: a demoted graph body's machine voice ⊕ its old address (SUPERVISOR-AUDITOR → COS 11/11 unanswered)
+  expect(cardAddresses({ body: { address: 'aud', aliases: ['SUPERVISOR-AUDITOR', 'not an address!'] } })).toEqual(['AUD', 'SUPERVISOR-AUDITOR']);
   expect(doorSenders({ block: { clock: { sender: 'BLOCK-CLOCK' } }, list: [{ sender: 'FED-SNAPSHOT' }], sender: 'not an address!' })).toEqual(['BLOCK-CLOCK', 'FED-SNAPSHOT']);
 });
 

@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { appendAuditSafe, readAuditTail } from '../audit-ledger/index.js';
 import { moveCase, noteCase, openCase, readCases, type Case } from '../case-ledger/index.js';
+import { recipeHintLine } from '../recipe-book/index.js';
 
 // ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -37,7 +38,9 @@ export interface IncidentPolicy {
   readonly coordinatorDefault: string;
   readonly families: readonly { readonly re: RegExp; readonly coordinator: string }[];
   readonly flood: { readonly openPerDetectorMax: number; readonly mailPerTickMax: number; readonly crownPerDetectorH: number };
-  readonly readback: { readonly retry: number; readonly severity: string; readonly deadlineMin: Readonly<Record<string, number>> };
+  readonly readback: { readonly retry: number; readonly severity: string; readonly deadlineMin: Readonly<Record<string, number>>;
+    /** OUTCOME-CHECK-ONE: this many failed readbacks of one action · target inside repeatWindowH → the issuer's coordinator owns it. */
+    readonly repeatToCoordinator: number; readonly repeatWindowH: number };
   readonly ownerless: { readonly windowH: number; readonly demoteAt: number };
   /** One writer per ledger: the longest wait for the lock before a call gives up (the next tick retries). */
   readonly lockWaitMs: number;
@@ -79,12 +82,14 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   const rb = (y.readback ?? {}) as Record<string, unknown>;
   const retry = nonNeg(rb.retry); const rbSev = word(rb.severity); const deadlineMin = numMap(rb.deadline_min);
   if (retry === null || !rbSev || !(rbSev in clockMin) || !deadlineMin || !('default' in deadlineMin)) return bad('readback.retry · readback.severity (a clock_min key) · readback.deadline_min (with default) required');
+  const repeatToCoordinator = posNum(rb.repeat_to_coordinator); const repeatWindowH = posNum(rb.repeat_window_h);
+  if (!repeatToCoordinator || !repeatWindowH) return bad('readback.repeat_to_coordinator · readback.repeat_window_h required');
   const ol = (y.ownerless ?? {}) as Record<string, unknown>;
   const windowH = posNum(ol.window_h); const demoteAt = posNum(ol.demote_at);
   if (!windowH || !demoteAt) return bad('ownerless.window_h · ownerless.demote_at required');
   const lockWaitMs = posNum((y.lock as Record<string, unknown> | undefined)?.wait_ms); if (!lockWaitMs) return bad('lock.wait_ms required');
   return { policy: { domain, ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, mailPerTickMax, crownPerDetectorH },
-    readback: { retry, severity: rbSev, deadlineMin }, ownerless: { windowH, demoteAt }, lockWaitMs }, error: null };
+    readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs }, error: null };
 }
 
 export function loadIncidentPolicy(path = POLICY_PATH): { policy: IncidentPolicy | null; error: string | null } {
@@ -113,7 +118,12 @@ export interface IncidentIo {
   readonly domain?: string;
   /** Send one notice (mail or 대표 card). Absent = the caller sends the returned notices itself. */
   notify?(n: IncidentNotice): void;
+  /** LIAISON-MAP (B): an incident opened / resolved — the live io fans it out to the liaison-map subscribers (one bus line each).
+   *  Never called for a merge (the same incident folds) · fail-soft (the case row and the owner mail are the fact). */
+  fanout?(e: IncidentFanout): void;
 }
+/** What the subscribers hear: the key, the state, the owner, the detail and the episode start (the line pair's dedupe). */
+export interface IncidentFanout { readonly key: string; readonly state: 'opened' | 'resolved'; readonly owner: string; readonly detail: string; readonly since: string; readonly severity: string }
 
 // ── incidents ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -210,10 +220,13 @@ function noticeFor(p: IncidentPolicy, inc: { key: string; owner: string; meta: I
   const dedupeKey = `incident:${inc.key}:${inc.detectedAt}:${step}`;
   const head = `[사건 ${inc.key} · ${inc.meta.severity}${climbed ? ` · 상향 ${step}/${p.ladder.length - 1} ${role}` : ''}]`;
   const seen = `감지 ${inc.meta.detectors.join('·')}${inc.meta.count > 1 ? ` (${inc.meta.count}회 병합)` : ''}`;
+  // RECIPE-BOOK — the recipe for this incident key (graphs/recipes · signal incident:<key prefix>) rides the card (fail-open: none).
+  const recipe = recipeHintLine([{ source: 'incident', value: inc.key }]);
+  const rx = recipe ? ` · ${recipe}` : '';
   if (role === 'crown') return { kind: 'card', to, role, key: inc.key, dedupeKey,
-    body: `${head} ${inc.meta.detail} — ${[...new Set(p.ladder.slice(0, step).map((_, i) => addressAt(p, i, inc.owner, inc.meta.coordinator)))].join(' → ')} 모두 시계 안에 움직이지 않았다 · ${who} · ${seen} · CEO 결정 필요` };
+    body: `${head} ${inc.meta.detail} — ${[...new Set(p.ladder.slice(0, step).map((_, i) => addressAt(p, i, inc.owner, inc.meta.coordinator)))].join(' → ')} 모두 시계 안에 움직이지 않았다 · ${who} · ${seen} · CEO 결정 필요${rx}` };
   return { kind: 'mail', to, role, key: inc.key, dedupeKey, deadlineAt: inc.meta.deadlineAt,
-    body: `${head} ${inc.meta.detail} — ${who}${climbed ? ` 가 시계 안에 움직이지 않아 ${to} 에게 넘어왔다` : ''} · ${seen} · 시계 ${clockFor(p, inc.meta)}분(${hhmm(inc.meta.deadlineAt)}Z)${nextTo ? ` 만료 → ${nextTo}` : ''} · 닫기 = 원인 정상화 후 resolve` };
+    body: `${head} ${inc.meta.detail} — ${who}${climbed ? ` 가 시계 안에 움직이지 않아 ${to} 에게 넘어왔다` : ''} · ${seen} · 시계 ${clockFor(p, inc.meta)}분(${hhmm(inc.meta.deadlineAt)}Z)${nextTo ? ` 만료 → ${nextTo}` : ''} · 닫기 = 원인 정상화 후 resolve${rx}` };
 }
 
 export interface RaiseInput {
@@ -285,6 +298,7 @@ function raiseLocked(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult 
   if (!inc) return refused('ledger write failed');
   const n = noticeFor(p, inc, 0, false);
   io.notify?.(n);
+  try { io.fanout?.({ key: inc.key, state: 'opened', owner: inc.owner, detail: inc.meta.detail, since: inc.detectedAt, severity: inc.meta.severity }); } catch { /* fail-soft */ }
   return { incident: inc, outcome: 'opened', notices: [n] };
 }
 
@@ -344,6 +358,7 @@ function resolveLocked(io: IncidentIo, key: string, m: { by: string; why: string
   const cur = readIncidents(io).find(i => i.key === key);
   if (!cur || cur.state === 'resolved') return null;
   const c = moveCase(io.stateRoot, domainOf(io), key, 'resolved', m, now);
+  if (c) try { io.fanout?.({ key, state: 'resolved', owner: cur.owner, detail: m.why, since: cur.detectedAt, severity: cur.meta.severity }); } catch { /* fail-soft */ }
   return c ? asIncident(c) : null;
 }
 
@@ -386,6 +401,14 @@ export interface Readback {
   readonly attempt: number;
   readonly state: ReadbackState;
   readonly why?: string;
+  /** OUTCOME-CHECK-ONE: the declared expected result (kit/outcome-check contract) — a generic probe answers it, no body TS. */
+  readonly expect?: Readonly<Record<string, unknown>>;
+  /** Who walks this readback when the issuer is not a loop agent (a CLI door · a trigger node): e.g. `auditor`. */
+  readonly checker?: string;
+  /** Set on a failed row whose last probe could not read the source — the incident is `unmeasured:<id>`, not `readback:<id>`. */
+  readonly unmeasured?: boolean;
+  /** The deadline window the row was registered with (minutes) — a retry gets the same window again (a contract's within). */
+  readonly windowMin?: number;
 }
 export const READBACK_SCHEMA = 'incident-readback/1';
 export const readbackPath = (stateRoot: string): string => join(stateRoot, 'incidents', 'readbacks.jsonl');
@@ -405,6 +428,9 @@ export interface ReadbackInput {
   readonly ref?: string;
   /** Override the policy deadline (minutes from now). */
   readonly deadlineMin?: number;
+  /** OUTCOME-CHECK-ONE: the expected result carried on the row (kit/outcome-check) · the walker of a door issuer. */
+  readonly expect?: Readonly<Record<string, unknown>>;
+  readonly checker?: string;
 }
 
 /** Register the readback an action expects. The same (action · target · ref) while pending is not registered twice. */
@@ -422,7 +448,8 @@ function readbackLocked(io: Pick<IncidentIo, 'stateRoot' | 'policy'>, input: Rea
   if (cur && (cur.state === 'pending' || cur.state === 'retry')) return cur;
   const min = input.deadlineMin ?? p.readback.deadlineMin[input.action] ?? p.readback.deadlineMin.default!;
   const rb: Readback = { id, action: input.action, target: input.target, by: input.by, ...(input.owner ? { owner: input.owner } : {}), severity: input.severity ?? p.readback.severity,
-    ...(input.act ? { act: input.act } : {}), ...(input.actTarget ? { actTarget: input.actTarget } : {}), ...(input.ref ? { ref: input.ref } : {}), issuedAt: now.toISOString(), deadlineAt: iso(now.getTime() + min * 60_000), attempt: 0, state: 'pending' };
+    ...(input.act ? { act: input.act } : {}), ...(input.actTarget ? { actTarget: input.actTarget } : {}), ...(input.ref ? { ref: input.ref } : {}), issuedAt: now.toISOString(), deadlineAt: iso(now.getTime() + min * 60_000), attempt: 0, state: 'pending', windowMin: min,
+    ...(input.expect ? { expect: input.expect } : {}), ...(input.checker ? { checker: input.checker } : {}) };
   return writeRb(io.stateRoot, rb) ? rb : null;
 }
 
@@ -441,30 +468,42 @@ export interface ReadbackCheck {
 /** Walk the pending readbacks (of issuer `by` when given): met → closed · past deadline → retry (≤ policy.readback.retry) →
  *  failed + an incident owned by the readback's owner (else the issuer). An unknown probe never fails a readback before
  *  its deadline, and past the deadline unknown counts as «not met» (an unreadable confirmation is not a confirmation). */
-export function checkReadbacks(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by?: string } = {}): ReadbackCheck {
+export function checkReadbacks(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by?: string; where?: (rb: Readback) => boolean } = {}): ReadbackCheck {
   return withLock(ledgerLock(io.stateRoot, 'readbacks'), io.policy.lockWaitMs, () => checkLocked(io, now, probe, opts), () => ({ met: [], retry: [], failed: [], waiting: 0, incidents: [] }));
 }
-function checkLocked(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by?: string }): ReadbackCheck {
+function checkLocked(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: { by?: string; where?: (rb: Readback) => boolean }): ReadbackCheck {
   const p = io.policy; const nowMs = now.getTime();
   const met: Readback[] = []; const retry: Readback[] = []; const failed: Readback[] = []; const incidents: RaiseResult[] = []; let waiting = 0;
-  for (const rb of readReadbacks(io.stateRoot)) {
+  const all = readReadbacks(io.stateRoot);
+  // OUTCOME-CHECK-ONE «2회 = 상위»: earlier failures of the same action · target inside the repeat window
+  const since = nowMs - p.readback.repeatWindowH * 3_600_000;
+  const priorFails = (rb: Readback): number => all.filter(x => x.state === 'failed' && x.id !== rb.id && x.action === rb.action && x.target === rb.target && Date.parse(x.deadlineAt) >= since).length;
+  for (const rb of all) {
     if (rb.state !== 'pending' && rb.state !== 'retry') continue;
     if (opts.by && rb.by !== opts.by) continue;
+    if (opts.where && !opts.where(rb)) continue;
     let ok: boolean | null;
     try { ok = probe(rb); } catch { ok = null; }
     if (ok === true) { const m: Readback = { ...rb, state: 'met', why: `met at ${now.toISOString()}` }; if (writeRb(io.stateRoot, m)) met.push(m); continue; }
     if (Date.parse(rb.deadlineAt) > nowMs) { waiting += 1; continue; }
     if (rb.attempt < p.readback.retry) {
-      const min = p.readback.deadlineMin[rb.action] ?? p.readback.deadlineMin.default!;
+      const min = rb.windowMin ?? p.readback.deadlineMin[rb.action] ?? p.readback.deadlineMin.default!;
       const r: Readback = { ...rb, state: 'retry', attempt: rb.attempt + 1, deadlineAt: iso(nowMs + min * 60_000), why: `no readback by ${hhmm(rb.deadlineAt)}Z${ok === null ? ' (unknown)' : ''} · retry ${rb.attempt + 1}/${p.readback.retry}` };
       if (writeRb(io.stateRoot, r)) retry.push(r);
       continue;
     }
-    // the incident first: a refused raise (ledger busy · write failed) leaves the readback open, so the next tick raises it again
-    const inc = raise(io, { key: `readback:${rb.id}`, owner: rb.owner ?? rb.by, severity: rb.severity, by: rb.by, refs: rb.ref ? [rb.ref] : undefined,
-      detail: `받음 확인 실패 — ${rb.action} → ${rb.target}${rb.ref ? ` (${rb.ref})` : ''}: ${hhmm(rb.issuedAt)}Z 에 보냈고 재시도 ${rb.attempt}회 뒤에도 확인 없음` }, now);
+    // the incident first: a refused raise (ledger busy · write failed) leaves the readback open, so the next tick raises it again.
+    // OUTCOME-CHECK-ONE: an unreadable confirmation is «미측정» (its own key — never folded into «not met») · the same action ·
+    // target failing again inside the repeat window goes to the issuer's coordinator (the issuer is the one that keeps failing).
+    const unmeasured = ok === null;
+    const n = priorFails(rb) + 1;
+    const issuer = rb.owner ?? rb.by;
+    const up = n >= p.readback.repeatToCoordinator ? coordinatorOf(p, issuer) : null;
+    const inc = raise(io, { key: `${unmeasured ? 'unmeasured' : 'readback'}:${rb.id}`, owner: up ?? issuer, severity: rb.severity, by: rb.by, refs: rb.ref ? [rb.ref] : undefined,
+      ...(up ? { why: `repeat ${n}× ${rb.action} → ${rb.target} inside ${p.readback.repeatWindowH}h → coordinator ${up} (issuer ${issuer})` } : {}),
+      detail: `${unmeasured ? '미측정 — 확인할 원천을 못 읽음' : '받음 확인 실패'} — ${rb.action} → ${rb.target}${rb.ref ? ` (${rb.ref})` : ''}: ${hhmm(rb.issuedAt)}Z 에 보냈고 재시도 ${rb.attempt}회 뒤에도 확인 없음${up ? ` · 같은 대상 ${n}회째 → 상위 ${up}` : ''}` }, now);
     if (inc.outcome === 'refused') continue;
-    const f: Readback = { ...rb, state: 'failed', why: `no readback by ${hhmm(rb.deadlineAt)}Z after ${rb.attempt} retr${rb.attempt === 1 ? 'y' : 'ies'}${ok === null ? ' (unknown)' : ''}` };
+    const f: Readback = { ...rb, state: 'failed', why: `no readback by ${hhmm(rb.deadlineAt)}Z after ${rb.attempt} retr${rb.attempt === 1 ? 'y' : 'ies'}${unmeasured ? ' (unknown)' : ''}${up ? ` · repeat ${n} → ${up}` : ''}`, ...(unmeasured ? { unmeasured: true } : {}) };
     writeRb(io.stateRoot, f); // a failed write: the raise above merges next tick (same key) — no second incident
     failed.push(f); incidents.push(inc);
   }

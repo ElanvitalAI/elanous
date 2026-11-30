@@ -1,0 +1,27 @@
+# L-PROXY-LANE-P0-FOLDED — OP proxy 우편 상한 6/h 에 P0 가 코치 노트로 접힘
+schema: recipe/1
+id: L-PROXY-LANE-P0-FOLDED
+title: "OP proxy 우편 상한 6/h 에 P0 가 코치 노트로 접힘"
+signals:
+  - { source: cli, match: "proxy lane:" }
+  - { source: cli, match: "folded into the coach note" }
+  - { source: cli, match: "batched into next-turn digest" }
+  - { source: log, match: "msg.proxy-lane" }
+words: ["proxy", "상한", "6/h", "접힘", "P0"]
+check:
+  - "eln logs --grep msg.proxy-lane --since 1h"
+  - "eln msg list --to OP"
+device:
+  state: present
+  name: "proxy 차선 = 개수 상한 없음 · 중요도(P0/P1·request/decision/alert/question 즉시 · info 보통 = 다음 턴 digest 우편 한 통) ⊕ 중복만 거부"
+  cell: "PROXY-LANE-P0-EXEMPT"
+  evidence: "src/msg/proxy-lane.ts"
+manual:
+  - "CEO 원문은 eln msg post --crown-directive 로 (proxy 차선 밖)"
+  - "P0 는 --priority p0 (또는 kind alert/request) — 언제나 즉시 우편"
+owner: "OP"
+lesson: "상한은 폭주를 막되 P0 를 접어서는 안 된다 — 면제 목록에 P0 를 둔다"
+source:
+  date: "2026-11-30"
+  refs: ["src/msg/proxy-lane.ts PROXY_LANE_PER_HOUR"]
+related: [L-COORD-QUESTION-UNANSWERED]

@@ -7,6 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { PulsePhase } from '../../loops/op-pulse.js';
+import { hourKey, supplyEventLine, supplySignal, type HandStuckPolicy, type SupplySignal } from '../../kit/hand-stuck/index.js';
 import {
   boardHealth, breaches, cmpVersion, cardCandidates, cardsAllowed, cutList, digestLine, leaderWrite, needsSpecCells, needsSpecLine, nextBoard, rankBoard,
   type BoardCellIn, type CutList, type HandIn, type OrderLedger,
@@ -45,6 +46,11 @@ export interface BoardDeps {
   readonly card: (line: string, to: string) => void;
   /** POOL-PULL-NEEDS-SPEC: policy `pull.requireDoneWhen` (graphs/policies/seat-assign.yaml). Absent = false (no needs-spec line). */
   readonly requireDoneWhen?: () => boolean;
+  /** SUPPLY-SIGNAL-TO-BRD — graphs/policies/hand-stuck.yaml (absent / null = the signal is off). */
+  readonly stuckPolicy?: () => HandStuckPolicy | null;
+  /** The board leader (org map `spaces.<supply.space>.leader` = BRD) and the one-per-key supply event to it (live only). */
+  readonly supplyTo?: (space: string) => string | null;
+  readonly supplyEvent?: (key: string, to: string, line: string) => void;
 }
 
 export interface BoardTickResult {
@@ -62,6 +68,8 @@ export interface BoardTickResult {
   readonly owner: string;
   /** Open unowned cells without a done-when (empty when the policy is off). */
   readonly needsSpec: readonly string[];
+  /** SUPPLY-SIGNAL-TO-BRD — starved hands vs ready cells (null = policy off) and the event sent (key · to) this tick. */
+  readonly supply?: (SupplySignal & { readonly event: { readonly key: string; readonly to: string; readonly line: string } | null }) | null;
 }
 
 const statePath = (dir: string): string => join(dir, 'board-state.json');
@@ -108,7 +116,27 @@ export function boardTick(deps: BoardDeps): BoardTickResult {
   // Board→Release (L-0): the cut list while the phase is pre-cut/release-window.
   const cut = CUT_PHASES.includes(phase) ? cutList(cells, version, now.toISOString(), deps.scopeOf) : null;
   if (cut) atomic(cutListPath(deps.dir, version), `${JSON.stringify(cut, null, 1)}\n`);
-  const health = boardHealth({ cells, hands: deps.hands(), order, scopeOf: deps.scopeOf, waitingOn: deps.waitingOn, isCoordinator: deps.isCoordinator });
+  const hands = deps.hands();
+  const health = boardHealth({ cells, hands, order, scopeOf: deps.scopeOf, waitingOn: deps.waitingOn, isCoordinator: deps.isCoordinator });
+  // SUPPLY-SIGNAL-TO-BRD (대표 11-30 17:4x): idle hands ⊕ hands BLOCKED on supply (OWNER_UNKNOWN · NO_WORK · DEPENDENCY_WAIT with no
+  // cell held) vs ready cells of this board — a shortage is the board leader's event (split umbrellas · pull the next board).
+  let supply: BoardTickResult['supply'] = null;
+  let stuck: HandStuckPolicy | null = null;
+  try { stuck = deps.stuckPolicy?.() ?? null; } catch { stuck = null; }
+  if (stuck) {
+    const holds = new Map<string, number>();
+    for (const c of cells) { const o = c.owner?.trim().toUpperCase(); if (o && c.status !== 'green' && c.status !== 'done') holds.set(o, (holds.get(o) ?? 0) + 1); }
+    const ready = health.spaces.reduce((n, sp) => n + sp.ready, 0);
+    const sig = supplySignal(hands.map((h) => ({ seat: h.seat, idle: h.idle, holds: holds.get(h.seat.toUpperCase()) ?? 0,
+      ...(h.state ? { state: h.state } : {}), ...(h.reason ? { reason: h.reason } : {}), ...(h.detail ? { detail: h.detail } : {}) })), ready, stuck);
+    let event: { key: string; to: string; line: string } | null = null;
+    const to = sig.fire ? (deps.supplyTo?.(stuck.supply.space) ?? null) : null;
+    if (sig.fire && to) {
+      event = { key: `board-supply:${version}:${hourKey(nowMs)}`, to, line: supplyEventLine(sig, version, deps.nextVersion(version)) };
+      if (deps.live) deps.supplyEvent?.(event.key, event.to, event.line);
+    }
+    supply = { ...sig, event };
+  }
   const returned: Array<{ seat: string; id: string; ok: boolean }> = [];
   for (const w of health.wip) for (const id of w.giveBack) returned.push({ seat: w.seat, id, ok: deps.live ? deps.returnCell(version, id, w.seat) : false });
   const detected = breaches({ health, leader, cut, phaseChanged: state.lastPhase !== null && state.lastPhase !== phase });
@@ -143,12 +171,13 @@ export function boardTick(deps: BoardDeps): BoardTickResult {
   state.cards = state.cards.filter((c) => nowMs - c.at < 60 * 60_000);
   state.version = version; state.lastPhase = phase;
   atomic(statePath(deps.dir), `${JSON.stringify(state)}\n`);
-  const digest = digestLine({ phase, version, order, health, cut }) + (needsSpec.length ? ` · needs-spec ${needsSpec.length}` : '');
+  const digest = digestLine({ phase, version, order, health, cut }) + (needsSpec.length ? ` · needs-spec ${needsSpec.length}` : '')
+    + (supply ? ` · starved ${supply.starved}/ready ${supply.ready}${supply.fire ? '!' : ''}${supply.reasonsLine ? ` · ${supply.reasonsLine}` : ''}` : '');
   mkdirSync(deps.dir, { recursive: true });
   appendFileSync(digestPath(deps.dir), `${JSON.stringify({ at: now.toISOString(), owner, live: deps.live, digest, order: order.slice(0, 10), spaces: health.spaces, blocked: health.blocked.length,
     wip: health.wip.map((w) => ({ seat: w.seat, held: w.held })), returned: returned.length, leaderFlag: leader.flagged ? leader.by : null, cards: cards.length, opened: opened?.version ?? null,
-    ...(needsSpec.length ? { needsSpec: needsSpec.slice(0, 50) } : {}) })}\n`);
-  return { outcome: 'ok', live: deps.live, version, phase, order, cut, opened, returned, leaderFlag: leader.flagged ? leader.by : null, cards, digest, owner, needsSpec };
+    ...(needsSpec.length ? { needsSpec: needsSpec.slice(0, 50) } : {}), ...(supply ? { supply: { starved: supply.starved, ready: supply.ready, blocked: supply.blocked, event: supply.event?.key ?? null } } : {}) })}\n`);
+  return { outcome: 'ok', live: deps.live, version, phase, order, cut, opened, returned, leaderFlag: leader.flagged ? leader.by : null, cards, digest, owner, needsSpec, supply };
 }
 
 export function readCutList(dir: string, version: string): CutList | null {

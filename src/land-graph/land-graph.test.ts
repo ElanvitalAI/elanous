@@ -3,7 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendLedger, classifyLandExit, declaredAfter, decide, orderedAfter, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
+import { appendLedger, classifyLandExit, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
 
 const pr = { number: 40001, head: 'a'.repeat(40), base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/x.ts'] };
 const receipt = { dir: '/r/40001-aaaaaaaaaaaa-minim5', head: 'a'.repeat(40), host: 'minim5', focused: ['src/x.test.ts'], rawDir: '/raw' };
@@ -69,7 +69,7 @@ describe('decide · JUD-RELAX land rule (CEO 11-26)', () => {
     const sec = { ...pr, files: ['src/oauth/refresh.ts'] };
     const none = decide(facts({ pr: sec }));
     expect([none.action, none.cls, none.card?.to]).toEqual(['wait', 'review-required', ['TC']]);
-    expect(none.card?.body).toContain('--model gpt-6.1-terra');
+    expect(none.card?.body).toContain('`elanous self review 40001` (graphs/policies/review-mix.yaml picks terra | claude-acp)');
     expect(decide(facts({ pr: sec, terra: { verdict: 'pass', securityFindings: [] } })).action).toBe('land');
     expect(decide(facts({ pr: sec, terra: { verdict: 'WARN', securityFindings: [] } })).action).toBe('land');
     expect(decide(facts({ pr: sec, terra: { verdict: 'fail', securityFindings: [] } })).cls).toBe('review-required');
@@ -92,7 +92,8 @@ describe('decide · JUD-RELAX land rule (CEO 11-26)', () => {
 describe('classifyLandExit (11-25 STOP lines)', () => {
   const rows: Array<[number, string, string]> = [
     [9, 'STOP isolation-gate rc=1 (전체 트리 검사 — pr land 와 같은 검사)', 'isolation-gate'],
-    [6, 'STOP preflight rc=1', 'test-interference'],
+    [6, 'STOP preflight rc=1', 'ratchet-preflight'],
+    [6, 'STOP preflight test interference', 'test-interference'],
     [8, 'STOP baseline failure-name diff', 'baseline-failing-focused'],
     [7, 'STOP merge rc=1', 'merge-conflict'],
     [10, 'STOP tsc-preflight rc=1', 'tsc'],
@@ -132,6 +133,23 @@ describe('tickLand', () => {
     expect(result.decisions.map(d => [d.pr, d.action, d.cls ?? null])).toEqual([
       [41001, 'land', null], [41002, 'wait', 'main-moved-overlap'], [41003, 'land', null],
     ]);
+  });
+
+  test('a moved head keeps its guard but does not consume a slot or reserve paths', async () => {
+    for (const slots of [1, 2]) {
+      const root = mkdtempSync(join(tmpdir(), 'lg-head-moved-slot-'));
+      const a = { ...pr, number: 41011, files: ['src/shared.ts'] };
+      const b = { ...pr, number: 41012, files: ['src/shared.ts'] };
+      const landed: number[] = [];
+      const result = await tickLand({
+        now: () => new Date('2026-11-25T21:00:00Z'), stateRoot: root, mode: 'live', slots,
+        listPrs: async () => [a, b], prNow: async n => n === a.number ? { ...a, head: 'new-head' } : b,
+        receipt: () => receipt, olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+        land: async p => { landed.push(p.number); return { rc: 0, text: '' }; }, post: () => {}, record: () => {},
+      });
+      expect(readLedger(root).some(d => d.pr === a.number && d.event === 'refused' && d.cls === 'head-moved')).toBe(true);
+      expect(landed).toEqual([b.number]);
+    }
   });
 
   const deps = (stateRoot: string, over: Partial<LandDeps> = {}): LandDeps => ({
@@ -247,5 +265,71 @@ describe('tickLand', () => {
     expect(posts).toEqual([]);
     await tickLand(deps(mkdtempSync(join(tmpdir(), 'lg-')), { mode: 'shadow', cardSeat: 'TEST-LAND', receipt: () => null, post: to => { posts.push(to); } }));
     expect(posts).toEqual(['TEST-LAND']);
+  });
+});
+
+
+describe('tsc refusal evidence', () => {
+  test('extracts bounded and deduplicated real diagnostics, not unrelated output', () => {
+    const line = 'src/a.ts(1,2): error TS2322: bad type';
+    expect(tscCause(`noise\nTSC_ERR ${line}\nTSC_ERR ${line}\nSTOP tsc`)).toBe(` · ${line}`);
+    expect(tscCause('STOP tsc')).toBe('');
+    expect(tscCause(Array.from({length: 4}, (_, i) => `TSC_ERR src/${i}.ts: error TS2322`).join('\n'))).toContain('(+1 more)');
+  });
+});
+
+describe('ratchet-preflight vs test-interference classification (TA-LAND-LAND-TEST-INTERFERENCE)', () => {
+  test('rc 6 non-interference ratchets classify as ratchet-preflight (operational #40918/#40933/#40939/#40944/#40956 shapes)', () => {
+    const samples = [
+      'RATCHET_TEST (fail) the repo adds no new hardcoded host / account / model / expiry literal in src/ [410ms]\nRATCHET_TEST +   "src/a.test.ts: host 2 > 0",\nSTOP preflight rc=1',
+      'RATCHET_TEST (fail) the repo adds no new hardcoded host / account / model / expiry literal in src/ [410ms]\nRATCHET_TEST +   "src/b.test.ts: expiry 3 > 0",\nSTOP preflight rc=1',
+      'RATCHET_TEST (fail) the repo adds no new hardcoded host / account / model / expiry literal in src/ [410ms]\nRATCHET_TEST +   "src/c.test.ts: path 1 > 0",\nSTOP preflight rc=1',
+      'RATCHET_TEST (fail) the repo adds no new policy-shaped constant in src/ [380ms]\nRATCHET_TEST +   "src/d.ts: threshold 2 > 0",\nSTOP preflight rc=1',
+      'RATCHET_TEST (fail) gh-door-spawn tree > no file spawns gh directly more often than the frozen baseline [80ms]\nRATCHET_TEST +   "src/kit/dev-review/live.ts 2 > 1",\nSTOP preflight rc=1',
+      'RATCHET_TEST (fail) 변경 ↔ 규칙 재검토 — sources 변경은 work-item 조각에 append-only 기록한다 [90ms]\nSTOP preflight rc=1',
+      'OK test-interference passed earlier\nRATCHET_TEST (fail) the repo adds no new policy-shaped constant in src/ [380ms]\nSTOP preflight rc=1',
+      'STOP preflight rc=1',
+    ];
+    for (const sample of samples) {
+      expect(isTestInterferencePreflight(sample)).toBe(false);
+      expect(classifyLandExit(6, sample)).toBe('ratchet-preflight');
+    }
+  });
+
+  test('rc 6 actual test-interference ratchet failures stay test-interference (operational #40825/#40845 shapes)', () => {
+    const samples = [
+      'RATCHET_TEST (fail) 래칫 — 허용 목록 > ⭐ 저장소 전수 — 허용 목록 밖 새 위반 0 (시간·수를 함께 남긴다) [3120ms]\nSTOP preflight rc=1',
+      'RATCHET_TEST (fail) TEST-INTERFERENCE-RATCHET — no new test-interference pattern outside allowlist > full test scan [2900ms]\nRATCHET_TEST +   "src/x.test.ts:4 [env-without-restore] process.env.X = \'1\'",\nSTOP preflight rc=1',
+      'RATCHET_TEST +   "src/x.test.ts:12 [body-dynamic-import] await import(\'./a.js\')",\nSTOP preflight rc=1',
+      'STOP preflight test interference',
+    ];
+    for (const sample of samples) {
+      expect(isTestInterferencePreflight(sample)).toBe(true);
+      expect(classifyLandExit(6, sample)).toBe('test-interference');
+    }
+  });
+
+  test('tickLand records ratchet-preflight vs test-interference and carries ratchetCause into both ledger and author card', async () => {
+    const runOne = async (text: string) => {
+      const root = mkdtempSync(join(tmpdir(), 'lg-ratchet-'));
+      const posts: string[] = [];
+      await tickLand({
+        now: () => new Date('2026-11-30T16:00:00Z'), stateRoot: root, mode: 'live', slots: 1,
+        org: { path: ORG }, listPrs: async () => [pr], prNow: async () => pr,
+        receipt: () => receipt, olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+        land: async () => ({ rc: 6, text }), post: (_to, body) => { posts.push(body); }, record: () => {},
+      });
+      const refused = readLedger(root).find(r => r.event === 'refused');
+      return { refused, posts };
+    };
+    const generic = await runOne('RATCHET_TEST (fail) the repo adds no new hardcoded host / account / model / expiry literal in src/ [120ms]\nRATCHET_TEST +   "src/a.test.ts: path 1 > 0",\nSTOP preflight rc=1');
+    expect(generic.refused?.cls).toBe('ratchet-preflight');
+    expect(generic.refused?.why).toContain('src/a.test.ts: path 1 > 0');
+    expect(generic.posts.some(p => p.includes('[land-graph · ratchet-preflight]') && p.includes('src/a.test.ts: path 1 > 0'))).toBe(true);
+
+    const interference = await runOne('RATCHET_TEST (fail) 래칫 — 허용 목록 > ⭐ 저장소 전수 — 허용 목록 밖 새 위반 0 (시간·수를 함께 남긴다) [2100ms]\nRATCHET_TEST +   "src/b.test.ts:8 [env-without-restore] process.env.K = \'1\'",\nSTOP preflight rc=1');
+    expect(interference.refused?.cls).toBe('test-interference');
+    expect(interference.refused?.why).toContain('env-without-restore');
+    expect(interference.posts.some(p => p.includes('[land-graph · test-interference]') && p.includes('env-without-restore'))).toBe(true);
   });
 });

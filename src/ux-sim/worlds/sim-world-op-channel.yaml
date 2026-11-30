@@ -9,3 +9,7 @@ scenarios:
   - { id: OP-C2, module: src/ux-sim/sim-world/op-channel/scenarios.ts }
   - { id: OP-C3, module: src/ux-sim/sim-world/op-channel/scenarios.ts }
   - { id: OP-SEAT-MODEL, module: src/ux-sim/sim-world/op-channel/seat-model.ts }
+  - { id: OP-QUEUE-LANES, module: src/ux-sim/sim-world/op-channel/queue-lanes.ts }
+  - { id: OP-PLAN-LIMIT, module: src/ux-sim/sim-world/op-channel/plan-limit.ts }
+  - { id: OP-QUEUE-RESET, module: src/ux-sim/sim-world/op-channel/queue-reset.ts }
+  - { id: OP-UPWARD-MAIL, module: src/ux-sim/sim-world/op-channel/upward-mail.ts }

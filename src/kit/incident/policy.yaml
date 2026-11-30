@@ -48,7 +48,13 @@ readback:
     assign: 15   # assigned → the seat claims the cell
     wake: 5      # woken → the seat's turn opens
     request: 30  # request mail → a reply or an ack
+    mail-seen: 10  # a steward's mail → the recipient marks it seen (msg receipt seen+) · «sent» counts only then (SEAT-IDENTITY-WITHOUT-SEAT-STATE ⓓ)
     default: 15
+  # OUTCOME-CHECK-ONE (대표 11-30 05:4x «밤사이 구멍 14»): the same action on the same target failing its readback this many
+  # times inside window_h → the incident's owner is the issuer's coordinator (상위), not the issuer that keeps failing
+  # (11-30 ⑦: a wake unconfirmed 5× went back to the same waker every time).
+  repeat_to_coordinator: 2
+  repeat_window_h: 24
 
 # Demotion candidates: a detector that raised this many owner-less incidents inside the window.
 ownerless:

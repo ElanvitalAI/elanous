@@ -55,12 +55,67 @@ export function claimMailFallback(db: Database, messageId: number, recipient: st
 
 export type MailFallbackResult = 'received' | 'expired' | 'already-knocked' | 'knocked' | 'knock-failed';
 
+/**
+ * SEAT-QUEUE-PRIORITY-LANES ④ (대표 11-30 05:3x «깨움 확인 실패 3회 = 사건 · 주인 = 우편 집사») — consecutive failed safety-net
+ * knocks per recipient. A `busy` knock is not a failure (the seat is turning and reads its queue at the next boundary);
+ * a received mail or a delivered knock clears the count. At the policy's threshold ONE incident mail goes from the mail
+ * steward to its supervisor and the count starts again. The numbers live in steward-mail.yaml `wakeConfirm`.
+ */
+export const MSG_WAKE_CONFIRM_SCHEMA = `CREATE TABLE IF NOT EXISTS msg_wake_confirm (
+      recipient TEXT PRIMARY KEY,
+      failures INTEGER NOT NULL,
+      last_message_id INTEGER NOT NULL,
+      at TEXT NOT NULL
+    )`;
+/** The mail steward's voice (graphs/triggers/steward-mail.yaml `voice`) — the incident's sender. */
+export const WAKE_CONFIRM_INCIDENT_FROM = 'COS'; // the OP chief of staff (steward-mail · was STEWARD-MAIL until COS-RENAME 11-30)
+
+export interface WakeConfirmPolicy {
+  readonly failuresToIncident: number;
+  /** Who reads the incident (the steward's supervisor). */
+  readonly incidentTo: string;
+}
+
+export type WakeConfirmOutcome = { readonly kind: 'cleared' } | { readonly kind: 'counted'; readonly failures: number } | { readonly kind: 'incident'; readonly incidentId: number };
+
+/** Record one safety-net outcome for a recipient. `failed` = a knock that neither landed nor met a busy pane. */
+export function noteWakeConfirm(store: MsgStore, input: { recipient: string; messageId: number; failed: boolean; at: Date }, policy: WakeConfirmPolicy): WakeConfirmOutcome {
+  const address = canonicalMessageAddress(input.recipient);
+  const counted = store.db.transaction((): WakeConfirmOutcome | { readonly kind: 'due'; readonly failures: number } => {
+    store.db.exec(MSG_WAKE_CONFIRM_SCHEMA);
+    if (!input.failed) {
+      store.db.query('DELETE FROM msg_wake_confirm WHERE recipient = ?').run(address);
+      return { kind: 'cleared' };
+    }
+    const row = store.db.query('SELECT failures FROM msg_wake_confirm WHERE recipient = ?').get(address) as { failures: number } | null;
+    const failures = (row?.failures ?? 0) + 1;
+    if (failures < Math.max(1, policy.failuresToIncident)) {
+      store.db.query('INSERT INTO msg_wake_confirm(recipient, failures, last_message_id, at) VALUES (?, ?, ?, ?) ON CONFLICT(recipient) DO UPDATE SET failures = excluded.failures, last_message_id = excluded.last_message_id, at = excluded.at')
+        .run(address, failures, input.messageId, input.at.toISOString());
+      return { kind: 'counted', failures };
+    }
+    store.db.query('DELETE FROM msg_wake_confirm WHERE recipient = ?').run(address);
+    return { kind: 'due', failures };
+  }).immediate();
+  if (counted.kind !== 'due') return counted;
+  // The post runs after the count transaction (MsgStore.post owns its own IMMEDIATE transaction).
+  const failures = counted.failures;
+  const incident = store.post({
+    from: WAKE_CONFIRM_INCIDENT_FROM, to: policy.incidentTo, kind: 'incident', intent: 'alert',
+    refs: ['case:wake-confirm', `seat:${address}`, `mail:${input.messageId}`],
+    body: `[우편 집사 · 사건] ${address} 깨움 확인 ${failures}회 연속 실패 — 60초 안전망 노크가 닿지 않았다(busy 아님). 마지막 우편 #${input.messageId}. 확인: eln msg list --to ${address} · els ls`,
+  });
+  return { kind: 'incident', incidentId: incident.id };
+}
+
 export interface MailFallbackDeps {
   openStore: () => MsgStore;
   wake: (address: string, msgId: number, message: { from: string; fallback: true }) => Promise<{ result: string; reason?: string; wake?: string; target?: string }>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
   waitMs?: number;
+  /** SEAT-QUEUE-PRIORITY-LANES ④ — steward-mail.yaml `wakeConfirm`; absent = no incident counting. */
+  wakeConfirm?: WakeConfirmPolicy;
 }
 
 export async function runMailFallback(input: { messageId: number; recipient: string; from: string }, deps: MailFallbackDeps): Promise<MailFallbackResult> {
@@ -77,7 +132,17 @@ export async function runMailFallback(input: { messageId: number; recipient: str
       return claimMailFallback(store.db, input.messageId, input.recipient, (deps.now ?? (() => new Date()))()) ? 'claimed' : 'already-knocked';
     }).immediate();
   } finally { store.close(); }
-  if (decision !== 'claimed') { log(decision, {}); return decision; }
+  const confirm = (failed: boolean): void => {
+    if (!deps.wakeConfirm) return;
+    try {
+      const store = deps.openStore();
+      try {
+        const noted = noteWakeConfirm(store, { recipient: input.recipient, messageId: input.messageId, failed, at: (deps.now ?? (() => new Date()))() }, deps.wakeConfirm);
+        if (noted.kind !== 'cleared') log(noted.kind === 'incident' ? 'wake-confirm-incident' : 'wake-confirm-failed', noted);
+      } finally { store.close(); }
+    } catch (error) { log('wake-confirm-note-failed', { error: error instanceof Error ? error.message : String(error) }); }
+  };
+  if (decision !== 'claimed') { log(decision, {}); if (decision === 'received') confirm(false); return decision; }
   try {
     const outcome = await deps.wake(input.recipient, input.messageId, { from: input.from, fallback: true });
     if (outcome.result === 'injected' && outcome.wake === 'els') {
@@ -88,9 +153,12 @@ export async function runMailFallback(input: { messageId: number; recipient: str
       } catch (error) { log('receipt-failed', { error: error instanceof Error ? error.message : String(error) }); }
     }
     log(outcome.result === 'injected' ? 'knocked' : 'knock-failed', { result: outcome.result, reason: outcome.reason ?? null });
+    // A busy pane is alive (it reads the queue at its next boundary): neither a failure nor a confirmation.
+    if (outcome.result !== 'busy') confirm(outcome.result !== 'injected');
     return outcome.result === 'injected' ? 'knocked' : 'knock-failed';
   } catch (error) {
     log('knock-failed', { error: error instanceof Error ? error.message : String(error) });
+    confirm(true);
     return 'knock-failed';
   }
 }

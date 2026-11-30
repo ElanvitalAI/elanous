@@ -54,26 +54,36 @@ describe('sign decision — the kit (graphs/policies/judging.yaml)', () => {
     expect(citedMustGap({ ...row, evidenceIds: ['PR-1'] }, req, ev)).toBe(false);
     expect(citedMustGap({ ...row, classification: 'edge' }, req, ev)).toBe(false);
   });
-  test('cited contradiction → refuse (the #40661 power kept)', async () => {
-    const d = await assessCriterionForSign({ cellId: 'YAML-DEF-LOADER', criterion: 'x', evidence: ev }, { decompose, judge: judgeWith([
-      { id: 'R1', classification: 'must', fulfilled: false, evidenceIds: ['PR-40436'], reason: 'files show only docs', gap: 'contradicted', clause: 'rejects unknown keys' },
-      { id: 'R2', classification: 'edge', fulfilled: false, evidenceIds: [], reason: 'n/a', gap: 'not-shown', clause: '' }]) });
-    expect(d).toEqual({ sign: false, why: '필수 미충족 — «rejects unknown keys» · 반대 근거 PR-40436: files show only docs', cited: [{ clause: 'rejects unknown keys', evidenceIds: ['PR-40436'], reason: 'files show only docs' }] });
+  // JUDGE-REVIEW-ONE-LINE (OP 11-30 06:2x · 대표 «보안4 실결함만»): a cited contradiction refuses only on a security-4 / data-loss /
+  // money PR (same-pr-fix.ts · the review's own rule) — on any other PR it signs with «리젝된 지적 N» on the sign line
+  const cites = (input: Parameters<typeof classifyBoardRequirements>[0]) => judgeWith([
+    { id: 'R1', classification: 'must', fulfilled: false, evidenceIds: ['PR-40436'], reason: 'files show only docs', gap: 'contradicted', clause: 'rejects unknown keys' },
+    { id: 'R2', classification: 'edge', fulfilled: false, evidenceIds: [], reason: 'n/a', gap: 'not-shown', clause: '' }])(input);
+  test('cited contradiction on a data-loss PR → refuse (the #40661 power kept where it blocks)', async () => {
+    const severe = [{ id: 'PR-40436', text: '{"pr":40436,"files":["src/release-loop/checklist-merge.ts"]}' }];
+    const d = await assessCriterionForSign({ cellId: 'YAML-DEF-LOADER', criterion: 'x', evidence: severe }, { decompose, judge: cites });
+    expect(d).toEqual({ sign: false, classes: ['data-loss'], why: '필수 미충족 — «rejects unknown keys» · 반대 근거 PR-40436: files show only docs', cited: [{ clause: 'rejects unknown keys', evidenceIds: ['PR-40436'], reason: 'files show only docs' }] });
   });
-  test('trusted split, must met → sign · each unmet edge = its own «<cell>-FU-<hash>»', async () => {
+  test('cited contradiction on an ordinary PR → sign · «리젝된 지적 1» (no refusal · no cell)', async () => {
+    const d = await assessCriterionForSign({ cellId: 'YAML-DEF-LOADER', criterion: 'x', evidence: ev }, { decompose, judge: cites });
+    expect(d).toEqual({ sign: true, basis: 'criterion', policyVersion: '1', note: 'doneCriterion 필수 0 충족 · 리젝된 지적 1 · 엣지 미확인 1 (근거 줄 · 칸 없음)',
+      semantic: 'doneCriterion policy 1: 리젝된 지적 1',
+      notes: [{ reason: 'rejected', line: '리젝된 지적: «rejects unknown keys» — files show only docs (보안 4종·데이터 손실·돈 실결함 아님)' }, { reason: 'edge', line: '엣지 미확인(칸 없음): pretty colours' }] });
+  });
+  test('trusted split, must met → sign · each unmet edge = one line on the cell (NO-AUTO-PAPER-CELLS · no FU cell)', async () => {
     const d = await assessCriterionForSign({ cellId: 'C9', criterion: 'x', evidence: ev }, { decompose, judge: judgeWith([
       { id: 'R1', classification: 'must', fulfilled: true, evidenceIds: ['PR-40436'], reason: 'ok', gap: 'none', clause: '' },
       { id: 'R2', classification: 'edge', fulfilled: false, evidenceIds: [], reason: 'n/a', gap: 'not-shown', clause: '' }]) });
-    expect(d).toEqual({ sign: true, basis: 'criterion', policyVersion: '1', note: 'doneCriterion 필수 1 충족 · 엣지 FU 1', semantic: 'doneCriterion policy 1: R1=PR-40436',
-      followUps: [{ id: 'C9-FU-25CEA72C', title: 'C9 — pretty colours', reason: 'edge', mode: 'cell' }] });
+    expect(d).toEqual({ sign: true, basis: 'criterion', policyVersion: '1', note: 'doneCriterion 필수 1 충족 · 엣지 미확인 1 (근거 줄 · 칸 없음)', semantic: 'doneCriterion policy 1: R1=PR-40436',
+      notes: [{ reason: 'edge', line: '엣지 미확인(칸 없음): pretty colours' }] });
   });
   test('YAML decides: fallback «refuse» for a kind makes that doubt a refusal again (no TS change)', async () => {
     const strict = loadJudgingSignPolicy(policyFile('version: 1\nfallback:\n  empty_criterion: refuse\n'));
-    expect({ cap: strict.followUp.maxNewPerTick, fold: strict.followUp.foldIntoE4 }).toEqual({ cap: 3, fold: ['must_unmet_uncited', 'decomposition_uncertain'] }); // defaults when the YAML omits them
-    expect(loadJudgingSignPolicy().followUp.maxNewPerTick).toBe(3); // the shipped judging.yaml
-    expect(strict.fallback).toEqual({ empty_criterion: 'refuse', judge_unavailable: 'sign-with-fu', decomposition_uncertain: 'sign-with-fu', judgment_untrusted: 'sign-with-fu', must_unmet_uncited: 'sign-with-fu' });
+    expect(strict.fallback).toEqual({ empty_criterion: 'refuse', judge_unavailable: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' });
+    expect(loadJudgingSignPolicy().fallback).toEqual({ empty_criterion: 'sign-with-note', judge_unavailable: 'sign-with-note', decomposition_uncertain: 'sign-with-note', judgment_untrusted: 'sign-with-note', must_unmet_uncited: 'sign-with-note' }); // the shipped judging.yaml
+    expect(loadJudgingSignPolicy(policyFile('version: 1\nfallback:\n  judge_unavailable: sign-with-fu\n')).fallback.judge_unavailable).toBe('sign-with-note'); // the old word reads as the new rule
     expect(await assessCriterionForSign({ cellId: 'C1', criterion: '', evidence: ev }, { decompose, judge: judgeWith([]), policy: strict })).toEqual({ sign: false, why: 'doneCriterion 비어 있음', cited: [] });
-    expect(loadJudgingSignPolicy('/no/such/judging.yaml').fallback.decomposition_uncertain).toBe('sign-with-fu'); // unreadable policy = the 대표 rule
+    expect(loadJudgingSignPolicy('/no/such/judging.yaml').fallback.decomposition_uncertain).toBe('sign-with-note'); // unreadable policy = the 대표 rule
   });
 });
 
@@ -106,7 +116,9 @@ describe('sim / synthetic-event receipts — the kit (judging.yaml sim_evidence)
       engines: ['legacy', 'graph'], passVerdicts: ['pass', 'promoted'], markers: ['시뮬', '시험 우주', '합성 사건', '합성 이벤트', '합성 주입', 'sim world', 'synthetic event'],
       request: { scene: 'eln --test sim world run {world} --seed {seed} --engine both --only {scene} --run-id {pr}-{head12}-s{seed}-{scene}', e4: 'eln release checklist evidence run {cell}' },
       publish: { root: loadSimEvidencePolicy().roots.at(-1) ?? null, host: 'hq' },
-      scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'], diffScenesMax: 6, simTests: { paths: ['src/ux-sim/'], suffixes: ['.sim.test.ts', '-sim.test.ts'] } });
+      scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'], diffScenesMax: 6, simTests: { paths: ['src/ux-sim/'], suffixes: ['.sim.test.ts', '-sim.test.ts'] },
+      syntheticAsLive: { layers: ['test', 'sim', 'ops-synthetic'], liveMarkers: ['운영 실측', '실측', '실운영', '실가동', '운영 우주', '운영에서', '실제 사건', '실사건', '발생 대기', '회 연속', 'live', '라이브', '24h', '24시간'], noPrCell: true },
+      mainRed: { knownRedVerdicts: ['xfail'], baselineRunId: 'main-{head12}' } });
   });
   test('receipt name ↔ PR head (pr-binding kit)', () => {
     expect(receiptNameBindsPrHead(`40700-${H.slice(0, 12)}-s1`, 40700, H)).toBe(true);

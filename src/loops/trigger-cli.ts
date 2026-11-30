@@ -156,7 +156,11 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
   };
 }
 
-export interface LoopTabsResult { open: { ws: string; count: number; space: string }[]; close: { tab: string; id: string }[]; done: string[] }
+export interface LoopTabsResult {
+  open: { ws: string; count: number; space: string }[]; close: { tab: string; id: string }[]; done: string[];
+  /** LOOP-AGENT-SPACE: the loop agent view tabs `els loop open` recorded (<stateRoot>/els/loop-view-tabs.json) — reopened when gone. */
+  views?: { open: { agent: string; ws: string; title: string }[]; close: { tab: string; agent: string }[] };
+}
 export type LoopTabsEls = (args: string[]) => { status: number | null; stdout: string; stderr: string };
 
 /**
@@ -179,11 +183,26 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const listed = els(['ls']);
   let panes: { tab: string; title: string; workspace: string; address?: string }[] = [];
   let workspaces: { id?: string; name?: string }[] = [];
+  let rawPanes: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string }[] = [];
   try {
-    const view = JSON.parse(listed.stdout) as { panes?: { tab?: string; title?: string; workspace?: string; address?: string }[]; workspaces?: { id?: string; name?: string }[] };
-    panes = (view.panes ?? []).filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace!, ...(one.address ? { address: one.address } : {}) }));
+    const view = JSON.parse(listed.stdout) as { panes?: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string }[]; workspaces?: { id?: string; name?: string }[] };
+    rawPanes = view.panes ?? [];
+    panes = rawPanes.filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace!, ...(one.address ? { address: one.address } : {}) }));
     workspaces = view.workspaces ?? [];
   } catch { throw new Error(`els ls unreadable (is the els server running?): ${listed.stderr?.trim() ?? ''}`); }
+  // LOOP-AGENT-SPACE (대표 11-30 08:2x): the loop agent view tabs come back after a restart — independent of the list tab's pack
+  // (a missing SUP space below must not keep COS's view tab closed). Agents whose agent.yaml is gone are skipped, never opened.
+  const lv = await import('../loop-agent/v3/loop-view.js');
+  const { readAgents } = await import('../kit/supervisor-index/owners.js');
+  const views = lv.planLoopViewTabs(lv.readLoopViewTabs(stateRoot), { panes: rawPanes, workspaces }, new Map(readAgents(root).map((a) => [a.id, a.address])));
+  const viewDone: string[] = [];
+  if (!opts.dryRun) {
+    for (const one of views.close) { const r = els(['tab', 'close', '--yes', one.tab]); viewDone.push(`close view ${one.agent} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
+    for (const one of views.open) {
+      const r = els(['new', '--ws', one.ws, '--cwd', root, '--title', one.title, '--', process.execPath, bin, 'loop', 'view', one.agent, '--state-root', stateRoot]);
+      viewDone.push(`open view ${one.title} in ${one.ws} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
+    }
+  }
   // The declared space must exist before anything closes — a missing space throws (named) and no tab changes.
   const plan = planLoopTabs(bySeat, panes, loopTabsTarget(policy.space, workspaces));
   const done: string[] = [];
@@ -194,7 +213,7 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
       done.push(`open loops (${one.count}) in ${one.space} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
     }
   }
-  return { ...plan, done };
+  return { ...plan, done: [...viewDone, ...done], ...(views.open.length || views.close.length ? { views } : {}) };
 }
 
 /** After a registry change: reconcile, never failing the command (no els server = nothing to do; logged to stderr). */
@@ -378,8 +397,10 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       if (opts.json) { await output(result, true); return; }
       for (const one of result.open) console.log(`open\t${one.space}\t↻ loops (${one.count})`);
       for (const one of result.close) console.log(`close\t${one.tab}\t↻ ${one.id}`);
+      for (const one of result.views?.open ?? []) console.log(`open\t${one.ws}\t${one.title} (loop view ${one.agent})`);
+      for (const one of result.views?.close ?? []) console.log(`close\t${one.tab}\tloop view ${one.agent}`);
       for (const line of result.done) console.log(line);
-      if (!result.open.length && !result.close.length) console.log('loop tabs in sync');
+      if (!result.open.length && !result.close.length && !result.views) console.log('loop tabs in sync');
     }));
   trigger.command('tick').description('One pass over every registered trigger (crontab entry point)')
     .option('--only <id>').option('--state-root <dir>').option('--json')

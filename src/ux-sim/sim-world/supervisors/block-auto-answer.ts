@@ -62,9 +62,9 @@ function tableScene(seed: number, root: string, policy: StewardMailPolicy): SimW
   writeFileSync(cellBlocksPath(root), blocks.map(([x]) => JSON.stringify({ op: 'block', ...x } satisfies CellBlockRow)).join('\n') + '\n');
   const mails: Mail[] = [];
   const deps: ApplyDeps = {
-    now: new Date(AT), voice: 'STEWARD-MAIL',
-    answer: (x, r) => appendBlockAnswer(blockAnswersPath(root), { op: 'answer', at: new Date(AT).toISOString(), version: x.version, cell: x.cell, blockAt: x.at, on: x.on, by: 'STEWARD-MAIL', pattern: r.pattern, action: r.action, auto: true, source: 'steward:mail', text: r.text }).written || true,
-    resume: (x, reason) => { appendFileSync(cellBlocksPath(root), `${JSON.stringify({ op: 'resume', at: new Date(AT).toISOString(), version: x.version, cell: x.cell, by: 'STEWARD-MAIL', on: x.on, reason })}\n`); return true; },
+    now: new Date(AT), voice: 'COS',
+    answer: (x, r) => appendBlockAnswer(blockAnswersPath(root), { op: 'answer', at: new Date(AT).toISOString(), version: x.version, cell: x.cell, blockAt: x.at, on: x.on, by: 'COS', pattern: r.pattern, action: r.action, auto: true, source: 'steward:mail', text: r.text }).written || true,
+    resume: (x, reason) => { appendFileSync(cellBlocksPath(root), `${JSON.stringify({ op: 'resume', at: new Date(AT).toISOString(), version: x.version, cell: x.cell, by: 'COS', on: x.on, reason })}\n`); return true; },
     post: (key, m) => { if (mails.some((y) => y.key === key)) return 1; mails.push({ key, to: m.to, kind: m.kind, body: m.body, refs: m.refs }); return mails.length; },
   };
   for (const [x, want] of blocks) {
@@ -79,10 +79,10 @@ function tableScene(seed: number, root: string, policy: StewardMailPolicy): SimW
   const rowCells = rows.map((r) => r.cell).sort().join(',');
   if (rowCells !== 'A-OTHER,A-OWN,B-REC,C-LIVE,C-STALE,D-LAUNCH') return fail('table-rows', `seed ${seed}: ${rowCells}`);
   const handMails = mails.filter((m) => m.key.endsWith(':answer'));
-  if (handMails.length !== 6 || handMails.some((m) => !m.body.startsWith('[steward:mail · 자동 답 '))) return fail('table-hand-mail', `seed ${seed}: ${handMails.length}`);
+  if (handMails.length !== 6 || handMails.some((m) => !m.body.startsWith('[COS · 자동 답 '))) return fail('table-hand-mail', `seed ${seed}: ${handMails.length}`);
   const crown = mails.filter((m) => m.key.endsWith(':crown'));
   if (crown.length !== 1 || crown[0]!.to !== 'OP' || crown[0]!.kind !== 'decision') return fail('table-crown-mail', `seed ${seed}: ${JSON.stringify(crown)}`);
-  const crownRoute = stewardRoute({ id: 1, from: 'STEWARD-MAIL', to: 'OP', kind: crown[0]!.kind, intent: 'decision', refs: crown[0]!.refs, body: crown[0]!.body }, policy);
+  const crownRoute = stewardRoute({ id: 1, from: 'COS', to: 'OP', kind: crown[0]!.kind, intent: 'decision', refs: crown[0]!.refs, body: crown[0]!.body }, policy);
   if (crownRoute?.route !== 'turn') return fail('table-crown-wake', `seed ${seed}: ${JSON.stringify(crownRoute)}`);
   // The door after the answers: proceed → the hand gets it back first · release → no block (pool) · no rule → still blocked.
   const view = liveBlockView(V, { parentOf: () => 'OP' }, pull.blockResolve, root, pull.blockClock);
@@ -118,7 +118,7 @@ function persistScene(seed: number, root: string): SimWorldScenarioOutcome | Rec
 function trustScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
   const sys = deriveSystemSenders(policy.systemSenders);
   const seats = new Set(['OP', 'TC', 'JUD']);
-  for (const s of ['BLOCK-CLOCK', 'JUDGE-BUTLER', 'HAND-STEWARD', 'LAND-GRAPH', 'ORCHESTRATOR', 'GUARDIAN', 'FED-SNAPSHOT', 'STEWARD-MAIL']) {
+  for (const s of ['BLOCK-CLOCK', 'JUDGE-BUTLER', 'HAND-STEWARD', 'LAND-GRAPH', 'ORCHESTRATOR', 'GUARDIAN', 'FED-SNAPSHOT', 'COS', 'STEWARD-MAIL']) { // COS = the chief of staff · STEWARD-MAIL = its old address (identity.voices)
     const t = decideSeatMailTrust({ from: s, viaLedger: true }, seats, sys);
     if (!t.trusted || t.reason !== 'system-sender') return fail('trust-system', `seed ${seed} ${s}: ${JSON.stringify(t)}`);
   }

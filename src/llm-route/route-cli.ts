@@ -64,13 +64,15 @@ function prHead(pr: string): string | null {
 
 /** Persist a verdict only after its head was re-verified (never on re-queue): review-results/route-<route>-<PR>-<head12>.json.
  *  A grok review is recorded as `reviewer=grok(fallback)` with why (CEO rule 11-11). */
-function persistVerifiedReview(route: string, engine: string, pr: string, head: string, result: Record<string, unknown>, why: string): void {
+function persistVerifiedReview(route: string, engine: string, pr: string, head: string, result: Record<string, unknown>, why: string, fingerprint?: string): void {
   try {
     const { mkdirSync, writeFileSync } = require('node:fs') as typeof import('node:fs');
     const { join } = require('node:path') as typeof import('node:path');
     const dir = join(stateRoot(), 'review-results'); mkdirSync(dir, { recursive: true });
     const file = join(dir, `route-${route}-${pr}-${head.slice(0, 12)}.json`);
-    const tagged = engine === 'grok' ? { ...result, reviewer: 'grok(fallback)', fallbackReason: why.slice(0, 600) } : { ...result, reviewer: route };
+    // REVIEW-MIX-CLAUDE-ACP-HALF ②: reviewer = the engine (terra | claude-acp) · the route (account) rides beside it · fingerprint.
+    const fp = fingerprint ? { reviewerFingerprint: fingerprint.replace(/^reviewer=\S+/u, `reviewer=${engine === 'grok' ? 'grok(fallback)' : engine}`) } : {};
+    const tagged = engine === 'grok' ? { ...result, reviewer: 'grok(fallback)', reviewerRoute: route, fallbackReason: why.slice(0, 600), ...fp } : { ...result, reviewer: engine, reviewerRoute: route, ...fp };
     writeFileSync(file, `${JSON.stringify(tagged)}\n`);
     console.error(`[review route] saved ${file}${engine === 'grok' ? ' · reviewer=grok(fallback)' : ''}`);
   } catch (e) { console.error(`[review route] verdict not saved: ${e instanceof Error ? e.message : String(e)}`); }
@@ -88,7 +90,7 @@ const MAX_ROUTES_PER_REVIEW = 4;
 
 export function registerReviewCommand(program: Command): void {
   program.command('review <pr> [extra...]')
-    .description('Review a PR on the route the guardian\'s policy picks (Terra first · Claude ACP when healthy · grok after 2 Terra overloads and <70% · never GLM). Prints every skip/refusal reason. Extra args go to `self review`.')
+    .description('Review a PR on the reviewer graphs/policies/review-mix.yaml picks (terra | claude-acp by PR number · the other half when one is blocked · grok when both are and <70% · never GLM), then the guardian\'s route for that engine. Prints every skip/refusal reason. Extra args go to `self review`.')
     .allowUnknownOption(true)
     .action((pr: string, extra: string[] = []) => {
       const n = pr.replace(/^#/u, '');
@@ -97,19 +99,26 @@ export function registerReviewCommand(program: Command): void {
       if (!head) { console.error(`review: could not read the head of #${n} (gh pr view)`); process.exitCode = 3; return; }
       const ports = liveRouterPorts(stateRoot());
       const ref = `${n}@${head.slice(0, 12)}`;
-      const tried: string[] = []; let fullTried = extra.includes('--full');
+      // REVIEW-MIX-CLAUDE-ACP-HALF: the ONE reviewer decision first — its order is the engine preference, its blocked reviewers'
+      // routes are never tried. No reviewer at all → the waiver path (never GLM).
+      const { liveReviewDecision } = require('../kit/review-mix/live.js') as typeof import('../kit/review-mix/live.js');
+      const mix = liveReviewDecision(Number(n), { stateRoot: stateRoot() });
+      console.error(mix.line);
+      if (!mix.reviewer) { console.error(`[review route] no reviewer — waiver path (#${n} ${head.slice(0, 12)})`); process.exitCode = 3; return; }
+      const blockedRoutes = Object.entries(ports.policy.routes).filter(([, r]) => Object.hasOwn(mix.blocked, r.engine)).map(([id]) => id);
+      const tried: string[] = [...blockedRoutes]; let fullTried = extra.includes('--full');
       for (let attempt = 0; attempt < MAX_ROUTES_PER_REVIEW; attempt++) {
-        const d = decideRoute(ports, 'review', { ref, exclude: tried });
+        const d = decideRoute(ports, 'review', { ref, exclude: tried, prefer: mix.order });
         for (const s of d.skipped) console.error(`[review route] skip ${s.route}: ${s.reason}`);
         if (d.alarm) console.error(d.alarm);
         if (!d.route || !d.def) { console.error(`[review route] no route — ${d.via === 'wait' ? 'waiver path' : 'no candidate'} (#${n} ${head.slice(0, 12)})`); process.exitCode = 3; return; }
         console.error(`[review route] #${n} ${head.slice(0, 12)} → ${d.route} (${d.def.provider}/${d.def.model}) via ${d.via}`);
         const args = [process.argv[1]!, 'self', 'review', n, ...selfReviewArgsFor(d.def), '--json', ...withoutSave(extra), ...(fullTried && !extra.includes('--full') ? ['--full'] : [])];
-        const r = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, ...(d.def.env ?? {}) }, maxBuffer: 32 * 1024 * 1024 });
+        const r = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...process.env, ...(d.def.env ?? {}), ...(d.def.engine === 'claude-acp' ? mix.env : {}) }, maxBuffer: 32 * 1024 * 1024 });
         const text = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
         const result = lastJson(r.stdout ?? '');
         const end = judgeReviewEnd({ headAtStart: head, headNow: prHead(n), result: result as never, text });
-        if (end.action === 'record' && result) persistVerifiedReview(d.route, d.def.engine, n, head, result, d.skipped.map(x => `${x.route}: ${x.reason}`).join(' · '));
+        if (end.action === 'record' && result) persistVerifiedReview(d.route, d.def.engine, n, head, result, d.skipped.map(x => `${x.route}: ${x.reason}`).join(' · '), mix.fingerprint);
         if (end.action === 'record') { reportResult(ports, d.route, { ok: true }); process.stdout.write(r.stdout ?? ''); console.error(`[review route] ${end.why}`); process.exitCode = r.status ?? 0; return; }
         if (end.action === 'requeue') { console.error(`[review route] ${end.why}`); process.exitCode = 75; return; }
         if (end.action === 'stop') { process.stdout.write(r.stdout ?? ''); console.error(`[review route] ${end.why}`); process.exitCode = r.status || 3; return; }

@@ -134,12 +134,13 @@ async function all(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   ctx.recorder.event('plugin:all', { rows });
   const bad = rows.filter(r => !/^[a-z-]+:[a-z-]+@\d+\.\d+\.\d+$/u.test(r) || r.split(':')[0] !== r.split(':')[1]!.split('@')[0]);
   // LOOP-AGENT-DEMOTE (대표 11-29): 15 → 8 — seven were demoted to supervised graph bodies (no agent package · no plugin)
-  if (agents.length !== 8 || bad.length) return fail('not-all-packaged', { n: agents.length, bad });
+  // OP-CHIEF-OF-STAFF (11-30): ⊕ steward-mail (the mail steward promoted to a loop agent) → 9
+  if (agents.length !== 11 || bad.length) return fail('not-all-packaged', { n: agents.length, bad });
   return { ok: true };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'SUP-PLUGIN-GUARDIAN', title: 'P3: empty test universe → eln plugin add plugins/guardian (real installer) bundles agent ⊕ shim ⊕ recipe · trigger live · a registry tick runs the pulse (goal ⊕ 7 KPI rows) · remove retires (no run) · re-install revives', run: guardianInstall },
   { id: 'SUP-PLUGIN-FAULTS', title: 'P3: plugin.yaml repeating the version · a pointer to no agent → refused · a broken agent wake → install rolled back (no package · no row) · a shipped trigger of the same id is never repointed', run: faults },
-  { id: 'SUP-PLUGIN-ALL', title: 'P3: every graphs/loop-agents/<id> (8 after LOOP-AGENT-DEMOTE · ⊕ rail-canary) has plugins/<id>/plugin.yaml compiling to <id>@<agent.yaml version> and its committed plugin.json is fresh', run: all },
+  { id: 'SUP-PLUGIN-ALL', title: 'P3: every graphs/loop-agents/<id> (11: 8 after LOOP-AGENT-DEMOTE ⊕ rail-canary ⊕ steward-mail ⊕ admin ⊕ review-loop) has plugins/<id>/plugin.yaml compiling to <id>@<agent.yaml version> and its committed plugin.json is fresh', run: all },
 ];

@@ -14,6 +14,10 @@ if (!shouldRunCliEntry()) {
   // GH-PROXY-LAYER: the PATH gh shim (bin/gh-shim/gh) lands here — the transparent governed door, before any registry loads.
   const { runGhShimDoorCli } = await import('../src/cli/gh-door-cli.ts');
   process.exitCode = await runGhShimDoorCli(process.argv.slice(3));
+} else if (process.env.ELANOUS_HQ_ELN && (await import('../src/kit/remote-hand/cli-forward.ts')).remoteHandCliForward(process.argv.slice(2), process.env)) {
+  // REMOTE-HAND-HQ-STATE: a remote hand's msg|work|release|checklist go to HQ through its wrapper (a nested zsh hid it on PATH).
+  const forward = await import('../src/kit/remote-hand/cli-forward.ts');
+  process.exitCode = forward.runRemoteHandCliForward(forward.remoteHandCliForward(process.argv.slice(2), process.env));
 } else {
   // `els` is the argv0 alias of `elanous side` (same package, same entry).
   const invokedAsEls = process.argv[1]?.split(/[\\/]/).pop()?.replace(/\.(mjs|cjs|js)$/, '') === 'els';

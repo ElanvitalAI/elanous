@@ -1,0 +1,25 @@
+# L-GREEN-BATCH — 초록 서명 대기 — 착지했는데 칸이 노랑
+schema: recipe/1
+id: L-GREEN-BATCH
+title: "초록 서명 대기 — 착지했는데 칸이 노랑"
+signals:
+  - { source: pulse, match: "green-judge" }
+  - { source: top-blocker, match: "green-judge" }
+  - { source: top-blocker, match: "judge-queue" }
+  - { source: anomaly, match: "judge-queue" }
+words: ["초록", "서명", "green", "JUD"]
+check:
+  - "eln pulse throughput"
+  - "eln release checklist green-triage --version <v>"
+device:
+  state: present
+  name: "throughput-controller L-GREEN-BATCH (JUD 카드)"
+  evidence: "src/loops/throughput-controller.ts"
+manual:
+  - "green-triage (a) 칸(같은 head 영수 ⊕ focused 0 ⊕ 병합) 을 한 묶음으로 JUD 에 서명 요청"
+owner: "JUD"
+lesson: "초록이 안 오르면 판정 묶음이 먼저 — 착지를 더 하는 것은 줄만 늘린다"
+source:
+  date: "2026-11-26"
+  refs: ["#40321"]
+  absorbed: "docs/conductor/FEATURE-SHIP-ACCELERATION.md §1c 지렛대 표"

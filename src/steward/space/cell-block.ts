@@ -46,6 +46,8 @@ export type CellBlockRow = {
   readonly kind?: string;
   /** BLOCK-AUTO-ANSWER — what the wait is about (`--about` · steward-mail.yaml blockAnswer.topics · absent = not said). */
   readonly about?: string;
+  /** BLOCK-ANSWER-RUNNER-STATUS — `--ref pr:<n>|run:<id>|cell:<id>` (what the steward's lookup reads · absent = none). */
+  readonly refs?: readonly string[];
   /** The exception mail sent at block time (the reply anchor). */
   readonly mailId?: number;
   /** IDLE-WITH-WORK-CLAIM-FOR — a WAIT PARK (idle-wake escalation): the hand keeps the cell (no owner/writer swap · no
@@ -100,7 +102,7 @@ export function blockState(block: CellBlockRow, seat: string, repliedAtMs: numbe
 export interface WorkBlockDeps {
   readonly now: () => number;
   readonly version: string;
-  readonly cells: () => readonly { readonly id: string; readonly status: string; readonly owner?: string; readonly writer?: { readonly seat: string } }[];
+  readonly cells: () => readonly { readonly id: string; readonly status: string; readonly owner?: string; readonly writer?: { readonly seat: string }; readonly dispatchKind?: string }[];
   /** seat → its coordinator scope (federation ladder). */
   readonly scopeOf: (seat: string) => string;
   readonly blocks: () => readonly CellBlockRow[];
@@ -129,7 +131,7 @@ export type WorkBlockResult =
 const ownerSeat = (owner: string | undefined): string => (owner ?? '').split('/')[0]!.trim().toUpperCase();
 
 /** `eln work block` — the caller's own yellow cell goes back to the board as blocked-on:<on>; one exception mail. */
-export function workBlock(seatRaw: string, cellId: string, input: { on: string; reason: string; kind?: string; about?: string }, deps: WorkBlockDeps): WorkBlockResult {
+export function workBlock(seatRaw: string, cellId: string, input: { on: string; reason: string; kind?: string; about?: string; refs?: readonly string[] }, deps: WorkBlockDeps): WorkBlockResult {
   const seat = seatRaw.trim().toUpperCase();
   const on = input.on.trim().toUpperCase();
   const reason = input.reason.replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -145,6 +147,10 @@ export function workBlock(seatRaw: string, cellId: string, input: { on: string; 
   const cell = deps.cells().find((c) => c.id === cellId);
   if (!cell) return { code: 5, line: `work block: no cell ${cellId} in ${deps.version}` };
   if (cell.status !== 'yellow') return { code: 5, line: `work block: ${cellId} is ${cell.status} — only an open (yellow) cell blocks` };
+  // ASSIGN-ONE-DOOR (HAND-23) — an umbrella / decision cell is not work: `work next` never hands it out nor keeps it as WIP 1, so
+  // there is nothing to park — the hand moves on (one consistent answer from both doors).
+  if (cell.dispatchKind === 'umbrella' || cell.dispatchKind === 'decision')
+    return { code: 2, line: `work block: ${cellId} is a ${cell.dispatchKind} cell — not work, nothing to park · eln work next hands you a READY cell (it never returns this one)` };
   const writing = !!deps.setWriter && cell.writer?.seat?.trim().toUpperCase() === seat && ownerSeat(cell.owner) !== seat;
   if (!writing && ownerSeat(cell.owner) !== seat) return { code: 5, line: `work block: ${cellId} is held by ${cell.owner ?? 'nobody'}, not ${seat}` };
   // A writer cell goes back to its owner's board (the coordinator stays owner) · an owned cell to the hand's coordinator.
@@ -172,6 +178,7 @@ export function workBlock(seatRaw: string, cellId: string, input: { on: string; 
     } catch { mailId = undefined; }
   }
   const about = (input.about ?? '').trim().toLowerCase();
-  deps.record({ op: 'block', at, version: deps.version, cell: cellId, by: seat, on, reason, kind, ...(about ? { about } : {}), ...(mailId !== undefined ? { mailId } : {}) });
+  const refs = [...new Set((input.refs ?? []).map((r) => r.trim()).filter(Boolean))];
+  deps.record({ op: 'block', at, version: deps.version, cell: cellId, by: seat, on, reason, kind, ...(about ? { about } : {}), ...(refs.length ? { refs } : {}), ...(mailId !== undefined ? { mailId } : {}) });
   return { code: 0, board, mailed, line: `blocked ${cellId} on ${on} — back on the ${board} board · now run \`eln work next\`` };
 }

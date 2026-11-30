@@ -57,11 +57,15 @@ describe('SIM model routing — seeds 1–5', () => {
       const r = rng(seed);
       const used = 0.5 + r() * 0.49;
       const share = (p: string) => (p === 'openai-codex' ? used : null);
-      // budget: over 95% → hard/medium step down to glm with a note; under → as scored
+      // HAND-MODEL-MIX (대표 11-30): easy = glm flash · medium = glm (codex never first) · hard = terra, over 95% → glm with a note.
+      // The tier stays the cell's difficulty whatever model the budget picks.
       for (const tier of ['hard', 'medium', 'easy'] as const) {
         const m = pickHandModel(tier, share);
-        if (used >= 0.95 && tier !== 'easy') { expect(m.model).toBe('glm-5.3'); expect(m.note).toContain('budget: openai-codex at'); }
-        else expect(m.tier).toBe(tier);
+        expect(m.tier).toBe(tier);
+        if (tier === 'easy') expect([m.provider, m.model, m.note]).toEqual(['glm', 'glm-5.3-flash', undefined]);
+        if (tier === 'medium') expect([m.provider, m.model, m.note]).toEqual(['glm', 'glm-5.3', undefined]);
+        if (tier === 'hard' && used >= 0.95) { expect(m.model).toBe('glm-5.3'); expect(m.note).toContain('budget: openai-codex at'); }
+        if (tier === 'hard' && used < 0.95) expect(m.model).toBe('gpt-6.1-terra');
       }
       // seatAssign writes the directive and puts the tier in the mail
       const seat = `TC-H-CX-${seed}`;
@@ -89,19 +93,20 @@ describe('SIM model routing — seeds 1–5', () => {
       expect(first?.model).toBe(want);
       expect(getSessionProvider(sessionId)?.model).toBe(want);
       expect(applySeatModelDirective({ root, seat, sessionId, lastAppliedAt: first!.at, select: sel })).toBe(null);
-      // next cell is docs → back to glm on the same session
+      // next cell is docs → glm flash on the same session
       now += 60_000;
       expect((await seatAssign({ seat, cellId: easy.id, actor: 'OP' }, deps)).ok).toBe(true);
       const second = applySeatModelDirective({ root, seat, sessionId, lastAppliedAt: first!.at, select: sel });
       expect(second?.tier).toBe('easy');
-      expect(getSessionProvider(sessionId)).toEqual({ provider: 'glm', model: 'glm-5.3' });
+      expect(getSessionProvider(sessionId)).toEqual({ provider: 'glm', model: 'glm-5.3-flash' });
     });
   }
 });
 
-// GLM-QUOTA (11-27 · status line «glm 5h 0% · week 100% ⚠») ⊕ FALLBACK-SUBSCRIPTION-FIRST (대표 11-28 12:3x): easy = glm under its
-// cap; at/over it → a SUBSCRIPTION with headroom (codex luna) before any paid credits; OpenRouter's z-ai/glm-5.3 only once codex is
-// full too. Read from the same snapshot the status line draws.
+// GLM-QUOTA (11-27 · status line «glm 5h 0% · week 100% ⚠») ⊕ FALLBACK-SUBSCRIPTION-FIRST (대표 11-28 12:3x) ⊕ HAND-MODEL-MIX
+// codex 보호 (OP 11-30 · pack protect_subscription [openai-codex] in easy · medium): medium = glm under its cap; at/over it →
+// OpenRouter's z-ai/glm-5.3 (paid) before codex; codex luna (subscription) only once OpenRouter is out too. easy has no codex:
+// glm flash → OpenRouter flash. Read from the same snapshot the status line draws.
 describe('easy tier under the Z.ai glm quota', () => {
   const snap = (zaiWeek: number, orLeft: number | null, orStatus = 'ok', codex: [number, number] = [76, 57]) => ({ ts: 1, accounts: [
     { provider: 'codex', account: 'team', usedPercent: codex[0], status: 'ok' }, { provider: 'codex', account: 'third', usedPercent: codex[1], status: 'ok' },
@@ -119,13 +124,16 @@ describe('easy tier under the Z.ai glm quota', () => {
   });
   const noCodexCredits = { creditsAllowed: (payer: string) => payer === 'openrouter' };
   test.each([
-    [40, 895, [76, 57], 'glm', 'glm-5.3', undefined],
-    [100, 895, [76, 57], 'openai-codex', 'gpt-6-luna', 'budget: glm at 100% (cap 95%) → openai-codex/gpt-6-luna (subscription headroom)'],
-    [100, 0, [76, 57], 'openai-codex', 'gpt-6-luna', 'budget: glm at 100% (cap 95%) → openai-codex/gpt-6-luna (subscription headroom)'],
-    [100, 895, [99, 98], 'openrouter', 'z-ai/glm-5.3', 'budget: glm at 100% (cap 95%) · openai-codex at 98% (cap 95%) → openrouter/z-ai/glm-5.3 (paid credits — no subscription headroom)'],
-  ] as const)('glm week %d%% · OR $%d · codex %j → %s/%s', (week, left, codex, provider, model, note) => {
+    ['medium', 40, 895, [76, 57], 'glm', 'glm-5.3', undefined],
+    ['medium', 100, 895, [76, 57], 'openrouter', 'z-ai/glm-5.3', 'budget: glm at 100% (cap 95%) → openrouter/z-ai/glm-5.3 (paid credits — openai-codex protected)'],
+    ['medium', 100, 0, [76, 57], 'openai-codex', 'gpt-6-luna', 'budget: glm at 100% (cap 95%) · openrouter at 100% (cap 95%) → openai-codex/gpt-6-luna (subscription headroom)'],
+    ['medium', 100, 895, [99, 98], 'openrouter', 'z-ai/glm-5.3', 'budget: glm at 100% (cap 95%) → openrouter/z-ai/glm-5.3 (paid credits — openai-codex protected)'],
+    ['hard', 100, 895, [76, 57], 'openai-codex', 'gpt-6.1-terra', undefined],
+    ['easy', 40, 895, [76, 57], 'glm', 'glm-5.3-flash', undefined],
+    ['easy', 100, 895, [76, 57], 'openrouter', 'z-ai/glm-5.3-flash', 'budget: glm at 100% (cap 95%) → openrouter/z-ai/glm-5.3-flash (paid credits — no subscription headroom)'],
+  ] as const)('%s · glm week %d%% · OR $%d · codex %j → %s/%s', (tier, week, left, codex, provider, model, note) => {
     const s = snap(week, left, 'ok', [...codex]);
-    const m = pickHandModel('easy', (p) => usedShareFromSnapshot(s, p), noCodexCredits);
+    const m = pickHandModel(tier, (p) => usedShareFromSnapshot(s, p), noCodexCredits);
     expect([m.provider, m.model]).toEqual([provider, model]);
     expect(m.note).toBe(note);
     if (m.none) throw new Error('expected a model');
@@ -135,7 +143,7 @@ describe('easy tier under the Z.ai glm quota', () => {
   test('every account over cap and OpenRouter balance gone → none · no paid bypass · no directive', () => {
     const m = pickHandModel('easy', () => 1, noCodexCredits);
     expect([m.none, m.provider, m.model]).toEqual([true, undefined, undefined]);
-    expect(m.note).toBe('budget: no candidate (glm at 100% (cap 95%) · openai-codex at 100% (cap 95%) · openrouter at 100% (cap 95%)) — no paid bypass · no directive');
+    expect(m.note).toBe('budget: no candidate (glm at 100% (cap 95%) · openrouter at 100% (cap 95%)) — no paid bypass · no directive');
     for (const tier of ['hard', 'medium'] as const) expect(pickHandModel(tier, () => 1, noCodexCredits).none).toBe(true);
     expect(directiveFor({ seat: 'S', cell: 'C', facts: { cellId: 'C', paths: ['docs/a.md'] }, usedShare: () => 1, by: 't', now: new Date(0), pick: noCodexCredits })).toBe(null);
   });
@@ -144,23 +152,39 @@ describe('easy tier under the Z.ai glm quota', () => {
     const glmOnly = { tiers: { hard: handPlan().tiers.easy.slice(0, 2), medium: handPlan().tiers.easy.slice(0, 2), easy: handPlan().tiers.easy.slice(0, 2) }, fallback: handPlan().fallback, source: 'pack' as const };
     const m = pickHandModel('easy', () => 0, { use: 'review', plan: glmOnly, ...noCodexCredits });
     expect([m.none, m.model]).toEqual([true, undefined]);
-    expect(m.note).toBe('budget: no model of easy may serve review (glm/glm-5.3 never for review · openrouter/z-ai/glm-5.3 never for review) — no directive');
+    expect(m.note).toBe('budget: no model of easy may serve review (glm/glm-5.3-flash never for review · openrouter/z-ai/glm-5.3-flash never for review) — no directive');
   });
   test('unknown usage is said as unknown, never as headroom', () => {
-    const m = pickHandModel('easy', () => null, noCodexCredits);
+    const m = pickHandModel('medium', () => null, noCodexCredits);
     expect([m.provider, m.model, m.via, m.note]).toEqual(['glm', 'glm-5.3', 'subscription-headroom', undefined]);
-    const n = pickHandModel('easy', (p) => (p === 'glm' ? 1 : null), noCodexCredits);
-    expect(n.note).toBe('budget: glm at 100% (cap 95%) → openai-codex/gpt-6-luna (subscription — usage unknown)');
+    const n = pickHandModel('hard', (p) => (p === 'openai-codex' ? 1 : null), noCodexCredits);
+    expect(n.note).toBe('budget: openai-codex at 100% (cap 95%) → glm/glm-5.3 (subscription — usage unknown)');
+    const o = pickHandModel('medium', (p) => (p === 'glm' ? 1 : null), noCodexCredits);
+    expect(o.note).toBe('budget: glm at 100% (cap 95%) → openrouter/z-ai/glm-5.3 (paid credits — balance unknown · openai-codex protected)');
   });
   test('the plan comes from the pack (hand_models) — tiers and fallback steps are YAML', () => {
     expect(handPlan().source).toBe('pack');
+    expect(handPlan().protect).toEqual({ payers: ['openai-codex'], tiers: ['easy', 'medium'] });
     expect(handPlan().fallback).toEqual(['subscription-headroom', 'credits-by-balance']);
-    expect(handPlan().tiers.easy.map(m => `${m.provider}/${m.model}@${m.accounts}`)).toEqual(['glm/glm-5.3@zai', 'openrouter/z-ai/glm-5.3@openrouter', 'openai-codex/gpt-6-luna@openai-codex']);
+    const row = (t: 'hard' | 'medium' | 'easy') => handPlan().tiers[t].map(m => `${m.provider}/${m.model}@${m.accounts}`);
+    // HAND-MODEL-MIX (대표 11-30 «glm flash 까지 섞어 · codex 구독을 아껴야 · 난이도별로») — literal rows of the shipped pack
+    expect(row('easy')).toEqual(['glm/glm-5.3-flash@zai', 'openrouter/z-ai/glm-5.3-flash@openrouter', 'glm/glm-5.3@zai', 'openrouter/z-ai/glm-5.3@openrouter']);
+    expect(row('medium')).toEqual(['glm/glm-5.3@zai', 'openrouter/z-ai/glm-5.3@openrouter', 'openai-codex/gpt-6-luna@openai-codex', 'openai-codex/gpt-6.1-terra@openai-codex']);
+    expect(row('hard')).toEqual(['openai-codex/gpt-6.1-terra@openai-codex', 'glm/glm-5.3@zai', 'openai-codex/gpt-6-luna@openai-codex', 'openrouter/z-ai/glm-5.3@openrouter']);
   });
   test('review never runs GLM (zai or OpenRouter) — whatever the budget', () => {
     for (const tier of ['hard', 'medium', 'easy'] as const) {
       const m = pickHandModel(tier, (p) => (p === 'openai-codex' ? 1 : 0), { use: 'review', ...noCodexCredits });
       expect((m.model ?? '').includes('glm')).toBe(false);
     }
+  });
+  // HAND-MODEL-MIX ⑤ (대표 «GLM 리뷰 금지»): every GLM row of the shipped pack (flash included) says review false, and with every
+  // budget open a review pick is codex or nothing — never glm-5.3 / glm-5.3-flash, on zai or OpenRouter.
+  test('every GLM row (flash too) is uses.review false · review picks only codex, budget wide open', () => {
+    const rows = (['hard', 'medium', 'easy'] as const).flatMap(t => handPlan().tiers[t]).filter(m => m.model.includes('glm'));
+    expect([...new Set(rows.map(m => `${m.provider}/${m.model} review=${m.uses.review}`))].sort()).toEqual([
+      'glm/glm-5.3 review=false', 'glm/glm-5.3-flash review=false', 'openrouter/z-ai/glm-5.3 review=false', 'openrouter/z-ai/glm-5.3-flash review=false']);
+    const picks = (['hard', 'medium', 'easy'] as const).map(t => pickHandModel(t, () => 0, { use: 'review', creditsAllowed: () => true }));
+    expect(picks.map(m => (m.none ? 'none' : `${m.provider}/${m.model}`))).toEqual(['openai-codex/gpt-6.1-terra', 'openai-codex/gpt-6-luna', 'none']);
   });
 });

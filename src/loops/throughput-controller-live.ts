@@ -22,9 +22,10 @@ import { dirname, join } from 'node:path';
 import { readHolds } from '../hold-ledger/hold-ledger.js';
 import { namedByHold } from '../judge-butler/body.js';
 import { ageMin, HOUR_MS, inWindow } from '../kit/kpi/index.js';
-import { boardLine, decideThroughput, executeThroughput, FROZEN_MIN, renderThroughputBlock, TARGET_GREENS_PER_H, TARGET_LANDS_PER_H,
+import { boardLine, decideThroughput, executeThroughput, FROZEN_MIN, renderThroughputBlock,
   type ThroughputActuators, type ThroughputSnapshot, type TpOpenPr, type TpReceipt, type TpRefusal } from './throughput-controller.js';
 import { hostsFor } from '../kit/resource-facts/index.js';
+import { liveLandSlots, liveThroughputTargets } from '../kit/stage-slots/live.js';
 import { headCommitTimes, livePrAgingPolicy, splitSupply } from '../kit/pr-aging/index.js';
 
 const HOUR = HOUR_MS;
@@ -179,9 +180,15 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   let judgeReady: ThroughputSnapshot['judgeReady'] = null;
   try {
     if (version && items) {
-      const { PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = await import('../release-loop/green-triage.js');
+      const { createDiskReceiptProbe, PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = await import('../release-loop/green-triage.js');
       const lanes = existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : [];
-      const candidates = triageGreen(version, items, readGreenTriageSources({ greenLanes: () => lanes })).rows.judge.map(r => ({ cell: r.id, prs: r.mergedPrs }));
+      const receiptProbe = createDiskReceiptProbe(PREGATE_GREEN_DIR);
+      const candidates = triageGreen(version, items, readGreenTriageSources({ greenLanes: () => lanes, receiptProbe })).rows.judge.map(r => ({
+        cell: r.id,
+        prs: r.mergedPrs,
+        ...(r.readiness ? { readiness: r.readiness } : {}),
+        ...(r.readinessDetail ? { readinessDetail: r.readinessDetail } : {}),
+      }));
       try {
         const holds = readHolds(roots.stateRoot, now);
         judgeReady = candidates.filter(candidate => !namedByHold(holds, candidate.cell, now));
@@ -283,11 +290,12 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
       ...(i.predecessors ? { predecessors: i.predecessors } : {}), ...(i.dispatchKind ? { dispatchKind: i.dispatchKind } : {}), updatedAt: i.updatedAt })))
       .filter(c => !!rows.find(i => i.id === c.id)?.doneCriterion).length;
   }
+  const targets = liveThroughputTargets();
   return {
     throughputCards: (await liveStewardCaps())?.throughputCards ?? null,
-    now: now.toISOString(), version, targets: { landsPerH: TARGET_LANDS_PER_H, greensPerH: TARGET_GREENS_PER_H },
+    now: now.toISOString(), version, targets: { landsPerH: targets.landsPerHour, greensPerH: targets.greensPerHour },
     landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.graphLands, greensLastHour, judgeReady, landsWithoutCell,
-    land: { readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: cfg.slots, mode: tick?.mode ?? null,
+    land: { readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: liveLandSlots()?.cap ?? cfg.slots, mode: tick?.mode ?? null,
       lastTickAgeMin: tick?.at ? Math.max(0, Math.round((nowMs - Date.parse(tick.at)) / 60_000)) : null, avgTickMin: ledger.avgTickMin },
     churn, openPrs, awaitingPregate: ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, judgesIdle, frozen, readyCells, ...(supplyVersion ? { supplyVersion } : {}), unmeasured,
   };
@@ -328,7 +336,11 @@ export async function runThroughputLive(roots: TpRoots, now: Date, stage: string
   const actuators = stage === 'live' ? liveThroughputActuators(roots, now.getTime()) : null;
   const did = await executeThroughput(verdict, actuators, stage);
   const line = boardLine(verdict);
+  // LIAISON-MAP (C): the one situation file every coordinator · loop · OP turn reads (same numbers, one source) — every run
+  try { (await import('../kit/liaison/live.js')).writeSituation(roots.stateRoot, snap); } catch { /* fail-open: turns read the previous file */ }
   if (stage === 'live') {
+    // LIAISON-MAP (B): land graph silent with PRs ready = the land-stall incident (owner + liaison-map subscribers hear it)
+    try { const dead = verdict.active.find(a => a.kind === 'land-dead'); (await import('../kit/liaison/live.js')).syncLandStall(roots.stateRoot, dead ? { signal: dead.signal } : null, now); } catch { /* fail-open */ }
     const p = throughputNowPath(roots.seatState); mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, `${line}\n\n${renderThroughputBlock(verdict, did)}\n`);
     mkdirSync(dirname(throughputLedgerPath(roots.stateRoot)), { recursive: true });

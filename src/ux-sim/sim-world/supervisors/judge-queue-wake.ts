@@ -4,6 +4,8 @@
 // on one board and one butler home (time moves · the butler restarts = a fresh memory on the same home). Only the outside is
 // faked: gh pr view, the receipt reader, the checklist write, the mail store (idempotent by key, as appendOnce) and the LLM
 // (one must, met). Five seeds per scene, both engines. Expectations are independent literals (rule 11).
+// JUD-LOOP-STANDARDS (CEO 11-30 18:4x): the judge tabs are absorbed — no wake mail to any judge seat; a security-4 cell without a
+// review goes to its author (judge-standards.yaml security4.unreviewed) · a HOLD-named cell waits on its HOLD. Lanes ⊕ KPI stay.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { wakeButler } from '../../../judge-butler/agent.js';
@@ -91,9 +93,8 @@ const wakes = (mails: readonly Mail[]): string[] => mails.filter(m => m.key.star
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'JQ-QUEUE-18',
-    title: '«judge now 18» · every judge seat IDLE → the butler signs the 12 that meet done-when itself · 2 security-4 ⊕ 2 HOLD-named wake the first judge seat (lane jud) · 2 E4 cells sit in lane evidence (never woken) · one queue for green-triage',
+    title: '«judge now 18» · every judge seat IDLE → the butler signs the 12 that meet done-when itself · 2 security-4 (unreviewed) → one review request each to the author · 2 HOLD-named wait on their HOLD (lane jud · judge tab wakes 0) · 2 E4 cells sit in lane evidence · one queue for green-triage',
     async run(ctx) {
-      const rota = loadJudgeQueuePolicy().rota;
       return scene(ctx, 'queue-18', async (seed) => {
         const base = 41000 + seed * 100; const stem = `JQ${seed}`;
         const ok = Array.from({ length: 12 }, (_, i) => ({ id: `${stem}-OK${i + 1}`, pr: base + i }));
@@ -109,11 +110,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const want = Object.fromEntries([...sec.map(c => [c.id, 'jud:security-4']), ...held.map(c => [c.id, 'jud:hold']), ...e4.map(c => [c.id, 'evidence:missing'])].sort());
         const got = Object.fromEntries(Object.entries(lanes(t)).sort());
         if (!same(got, want)) return fail('lanes', `seed ${seed} ${ctx.engine}: ${JSON.stringify(got)}`);
-        // the security-4 card already went to the L0 (= rota[0]) — it counts as wake #0, so only the HOLD cells get a jud-wake mail
-        const w = wakes(b.mails).sort();
-        const wantW = held.map(c => `jud-wake:${c.id}:0>${rota[0]}`).sort();
-        if (!same(w, wantW)) return fail('wakes', `seed ${seed} ${ctx.engine}: ${JSON.stringify(w)} (want ${JSON.stringify(wantW)})`);
-        if (!same(b.mails.filter(m => m.key.startsWith('security:')).map(m => m.to), [rota[0], rota[0]])) return fail('security-card', `seed ${seed} ${ctx.engine}: ${JSON.stringify(b.mails.map(m => [m.key, m.to]))}`);
+        // JUD-LOOP-STANDARDS: judge tab wakes 0 · the unreviewed security-4 cells → one review request each to their author (TC)
+        const w = wakes(b.mails);
+        if (w.length) return fail('wakes', `seed ${seed} ${ctx.engine}: ${JSON.stringify(w)} (want none)`);
+        if (!same(b.mails.filter(m => m.key.startsWith('security:')).map(m => m.to), ['TC', 'TC'])) return fail('security-card', `seed ${seed} ${ctx.engine}: ${JSON.stringify(b.mails.map(m => [m.key, m.to]))}`);
+        if (b.mails.some(m => /^JUD/u.test(m.to) || m.to === 'REVIEW-1')) return fail('judge-tab-mail', `seed ${seed} ${ctx.engine}: ${JSON.stringify(b.mails.map(m => [m.key, m.to]))}`);
         if (!t.queueKpi || t.queueKpi.butler !== 0 || t.queueKpi.jud !== 4 || t.queueKpi.evidence !== 2) return fail('kpi', `seed ${seed} ${ctx.engine}: ${JSON.stringify(t.queueKpi)}`);
         return null;
       });
@@ -121,39 +122,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'JQ-READBACK-NEXT-JUD',
-    title: 'a woken judge seat that does not start within readback (15 min) → the next judge seat · the seat that updates the cell = started, no more wakes · a cell no seat starts → down the whole rota then ONE card to the L0 · the wait age grows in the KPI',
+    title: 'JUD-LOOP-STANDARDS: two unreviewed security-4 cells across the whole old rota window (readback × rota + 4) → no wake to any judge seat ever · ONE review request per cell to its author · a cell the author reviews later is not re-mailed · the wait age still grows in the KPI',
     async run(ctx) {
       const p = loadJudgeQueuePolicy(); const rb = p.readbackMin; const rota = p.rota;
       return scene(ctx, 'readback', async (seed) => {
         const base = 42000 + seed * 100; const a = `RB${seed}-A`; const z = `RB${seed}-Z`;
         const b = board(ctx, `rb-${ctx.engine}-s${seed}`, ctx.engine, [yellow(a, base), yellow(z, base + 1)], [{ pr: base, cell: a, files: [SEC_FILE] }, { pr: base + 1, cell: z, files: [SEC_FILE] }]);
-        await b.tick(at(0));
-        await b.tick(at(rb - 1));
-        if (wakes(b.mails).length) return fail('early-wake', `seed ${seed} ${ctx.engine}: ${JSON.stringify(wakes(b.mails))}`);
-        await b.tick(at(rb));
-        const w1 = wakes(b.mails).sort();
-        if (!same(w1, [`jud-wake:${a}:1>${rota[1]}`, `jud-wake:${z}:1>${rota[1]}`])) return fail('no-next-seat', `seed ${seed} ${ctx.engine}: ${JSON.stringify(w1)}`);
-        // the second judge seat starts on A (its own update) — A is read back as started
-        Object.assign(b.cells.get(a)!, { updatedAt: at(rb + 2).toISOString(), updatedBy: `${rota[1]}`, evidence: `${b.cells.get(a)!.evidence} · ${rota[1]} 판정 착수` });
         let t: TickReport | null = null;
-        for (let k = 2; k <= rota.length + 1; k++) t = await b.tick(at(rb * k));
-        const aw = wakes(b.mails).filter(m => m.startsWith(`jud-wake:${a}:`));
-        if (!same(aw, [`jud-wake:${a}:1>${rota[1]}`])) return fail('started-rewoken', `seed ${seed} ${ctx.engine}: ${JSON.stringify(aw)}`);
-        const zw = wakes(b.mails).filter(m => m.startsWith(`jud-wake:${z}:`));
-        const wantZ = [...rota.slice(1).map((s, i) => `jud-wake:${z}:${i + 1}>${s}`), `jud-wake:${z}:escalate>${p.escalateTo}`];
-        if (!same(zw, wantZ)) return fail('rota', `seed ${seed} ${ctx.engine}: ${JSON.stringify(zw)} (want ${JSON.stringify(wantZ)})`);
-        await b.tick(at(rb * (rota.length + 4)));
-        if (wakes(b.mails).filter(m => m.startsWith(`jud-wake:${z}:`)).length !== wantZ.length) return fail('escalate-twice', `seed ${seed} ${ctx.engine}: ${JSON.stringify(wakes(b.mails))}`);
-        if (!t?.queueKpi || t.queueKpi.humanWaitMaxMin !== rb * (rota.length + 1)) return fail('wait-kpi', `seed ${seed} ${ctx.engine}: ${JSON.stringify(t?.queueKpi)}`);
+        for (let k = 0; k <= rota.length + 4; k++) t = await b.tick(at(rb * k), { restart: k % 2 === 1 });
+        if (wakes(b.mails).length) return fail('judge-wake', `seed ${seed} ${ctx.engine}: ${JSON.stringify(wakes(b.mails))}`);
+        const sec = b.mails.filter(m => m.key.startsWith('security:')).map(m => `${m.key}>${m.to}`).sort();
+        if (!same(sec, [`security:${a}>TC`, `security:${z}>TC`])) return fail('review-request', `seed ${seed} ${ctx.engine}: ${JSON.stringify(sec)}`);
+        if (!b.mails.find(m => m.key === `security:${a}`)!.body.includes(`elanous self review ${base}`)) return fail('review-command', `seed ${seed} ${ctx.engine}: ${b.mails.find(m => m.key === `security:${a}`)!.body}`);
+        if (b.mails.some(m => /^JUD/u.test(m.to) || m.to === 'REVIEW-1')) return fail('judge-tab-mail', `seed ${seed} ${ctx.engine}: ${JSON.stringify(b.mails.map(m => [m.key, m.to]))}`);
+        if (!t?.queueKpi || t.queueKpi.jud !== 2 || t.queueKpi.humanWaitMaxMin !== rb * (rota.length + 4)) return fail('wait-kpi', `seed ${seed} ${ctx.engine}: ${JSON.stringify(t?.queueKpi)}`);
         return null;
       });
     },
   },
   {
     id: 'JQ-EDGES',
-    title: 'edges: receipt on another head → not signed, lane evidence · a test file of a security-4 path → signed, the security-4 file itself never (misclassification 0) · two judges on one cell (JUD greens it mid-sign) → one green, the butler never double-signs · the butler restarts between ticks → no duplicate wake, the readback continues',
+    title: 'edges: receipt on another head → not signed, lane evidence · a test file of a security-4 path → signed, the security-4 file itself never (misclassification 0) · two judges on one cell (JUD greens it mid-sign) → one green, the butler never double-signs · the butler restarts between ticks → no wake to a judge seat, no duplicate review request (JUD-LOOP-STANDARDS)',
     async run(ctx) {
-      const p = loadJudgeQueuePolicy(); const rota = p.rota;
+      const p = loadJudgeQueuePolicy();
       return scene(ctx, 'edges', async (seed) => {
         const base = 43000 + seed * 100; const s = `ED${seed}`;
         const ids = { headMiss: `${s}-HEADMISS`, testOnly: `${s}-TESTONLY`, sec: `${s}-SEC`, race: `${s}-RACE` };
@@ -183,7 +174,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await b.tick(at(p.readbackMin), { restart: true });
         await b.tick(at(p.readbackMin + 1), { restart: true });
         const w = wakes(b.mails);
-        if (!same(w, [`jud-wake:${ids.sec}:1>${rota[1]}`])) return fail('restart-wakes', `seed ${seed} ${ctx.engine}: ${JSON.stringify(w)}`);
+        if (w.length) return fail('restart-wakes', `seed ${seed} ${ctx.engine}: ${JSON.stringify(w)}`);
         if (b.mails.filter(m => m.key === `security:${ids.sec}`).length !== 1) return fail('restart-card', `seed ${seed} ${ctx.engine}: ${JSON.stringify(b.mails.map(m => m.key))}`);
         return null;
       });

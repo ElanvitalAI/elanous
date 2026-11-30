@@ -361,7 +361,7 @@ describe('release checklist ledger', () => {
   test('CELL-PATH-GATE: dispatch kind persists apart from screen/postpub and leaves release gates unchanged', () => {
     root();
     addItem('9.9.9', { id: 'SCREEN', title: 'screen', kind: 'screen', dispatchKind: 'ops' });
-    addItem('9.9.9', { id: 'POST', title: 'postpub', kind: 'postpub', dispatchKind: 'measure', priority: 'P0' });
+    addItem('9.9.9', { id: 'POST', title: 'postpub', kind: 'postpub', dispatchKind: 'measure', priority: 'P0', doneProof: { universe: 'ops-synthetic', command: 'eln sim run postpub' } });
     addItem('9.9.9', { id: 'CODE', title: 'code', dispatchKind: 'code' });
     setItem('9.9.9', 'SCREEN', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
     setItem('9.9.9', 'CODE', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
@@ -653,7 +653,7 @@ describe('release checklist ledger', () => {
   test('postpub P0 노랑은 컷을 막지 않고, kind 없는 동일 칸은 P0 막힘으로 돌아온다', () => {
     root();
     const version = '9.9.9';
-    addItem(version, { id: 'POSTPUB-VERIFY', title: '발행 뒤 실측', kind: 'postpub', priority: 'P0' });
+    addItem(version, { id: 'POSTPUB-VERIFY', title: '발행 뒤 실측', kind: 'postpub', priority: 'P0', doneProof: { universe: 'ops-synthetic', command: 'eln sim run postpub' } });
     addItem(version, { id: 'READY', title: '발행 전 준비' });
     setItem(version, 'READY', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
     const logs: unknown[] = [];
@@ -684,7 +684,7 @@ describe('release checklist ledger', () => {
       ['POST-RED', 'red', undefined], ['POST-BLOCK', 'yellow', 'block'], ['POST-MOVE', 'yellow', 'move'],
       ['POST-ISSUE', 'yellow', 'known-issue'], ['POST-AUTO', 'yellow', undefined],
     ] as const) {
-      addItem(version, { id, title: id, kind: 'postpub', priority: 'P1' });
+      addItem(version, { id, title: id, kind: 'postpub', priority: 'P1', doneProof: { universe: 'ops-synthetic', command: 'eln sim run postpub' } });
       if (status !== 'yellow' || disposition !== undefined) setItem(version, id, { status, disposition }, 'MK');
     }
     addItem(version, { id: 'NORMAL', title: 'ordinary', priority: 'P1' });

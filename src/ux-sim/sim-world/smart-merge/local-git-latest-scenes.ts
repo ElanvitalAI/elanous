@@ -1,0 +1,395 @@
+// SIM-WORLD smart-merge · LATEST-LOCAL-GIT-SOURCE (0.4.2 P0).
+// Real temp bare origin + author clone + land clone + real refs/pull/<N>/head + instrumented fake gh counter:
+//   1) SM-LATEST-LOCAL-GIT-SOURCE: main landing · open PR head update · changed files · file overlap · land tick with 0 gh pr view calls.
+//   2) SM-LATEST-LOCAL-GIT-FAIL-STALE: fetch failure & stale local-git/snapshot fail closed (never false latest) · durable reason & recovery.
+//   3) SM-GH-GLOBAL-GRAPHQL-CAP: global GraphQL sum cap across seats + reserved lanes blocks reads once reached · writes & REST still pass.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { resolveLandPrNow } from '../../../cli/land-graph-cli.js';
+import { buildOverlapMap, loadOverlapPolicy, type FeatureNode } from '../../../kit/feature-overlap/index.js';
+import { localPrDiffFiles, localPrRefHead, spawnGit } from '../../../kit/feature-overlap/git.js';
+import {
+  ghGovernorPolicyPath, governGhRun, graphRunActor, parseGhGovernorPolicy,
+  type GhGovernorPolicy, type RawGhRun,
+} from '../../../kit/gh-governor/index.js';
+import {
+  assessLocalGitLatest, detectLocalPrLanded, detectLocalPrOverlap, readLocalGitLatestState, readLocalPrChangedFiles,
+  readLocalPrHead, readOpenPrSnapshot, readPrFromLocalLatest, refreshLocalGitLatest,
+  type LocalGitRunner, type OpenPrRecord, type SnapshotRun,
+} from '../../../kit/gh-governor/open-pr-snapshot.js';
+import { loadLivenessPolicy } from '../../../kit/pin-liveness/index.js';
+import { tickLand, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
+import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { GH_GOV_DEVICE, type GhGovDevice } from './gh-governor-scenes.js';
+
+const REPO = resolve(import.meta.dir, '../../../..');
+const T0 = Date.parse('2026-11-30T14:00:00.000Z');
+const TARGET = { slug: 'acme/latest-git' };
+const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
+const policyText = () => readFileSync(ghGovernorPolicyPath(REPO), 'utf8');
+
+function gitMust(cwd: string, args: readonly string[]): string {
+  // Source: bounded local-only git test helper (no network).
+  const r = spawnSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@example.test',
+      GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim@example.test',
+    },
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} rc=${r.status}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function writeRel(root: string, files: Record<string, string>): void {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+  }
+}
+
+interface LocalGitUniverse {
+  readonly stateRoot: string;
+  readonly origin: string;
+  readonly author: string;
+  readonly land: string;
+  pushPr(pr: number, branch: string, files: Record<string, string>, msg: string, fromRef?: string): string;
+  squashLandToMain(pr: number, branch: string, msg: string): string;
+}
+
+function makeGitUniverse(root: string, baseFiles: Record<string, string>): LocalGitUniverse {
+  const stateRoot = join(root, 'state');
+  const origin = join(root, 'origin.git');
+  const author = join(root, 'author');
+  const land = join(root, 'land');
+  mkdirSync(stateRoot, { recursive: true });
+  mkdirSync(origin, { recursive: true });
+  gitMust(origin, ['init', '--bare', '-b', 'main']);
+  gitMust(root, ['clone', '-q', origin, author]);
+  gitMust(author, ['checkout', '-q', '-b', 'main']);
+  writeRel(author, baseFiles);
+  gitMust(author, ['add', '.']);
+  gitMust(author, ['commit', '-q', '-m', 'init']);
+  gitMust(author, ['push', '-q', '-u', 'origin', 'main']);
+  gitMust(root, ['clone', '-q', origin, land]);
+
+  const pushPr = (pr: number, branch: string, files: Record<string, string>, msg: string, fromRef?: string): string => {
+    if (fromRef) {
+      gitMust(author, ['checkout', '-q', '-B', branch, fromRef]);
+    } else {
+      gitMust(author, ['checkout', '-q', branch]);
+    }
+    writeRel(author, files);
+    gitMust(author, ['add', '.']);
+    gitMust(author, ['commit', '-q', '-m', msg]);
+    gitMust(author, ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]);
+    gitMust(author, ['push', '-q', 'origin', `HEAD:refs/pull/${pr}/head`]);
+    return gitMust(author, ['rev-parse', 'HEAD']);
+  };
+
+  const squashLandToMain = (pr: number, branch: string, msg: string): string => {
+    gitMust(author, ['checkout', '-q', 'main']);
+    gitMust(author, ['merge', '--squash', '-q', branch]);
+    gitMust(author, ['commit', '-q', '-m', `${msg} (#${pr})`]);
+    gitMust(author, ['push', '-q', 'origin', 'main']);
+    return gitMust(author, ['rev-parse', 'HEAD']);
+  };
+
+  return { stateRoot, origin, author, land, pushPr, squashLandToMain };
+}
+
+async function withGov(ctx: SimWorldScenarioContext, body: (d: GhGovDevice) => Promise<SimWorldScenarioOutcome>): Promise<SimWorldScenarioOutcome> {
+  const d = ctx.device<GhGovDevice>(GH_GOV_DEVICE);
+  try { return await body(d); } finally { d.disposeAll(); }
+}
+
+export const localGitLatestScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'SM-LATEST-LOCAL-GIT-SOURCE',
+    title: 'latest-refresh syncs origin/main + refs/pull/N/head (API 0) → head/files/overlap/landing match locally with 0 gh pr view calls',
+    devices: [GH_GOV_DEVICE],
+    run: (ctx) => withGov(ctx, async (d) => {
+      const root = d.tmp();
+      const policy = parseGhGovernorPolicy(policyText());
+      const tag = `s${ctx.seed}`;
+      const sharedFile = `src/shared-${tag}.ts`;
+      const fileA = `src/feat-a-${tag}.ts`;
+      const fileA2 = `src/feat-a2-${tag}.ts`;
+      const fileB = `src/feat-b-${tag}.ts`;
+      const prA = 51000 + ctx.seed * 10 + 1;
+      const prB = 51000 + ctx.seed * 10 + 2;
+
+      const baseShared = ['export const top = 0;', '', '// mid-1', '// mid-2', '// mid-3', '// mid-4', '', 'export const bottom = 0;', ''].join('\n');
+      const aShared = ['export const top = 1;', '', '// mid-1', '// mid-2', '// mid-3', '// mid-4', '', 'export const bottom = 0;', ''].join('\n');
+      const bShared = ['export const top = 0;', '', '// mid-1', '// mid-2', '// mid-3', '// mid-4', '', 'export const bottom = 2;', ''].join('\n');
+      const u = makeGitUniverse(root, { [sharedFile]: baseShared });
+      const headA1 = u.pushPr(prA, `feat/a-${tag}`, { [sharedFile]: aShared, [fileA]: 'export const fa = 1;\n' }, 'feat A1', 'main');
+      const headB1 = u.pushPr(prB, `feat/b-${tag}`, { [sharedFile]: bShared, [fileB]: 'export const fb = 2;\n' }, 'feat B1', 'main');
+
+      let now = T0;
+      const ghCalls: string[] = [];
+      let ghPrViewCalls = 0;
+      const openRows: Array<{ number: number; headRefOid: string; headRefName: string; files: Array<{ path: string }> }> = [
+        { number: prA, headRefOid: headA1, headRefName: `feat/a-${tag}`, files: [{ path: fileA }, { path: sharedFile }] },
+        { number: prB, headRefOid: headB1, headRefName: `feat/b-${tag}`, files: [{ path: fileB }, { path: sharedFile }] },
+      ];
+      const fakeGh = (args: string[]): SnapshotRun => {
+        const label = `${args[0] ?? ''} ${args[1] ?? ''}`.trim();
+        ghCalls.push(label);
+        if (args[0] === 'pr' && args[1] === 'view') {
+          ghPrViewCalls++;
+          return { ok: false, exitCode: 99, stdout: '', stderr: 'FORBIDDEN: gh pr view called on land/pregate path' };
+        }
+        if (args[0] === 'pr' && args[1] === 'list') {
+          const payload = openRows.map(r => ({
+            number: r.number, headRefOid: r.headRefOid, headRefName: r.headRefName, baseRefName: 'main',
+            isDraft: false, state: 'OPEN', title: `PR ${r.number}`, author: { login: 'tc' }, body: `칸: CELL-${r.number}`, labels: [], files: r.files,
+          }));
+          return { ok: true, exitCode: 0, stdout: JSON.stringify(payload), stderr: '' };
+        }
+        return { ok: false, exitCode: 2, stdout: '', stderr: `unexpected gh call: ${label}` };
+      };
+
+      // 1) One shared snapshot read + one latest-refresh (API 0).
+      const snap1 = readOpenPrSnapshot(TARGET, { stateRoot: u.stateRoot, now: () => now, policy, run: fakeGh, sleep: () => {} });
+      const ref1 = refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, prNumbers: snap1.prs.map(p => p.number) });
+      if (!ref1.ok) return fail('refresh-1', ref1.reason);
+
+      // Verify local head, changed files, and overlap match exact git truth.
+      const qDeps = { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy };
+      const localA1 = readLocalPrHead(TARGET, prA, qDeps);
+      const filesA1 = readLocalPrChangedFiles(TARGET, prA, qDeps);
+      const overlap1 = detectLocalPrOverlap(TARGET, prA, prB, qDeps);
+      if (!localA1.ok || localA1.head !== headA1) return fail('head-a1', JSON.stringify(localA1));
+      if (!filesA1.ok || JSON.stringify(filesA1.files) !== JSON.stringify([fileA, sharedFile].sort())) return fail('files-a1', JSON.stringify(filesA1));
+      if (!overlap1.ok || JSON.stringify(overlap1.sharedFiles) !== JSON.stringify([sharedFile])) return fail('overlap-1', JSON.stringify(overlap1));
+
+      // Verify train-manager feature-overlap consumer reads synced refs & diffs with 0 fetches.
+      const overlapPolicy = loadOverlapPolicy();
+      const livenessPolicy = loadLivenessPolicy();
+      const gitTimeout = overlapPolicy.gitTimeoutMs;
+      const fmHeadA = localPrRefHead(spawnGit, u.land, prA, gitTimeout, policy.localGitLatest.prRefPrefix);
+      const fmHeadB = localPrRefHead(spawnGit, u.land, prB, gitTimeout, policy.localGitLatest.prRefPrefix);
+      const fmFilesA = fmHeadA ? localPrDiffFiles(spawnGit, u.land, 'refs/remotes/origin/main', fmHeadA, gitTimeout) : null;
+      const fmFilesB = fmHeadB ? localPrDiffFiles(spawnGit, u.land, 'refs/remotes/origin/main', fmHeadB, gitTimeout) : null;
+      if (fmHeadA !== headA1 || fmHeadB !== headB1 || !fmFilesA || !fmFilesB) return fail('feature-overlap-git', JSON.stringify({ fmHeadA, fmHeadB, fmFilesA, fmFilesB }));
+      const nodes: FeatureNode[] = [
+        { id: `pr:${prA}`, stage: 'ready', pr: prA, head: fmHeadA, files: fmFilesA, evidence: [{ source: 'push', atMs: now }] },
+        { id: `pr:${prB}`, stage: 'ready', pr: prB, head: fmHeadB, files: fmFilesB, evidence: [{ source: 'push', atMs: now }] },
+      ];
+      const omap = buildOverlapMap(nodes, overlapPolicy, livenessPolicy, now);
+      if (omap.edges.length !== 1 || JSON.stringify(omap.edges[0]!.files) !== JSON.stringify([sharedFile])) {
+        return fail('feature-overlap-edge', JSON.stringify(omap.edges));
+      }
+
+      // 2) Open PR head change: push a second commit to prA, run latest-refresh after 2m cadence (0 gh calls!).
+      const headA2 = u.pushPr(prA, `feat/a-${tag}`, { [fileA2]: 'export const fa2 = 2;\n' }, 'feat A2');
+      now += (policy.localGitLatest.refreshIntervalSec + 1) * 1000;
+      const ref2 = refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, prNumbers: [prA, prB] });
+      if (!ref2.ok) return fail('refresh-2', ref2.reason);
+      const resolvedA2 = resolveLandPrNow(prA, {
+        repo: { root: u.land, slug: TARGET.slug }, stateRoot: u.stateRoot, now: () => now, policy,
+        snapshot: { fetchedAt: now, prs: snap1.prs, source: 'cache' },
+      });
+      if (!resolvedA2 || resolvedA2.head !== headA2 || resolvedA2.state !== 'OPEN' || JSON.stringify(resolvedA2.files) !== JSON.stringify([fileA, fileA2, sharedFile].sort())) {
+        return fail('head-update-local', JSON.stringify(resolvedA2));
+      }
+
+      // 3) Main landing injection: squash-land prA into origin/main, run latest-refresh, run land tick — assert 0 gh pr view calls.
+      u.squashLandToMain(prA, `feat/a-${tag}`, 'feat: land A');
+      now += 10_000;
+      const ref3 = refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, prNumbers: [prA, prB], force: true });
+      if (!ref3.ok) return fail('refresh-3', ref3.reason);
+      const landedA = detectLocalPrLanded(TARGET, prA, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy });
+      const landedB = detectLocalPrLanded(TARGET, prB, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy });
+      if (!landedA.ok || !landedA.landed || landedA.basis !== 'squash-grep') return fail('landed-a', JSON.stringify(landedA));
+      if (!landedB.ok || landedB.landed) return fail('landed-b', JSON.stringify(landedB));
+
+      const afterA = resolveLandPrNow(prA, {
+        repo: { root: u.land, slug: TARGET.slug }, stateRoot: u.stateRoot, now: () => now, policy,
+        snapshot: { fetchedAt: now, prs: snap1.prs, source: 'cache' },
+      });
+      if (!afterA || afterA.state !== 'MERGED') return fail('prnow-merged', JSON.stringify(afterA));
+
+      // Land graph live tick using shared snapshot + resolveLandPrNow + prefetchHeads(refreshLocalGitLatest) — 0 gh pr view calls.
+      openRows.splice(0, 1); // prA merged
+      const snap2 = readOpenPrSnapshot(TARGET, { stateRoot: u.stateRoot, now: () => now, policy, run: fakeGh, sleep: () => {} });
+      const landDeps: LandDeps = {
+        now: () => new Date(now), stateRoot: u.stateRoot, mode: 'live', slots: 1,
+        listPrs: async () => snap2.prs.map((p): PrInfo => ({ number: p.number, head: p.headRefOid, base: 'main', draft: false, state: 'OPEN', title: p.title ?? '', author: 'TC', files: p.files.map(f => f.path), body: p.number === prB ? `after: #${prA}` : (p.body ?? '') })),
+        prNow: async (n) => resolveLandPrNow(n, { repo: { root: u.land, slug: TARGET.slug }, stateRoot: u.stateRoot, now: () => now, policy, snapshot: { fetchedAt: snap2.fetchedAt, prs: snap2.prs, source: snap2.source } }),
+        prefetchHeads: (prs) => { refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, prNumbers: prs.map(p => p.number) }); },
+        receipt: (n, h) => (n === prB && h === headB1 ? { dir: '/r', head: h, host: 'sim', focused: ['t.test.ts'], rawDir: '', focusedExit: 0 } : null),
+        olderReceiptHead: () => null,
+        focused: () => ({ pass: 5, fail: 0 }),
+        security: () => [],
+        land: async (p) => {
+          u.squashLandToMain(p.number, `feat/b-${tag}`, 'feat: land B');
+          refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, prNumbers: [p.number], force: true });
+          return { rc: 0, text: 'MERGED' };
+        },
+        post: () => {}, record: () => {},
+      };
+      const tick = await tickLand(landDeps);
+      ctx.recorder.event('smart-merge:latest-local-git-source', {
+        seed: ctx.seed,
+        ghPrViewCalls,
+        ghListCalls: ghCalls.filter(c => c === 'pr list').length,
+        headUpdated: resolvedA2.head === headA2,
+        a2FilesCount: resolvedA2.files.length,
+        overlapCount: overlap1.sharedFiles.length,
+        landedABasis: landedA.basis,
+        tickLanded: tick.landed,
+      });
+      if (tick.error || JSON.stringify(tick.landed) !== JSON.stringify([prB])) return fail('tick-land', JSON.stringify(tick));
+      if (ghPrViewCalls !== 0) return fail('gh-pr-view-nonzero', JSON.stringify({ ghPrViewCalls, ghCalls }));
+      return { ok: true };
+    }),
+  },
+  {
+    id: 'SM-LATEST-LOCAL-GIT-FAIL-STALE',
+    title: 'fetch failure and stale local-git/snapshot refuse false latest verdicts, record reason, and recover cleanly',
+    devices: [GH_GOV_DEVICE],
+    run: (ctx) => withGov(ctx, async (d) => {
+      const root = d.tmp();
+      const policy = parseGhGovernorPolicy(policyText());
+      const pr = 52000 + ctx.seed;
+      const u = makeGitUniverse(root, { 'src/core.ts': 'export const v = 1;\n' });
+      const head1 = u.pushPr(pr, `feat/f-${ctx.seed}`, { 'src/core.ts': 'export const v = 2;\n' }, 'feat v2', 'main');
+      const snapPrs: OpenPrRecord[] = [{
+        number: pr, headRefOid: head1, headRefName: `feat/f-${ctx.seed}`, baseRefName: 'main',
+        isDraft: false, state: 'OPEN', title: 'v2', author: { login: 'tc' }, files: [{ path: 'src/core.ts' }],
+      }];
+
+      let now = T0;
+      const okRef = refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, prNumbers: [pr] });
+      if (!okRef.ok) return fail('initial-refresh', okRef.reason);
+
+      // 1) Inject fetch failure: must fail closed (never report fresh latest) and record failure reason.
+      now += (policy.localGitLatest.refreshIntervalSec + 5) * 1000;
+      const brokenGit: LocalGitRunner = () => ({ status: 128, stdout: '', stderr: 'fatal: unable to access origin: simulated network down' });
+      const failRef = refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, prNumbers: [pr], git: brokenGit });
+      if (failRef.ok) return fail('expected-fetch-fail', JSON.stringify(failRef));
+      const assessFailed = assessLocalGitLatest(u.stateRoot, TARGET, policy, now);
+      const headWhileFailed = readLocalPrHead(TARGET, pr, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy });
+      const prNowWhileFailed = resolveLandPrNow(pr, {
+        repo: { root: u.land, slug: TARGET.slug }, stateRoot: u.stateRoot, now: () => now, policy,
+        snapshot: { fetchedAt: now, prs: snapPrs, source: 'cache' },
+      });
+      const stAfterFail = readLocalGitLatestState(u.stateRoot, TARGET);
+      if (assessFailed.ok || assessFailed.status !== 'failed' || !assessFailed.reason.includes('simulated network down')) return fail('assess-failed', JSON.stringify(assessFailed));
+      if (headWhileFailed.ok || headWhileFailed.status !== 'failed') return fail('head-while-failed', JSON.stringify(headWhileFailed));
+      if (prNowWhileFailed !== null) return fail('prnow-not-fail-closed', JSON.stringify(prNowWhileFailed));
+      if (!stAfterFail?.lastFailure || stAfterFail.failures !== 1 || !stAfterFail.lastFailure.reason.includes('simulated network down')) {
+        return fail('failure-not-recorded', JSON.stringify(stAfterFail));
+      }
+
+      // 2) Recovery: fetch succeeds again → lastRecovery recorded, lastError cleared, queries work.
+      const failAt = now;
+      now += 30_000;
+      const recRef = refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy, prNumbers: [pr] });
+      if (!recRef.ok || !recRef.recovered) return fail('recovery-failed', JSON.stringify(recRef));
+      const stRecovered = readLocalGitLatestState(u.stateRoot, TARGET);
+      if (!stRecovered?.lastRecovery || stRecovered.lastError !== null || stRecovered.lastRecovery.fromFailureAt !== failAt || !stRecovered.lastRecovery.previousReason.includes('simulated network down')) {
+        return fail('recovery-not-recorded', JSON.stringify(stRecovered));
+      }
+      const prNowRecovered = resolveLandPrNow(pr, {
+        repo: { root: u.land, slug: TARGET.slug }, stateRoot: u.stateRoot, now: () => now, policy,
+        snapshot: { fetchedAt: now, prs: snapPrs, source: 'cache' },
+      });
+      if (!prNowRecovered || prNowRecovered.head !== head1 || prNowRecovered.state !== 'OPEN') return fail('prnow-recovered', JSON.stringify(prNowRecovered));
+
+      // 3) Stale local-git-latest (past stale_max_sec) → fail closed.
+      const staleGitTime = now + (policy.localGitLatest.staleMaxSec + 5) * 1000;
+      const assessStale = assessLocalGitLatest(u.stateRoot, TARGET, policy, staleGitTime);
+      const prNowStaleGit = resolveLandPrNow(pr, {
+        repo: { root: u.land, slug: TARGET.slug }, stateRoot: u.stateRoot, now: () => staleGitTime, policy,
+        snapshot: { fetchedAt: staleGitTime, prs: snapPrs, source: 'cache' },
+      });
+      if (assessStale.ok || assessStale.status !== 'stale' || prNowStaleGit !== null) {
+        return fail('stale-git-not-refused', JSON.stringify({ assessStale, prNowStaleGit }));
+      }
+
+      // 4) Fresh local-git-latest + stale open-PR snapshot (past snapshot.stale_max_sec) → fail closed.
+      const freshAgainTime = staleGitTime + 5_000;
+      const refFresh = refreshLocalGitLatest(TARGET, { stateRoot: u.stateRoot, repo: u.land, now: () => freshAgainTime, policy, prNumbers: [pr], force: true });
+      if (!refFresh.ok) return fail('ref-fresh', refFresh.reason);
+      const oldSnapTime = freshAgainTime - (policy.snapshot.staleMaxSec + 30) * 1000;
+      const readStaleSnap = readPrFromLocalLatest(TARGET, pr, {
+        stateRoot: u.stateRoot, repo: u.land, now: () => freshAgainTime, policy,
+        snapshot: { fetchedAt: oldSnapTime, prs: snapPrs },
+      });
+      if (readStaleSnap.ok || readStaleSnap.status !== 'stale') return fail('stale-snap-not-refused', JSON.stringify(readStaleSnap));
+
+      ctx.recorder.event('smart-merge:latest-local-git-fail-stale', {
+        seed: ctx.seed,
+        failStatus: assessFailed.status,
+        failures: stAfterFail.failures,
+        recovered: recRef.recovered,
+        staleGitStatus: assessStale.status,
+        staleSnapStatus: readStaleSnap.status,
+      });
+      return { ok: true };
+    }),
+  },
+  {
+    id: 'SM-GH-GLOBAL-GRAPHQL-CAP',
+    title: 'global GraphQL sum cap across seats and reserved lanes blocks reads once reached while writes and REST still pass',
+    devices: [GH_GOV_DEVICE],
+    run: (ctx) => withGov(ctx, async (d) => {
+      const root = d.tmp();
+      const globalCap = 6 + (ctx.seed % 4);
+      const policy: GhGovernorPolicy = parseGhGovernorPolicy(
+        policyText()
+          .replace(/graphql_per_seat_per_hour: \d+/, 'graphql_per_seat_per_hour: 100')
+          .replace(/graphql_per_actor_per_hour: \d+/, 'graphql_per_actor_per_hour: 100')
+          .replace(/graphql_global_per_hour: \d+/, `graphql_global_per_hour: ${globalCap}`),
+      );
+      let spawned = 0;
+      const okRun = (): RawGhRun => { spawned++; return { status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }; };
+      const callers = [
+        { seat: 'HAND-A', actor: 'seat:HAND-A' },
+        { seat: 'HAND-B', actor: 'seat:HAND-B' },
+        { seat: 'JUD', actor: 'seat:JUD' },
+        { seat: 'OP', actor: graphRunActor('land-graph', `r${ctx.seed}`) },
+        { seat: 'OP', actor: graphRunActor('release-loop', `r${ctx.seed}`) },
+        { seat: 'OP', actor: 'actor:op-land-chain' },
+      ];
+      const preStatuses: number[] = [];
+      for (let i = 0; i < globalCap; i++) {
+        const who = callers[i % callers.length]!;
+        const r = governGhRun({ stateRoot: root, now: () => T0 + i * 1000, seat: who.seat, actor: who.actor, policy }, ['pr', 'view', String(53000 + i)], okRun);
+        preStatuses.push(r.status ?? -1);
+      }
+      const seatBlocked = governGhRun({ stateRoot: root, now: () => T0 + 60_000, seat: 'HAND-C', actor: 'seat:HAND-C', policy }, ['pr', 'view', '53999'], okRun);
+      const laneBlocked = governGhRun({ stateRoot: root, now: () => T0 + 61_000, seat: 'OP', actor: graphRunActor('land-graph', 'r-next'), policy }, ['pr', 'list'], okRun);
+      const writePasses = governGhRun({ stateRoot: root, now: () => T0 + 62_000, seat: 'HAND-C', actor: 'seat:HAND-C', policy }, ['pr', 'ready', '53999'], okRun);
+      const restPasses = governGhRun({ stateRoot: root, now: () => T0 + 63_000, seat: 'HAND-C', actor: 'seat:HAND-C', policy }, ['api', 'repos/acme/widget/pulls/1'], okRun);
+
+      ctx.recorder.event('smart-merge:gh-global-graphql-cap', {
+        seed: ctx.seed,
+        globalCap,
+        spawned,
+        seatRefused: seatBlocked.refused ?? null,
+        laneRefused: laneBlocked.refused ?? null,
+        writeStatus: writePasses.status,
+        restStatus: restPasses.status,
+      });
+      if (preStatuses.some(s => s !== 0)) return fail('pre-cap', JSON.stringify(preStatuses));
+      if (seatBlocked.status !== 75 || seatBlocked.refused !== 'budget' || !seatBlocked.stderr.toString().includes(`global GraphQL budget ${globalCap}/${globalCap} per hour`)) {
+        return fail('seat-not-global-blocked', seatBlocked.stderr.toString());
+      }
+      if (laneBlocked.status !== 75 || laneBlocked.refused !== 'budget' || !laneBlocked.stderr.toString().includes(`global GraphQL budget ${globalCap}/${globalCap} per hour`)) {
+        return fail('lane-not-global-blocked', laneBlocked.stderr.toString());
+      }
+      if (writePasses.status !== 0 || restPasses.status !== 0 || spawned !== globalCap + 2) {
+        return fail('write-or-rest-blocked', JSON.stringify({ w: writePasses.status, r: restPasses.status, spawned, globalCap }));
+      }
+      return { ok: true };
+    }),
+  },
+];

@@ -1519,3 +1519,43 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
     return reject(`체크아웃 확인 실패: ${String(error)}`);
   }
 }
+
+// ── RAIL-ACTOR-LEDGER: `eln self-update` is a request to the rail stage ledger (graphs/policies/stage-ledger/rail.yaml) ─────────
+// Every install path (release · checkout · --dev · --rollback · --catch-up · --auto) writes one request row (actor · why ·
+// approval · host · door) before it runs and one result row after. No actor → refused before anything moves ⊕ one incident to
+// the rail owner. --dry-run writes nothing (it moves nothing). The actor comes from env (ELANOUS_ACTOR · ELANOUS_TRACK ·
+// ELANOUS_SEAT) or a person at a terminal — env, not a flag, so an older build that a rollback lands on reads the same call.
+export function selfUpdateLedgerKind(options: Pick<SelfUpdateOptions, 'rollback' | 'catchUp' | 'auto' | 'dev'>): 'rollback' | 'catch-up' | 'auto' | 'install' | 'self-update' {
+  return options.rollback ? 'rollback' : options.catchUp ? 'catch-up' : options.auto ? 'auto' : options.dev ? 'install' : 'self-update';
+}
+
+/** The scheduled update service (update-auto: `self-update --restart --alert` · `--catch-up --seat <s> --restart --alert`) is its own
+ *  actor AUTO-UPDATE (update-auto UPDATE_ACTOR). A unit installed before RAIL-ACTOR-LEDGER has no ELANOUS_ACTOR in its plist/unit —
+ *  without this it would be refused on every run. `--alert` is the unattended-run flag only that unit passes; env and a terminal
+ *  person still win (the door asks them first). */
+export function selfUpdateFallbackActor(options: Pick<SelfUpdateOptions, 'auto' | 'alert'>): string | null {
+  return options.auto || options.alert ? 'AUTO-UPDATE' : null;
+}
+
+export async function runUpdateThroughRailLedger(
+  options: SelfUpdateOptions,
+  deps: Parameters<typeof runUpdateForInstallation>[1] & { ledger?: import('../kit/stage-ledger/rail-live.js').RailSeams & { env?: import('../kit/stage-ledger/rail-live.js').RailEnv } } = {},
+): Promise<SelfUpdateResult> {
+  if (options.dryRun) return runUpdateForInstallation(options, deps);
+  const { liveRailDoor } = await import('../kit/stage-ledger/rail-live.js');
+  const kind = selfUpdateLedgerKind(options);
+  const r = await liveRailDoor({ kind, door: `self-update${options.rollback ? ' --rollback' : options.catchUp ? ' --catch-up' : options.auto ? ' --auto' : options.dev ? ' --dev' : ''}`, target: options.expectedDesired ?? null,
+    fallbackActor: selfUpdateFallbackActor(options) },
+    async () => {
+      const result = await runUpdateForInstallation(options, deps);
+      const target = result.current ?? result.installedVersion ?? null;
+      return { value: result, rc: result.exitCode, target, detail: `${result.reason}${result.rolledBackTo ? ` · rolledBackTo ${result.rolledBackTo}` : ''}`.slice(0, 400) };
+    }, deps.ledger ?? {});
+  if (!r.refused) return r.value;
+  const result: SelfUpdateResult = { exitCode: 2, installedVersion: null, decision: null, restarted: false,
+    reason: `rail ledger refused: ${r.reason}${r.incidentKey ? ` · incident ${r.incidentKey}` : ''}` };
+  const out = deps.checkout?.out ?? console;
+  out.log(options.json ? JSON.stringify(result) : `self-update: ${result.reason}`);
+  try { debug.log('self-update', 'ledger-refused', { kind, reason: r.reason, incident: r.incidentKey }); } catch { /* observe only */ }
+  return result;
+}

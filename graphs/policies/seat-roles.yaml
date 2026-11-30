@@ -27,6 +27,8 @@
 #           a `kind: coordinator` row is a coordinator and a `scope` row is that coordinator's hand wherever its pane sits — so
 #           `eln work next`, the hand pool, the ✋ ladder and the idle-with-work KPI share ONE coordinator definition (PR 2).
 #           A ✋ goes to the ladder parent; a claim's lease is work-pull.yaml writer.lease_min (no per-seat override).
+#   home_workspace — optional (DSP-DISPATCHER · 대표 11-30 10:1x). The els workspace the seat's own tab sits in when it is not
+#           named after the seat (TC → OP: the HQ space). Absent = its own name (a coordinator) · hands = hands.home_workspace.
 # runtime (eln | codex | claude-code), host and the pane binding stay in the live registry <seat-state>/seat-registry.json
 # (written by `els seat` / `els up` / els tab and pane close from the live els panes · read by `els seat` to launch) — the seat contract (kit/seat-area/contract.ts) joins that row
 # with the rule here; `eln seat boot <seat>` renders it and `eln seat contract` lists every bound seat ⊕ anomalies.
@@ -50,12 +52,27 @@ naming:
   judge:
     prefix: JUD
 
+# Spaces (대표 11-30 10:1x · 내부 문서 `FEDERATION-ORG` 공간 원칙): OP = HQ (OP · sub-coordinators BRD · TC · (JUD) · OP's
+#   direct loop agents COS · DSP · MK · UX) · HND = the worker pool only · SUP = infra loop agents (guardian · DOC · train manager
+#   · judge butler · release manager · supervisor auditor). The old TC space empties (its hands went to HND) — closing an empty
+#   space is operations' job, not this file's.
 # Where hands live (대표 12:2x): the shared pool's own space, not a coordinator's — every hand tab sits in this els workspace,
 # pulls from every coordinator's board from there and never moves. A workspace name, resolved to the els workspace's id
 # (the els journal is the id ledger); when it does not exist yet the first hand the burst door opens creates it. The pool's
 # owner-supervisor is the guardian (HAND-POOL-LEDGER-SCALE).
 hands:
   home_workspace: HND
+
+# REMOTE-HAND-HND-POOL ③ (대표 11-30 09:4x «원격 탭도 이모지 + 소속을 표현»): how a seat reads on the operator screens (the els side
+# list) — display only. The seat id stays the identity (mail · ledger · registry row · pane seat) and the stored tab label is not
+# touched. {seat} = the id · {host} = the host the pane runs on (remote only). A local non-hand seat (OP · COS · BRD · loop tabs)
+# keeps its own name. Operator screens only — product UX text stays English and emoji-free here (src/kit/seat-area/display.ts).
+display:
+  hand:
+    local: "🖐️ {seat}"
+    remote: "🛰️ {seat} · {host}"
+  seat:
+    remote: "{seat} · {host}"
 
 default:
   kind: hand
@@ -66,9 +83,12 @@ seats:
     kind: coordinator
     pool: false
   TC:
-    # Engineering lead — takes any code cell when idle (unchanged from the pre-policy board).
+    # Engineering lead — DSP-DISPATCHER (대표 11-30 10:0x): «how to build it right» only (technical judgment · design · build
+    # quality · the technical ✋ first responder). It neither assigns cells (DSP does) nor is handed general cells (pool false ·
+    # its own cells still fit). Its tab sits in the OP space (HQ).
     kind: coordinator
-    pool: true
+    pool: false
+    home_workspace: OP
   MK:
     # 내부 문서 `MK` · seat-state/MK/ROLE.md: everything said outside — website · public docs · release notes · marketing.
     kind: coordinator
@@ -124,23 +144,28 @@ seats:
   HAND-*:
     kind: hand
     pool: true
-  # Legacy hand tabs (HAND-TAB-ONE-CONTRACT) until `eln seat rename` moves them to HAND-<nn>: the TC hand pool.
+  # Legacy hand tabs (HAND-TAB-ONE-CONTRACT) until `eln seat rename` moves them to HAND-<nn>. DSP-DISPATCHER (대표 11-30 10:0x):
+  # no longer TC's own hands — the shared HND pool like every HAND-<nn> (no scope · DSP assigns · a technical ✋ still reaches TC
+  # through hand-routes.yaml). TUI hands and MVP-B likewise.
   TC-H-*:
     kind: hand
     pool: true
-    scope: TC
-  # TUI hands and MVP-B sit in the TC workspace today (ladder 11-29) — declared so a pane moved out of it keeps its board.
   HAND-TUI-*:
     kind: hand
     pool: true
-    scope: TC
   MVP-B:
     kind: hand
     pool: true
-    scope: TC
   # ADMIN (seat-state/ADMIN/ROLE.md): company administration under OP — deadlines, filings, renewals. Never a pool hand
   # (11-29: 113 steward assigns refused, KPI counted it «idle with work»); its ✋ and reports go to OP.
   ADMIN:
+    kind: hand
+    pool: false
+    scope: OP
+  # BRD (대표 11-30 · 판·피처 서브 조율자 · eln tab in the OP space · was BOARD — the registry keeps BOARD as an alias): keeps OP's board — cell hygiene, ready supply (the throughput
+  # lever L-SUPPLY · op-world.yaml top_blocker ready-drought). Never a pool hand: the stewards must not push general cells at
+  # it (same shape as ADMIN); its ✋ and reports go to OP. It reads the HQ context bus as a coordinator (org/org-map.ts DEFAULT_ORG).
+  BRD:
     kind: hand
     pool: false
     scope: OP

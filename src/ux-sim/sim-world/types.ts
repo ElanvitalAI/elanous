@@ -10,7 +10,7 @@
 import type { IncidentClaimStore } from '../../supervision/incident-claim.js';
 
 /** The reserved `sim world run` ids. `all` expands to every pack in this order. */
-export const SIM_WORLD_IDS = ['memory', 'ta', 'graph', 'supervisors', 'seat-mail', 'capsule-events', 'seat-mail-roundtrip', 'worker', 'op-channel', 'router-cost', 'toolbatch', 'els', 'els-remote', 'member-journey', 'machine-infra', 'fed-org', 'llm-route', 'smart-merge', 'alloc-budget', 'guardian'] as const;
+export const SIM_WORLD_IDS = ['memory', 'ta', 'graph', 'supervisors', 'seat-mail', 'capsule-events', 'seat-mail-roundtrip', 'worker', 'op-channel', 'router-cost', 'toolbatch', 'els', 'els-remote', 'member-journey', 'machine-infra', 'fed-org', 'llm-route', 'smart-merge', 'alloc-budget', 'guardian', 'judging'] as const;
 export type SimWorldPackId = typeof SIM_WORLD_IDS[number];
 export type SimWorldReservedId = SimWorldPackId | 'all';
 
@@ -190,6 +190,8 @@ export interface SimWorldSummary {
   readonly only: string | null;
   readonly worlds: readonly SimWorldPackId[];
   readonly mainSha: string | null;
+  /** Checkout commit where the simulation ran (SIM-AT-LAND-NOT-RAIL PR-head binding); absent on older receipts. */
+  readonly sourceHead?: string | null;
   /** The base expectation table this run was judged against (--expect-base), so --replay judges against the same one. */
   readonly expectBase: { readonly path: string; readonly sha256: string; /** OP #127293: 'table-sha256/1' = resolved-table hash; absent = legacy raw-file hash. */ readonly hashKind?: 'table-sha256/1' } | null;
   readonly counts: Readonly<Record<SimWorldVerdict, number>>;

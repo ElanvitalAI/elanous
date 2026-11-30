@@ -52,11 +52,20 @@ export function makeCommands(view: ButlerView, ports: ButlerPorts, verdicts: Rea
       const c = cellOf(id);
       if (!c) return { ok: false, line: `${id}: 없는 칸` };
       if (view.actable === false) return { ok: false, line: `${c.id} 서명 거절 — ${view.version} 은 지금 판이 아니다(${view.targetWhy ?? 'off-target'})` };
-      const fresh = ports.readCell(c.id) ?? c;
+      const fresh = ports.readCell(c.id);
+      if (!fresh) return { ok: false, line: `${c.id} 서명 거절 — 없는 칸` };
       if (fresh.status === 'green') return { ok: true, line: `${c.id} 이미 초록(${fresh.updatedBy ?? '?'})`, ref: `cell:${c.id}` };
       // The hand callback runs inside an existing tick; avoid a nested tick overwriting its state.
       if (opts.forwardOnly) return { ok: false, line: `${c.id} 서명 거절 — 진행 중인 판정 완료 후 다시 요청 · JUD 확인` };
-      const result = await runTick(view, ports, { signOnly: c.id });
+      // Door: reject currently missing deterministic prerequisites before entering the butler tick.
+      // Never cache a refusal: a newly landed receipt must be usable on the next request.
+      if (fresh.status !== 'yellow') return { ok: false, line: `${c.id} 서명 거절 — now ${fresh.status}` };
+      const facts = ports.freshFacts(fresh);
+      const door = judgeCell(fresh, facts);
+      if (door.kind === 'missing') return { ok: false, line: `${c.id} 서명 거절 — ${door.why}` };
+      // Security continues through the normal escalation path; the executor re-reads again before signing.
+      const currentView = { ...view, cells: view.cells.map(cell => cell.id === c.id ? fresh : cell), prFacts: new Map([...view.prFacts, ...facts]) };
+      const result = await runTick(currentView, ports, { signOnly: c.id });
       if (result.signed.includes(c.id)) return { ok: true, line: `${c.id} 초록 서명`, ref: `cell:${c.id}` };
       const why = result.signRefused.find(x => x.cell === c.id)?.why ?? result.notSigned.find(x => x.cell === c.id)?.why ?? verdicts.get(c.id)?.why ?? '판정 조건 미충족';
       const displayWhy = why.replace(/^re-judge: (?:missing|security) — /u, '').replace(/^security-4 → JUD\/Terra — /u, '').replace(/^a registered HOLD names this cell/u, '등록된 HOLD 가 덮고 있다');

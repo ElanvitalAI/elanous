@@ -128,7 +128,7 @@ describe('sim: subject event → wake → action → KPI (seeds)', () => {
     expect(planned.length).toBe(r.kpi!);
     expect([...h.runs.values()].some(x => x.zombie)).toBe(true);
   });
-  test('subject lost: 3 unreadable ticks → one reattach proposal to L0 (not idle) · reading again resets', async () => {
+  test('subject lost (LOOP-READ-INCIDENT · no ledger port): 3 unreadable ticks → one incident mail to GUARDIAN (never a question to the L0) · reading again resets', async () => {
     const h = harness(4);
     const lost: AgentBody = { ...h.body, observe: () => ({ kpi: null, subjects: [], facts: ['run ledger gone'] }) };
     let t = new Date('2026-11-27T10:00:00Z');
@@ -137,12 +137,15 @@ describe('sim: subject event → wake → action → KPI (seeds)', () => {
     expect(reports.map(r => r.subjectLost === true)).toEqual([false, false, true, false, false]);
     const cards = h.posts.filter(p => p.key.startsWith('subject-lost:'));
     expect(cards.length).toBe(1);
-    expect(cards[0]!.to).toBe('TC');
+    expect(cards[0]!.to).toBe('GUARDIAN');
     expect(cards[0]!.body).toContain('toy runs');
+    expect(cards[0]!.body).toContain('run ledger gone');
+    expect(h.posts.filter(p => p.to === 'TC').length).toBe(0);
     expect(h.memory.cases(100).filter(c => c.kind === 'subject-lost').length).toBe(1);
-    expect(h.spoken.some(l => l.startsWith('❓'))).toBe(true);
+    expect(h.spoken.some(l => l.startsWith('🚨'))).toBe(true);
     await tickAgent(h.card, h.body, h.ports, t); // readable again
     expect(h.memory.readState().unknownTicks).toBe(0);
+    expect(h.memory.readState().lostIncident).toBeNull();
   });
   test('subject lost: a threshold lowered below the running count mid-outage alerts once on the next tick (Terra #40447 r3)', async () => {
     const h = harness(4);
@@ -152,7 +155,7 @@ describe('sim: subject event → wake → action → KPI (seeds)', () => {
     for (let i = 0; i < 4; i++) flags.push((await tickAgent(h.card, lost, h.ports, at(i * 10), { policies: { subject_lost_ticks: 6 } })).subjectLost === true);
     for (let i = 4; i < 7; i++) flags.push((await tickAgent(h.card, lost, h.ports, at(i * 10), { policies: { subject_lost_ticks: 2 } })).subjectLost === true);
     expect(flags).toEqual([false, false, false, false, true, false, false]);
-    expect(h.posts.filter(p => p.key.startsWith('subject-lost:')).map(p => p.to)).toEqual(['TC']);
+    expect(h.posts.filter(p => p.key.startsWith('subject-lost:')).map(p => p.to)).toEqual(['GUARDIAN']);
     expect(h.memory.readState().unknownTicks).toBe(7);
     await tickAgent(h.card, h.body, h.ports, at(70)); // reads again → a new outage may alert again
     for (let i = 8; i < 10; i++) await tickAgent(h.card, lost, h.ports, at(i * 10), { policies: { subject_lost_ticks: 2 } });

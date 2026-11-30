@@ -46,7 +46,37 @@ kpi:
   wakesPerHourMax: 20
 
 # Digest cadence — every mail with verdict digest rides one turn per window.
+# SEAT-QUEUE-PRIORITY-LANES (대표 11-30 05:3x): the recipient's TUI queue ripens a digest / record-only row on THIS window only
+# (src/tui/core/queue.ts digestWindowMs) — never because the coordinator paused for one second between two turns (OP 11-30:
+# 64 turn ends · next mail turn within 1 s at 95% of them · info 67% of the mail rode every turn · request/decision p50 9–12 min).
+# Inside a bundle turn the mail that must act (P0 · P1 · results) goes first; digest rows follow once their window passed.
+# Lanes: P0 (crown · ✋ · alert · decision) = steer into the running turn (unchanged) · P1 request = next turn boundary ·
+# digest / record-only = this window.
 digestMinutes: 10
+
+lanes:
+  # P1 (request · decision · question · result · not a notice) at a busy coordinator's turn boundary: it joins the next
+  # bundle after waiting at most this long (0 = the very next turn boundary · was a hard-coded 3 min · OP 11-30 request
+  # p50 518 s · decision p50 723 s). P0 is unchanged: it steers into the running turn (≤ 59 s measured).
+  p1JoinWithinSeconds: 0
+
+# SEAT-QUEUE-PRIORITY-LANES ④ — the 60-s safety net (src/msg/msg-mail-fallback.ts): this many consecutive knocks that neither
+# landed nor met a busy pane = ONE incident mail from COS (was STEWARD-MAIL) to incidentTo (the steward's supervisor · graphs/triggers/
+# steward-mail.yaml supervisors). A busy pane is alive and not counted; a received mail or a landed knock clears the count.
+wakeConfirm:
+  failuresToIncident: 3
+  incidentTo: GUARDIAN
+
+# SEAT-QUEUE-RESET · automatic (대표 11-30 06:0x) — a recipient whose unread ledger mail stays above unreadOver for sustainMinutes
+# is reset by the steward itself through the outside door (`eln seat queue reset` · src/msg/seat-queue-reset.ts): every unread
+# mail outside `keep` folds into ONE card (msg clear receipt · undo), the TUI drops them at its next turn boundary, ONE
+# incident goes to wakeConfirm.incidentTo. OUTCOME: the TUI's boundary report shows seat mail ≤ kept (⊕ the card and its
+# notice) — no report within outcomeMinutes = one follow-up incident (src/kit/mail-route/steward-queue-reset.ts).
+queueReset:
+  unreadOver: 30
+  sustainMinutes: 20
+  outcomeMinutes: 30
+  keep: [crown, p0, p1, hand-raise, decision]
 # A repeat = same sender · same kind · same subject (pr / cell / block / correlation / thread / first ref) — or the same
 # body — inside this window. The first one keeps its verdict; the repeats are record-only.
 duplicateWindowMinutes: 30
@@ -95,10 +125,31 @@ recordOnly:
 blockAnswer:
   answerFor: [OP]
   # `eln work block --about <topic>` — what the wait is about (structured · optional).
-  topics: [assign, receipt, writer, launch-path, money, security, irreversible, scope, other]
+  topics: [assign, receipt, writer, launch-path, runner, board, money, security, irreversible, scope, other]
   crownTopics: [money, security, irreversible, scope]
   escalateKinds: [approval, hold]
+  # BLOCK-ANSWER-RUNNER-STATUS (대표 11-30 09:2x «BRD 가 3개가 블록인데 왜 OP 에게 안 갔나») — 11-30 00:0x BRD's 4 blocks on TC/JUD
+  # and 27 of 69 overnight ✋ asked the same thing: «the existing runner's owner · host/run/HEAD · raw output · receipt path».
+  # The answer is a ledger lookup, not anyone's judgement, so these patterns answer for EVERY awaited seat (not only answerFor):
+  #   E (--about runner) = the run doctor's lookup (open PRs naming the cell or `--ref pr:` · land ledger · RES PREGATE-GREEN
+  #     receipts · run ledger `--ref run:` · the cell's writer) → live → the cell goes to the pool · none / stale → the hand runs it
+  #   F (--about board)  = the canonical board (HQ · activeBoardVersion · the cell's status · owner · writer)
+  openPatterns: [E, F]
+  # The signer of the answer mail per pattern (a declared system sender) · absent = the steward's address.
+  answerBy: { E: RUN-DOCTOR }
+  # topic → the lookup the live facts reader runs (src/kit/mail-route/runner-status.ts · block-answer-live.ts liveLookups).
+  lookups: { runner: runner-status, board: board-canon }
+  # QA retro 11-30 09 (seat-state/OPS/qa-retro/20261130-09.md): 77% of blocks carry no --about. The door infers it from structure:
+  # another seat writes the cell, or an open PR names it → whenHeld (the runner lookup answers) · else otherwise (no rule · waits).
+  inferAbout: { kinds: [question], whenHeld: runner, otherwise: other }
+  # The one successor sentence (`eln work who` · the E answer · the ✋ DEPENDENCY_WAIT answer) — 1,355 of 2,439 questions in 24 h
+  # were «who writes this cell now · may I take over» with this answer.
+  successor: "단일 승계자 = 너: 기존 작성자에게 인계 요청 1회(eln msg post --to <작성자> --refs cell:<칸>) · 30분 무응답이면 보존 사본(가지 push 또는 diff 파일 + SHA)을 칸 근거에 남기고 인수 · 재발사가 아니다."
   rules:
+    - { pattern: E, when: { about: runner, runner: live }, action: release }
+    - { pattern: E, when: { about: runner, runner: stale }, action: proceed }
+    - { pattern: E, when: { about: runner, runner: none }, action: proceed }
+    - { pattern: F, when: { about: board }, action: proceed }
     - { pattern: A, when: { otherWip: true }, action: release }
     - { pattern: A, when: { ownPr: true }, action: proceed }
     - { pattern: A, when: { about: assign }, action: release }
@@ -117,6 +168,9 @@ blockAnswer:
     C-release: "다른 자리가 이 칸을 쓰는 중이다(writer 임대 또는 열린 PR · lease 안). 기다리지 말고 풀로 돌린다 — 너는 다음 칸(eln work next)."
     C-proceed: "45분 진척 없는 writer·240분 지난 PR 은 끝난 것이다 → 네가 이어받는다(기존 가지 위에서). 설계 세부는 손 판단."
     D-proceed: "TA 발사 불필요 — 손이 직접 구현한다(ROLE.md). 감독자 구현이면 플러그인(agent.yaml)로."
+    E-release: "수행선 조회(런 닥터 · 열린 PR·런 원장·착지 원장·PREGATE-GREEN 영수·writer): 같은 일의 수행선이 살아 있다 — 기다리지 말고 이 칸은 풀로, 너는 eln work next. 그 수행선의 결과는 칸 근거로 온다."
+    E-proceed: "수행선 조회(런 닥터 · eln work who <칸> 과 같은 조회 · 열린 PR·런 원장·착지 원장·PREGATE-GREEN 영수·writer): 살아 있는 수행선이 없다 — 단일 승계자 = 너, 네가 실행한다(재발사 아님 · 기존 가지·WIP 가 있으면 인계 요청 1회 · 30분 무응답이면 보존 사본 남기고 그 위에서 잇는다). 실행 HEAD·명령·exit·원출력을 칸 근거에 붙이면 손 몫 끝 · 서명은 JUD 판정 줄(기다리지 않는다)."
+    F-proceed: "정본 판 = HQ 판(activeBoardVersion · eln release checklist status) — 로컬 호스트·알림이 다르게 보이면 로컬 값은 정본이 아니다. 원격 손은 판·우편·work 를 HQ 도구 경로로 읽는다(#40930 REMOTE-HAND-HQ-STATE · 래퍼 eln 의 msg/work/release checklist → eln work hq-tool). 칸이 네 것이면 계속, 아니면 eln work release <칸> 뒤 eln work next."
 
 # Mail that reaches digest with one of these kinds (or no kind) has no structured «act now» signal: Jev is asked.
 jev:

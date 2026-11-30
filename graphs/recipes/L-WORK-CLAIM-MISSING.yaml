@@ -1,0 +1,22 @@
+# L-WORK-CLAIM-MISSING — `eln work claim` 없음 — 손이 없는 명령으로 일을 집으려 함
+schema: recipe/1
+id: L-WORK-CLAIM-MISSING
+title: "`eln work claim` 없음 — 손이 없는 명령으로 일을 집으려 함"
+signals:
+  - { source: cli, match: "unknown command 'claim'" }
+  - { source: log, match: "work claim" }
+words: ["work claim", "일감", "pull", "claim"]
+check:
+  - "eln work next"
+device:
+  state: missing
+  name: "work claim 별칭 또는 자리 프롬프트의 문 이름 정정"
+  cell: "WORK-CLAIM-ALIAS"
+manual:
+  - "일을 집는 문은 eln work next 하나 (WIP 1 · exit 3 = 일감 0 · exit 4 = 진행 칸 계속)"
+owner: "TC"
+lesson: "자리 프롬프트가 부르는 명령 이름과 CLI 가 다르면 손이 조용히 논다"
+source:
+  date: "2026-11-30"
+  refs: ["src/index.ts work next", "src/llm/seat-action-stationarity.ts"]
+related: [L-SUPPLY]

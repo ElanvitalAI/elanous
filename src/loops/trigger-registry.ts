@@ -52,6 +52,8 @@ export type LegacyDecl =
  */
 export interface ConditionDecl {
   predicate: Predicate;
+  edgeRecheckMin?: number;
+  expiresAt?: string;
   cooldownMin: number;
   maxWaitMin?: number;
   maxWaitAt?: string;
@@ -137,7 +139,12 @@ export interface TriggerTickDeps {
   outcomes?: Readonly<Record<string, OutcomeProbe>>;
   /** Who else hears an outcome alarm besides the graph owner (default OP). */
   outcomeCc?: string;
+  /** Seam for sims: read one run's liveness. Default = the graph run ledger under `vars.stateRoot` ⊕ PID start-time check. */
+  runLiveness?: (graphId: string, runId: string) => Promise<RunLiveness>;
 }
+
+/** One graph run as the single-flight guard sees it: alive only with a `running` ledger row AND its runner PID verified alive. */
+export interface RunLiveness { alive: boolean; startedAt: string | null; why: string }
 
 export interface TriggerRunInput {
   graphId: string;
@@ -154,7 +161,8 @@ export interface TickEvent {
   graphId: string;
   window?: string;
   event: 'fired' | 'deduped' | 'stale-skipped' | 'done' | 'retry-scheduled' | 'exception' | 'cutover' | 'cutover-failed' | 'goal-pending'
-    | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm' | 'unknown-alarm';
+    | 'expired' | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm' | 'unknown-alarm'
+    | 'skipped-in-flight' | 'stale-in-flight';
   detail?: string;
 }
 
@@ -320,8 +328,11 @@ export function readTriggerDecl(file: string, root: string): TriggerDecl {
     if (!c || typeof c !== 'object') throw new Error(`trigger ${doc.graph_id}: loop.trigger.condition must be an object`);
     if (c.on_max_wait !== undefined && c.on_max_wait !== 'fire' && c.on_max_wait !== 'card') throw new Error(`trigger ${doc.graph_id}: on_max_wait must be fire|card`);
     if (c.max_wait_at !== undefined && (typeof c.max_wait_at !== 'string' || Number.isNaN(Date.parse(c.max_wait_at)))) throw new Error(`trigger ${doc.graph_id}: max_wait_at must be an ISO time`);
+    if (c.recheck !== undefined && (typeof c.recheck !== 'number' || !Number.isFinite(c.recheck) || c.recheck <= 0)) throw new Error(`trigger ${doc.graph_id}: condition.recheck must be positive minutes`);
+    if (c.expires !== undefined && (typeof c.expires !== 'string' || !/(?:Z|[+-]\d\d:\d\d)$/u.test(c.expires) || Number.isNaN(Date.parse(c.expires)))) throw new Error(`trigger ${doc.graph_id}: condition.expires must be a zoned ISO time`);
+    if ((c.recheck !== undefined || c.expires !== undefined) && c.when === undefined) throw new Error(`trigger ${doc.graph_id}: recheck and expires require when`);
     if ((c.predicate === undefined) === (c.when === undefined)) throw new Error(`trigger ${doc.graph_id}: condition needs exactly one of predicate | when`);
-    condition = { predicate: c.when !== undefined ? parseWhen(c.when, `trigger ${doc.graph_id}: condition.when`) : parsePredicate(c.predicate, `trigger ${doc.graph_id}: condition.predicate`), cooldownMin: num(c.cooldown_min, 0),
+    condition = { ...(c.when !== undefined ? { edgeRecheckMin: c.recheck === undefined ? 5 : c.recheck as number } : {}), ...(typeof c.expires === 'string' ? { expiresAt: c.expires } : {}), predicate: c.when !== undefined ? parseWhen(c.when, `trigger ${doc.graph_id}: condition.when`) : parsePredicate(c.predicate, `trigger ${doc.graph_id}: condition.predicate`), cooldownMin: num(c.cooldown_min, 0),
       ...(typeof c.max_wait_min === 'number' ? { maxWaitMin: num(c.max_wait_min, 0) } : {}),
       ...(typeof c.max_wait_at === 'string' ? { maxWaitAt: c.max_wait_at } : {}),
       onMaxWait: c.on_max_wait === 'card' ? 'card' : 'fire' };
@@ -636,7 +647,70 @@ export function requestFire(db: Database, graphId: string, now = new Date(), rea
   return queued ? { window } : null;
 }
 
-interface ConditionState { fired_key: string | null; last_fire_at: string | null; max_wait_done: string | null; pred_memo: string | null }
+/** Default liveness: the run ledger the trigger's runGraph writes (graph-runs/<graph>/<run>.json under stateRoot) ⊕ the runner
+ *  PID with its recorded start time (a reused PID is not «alive»). No ledger, an unreadable one, a non-running status or an
+ *  unverifiable PID all read «not alive» — a dead run must never hold the trigger shut. */
+async function ledgerRunLiveness(stateRoot: string, graphId: string, runId: string): Promise<RunLiveness> {
+  const { readGraphRun, graphRunAlive } = await import('../graph-runner/runner.js');
+  let state;
+  try { state = readGraphRun(graphId, runId, stateRoot); }
+  catch (error) { return { alive: false, startedAt: null, why: `no readable run ledger (${error instanceof Error ? error.message : String(error)})` }; }
+  const startedAt = state.startedAt ?? null;
+  if (state.status !== 'running') return { alive: false, startedAt, why: `ledger status ${state.status}` };
+  const pidAlive = graphRunAlive(state);
+  return pidAlive === true ? { alive: true, startedAt, why: `pid ${state.pid} alive` }
+    : { alive: false, startedAt, why: `pid ${state.pid ?? '?'} ${pidAlive === 'unknown' ? 'not recorded' : 'gone'}` };
+}
+
+const ageText = (ms: number): string => (ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)}h${Math.floor((ms % 3_600_000) / 60_000)}m` : `${Math.floor(ms / 60_000)}m`);
+
+/**
+ * TRIGGER-SINGLE-FLIGHT (11-30 착지 정지 둘째 바퀴: a 2-min condition tick fired the same land graph while the previous tick
+ * was still running → 7 concurrent ticks). Before starting a new run of a graph, look at its open `running` fires: a run whose
+ * ledger says running AND whose runner PID is alive holds the graph — return a `skipped-in-flight` event and start nothing.
+ * The hold is bounded: past 2 × goal_deadline_min (the trigger's declared run deadline) a live-looking run counts as stale —
+ * the new run goes ahead with one `stale-in-flight` event. Every decision is one logs line (loops.trigger-registry).
+ */
+/** True while `runId` is alive (ledger running ⊕ pid verified) and younger than 2 × goal_deadline_min. */
+async function runStillHolds(row: TriggerRow, runId: string, fallbackAt: string, deps: TriggerTickDeps): Promise<boolean> {
+  const live = await (deps.runLiveness ?? ((g: string, r: string) => ledgerRunLiveness(deps.vars.stateRoot, g, r)))(row.graphId, runId);
+  if (!live.alive) return false;
+  const started = Date.parse(live.startedAt ?? fallbackAt);
+  return !Number.isFinite(started) || deps.now().getTime() - started <= row.goalDeadlineMin * 2 * 60_000;
+}
+
+type OpenRun = { window: string; run_id: string; updated_at: string };
+/** Synchronous pre-check: the open `running` fires of this graph that carry a run id. Empty (the common case) means no await at
+ *  all before the claim — a tick stays synchronous up to runGraph, so concurrent ticks keep their claim order. */
+function openRuns(db: Database, graphId: string, window?: string): OpenRun[] {
+  return db.query(`SELECT window, run_id, updated_at FROM graph_trigger_fires WHERE graph_id = ? AND status = 'running' AND run_id IS NOT NULL`
+    + (window ? ' AND window != ?' : '')).all(...(window ? [graphId, window] : [graphId])) as OpenRun[];
+}
+
+async function inFlightHold(open: OpenRun[], row: TriggerRow, deps: TriggerTickDeps, events: TickEvent[], window?: string): Promise<boolean> {
+  const liveness = deps.runLiveness ?? ((graphId: string, runId: string) => ledgerRunLiveness(deps.vars.stateRoot, graphId, runId));
+  const nowMs = deps.now().getTime();
+  const capMs = row.goalDeadlineMin * 2 * 60_000;
+  for (const fire of open) {
+    const live = await liveness(row.graphId, fire.run_id);
+    if (!live.alive) continue;
+    const started = Date.parse(live.startedAt ?? fire.updated_at);
+    const ageMs = Number.isFinite(started) ? Math.max(0, nowMs - started) : 0;
+    if (ageMs > capMs) {
+      const detail = `stale: in-flight ${fire.run_id} ${ageText(ageMs)} > ${ageText(capMs)} (2 × goal_deadline ${row.goalDeadlineMin}m) — new run allowed`;
+      events.push({ graphId: row.graphId, window: fire.window, event: 'stale-in-flight', detail });
+      debug.log('loops.trigger-registry', 'stale-in-flight', { graphId: row.graphId, runId: fire.run_id, ageMin: Math.floor(ageMs / 60_000), capMin: capMs / 60_000, why: live.why }, { level: 'warn' });
+      continue;
+    }
+    const detail = `skipped: in-flight ${fire.run_id} ${ageText(ageMs)}`;
+    events.push({ graphId: row.graphId, ...(window ? { window } : {}), event: 'skipped-in-flight', detail });
+    debug.log('loops.trigger-registry', 'skipped-in-flight', { graphId: row.graphId, runId: fire.run_id, ageMin: Math.floor(ageMs / 60_000), why: live.why });
+    return true;
+  }
+  return false;
+}
+
+interface ConditionState { fired_key: string | null; last_fire_at: string | null; max_wait_done: string | null; pred_memo: string | null; last_eval_at: string | null; last_met: number | null }
 
 /** Claim a condition fire with compare-and-set on the state row, so two concurrent ticks fire one run. */
 function claimConditionFire(db: Database, graphId: string, prev: ConditionState, next: { key: string; at: string }): boolean {
@@ -652,7 +726,12 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
   const now = deps.now();
   const at = now.toISOString();
   db.query('INSERT OR IGNORE INTO graph_trigger_conditions (graph_id) VALUES (?)').run(row.graphId);
-  const state = db.query('SELECT fired_key, last_fire_at, max_wait_done, pred_memo FROM graph_trigger_conditions WHERE graph_id = ?').get(row.graphId) as ConditionState;
+  const state = db.query('SELECT fired_key, last_fire_at, max_wait_done, pred_memo, last_eval_at, last_met FROM graph_trigger_conditions WHERE graph_id = ?').get(row.graphId) as ConditionState;
+  if (cond.edgeRecheckMin !== undefined) {
+    if (state.last_eval_at && now.getTime() - Date.parse(state.last_eval_at) < cond.edgeRecheckMin * 60_000) return;
+    // Reserve this evaluation before awaiting probes; simultaneous ticks cannot evaluate or fire it twice.
+    if (!db.query('UPDATE graph_trigger_conditions SET last_eval_at = ? WHERE graph_id = ? AND last_eval_at IS ?').run(at, row.graphId, state.last_eval_at).changes) return;
+  }
   if (!deps.probes) throw new Error(`condition trigger ${row.graphId} needs condition probes`);
   // A broken memo is a fresh start (a streak re-counts), never a stuck trigger.
   const memo = (() => { try { const m = JSON.parse(state.pred_memo ?? '{}') as unknown; return m && typeof m === 'object' && !Array.isArray(m) ? m as Record<string, unknown> : {}; } catch { return {}; } })();
@@ -676,6 +755,12 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
   const sinceFire = state.last_fire_at ? now.getTime() - Date.parse(state.last_fire_at) : Infinity;
   const fire = async (key: string, reason: string) => {
     const window = new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString();
+    const open = openRuns(db, row.graphId);
+    if (open.length && await inFlightHold(open, row, deps, events)) {
+      // Keep the edge pending (not consumed): the next tick after the run ends fires it once — coalesced, never lost.
+      db.query('UPDATE graph_trigger_conditions SET last_met = ?, max_wait_done = ? WHERE graph_id = ?').run(state.last_met, state.max_wait_done, row.graphId);
+      return;
+    }
     if (!claimConditionFire(db, row.graphId, state, { key, at })) { events.push({ graphId: row.graphId, window, event: 'deduped', detail: 'another tick claimed this edge' }); return; }
     const inserted = db.query(`INSERT OR IGNORE INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, reason)
       VALUES (?, ?, ?, 'running', 1, ?, ?)`).run(row.graphId, window, row.stage, at, reason).changes === 1;
@@ -694,9 +779,14 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
     }
     return;
   }
-  if (result?.met && result.key !== state.fired_key) {
-    if (sinceFire < cond.cooldownMin * 60_000) { events.push({ graphId: row.graphId, event: 'cooldown-held', detail: `${result.key} within ${cond.cooldownMin}m cooldown` }); return; }
-    await fire(result.key, `condition: ${result.evidence}`);
+  if (result?.met && (cond.edgeRecheckMin !== undefined ? state.last_met !== 1 : result.key !== state.fired_key)) {
+    if (sinceFire < cond.cooldownMin * 60_000) {
+      // Keep the edge pending until cooldown ends rather than consuming it as already met.
+      if (cond.edgeRecheckMin !== undefined) db.query('UPDATE graph_trigger_conditions SET last_met = ? WHERE graph_id = ?').run(state.last_met, row.graphId);
+      events.push({ graphId: row.graphId, event: 'cooldown-held', detail: `${result.key} within ${cond.cooldownMin}m cooldown` }); return;
+    }
+    if (cond.expiresAt && deps.now().getTime() >= Date.parse(cond.expiresAt)) return;
+    await fire(cond.edgeRecheckMin !== undefined ? `edge:${at}` : result.key, `condition: ${result.evidence}`);
     return;
   }
   // Fallback clock. An absolute phase clock (maxWaitAt) only matters until the phase has advanced once.
@@ -729,13 +819,24 @@ export async function tickTriggers(db: Database, deps: TriggerTickDeps, options:
   const results = await Promise.allSettled(rows.map(async row => {
     const now = deps.now();
     const at = now.toISOString();
+    if (row.condition?.expiresAt && now.getTime() >= Date.parse(row.condition.expiresAt)) {
+      const changed = db.query("UPDATE graph_trigger_registry SET stage = 'retired', updated_at = ? WHERE graph_id = ? AND stage != 'retired'").run(at, row.graphId).changes;
+      if (changed) {
+        events.push({ graphId: row.graphId, event: 'expired', detail: `condition expired at ${row.condition.expiresAt}` });
+        debug.log('loops.trigger-registry', 'expired', { graphId: row.graphId, expiresAt: row.condition.expiresAt, at });
+      }
+      return;
+    }
     // 0. threshold already met (default cutoverAfter 0 · or the global override): cut over before firing, so this window runs live.
     if (row.stage === 'shadow' && row.legacy && row.shadowSuccesses >= effectiveCutoverAfter(row, deps.cutoverAfterOverride)
       && await cutover(db, row, deps, events, `at threshold ${effectiveCutoverAfter(row, deps.cutoverAfterOverride)}`)) row.stage = 'live';
     // 1. due window (cron) or predicate edge (condition)
     if (row.condition) await conditionStep(db, row, row.condition, deps, events);
     const window = row.cron ? previousLoopFire(row.cron, now, row.timeZone) : null;
-    if (window) {
+    const cronOpen = window && !db.query('SELECT 1 FROM graph_trigger_fires WHERE graph_id = ? AND window = ?').get(row.graphId, window)
+      && now.getTime() - Date.parse(window) <= row.staleAfterMin * 60_000 ? openRuns(db, row.graphId, window) : [];
+    const cronHeld = cronOpen.length > 0 && await inFlightHold(cronOpen, row, deps, events, window!);
+    if (window && !cronHeld) {
       const claimed = db.query(`INSERT OR IGNORE INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at)
         VALUES (?, ?, ?, ?, ?, ?)`).run(row.graphId, window, row.stage,
           now.getTime() - Date.parse(window) > row.staleAfterMin * 60_000 ? 'stale-skipped' : 'running', 1, at).changes === 1;
@@ -753,6 +854,8 @@ export async function tickTriggers(db: Database, deps: TriggerTickDeps, options:
         // Crash recovery: a run claimed by a tick that died never reports; past the goal deadline it counts as failed.
         const staleAt = Date.parse(String(raw.updated_at)) + (row.goalDeadlineMin + RUNNING_GRACE_MIN) * 60_000;
         if (nowMs < staleAt) continue;
+        // TRIGGER-SINGLE-FLIGHT: a runner that is verifiably alive did not die — keep its claim until the stale cap (2 × deadline).
+        if (raw.run_id && await runStillHolds(row, String(raw.run_id), String(raw.updated_at), deps)) continue;
         if (!setFire(db, row.graphId, w, { status: 'running' }, deps.now().toISOString(), { status: 'running', attempt })) continue;
         await fail(db, row, w, attempt, 'run claimed but never reported (tick died mid-run)', deps, events);
       } else if (raw.status === 'dispatched') {
@@ -770,6 +873,8 @@ export async function tickTriggers(db: Database, deps: TriggerTickDeps, options:
           await fail(db, row, w, attempt, `goal not met by deadline: ${goal.why}`, deps, events);
         } else events.push({ graphId: row.graphId, window: w, event: 'goal-pending', detail: goal.why });
       } else if (raw.next_retry_at && nowMs >= Date.parse(String(raw.next_retry_at))) {
+        const others = openRuns(db, row.graphId, w);
+        if (others.length && await inFlightHold(others, row, deps, events, w)) continue; // stays retry-wait; the next tick re-checks
         // Claim the retry with a guarded update so two concurrent ticks cannot both re-run it.
         if (!setFire(db, row.graphId, w, { status: 'running', attempt: attempt + 1 }, deps.now().toISOString(), { status: 'retry-wait', attempt })) continue;
         const current = rowFrom(db.query('SELECT * FROM graph_trigger_registry WHERE graph_id = ?').get(row.graphId) as Record<string, unknown>, db);

@@ -99,6 +99,39 @@ export function wake(ctx: NodeContext, deps: { post?: (args: string[]) => { stat
   return { outcome: 'ok', shadow: false, posted: { from, to, kind }, stdout: result.stdout.trim().slice(0, 200) };
 }
 
+/**
+ * OUTCOME-CHECK-ONE — an expected event did not come (`absent` · `time`+`fact` predicates in graphs/triggers/outcome-*.yaml):
+ * one incident in kit/incident (owner · severity · clock ladder · merge by key), not a bare mail. Key = `absent:<graph>@<the
+ * predicate's episode>` (the trigger's dedupe key, else the window) — one absence = one incident. Node input: owner · by ·
+ * severity? · detail · receipt? (the goal ledger line). Stage ≠ live (a manual run) writes the receipt only.
+ */
+export function outcomeIncident(ctx: NodeContext, deps: { raise?: (key: string, owner: string, by: string, severity: string | undefined, detail: string) => { outcome: string; error?: string } } = {}): Record<string, unknown> {
+  const input = ctx.input ?? {}; const node = ctx.nodeInput ?? {};
+  const owner = str(node.owner, 'owner'); const by = str(node.by, 'by'); const detail = str(node.detail, 'detail');
+  const severity = typeof node.severity === 'string' && node.severity.trim() ? node.severity.trim() : undefined;
+  const window = input.window ?? 'manual';
+  const key = `absent:${ctx.graphId ?? 'unknown'}@${window}`;
+  const why = input.reason ? ` · 근거: ${input.reason.slice(0, 300)}` : '';
+  const ledger = typeof node.receipt === 'string' && node.receipt.trim() ? expandTemplate(node.receipt.trim(), vars(input), window) : null;
+  const note = (raised: string) => {
+    if (!ledger) return;
+    mkdirSync(dirname(ledger), { recursive: true });
+    appendFileSync(ledger, `${JSON.stringify({ window, graphId: ctx.graphId ?? null, runId: ctx.runId ?? null, incident: key, raised, to: owner, at: new Date().toISOString() })}\n`);
+  };
+  if (input.stage !== 'live') { note('manual'); return { outcome: 'ok', manual: true, incident: key }; }
+  const r = deps.raise ? deps.raise(key, owner, by, severity, `${detail}${why}`) : (() => {
+    const { liveIncidentIo, msgStoreMail } = require('../kit/incident/live.js') as typeof import('../kit/incident/live.js');
+    const { raise } = require('../kit/incident/index.js') as typeof import('../kit/incident/index.js');
+    const io = liveIncidentIo(vars(input).stateRoot, msgStoreMail(by));
+    if (!io) return { outcome: 'refused', error: 'incident policy unreadable' };
+    const x = raise(io, { key, owner, by, ...(severity ? { severity } : {}), detail: `${detail}${why}`, refs: [`graph:${ctx.graphId ?? '?'}`, `run:${ctx.runId ?? '?'}`] }, new Date());
+    return { outcome: x.outcome, ...(x.error ? { error: x.error } : {}) };
+  })();
+  if (r.outcome === 'refused') return { outcome: 'fail', error: `incident ${key}: ${r.error ?? 'refused'}` };
+  note(r.outcome);
+  return { outcome: 'ok', incident: key, raised: r.outcome, owner };
+}
+
 export interface IdleWakeDeps {
   probes?: import('./trigger-conditions.js').ConditionProbes;
   now?: () => Date;
@@ -263,7 +296,10 @@ export function unfilledRetroSections(text: string): string[] {
       const value = line?.slice(label.length).trim() ?? '';
       return !value || (label === '- 이번 실행 행동:' && /^(없음|미실행|안 함|none|no action)([. ]|$)/iu.test(value));
     });
-    if (missing) out.push(clock);
+    // An unavailable lesson readback is not a completed retrospective even when
+    // the human judgment fields have all been filled in.
+    const readbackFailed = section.some(line => line.startsWith('- 대행 교훈 측정 실패:'));
+    if (missing || readbackFailed) out.push(clock);
   };
   for (const line of text.split('\n')) {
     const head = /^## (\d{2}:\d{2}) 매시 회고 초안/u.exec(line);
@@ -472,6 +508,7 @@ if (import.meta.main) {
     else if (command === 'bulletin-write') emit(await (await import('./bulletin-write.js')).bulletinWrite(ctx));
     else if (command === 'watch-sweep') emit(await watchSweep(ctx));
     else if (command === 'decision-bus-sync') emit(await decisionBusSync(ctx));
+    else if (command === 'outcome-incident') emit(outcomeIncident(ctx));
     else { emit({ outcome: 'error', error: `unknown trigger node: ${command}` }); process.exitCode = 2; }
   } catch (error) {
     emit({ outcome: 'error', error: error instanceof Error ? error.message : String(error) });

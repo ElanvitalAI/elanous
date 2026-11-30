@@ -337,9 +337,9 @@
       "redReason": "expectation-mismatch: steward"
     },
     "memory/MX6-HQ-CARD-ROLE-SUBSCRIBE": {
-      "expect": "red",
-      "reason": "MEMORY-FED-ROLE-SUBSCRIBE — an HQ common-layer directive card does not reach a seat turn by role",
-      "redReason": "expectation-mismatch: tcCarried"
+      "expect": "green",
+      "reason": "HQ role-scoped directive reaches only matching seats without copies or private-store access",
+      "greenSince": "MEMORY-FED-ROLE-SUBSCRIBE (this change)"
     },
     "memory/MX7-MAIL-BODY-NO-CARD": {
       "expect": "green",
@@ -450,6 +450,21 @@
       "expect": "green",
       "reason": "write lock unavailable → no seat file changes, ok with skipped lock-unavailable · no ROLE.md seats → ok with skipped no-seats-with-role, nothing written",
       "greenSince": "2026-11-29 NO-BUILTIN-SHADOW (this PR)"
+    },
+    "memory/CONTEXT-MEMORY-UPGRADE-CONTINUITY": {
+      "expect": "green",
+      "reason": "restart and model switch preserve memory, answer top blocker with evidence, avoid repeating yesterday corrections, and drop superseded crown cards",
+      "greenSince": "2026-12-01 CONTEXT-MEMORY-UPGRADE (this PR)"
+    },
+    "memory/CONTEXT-MEMORY-UPGRADE-OP-EVAL-5": {
+      "expect": "green",
+      "reason": "fixed 5-query synthetic set after restart and model switch scores op-eval proactive >= 4/5 and inference >= 4/5 with PASS E4 receipt",
+      "greenSince": "2026-12-01 CONTEXT-MEMORY-UPGRADE (this PR)"
+    },
+    "memory/CONTEXT-MEMORY-UPGRADE-FAULTS": {
+      "expect": "green",
+      "reason": "injected memory read failure, index write failure rollback, restart continuity, and concurrent/empty/oversized inputs are all observed and recorded",
+      "greenSince": "2026-12-01 CONTEXT-MEMORY-UPGRADE (this PR)"
     }
   }
 }

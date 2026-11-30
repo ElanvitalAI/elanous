@@ -1,9 +1,11 @@
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openCase, moveCase } from '../case-ledger/index.js';
-import { accountability, detectActRatio, detectorOwner, ownersLine } from './owners.js';
+import { LEVERS } from '../../loops/throughput-controller.js';
+import { parseTopBlockerPolicy } from '../top-blocker/index.js';
+import { accountability, detectActRatio, detectorOwner, leverOwnerRows, ownerLabels, ownersLine, readAgents } from './owners.js';
 
 const root = mkdtempSync(join(tmpdir(), 'kpi-owners-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -63,4 +65,25 @@ test('detectActRatio: detections in the window that saw an action ÷ all · empt
   expect(detectActRatio(state, now, 24)).toEqual({ detected: 2, acted: 1, ratio: 0.5 });
   expect(ownersLine(accountability(root), detectActRatio(state, now, 24))).toBe(
     '주인 없는 KPI 1/4 (helper_orphan_kpi) · 주인 둘 KPI 1 · 보기만 하는 감지기 3/7 (nobody · two · unpaired) · 감지→행동 50% (1/2)');
+});
+
+test('leverOwnerRows: one row per constraint kind · lever id · lever owner · top-blocker owner («-» when not ranked)', () => {
+  expect(leverOwnerRows({ 'ready-drought': { id: 'L-SUPPLY', owner: 'BRD' }, 'on-target': { id: 'L-NONE', owner: '-' } }, { 'ready-drought': 'BRD' }))
+    .toEqual(['lever\tready-drought\tL-SUPPLY\tBRD\tBRD', 'lever\ton-target\tL-NONE\t-\t-']);
+});
+
+// BRD = 판·피처 서브 조율자 (CEO 11-30 · was BOARD) owns the ready supply
+test('shipped tree: ready-drought (L-SUPPLY) is owned by BRD in both the lever table and op-world.yaml', () => {
+  const kinds = parseTopBlockerPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/op-world.yaml'), 'utf8')).kinds;
+  const rows = leverOwnerRows(LEVERS, Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, v.owner])));
+  expect(rows).toContain('lever\tready-drought\tL-SUPPLY\tBRD\tBRD');
+});
+
+test('ownerLabels: an agent whose address is not its id upper-cased shows «ADDRESS(id)» · others show the id (COS-RENAME 11-30)', () => {
+  const label = ownerLabels([{ id: 'sim-chief', address: 'SC' }, { id: 'sim-keeper', address: 'SIM-KEEPER' }]);
+  expect([label('sim-chief'), label('sim-keeper'), label('sim-gone')]).toEqual(['SC(sim-chief)', 'sim-keeper', 'sim-gone']);
+  const shipped = readAgents(join(import.meta.dir, '..', '..', '..'));
+  expect(ownerLabels(shipped)('steward-mail')).toBe('COS(steward-mail)');
+  expect(ownerLabels(shipped)('hand-steward')).toBe('DSP(hand-steward)'); // DSP-DISPATCHER 11-30
+  expect(ownerLabels(shipped)('guardian')).toBe('guardian');
 });

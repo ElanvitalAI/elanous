@@ -1,0 +1,52 @@
+# 질문 회고 (qa-retro) — QA-LEDGER-3H-RETRO (대표 11-30 09:3x «질문이 생기는 것은 체계 전체의 중요 신호 · 질문과 답을 차곡차곡 모아 …
+# Bloom 4·5 단계 회고» · 09:4x «OP 체계 회의 입력» · 09:5x «21:00 조직·KPI 하루 회고» · 10:0x «4시간»). A graph body on the shared
+# kind qa-retro.observe (src/loop-agent/v3/qa-retro-kind.ts ⊕ src/kit/qa-ledger · no per-agent TS) — identity lives only in the
+# owner's agent.yaml (D18): owner = loop:steward-mail (COS — the seat that sees the most questions · its supervises: qa-retro ·
+# KPI questions_per_land). 오컴: supervisor-auditor audits AGENTS (tick age · watch-only) — this graph reads QUESTIONS; no overlap.
+# The ledger is a VIEW over the existing ledgers (✋ mail · cell-blocks · mail kind question · judge-butler cases · land-graph ledger
+# ⊕ their answers) — no new store. Numbers: graphs/policies/qa-retro.yaml (window_h · daily_hour · promote_min · KPI targets).
+# Slots: local hours ≡ daily_hour (mod window_h) — 4h ⊕ 21 → 01·05·09·13·17·21; the 21 tick also writes the daily.
+graph_id: qa-retro
+version: 1
+supervisors:
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: "질문 회고 (qa-retro) — 그래프 몸 · 주인 steward-mail(COS)"
+  managed_by: trigger-registry
+  description: "4시간마다 질문·답 원장 → 반복 꼴 · 지렛대 · 구조 가설 · 고정 답 승격 제안 · 상류 칸 제안 · OP 카드 1 — 21:00 조직·KPI 하루 회고"
+  owner: OP   # exception cards (no tick · goal missed) and the KPI breach card
+  trigger: { cron: '7 1,5,9,13,17,21 * * *' }   # the slot boundaries of graphs/policies/qa-retro.yaml (window_h 4 · daily_hour 21) — observe re-derives the slot, so a late tick still writes the right page
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/qa-retro/last-tick.json' }
+  failure: { goal_deadline_min: 20, max_attempts: 2, backoff_sec: [120] }
+body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
+  id: qa-retro   # state home <stateRoot>/loop-agents/qa-retro/
+  kind: qa-retro.observe
+  address: COS   # mail «from» = the owner supervisor (the COS card · the upstream proposal)
+  subject: "질문·답 원장 — ✋ · 블록(question/receipt/decision) · 우편 질문 ⊕ 위로 가는 결정 요청 · 판정 서명 거절 · 착지 거절 ⊕ 그 답(resolve · reply · 블록 답 표 · resume · sign · landed)"
+  goal: "질문이 안 생기는 구조 — 같은 꼴 3회 이상은 고정 답 규칙 승격 제안 · 주인 없는 꼴은 상류 칸 제안 · 4시간마다 회고 한 장과 OP 카드 1"
+  kpi: {"name":"questions_per_land","at_most":15,"unit":"질문/착지"}   # kept by loop:steward-mail (its agent.yaml supervises:) · target = qa-retro.yaml retro.kpi.questions_per_land_max
+  done_when: ["창마다 회고 한 장(seat-state/OPS/qa-retro/<YYYYMMDD-HH>.md) ⊕ OP 카드 1","21:00 하루 회고 한 장 ⊕ OP 카드 1"]
+  rights:
+    actions: ["retro","daily"]
+    never_auto: ["질문에 직접 답하기 (답은 COS·자리·표의 몫 — 이 몸은 세고 제안만)","칸 추가 (상류 칸은 BRD 에 제안 우편 · 추가는 BRD)","정책·답 표 바꾸기 (승격은 한 줄 초안 제안)","KPI 목표값 바꾸기 (하루 회고 안건 → OP)"]
+    max_per_tick: 2
+    cooldown_min: 60
+  heartbeat_every_min: 240
+  escalate_after_min: 720
+  policies:
+    max_per_tick: 2
+    cooldown_min: 60
+    escalate_after_min: 720
+    heartbeat_every_min: 240
+    subject_lost_ticks: 3
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:qa-retro-graph-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

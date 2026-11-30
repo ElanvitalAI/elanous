@@ -794,3 +794,75 @@ test('els rename tab resolves a unique name and stable id through the owner door
   expect((await side(state, state, ['rename', 'tab', before.result.tabs[1]!.tab_id, 'second'], owner)).exitCode).toBe(0);
   expect((await list()).result.tabs.map(t => t.label)).toEqual(['first', 'second']);
 }, 120_000);
+
+test('status-board always displays M7 weekly judge-load comparison (empty, injected PASS, and corrupt read failure)', async () => {
+  const state = tempDir('els-m7-board-');
+  const server = await serve(state);
+  expect(server.output()).toContain('listening on');
+
+  // 1) Empty state: unknown verdict, never fabricated as 0
+  const emptyJsonRes = await side(state, state, ['status-board', '--json']);
+  expect(emptyJsonRes.exitCode, emptyJsonRes.stderr).toBe(0);
+  const emptyPayload = JSON.parse(emptyJsonRes.stdout) as { judgeWeekly: { verdict: string; currentWeek: { judgeWaitMedianMin: number | null; holdCloseMedianHours: number | null; judgeRounds: number | null; landingsPerHour: number | null } } };
+  expect(emptyPayload.judgeWeekly.verdict).toBe('unknown');
+  expect(emptyPayload.judgeWeekly.currentWeek.judgeWaitMedianMin).toBeNull();
+  expect(emptyPayload.judgeWeekly.currentWeek.holdCloseMedianHours).toBeNull();
+  expect(emptyPayload.judgeWeekly.currentWeek.judgeRounds).toBeNull();
+  expect(emptyPayload.judgeWeekly.currentWeek.landingsPerHour).toBeNull();
+
+  const emptyTextRes = await side(state, state, ['status-board']);
+  expect(emptyTextRes.exitCode, emptyTextRes.stderr).toBe(0);
+  expect(emptyTextRes.stdout).toContain('판정국 주간 효과(M7) [미확보]');
+
+  // 2) Inject this-week and previous-week ledgers → PASS with weekly comparison deltas
+  const now = Date.now();
+  const hourMs = 3_600_000;
+  const dayMs = 24 * hourMs;
+  const minuteMs = 60_000;
+  const writeJsonl = (rel: string, rows: unknown[]) => {
+    const full = join(state, rel);
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  };
+  writeJsonl('judge-events/events.jsonl', [
+    { schemaVersion: 'judge-event/1', eventId: 'cur-req', eventType: 'request', requestId: 'r-cur', occurredAt: new Date(now - 2 * dayMs).toISOString(), producer: 'judge-butler', cellId: 'C1' },
+    { schemaVersion: 'judge-event/1', eventId: 'cur-term', eventType: 'terminal', requestId: 'r-cur', roundId: 'rd1', attemptId: 'a1', occurredAt: new Date(now - 2 * dayMs + 20 * minuteMs).toISOString(), producer: 'judge-butler', cellId: 'C1', terminalState: 'completed', verdict: 'green' },
+    { schemaVersion: 'judge-event/1', eventId: 'prev-req', eventType: 'request', requestId: 'r-prev', occurredAt: new Date(now - 9 * dayMs).toISOString(), producer: 'judge-butler', cellId: 'P1' },
+    { schemaVersion: 'judge-event/1', eventId: 'prev-term', eventType: 'terminal', requestId: 'r-prev', roundId: 'rd1', attemptId: 'a1', occurredAt: new Date(now - 9 * dayMs + 50 * minuteMs).toISOString(), producer: 'judge-butler', cellId: 'P1', terminalState: 'completed', verdict: 'green' },
+  ]);
+  writeJsonl('hold-ledger/events.jsonl', [
+    { id: 'H-cur', op: 'add', at: new Date(now - 2 * dayMs - 2 * hourMs).toISOString() },
+    { id: 'H-cur', op: 'lift', at: new Date(now - 2 * dayMs).toISOString() },
+    { id: 'H-prev', op: 'add', at: new Date(now - 9 * dayMs - 6 * hourMs).toISOString() },
+    { id: 'H-prev', op: 'lift', at: new Date(now - 9 * dayMs).toISOString() },
+  ]);
+  writeJsonl('land-graph/ledger.jsonl', [
+    { event: 'landed', mode: 'live', pr: 41001, at: new Date(now - dayMs).toISOString() },
+    { event: 'landed', mode: 'live', pr: 40001, at: new Date(now - 9 * dayMs).toISOString() },
+  ]);
+
+  const passJsonRes = await side(state, state, ['status-board', '--json']);
+  expect(passJsonRes.exitCode, passJsonRes.stderr).toBe(0);
+  const passPayload = JSON.parse(passJsonRes.stdout) as { judgeWeekly: { verdict: string; currentWeek: { judgeWaitMedianMin: number; holdCloseMedianHours: number; judgeRounds: number }; delta: { judgeWaitMedianMin: number; holdCloseMedianHours: number } } };
+  expect(passPayload.judgeWeekly.verdict).toBe('pass');
+  expect(passPayload.judgeWeekly.currentWeek.judgeWaitMedianMin).toBe(20);
+  expect(passPayload.judgeWeekly.currentWeek.holdCloseMedianHours).toBe(2);
+  expect(passPayload.judgeWeekly.currentWeek.judgeRounds).toBe(1);
+  expect(passPayload.judgeWeekly.delta.judgeWaitMedianMin).toBe(-30);
+  expect(passPayload.judgeWeekly.delta.holdCloseMedianHours).toBe(-4);
+
+  const passTextRes = await side(state, state, ['status-board']);
+  expect(passTextRes.exitCode, passTextRes.stderr).toBe(0);
+  expect(passTextRes.stdout).toContain('판정국 주간 효과(M7) [PASS]');
+  expect(passTextRes.stdout).toContain('이번 주(7d)');
+  expect(passTextRes.stdout).toContain('직전 주(7d)');
+
+  // 3) Inject corrupt judge-events ledger → uncomputed comparison, unknown verdict
+  writeFileSync(join(state, 'judge-events', 'events.jsonl'), '{broken-json\n');
+  const errJsonRes = await side(state, state, ['status-board', '--json']);
+  expect(errJsonRes.exitCode, errJsonRes.stderr).toBe(0);
+  const errPayload = JSON.parse(errJsonRes.stdout) as { judgeWeekly: { verdict: string; sources: { judgeEvents: { status: string } }; delta: { judgeWaitMedianMin: number | null } } };
+  expect(errPayload.judgeWeekly.verdict).toBe('unknown');
+  expect(errPayload.judgeWeekly.sources.judgeEvents.status).toBe('error');
+  expect(errPayload.judgeWeekly.delta.judgeWaitMedianMin).toBeNull();
+}, 120_000);

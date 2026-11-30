@@ -1,6 +1,8 @@
 // `eln work next [--scope <space>] [--seat <seat>] [--json]` — live wiring for work-next.ts (ledger · ladder · activity clock).
-import { liveSeatFit, liveSeatRoles } from '../../kit/seat-area/index.js';
+import { liveSeatFit, liveSeatRoles, seatRuleOf } from '../../kit/seat-area/index.js';
+import { bindRestrictionRequest } from '../../kit/restriction-policy/restrictions.js';
 import { workScopeOf } from '../../kit/seat-area/contract.js';
+import { fileLearningStore } from '../../kit/work-pull/stimulus-learning.js';
 import { recordFact } from '../../fed-state/ledger.js';
 import { liveSeatUsage } from '../../fed-state/work-event.js'; // HAND-POOL-LEDGER-SCALE — runtime on the claim row
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -25,6 +27,10 @@ import { appendJsonl, type BoardCell, type WorkNextDeps } from './work-next.js';
 import { onHandWorkEnded, pullRowEvents, workEventFact } from '../../fed-state/work-event.js';
 import { cellBlocksPath, readCellBlockRows, workBlock, type CellBlockRow } from './cell-block.js';
 import { defaultMsgStorePath, openMsgStore, openMsgStoreReadOnly } from '../../msg/msg-store.js';
+
+// HAND-MODEL-MIX — every claim door sets the hand model (seat/model-by-difficulty claimModelDirective · read at call time).
+const claimModelDirective = (...a: Parameters<typeof import('../../seat/model-by-difficulty.js').claimModelDirective>) =>
+  (require('../../seat/model-by-difficulty.js') as typeof import('../../seat/model-by-difficulty.js')).claimModelDirective(...a);
 
 // BLOCK-CHURN-AT-DOOR — the PR writer policy (land-steward pack), read once per process.
 let writerPolicyMemo: { p: ReturnType<typeof liveWriterPolicy> } | undefined;
@@ -131,8 +137,15 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
   const ownPrs = (): readonly { pr: number; cell: string }[] => {
     try { return ownPrCells(seat, ctx.openPrs(), boardCells(), writerPolicy(), canonSeat); } catch { return []; }
   };
+  const restrictionRequest = (() => {
+    try { return { ok: true as const, bound: bindRestrictionRequest(join(import.meta.dir, '../../../graphs/policies/judging.yaml'), new Date(now)) }; }
+    catch (error) { return { ok: false as const, error: error instanceof Error ? error.message : String(error) }; }
+  })();
   const out: WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } = {
     ownPrCells: ownPrs,
+    restrictionOf: (hand, cell) => restrictionRequest.ok
+      ? { version: restrictionRequest.bound.version, ids: restrictionRequest.bound.matching({ hand, cell }).map((entry) => entry.id) }
+      : { version: 'read-error', ids: [], error: restrictionRequest.error },
     // HAND-TAB-ONE-CONTRACT ⓒ — the open non-draft PRs naming a cell (pr-opened events · the context's PR read · unreadable → none).
     prsNaming: (cell) => (ctx.waitFacts()?.prs ?? []).filter((pr) => !pr.draft && prNamesCell(pr, cell.id)).map((pr) => pr.number),
     now: () => now,
@@ -167,11 +180,26 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     swap: (id, input) => swapOwnerIf(version, id, input),
     // HAND-TAB-ONE-CONTRACT ⓒ — the one pull row every door writes (CLI · TUI knock · hand steward · board walk; a peek writes
     // none) also writes the hand work events: a claim = `claimed`, a row naming waiting cells = check them for `pr-opened`.
-    record: (row) => { appendJsonl(pullLedgerPath(effectiveInstanceRoot()), row); pullRowEvents(seat, row, out, { usage: liveSeatUsage }); },
+    // HAND-MODEL-MIX — a claim row first sets the hand's model for the cell, so the claim event carries runtime AND model.
+    record: (row) => {
+      appendJsonl(pullLedgerPath(effectiveInstanceRoot()), row);
+      const claimed = row.outcome === 'claimed' && typeof row.cell === 'string' ? row.cell : null;
+      const model = claimed ? claimModelDirective(seat, claimed, boardCells().find((c) => c.id === claimed), { root: effectiveInstanceRoot() })?.model : undefined;
+      pullRowEvents(seat, row, out, { usage: (s) => { const u = liveSeatUsage(s); return model ? { ...(u ?? {}), model } : u; } });
+    },
     // WORK-PULL-REACHES-ROSTER — coordinator authority from the ladder × policy `coordinator_depths` (HQ ⊕ coordinators).
     isCoordinator: (s) => hasCoordinatorAuthority(ladder.depthOf(s), pull.policy),
     // SEAT-AREA-GUARD — seat roles ⊕ areas through the one reader (kit/seat-area · graphs/policies/seat-roles.yaml).
     seatFit: (s, cell) => liveSeatFit()(s, cell),
+    // WORK-STIMULUS-PULL — per-(seat, area) skill reinforcement & contract thresholds from seat-roles.yaml.
+    ...(() => {
+      try {
+        const sr = liveSeatRoles().policy;
+        const th = seatRuleOf(seat, sr).rule.thresholds;
+        return { seatRoles: sr, ...(th ? { seatThresholds: th } : {}) };
+      } catch { return {}; }
+    })(),
+    stimulusCompletions: (s, area) => fileLearningStore(effectiveInstanceRoot()).count(s, area),
     isJudge: (s) => isJudgeRole(s, { parentOf: (x) => ladder.parentOf(x), roleOf: (x) => roles[x.toUpperCase()] }),
     priorityOrder: () => ctx.priority().order,
     hintOf: (cell) => { const h = (ctx.priority().hints ?? {})[cell.id]; return h && Date.parse(h.until) > now ? h.seat : undefined; },
@@ -200,29 +228,27 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   // DEV-REVIEW-COMMON: a claim starts cell-review@1 ⊕ pre-impl@1 on the claimed cell — detached, the hand never waits for it
   // (graphs/policies/dev-review.yaml cell_review.max_block_ms · once per criterion text · results on the board ⊕ dev-review ledger).
   try { (await import('../../kit/dev-review/live.js')).onWorkClaimed(result, result.version); } catch { /* review never blocks a claim */ }
-  // MODEL-BY-DIFFICULTY: a claim sets the hand's model for the cell (applied at its next turn start · same tab).
-  let modelLine: string | null = null;
+  // PRINCIPLES-LINT claim stage (구현 전 점검) — the one principles checker on the claimed cell; a finding here is a line the
+  // hand reads before it starts (the policy's claim column is warn · the cell door already refuses new violations).
+  let principleLines: string[] = [];
   if (result.code === 0) {
     try {
-      const m = await import('../../seat/model-by-difficulty.js');
-      const { cellTargetPaths } = await import('../../seat/seat-assign.js');
-      const { priorAttempts } = await import('../../seat/seat-assign-live.js');
-      const paths = cellTargetPaths(result.cell as unknown as Parameters<typeof cellTargetPaths>[0]);
-      const d = m.directiveFor({ seat, cell: result.cell.id, facts: { cellId: result.cell.id, paths, priorAttempts: priorAttempts(result.cell.id) }, usedShare: m.liveUsedShare, by: 'work-next', now: new Date() });
-      if (!d) { m.noModelFallback({ root: effectiveInstanceRoot(), seat, cell: result.cell.id, note: 'no acceptable model under the budget', by: 'work-next', now: new Date() }); modelLine = 'model: no acceptable model under the budget — your tab returns to its default model (no paid bypass)'; }
-      if (d) {
-        m.writeSeatModelDirective(effectiveInstanceRoot(), d);
-        debug.log('seat', 'seat.model-directive', { seat: d.seat, cell: d.cell, tier: d.tier, model: `${d.provider}/${d.model}`, score: d.score, reasons: d.reasons, ...(d.note ? { note: d.note } : {}), via: 'work-next' });
-        modelLine = m.directiveLine(d);
-      }
-    } catch { /* routing never blocks a claim */ }
+      const { principlesDoor } = await import('../../kit/principles-lint/live.js');
+      const c = result.cell as { id: string; owner?: string; kind?: string; dispatchKind?: string; doneProof?: { universe: string; command: string } };
+      principlesDoor('claim', { subject: 'cell', id: c.id, ...(c.owner ? { owner: c.owner } : {}), ...(c.kind ? { kind: c.kind } : {}), ...(c.dispatchKind ? { dispatchKind: c.dispatchKind } : {}), ...(c.doneProof ? { doneProof: c.doneProof } : {}) },
+        { warn: (line) => { principleLines.push(line); } });
+    } catch { principleLines = []; /* the claim never waits on the checker */ }
   }
+  // MODEL-BY-DIFFICULTY: a claim sets the hand's model for the cell (applied at its next turn start · same tab) — written by the
+  // claim row (HAND-MODEL-MIX · every door); here only its line, computed now if this result is not a fresh claim row.
+  const modelLine: string | null = result.code === 0 ? claimModelDirective(seat, result.cell.id, result.cell, { root: effectiveInstanceRoot() })?.line ?? null : null;
   if (opts.json) console.log(JSON.stringify(result));
   else {
     console.log(result.line);
     if (result.versionLine) console.log(`(${result.versionLine})`);
     if (result.tried.length > 1 && result.code !== 3) console.log(`(board ${result.version} — ${result.versionReason ?? 'fallthrough'})`);
     if (modelLine) console.log(modelLine);
+    for (const line of principleLines) console.log(`⚠ ${line}`);
     if (result.code === 3 && result.breakdown) console.log(`(${result.breakdown})`);
     if (result.code === 0 && result.lentTo) console.log(`(pool.lend — borrowed into ${result.lentTo}; you return to the pool when the cell closes)`);
     if (result.code === 0 && result.waiting?.length) console.log(`(handed to land line: ${result.waiting.join(' · ')} — the land line takes the receipt and the main merge; you come back only if it is refused)`);
@@ -317,7 +343,7 @@ export function runWorkPriorityCli(entries: readonly string[], opts: { clear?: b
 }
 
 /** `eln work block <cell> --on <seat> --reason <text>` — park my cell on the board as blocked-on:<seat>, then `work next`. */
-export async function runWorkBlockCli(cellId: string, opts: { on?: string; reason?: string; kind?: string; about?: string; seat?: string; version?: string; json?: boolean }): Promise<number> {
+export async function runWorkBlockCli(cellId: string, opts: { on?: string; reason?: string; kind?: string; about?: string; ref?: string[]; seat?: string; version?: string; json?: boolean }): Promise<number> {
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
   const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
   if (!seat) { console.error('work block: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
@@ -327,9 +353,17 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
   const pull = livePullPolicy().policy;
   // BLOCK-AUTO-ANSWER — `--about` is a structured topic from the mail steward's table (steward-mail.yaml blockAnswer.topics).
   const answerPolicy = (await import('../../kit/mail-route/block-answer-live.js')).liveBlockAnswerPolicy();
-  const about = (opts.about ?? '').trim().toLowerCase();
+  // BLOCK-ANSWER-RUNNER-STATUS ③ — no --about (77% of blocks): inferred from structure (blockAnswer.inferAbout · the cell's writer
+  // · an open PR naming it) so the table can answer; a receipt / approval / decision / hold kind is never inferred.
+  const kindIn = (opts.kind ?? '').trim().toLowerCase() || pull.blockDefaultKind || 'question';
+  const about = (opts.about ?? '').trim().toLowerCase() || (await import('../../kit/mail-route/block-answer-live.js')).liveInferBlockAbout(cellId, version, seat, kindIn);
   if (about && answerPolicy.topics.size && !answerPolicy.topics.has(about)) { console.error(`work block: --about ${about} is not one of ${[...answerPolicy.topics].join(' · ')}`); return 2; }
-  const result = workBlock(seat, cellId, { on: opts.on ?? '', reason: opts.reason ?? '', ...(opts.kind ? { kind: opts.kind } : {}), ...(about ? { about } : {}) }, {
+  // BLOCK-ANSWER-RUNNER-STATUS — `--ref` is structured (pr:<n> · run:<id> · cell:<id>): what the runner lookup (E) reads.
+  const { BLOCK_REF_SHAPE } = await import('../../kit/mail-route/runner-status.js');
+  const refs = (opts.ref ?? []).map((r) => r.trim()).filter(Boolean);
+  const badRef = refs.find((r) => !BLOCK_REF_SHAPE.test(r));
+  if (badRef) { console.error(`work block: --ref ${badRef} is not pr:<n> · run:<id> · cell:<id>`); return 2; }
+  const result = workBlock(seat, cellId, { on: opts.on ?? '', reason: opts.reason ?? '', ...(opts.kind ? { kind: opts.kind } : {}), ...(about ? { about } : {}), ...(refs.length ? { refs } : {}) }, {
     hq: ladder.hq,
     refuseWip: (s, id) => blockWipRefusal(s, id, liveSeatWip(s, id, version), pull),
     refuseKind: (kind, id) => blockKindRefusal(kind, id, pull),
@@ -365,14 +399,15 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
   // BLOCK-AUTO-ANSWER ② — the mail steward answers a block on one of its recipients at once, by its table (A WIP → pool ·
   // B receipt standard · C writer · D launch path · crown stakes → one wake to the recipient · no rule → it waits).
   let answer: Awaited<ReturnType<typeof import('../../kit/mail-route/block-answer-live.js')['answerAtBlockDoor']>> = null;
-  if (result.code === 0 && answerPolicy.answerFor.has((opts.on ?? '').trim().toUpperCase())) {
+  // BLOCK-ANSWER-RUNNER-STATUS — a lookup topic (--about runner · board) is answered at the door whatever the awaited seat.
+  if (result.code === 0 && (answerPolicy.answerFor.has((opts.on ?? '').trim().toUpperCase()) || (about !== '' && answerPolicy.lookups[about] !== undefined))) {
     try { answer = (await import('../../kit/mail-route/block-answer-live.js')).answerAtBlockDoor(cellId, version); } catch { answer = null; }
   }
   if (opts.json) console.log(JSON.stringify(answer ? { ...result, answer: answer.decision } : result));
   else {
     (result.code === 0 ? console.log : console.error)(result.line);
     const d = answer?.decision;
-    if (d?.verdict === 'answer') console.log(`steward:mail 자동 답 ${d.pattern} (${d.action === 'release' ? '칸은 풀로' : '칸은 너에게 먼저 돌아간다 — eln work next'}): ${d.text}`);
+    if (d?.verdict === 'answer') console.log(`${d.voice ?? 'steward:mail'} 자동 답 ${d.pattern} (${d.action === 'release' ? '칸은 풀로' : '칸은 너에게 먼저 돌아간다 — eln work next'}): ${d.text}`);
     else if (d?.verdict === 'crown') console.log(`steward:mail: ${(opts.on ?? '').toUpperCase()} 의 결정으로 올렸다 (${d.why}) — 다음 칸으로 간다(eln work next).`);
   }
   return result.code;

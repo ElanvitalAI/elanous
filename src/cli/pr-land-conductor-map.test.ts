@@ -40,7 +40,7 @@ test('post-land generated map PR is Terra-reviewed and pinned into the serialize
     const enqueue = calls.findIndex((call) => call.command.endsWith('/land-enqueue.sh'));
     expect(review).toBeGreaterThanOrEqual(0);
     expect(enqueue).toBeGreaterThan(review);
-    expect(calls[review]?.args).toContain('gpt-6.1-terra');
+    expect(calls[review]?.args).not.toContain('--model'); // the review-mix policy picks the reviewer
     expect(calls[enqueue]?.args).toEqual(['99', expect.any(String), '--expected-head', head]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

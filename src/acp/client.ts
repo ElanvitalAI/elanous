@@ -225,6 +225,8 @@ export function createObservedAcpStreams(
  *  ('end_turn' | 'cancelled' | 'max_tokens' | ...). */
 export interface AcpPromptResult {
   stopReason: StopReason;
+  /** ACP PromptResponse.usage (token counts) when the peer sends it — e.g. agy acp. */
+  usage?: unknown;
 }
 
 export interface AcpPermissionApprovalRequest {
@@ -294,6 +296,8 @@ function acpBillingEnvByBackend(): Readonly<Record<string, readonly string[]>> {
   return {
     claude: claudeBackend.scrubEnv ?? [],
     gemini: geminiBackend.scrubEnv ?? [],
+    // agy acp hand (acp-hand-runner) — same executable as the gemini PTY backend.
+    agy: geminiBackend.scrubEnv ?? [],
     grok: grokBackend.scrubEnv ?? [],
   };
 }
@@ -902,7 +906,8 @@ export class AcpAgent {
         agentChars: this.pendingBySession.get(sessionId)?.agentChars ?? 0,
         performer: resolveAcpClientTurnPerformer(this.spec.id),
       });
-      return { stopReason: response.stopReason };
+      const usage = (response as typeof response & { usage?: unknown }).usage;
+      return { stopReason: response.stopReason, ...(usage !== undefined && usage !== null ? { usage } : {}) };
     } catch (error) {
       // grok 구독 OAuth 만료는 «일반 실패처럼» 올라온다 — 문면만 보면 사용자가
       // 자기 프롬프트를 의심한다. 백엔드가 grok 일 때만 감지해서 실행 가능한

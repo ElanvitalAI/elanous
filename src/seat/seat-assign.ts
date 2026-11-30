@@ -126,7 +126,7 @@ export interface SeatAssignDeps {
   readonly findCell: (cellId: string, version?: string) => { readonly version: string; readonly item: ChecklistItem } | undefined;
   /** Open PRs and recent main commits touching any of these paths. A throw = the check is unavailable (never a refusal). */
   readonly writers: (paths: readonly string[]) => readonly WriterRow[];
-  readonly assign: (version: string, cellId: string, seat: string, options: { actor: string; reason: string }) => { readonly from: string | null; readonly outcome: 'assigned' | 'same' };
+  readonly assign: (version: string, cellId: string, seat: string, options: { actor: string; reason: string; force?: boolean }) => { readonly from: string | null; readonly outcome: 'assigned' | 'same' };
   readonly post: (mail: { from: string; to: string; body: string; kind: string; intent: 'request'; doneWhen: string; deadlineAt: string; refs: string[] }) => { readonly id: number };
   readonly wake: (seat: string, mailId: number, from: string) => Promise<{ readonly result: string; readonly reason?: string }>;
   readonly pool: () => PreapprovedPool;
@@ -209,7 +209,7 @@ export type SeatAssignResult =
     readonly opDirect?: { readonly steward: string; readonly pressure: IdlePressure; readonly by: 'op-direct' | 'coord-direct' };
     /** WIP1-ASSIGN-GUARD: cells of the hand put back on the board (lower priority preempted · stale). */
     readonly returned?: readonly string[] }
-  | { readonly ok: false; readonly code: 'not-coordinator' | 'unknown-seat' | 'unknown-cell' | 'live-writer' | 'pool-empty' | 'judge-hand' | 'steward-owns' | 'off-target' | 'off-area' | 'rate-folded' | 'wip-1' | 'crown-directive' | 'single-writer'; readonly reason: string; readonly writers?: readonly AttributedWriter[]; readonly suggest?: string };
+  | { readonly ok: false; readonly code: 'not-coordinator' | 'unknown-seat' | 'unknown-cell' | 'live-writer' | 'pool-empty' | 'judge-hand' | 'steward-owns' | 'off-target' | 'off-area' | 'rate-folded' | 'wip-1' | 'crown-directive' | 'single-writer' | 'force-needs-reason'; readonly reason: string; readonly writers?: readonly AttributedWriter[]; readonly suggest?: string };
 
 const PATH_TOKEN = /(?:^|[\s`'"(])((?:src|scripts|docs|bin|tests?|packages|apps|\.rules)\/[A-Za-z0-9_.\/-]+)/g;
 
@@ -271,6 +271,13 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
   const cellId = input.cellId.trim();
   const caller = input.caller?.trim() || 'unknown';
   const log = (event: string, data: Record<string, unknown>) => { try { deps.log?.(event, event.startsWith('seat.assign') ? { ...data, caller } : data); } catch { /* fail-open */ } };
+  // ASSIGN-ONE-DOOR (graphs/policies/stage-ledger/assign.yaml force.require_reason) — a forced assignment states why, or the DSP
+  // door refuses it (the refused request is one row of the assign stage ledger).
+  if (input.force && !input.why?.trim()) {
+    const { checkAssignDoor } = require('../kit/stage-ledger/assign.js') as typeof import('../kit/stage-ledger/assign.js');
+    const refusal = checkAssignDoor({ version: input.version ?? '', cell: cellId, via: 'assign', field: 'owner', actor, reason: '', from: null, to: seat, force: true });
+    if (refusal) { log('seat.assign.refused', { seat, cellId, actor, code: 'force-needs-reason' }); return { ok: false, code: 'force-needs-reason', reason: `seat assign: ${refusal}` }; }
+  }
   const ladder = deps.coordinators();
   const coordinators = new Set(['OP', ...(ladder.hq ? [ladder.hq.toUpperCase()] : []), ...ladder.spaces.map(s => s.toUpperCase())]);
   if (!coordinators.has(actor) && !(actor && ladder.isCoordinator?.(actor))) {
@@ -468,7 +475,7 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
   }
   const lend = pooled && pooled.home !== actor ? { from: pooled.home, to: actor, via: `steward:${(deps.hq ?? ladder.hq ?? 'OP').toUpperCase()}` } : undefined;
   const reason = `${input.why?.trim() || `seat assign by ${actor}`}${lend ? ` · pool.lend ${lend.from}→${lend.to}` : ''}${opDirect ? ` · ${opDirect.by} past steward:${opDirect.steward} (idle ${opDirect.pressure.idle} · ready ${opDirect.pressure.ready})` : ''}${forcedPast ? ` · force past live writer ${forcedPast}` : ''}`;
-  const assigned = deps.assign(cell.version, cell.item.id, seat, { actor, reason });
+  const assigned = deps.assign(cell.version, cell.item.id, seat, { actor, reason, ...(input.force ? { force: true } : {}) });
   if (lend) log('pool.lend', { ...lend, seat, cell: cell.item.id, version: cell.version });
   const due = new Date(now.getTime() + ASSIGN_DUE_MS);
   const pool = deps.pool();

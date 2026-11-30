@@ -1,0 +1,154 @@
+# LIAISON-MAP · 연락 지도 (대표 11-30 11:3x «OP·조율자·감독의 유기적 관계 = 연락체계» · 19:3x «상황 진단 및 전파가 조율자와 루프 에이전트
+# 사이에 상호 소통이 잘 안 되는 구조 아닌가요» · 19:4x «KPI 정렬도 잘해야 하고 조직 문제 진단도 잘하는 게 OP 의 존재 이유»).
+#
+# S: 11-30 실측 — ① 손·BRD 가 HAND-STEWARD(=DSP) 회신을 무한 대기(목소리 예산이 답을 접음 · 원격 #3440) ② 같은 상황을 다섯 원천으로 봄
+#    (OP=✋ 원장 · els=막힘 전체 · BRD=칸 · DSP=손 · 수호자=슬롯) ③ 착지 40분 정지가 관계자 누구에게도 안 감 ④ 이름·번호가 호스트마다 다름
+#    ⑤ 대기 계약 없음. 그리고 KPI 가 목표(착지 20·초록 10)와 이어져 있지 않아 «준비 칸 수» 같은 단계는 주인 KPI 가 없었다.
+# C: 연락 관계(누가 누구 위·옆·아래 · 답할 수 있나 · 몇 분 안에)와 «이 사건은 누가 알아야 하나» 가 코드·우편 습관에 흩어져 있었다.
+# Q: 조율자·루프·OP 가 같은 지도로 묻고, 같은 사건을 같이 듣고, 같은 숫자를 보려면?
+# A: 이 한 장 — 행위자 · 사건 구독 · 호스트 번호 · KPI 나무. 읽는 곳 = src/kit/liaison (순수 · 캐시 로더 fail-open):
+#    kit/incident 팬아웃 · loop-agent 목소리 예산 면제 · fed-state 대기 재라우팅 · op-world/loop 턴 상황 한 줄 · eln msg list --thread host:id ·
+#    eln federation lint. 바꿀 것은 여기서 — TypeScript 가 아니다.
+#
+# 본 주소 = 행위자 키 하나. 별칭(옛 주소)은 여기 적지 않는다 — 주소록 정본 src/kit/mail-door/addresses.yaml(forward · automation) ⊕
+# agent.yaml identity.voices 에서 파생된다(lint 가 별칭이 본 주소 자리에 오면 빨강).
+# answerable: true = 사람 턴·자리 탭이 답한다 · budget = 루프 목소리(voice.per_hour_max)가 답한다(구독 사건의 답은 예산 밖) ·
+#             false = 답하지 않는다(코치 노트 · 결정론 기록만 하는 루프) → 그 상대를 기다리는 일은 지도의 up 으로 간다.
+# sla_min = 이 행위자가 요청에 첫 답을 내야 하는 분(대기 계약의 시계).
+schema: liaison-map/1
+
+# 호스트 번호 «host:id» — 원격 원장의 우편 번호를 HQ 에서 푼다(eln msg list --thread <host>:3440). 허용 호스트 = 자원 원장
+# (kit/resource-facts hosts · eln world facts hosts) — 호스트 이름은 이 파일에 적지 않는다.
+
+actors:
+  # ── 사람 ──
+  CROWN:          { kind: person, area: 대표 · 마지막 결정, answerable: true, sla_min: 240, up: null }
+  # ── 자리(탭) ──
+  OP:             { kind: seat, area: HQ 조율 · 교통·배분·판정 · KPI 정렬 · 조직 진단, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RELEASE-ROCKET, RAIL-CANARY, ADMIN] }
+  BRD:            { kind: seat, area: 판·피처 서브 조율 · 준비 칸 공급, answerable: true, sla_min: 15, up: OP, side: [DSP, TC], kpis: { ready_cells: at_least } }
+  TC:             { kind: seat, area: 기술 1차 응답 · 인프라 · 착지 의무(org duty landing), answerable: true, sla_min: 30, up: OP, side: [BRD], down: [TC-ADV, LAND-STEWARD, TRAIN-MANAGER, RUN-DOCTOR] }
+  TC-ADV:         { kind: seat, area: TC 판례 자문, answerable: true, sla_min: 60, up: TC }
+  MK:             { kind: seat, area: 브랜드·마케팅, answerable: true, sla_min: 60, up: OP }
+  UX:             { kind: seat, area: 표면 계약, answerable: true, sla_min: 60, up: OP }
+  JUD:            { kind: seat, area: 판정 기준·HOLD·거부권, answerable: true, sla_min: 30, up: OP, down: [JUDGE-BUTLER, REVIEW-LOOP] }
+  CLAUDE-OP:      { kind: coach, area: 코치 노트 · 구조 PR, answerable: false, sla_min: 0, up: OP, side: [OP] }
+  # ── 루프 에이전트 (주소 = agent.yaml identity.address) ──
+  COS:            { kind: loop, area: OP 비서실장 · 우편 대기열, answerable: budget, sla_min: 10, up: OP }
+  DSP:            { kind: loop, area: 배정 · 누가·언제·어떤 칸, answerable: budget, sla_min: 10, up: OP, side: [BRD, GUARDIAN] }
+  GUARDIAN:       { kind: loop, area: 자원 · 호스트 · 슬롯 · 손 풀, answerable: budget, sla_min: 15, up: OP, side: [DSP, TRAIN-MANAGER] }
+  JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록, answerable: budget, sla_min: 15, up: JUD, side: [LAND-STEWARD] }
+  LAND-STEWARD:   { kind: loop, area: 착지 기록 · 거절 다음 손, answerable: false, sla_min: 0, up: TC, side: [TRAIN-MANAGER] }
+  TRAIN-MANAGER:  { kind: loop, area: 착지 열차 · 핫파일 직렬 · 착지 A(R&R), answerable: budget, sla_min: 15, up: TC, side: [LAND-STEWARD, GUARDIAN], kpis: { lands_per_hour: at_least } }
+  REVIEW-LOOP:    { kind: loop, area: 보안 4종 리뷰 슬롯 · 리뷰어 혼합, answerable: budget, sla_min: 30, up: JUD, side: [JUDGE-BUTLER] }
+  RUN-DOCTOR:     { kind: loop, area: 런 실패 진단, answerable: budget, sla_min: 30, up: TC }
+  RELEASE-ROCKET: { kind: loop, area: 발행, answerable: budget, sla_min: 30, up: OP, side: [RAIL-CANARY] }
+  RAIL-CANARY:    { kind: loop, area: 레일 카나리 · 되돌림, answerable: budget, sla_min: 15, up: OP, side: [RELEASE-ROCKET] }
+  ADMIN:          { kind: loop, area: 행정 의무 · 기한, answerable: budget, sla_min: 60, up: OP }
+
+# 사건 종류 → 주인 ⊕ 구독자. match = kit/incident 사건 키(정규식). 사건이 열리면 구독자마다 버스 한 줄(같은 사건은 접힘 · 해소도 같은
+# 줄의 짝) · 구독자인 루프는 이 사건에 대한 답을 목소리 예산으로 접지 못한다.
+# RNR-MAP-ONE-SOURCE: domain = 아래 rnr 의 영역 → 주인 = 그 영역의 A · 구독자 = 그 영역의 R(A 제외) ⊕ C ⊕ I 의 행위자(묶음은 버스에 안 감)
+# 에서 «자동 파생» · also = R&R 밖에 더 알릴 자리(명시 · 파생과 겹치면 lint 경고). 손으로 쓴 subscribers 가 파생과 다르면 lint 빨강.
+# domain: ~ = R&R 영역 밖의 운영 메타 사건(손으로 쓴 subscribers 를 그대로 쓴다) · domain 이 아예 없으면 lint 경고.
+events:
+  land-stall:
+    match: '^land-stall(:|$)'
+    domain: 착지
+    also: [DSP, BRD, OP]        # 착지 정지 = P0 — 배정(DSP)·공급(BRD)·HQ(OP)도 같은 줄을 듣는다
+  loop-read-failure:
+    match: '^subject-lost:'
+    domain: ~
+    owner: GUARDIAN
+    subscribers: [TC, OP]
+  voice-folded:
+    match: '^voice-action-folded:'
+    domain: ~
+    owner: OP
+    subscribers: [GUARDIAN]
+  land-refusal:
+    match: '^land-refusal:'
+    domain: 착지
+    also: [DSP]                 # 거절 다음 손 = DSP 가 재배정
+  rail-actor-missing:   # RAIL-ACTOR-LEDGER — an install/rollback/update request with no actor (graphs/policies/stage-ledger/rail.yaml)
+    match: '^rail-actor-missing:'
+    domain: ~                   # 운영 메타(설치 문 거절) — 손 표 그대로 · rail.yaml 과 한 목록
+    owner: RELEASE-ROCKET
+    subscribers: [RAIL-CANARY, OP]
+
+# KPI 나무 — 뿌리 = throughput-targets.yaml(착지 20·초록 10). 단계마다 주인 하나 · 그 주인의 KPI 하나 · 부호(+ = 커질수록 목표에 이롭다 →
+# KPI 는 at_least · − = 작을수록 이롭다 → at_most). measure = 상황판 숫자(src/kit/liaison situation) · want = 그 숫자의 기준
+# ($targets.<key> = 목표 파일 값). 상황판 «가장 모자란 단계» = (기준 대비 모자람 비율)이 가장 큰 단계.
+# RNR-MAP-ONE-SOURCE: 단계 주인은 적지 않는다 — 같은 이름의 rnr 영역의 A 가 주인이다(«책임은 A 가 진다»). owner 를 적으면 A 와 같아야
+# 하고(다르면 lint 빨강 rnr-kpi-owner) · A·R 이 아닌 행위자가 그 단계 KPI 를 쥐면 빨강(rnr-kpi-holder · R 이 쥐면 «측정자» 경고).
+kpi_tree:
+  targets: graphs/policies/throughput-targets.yaml
+  root: lands_per_hour
+  stages:
+    - { stage: 공급,     kpi: ready_cells,                  sign: '+', measure: readyCells,     want: { at_least: $targets.lands_per_hour } }
+    - { stage: 배정,     kpi: idle_hands_with_ready_cells,  sign: '-', measure: idleHands,      want: { at_most: 0 } }
+    - { stage: 구현,     kpi: re_success_ratio,             sign: '+', measure: null,           want: null }   # A = RUN-DOCTOR · 상황판에 재성공 비율 숫자가 아직 없다(미측정)
+    - { stage: pregate,  kpi: land_slot_wait_p50,           sign: '-', measure: awaitingPregate, want: { at_most: 3 } }
+    - { stage: 리뷰,     kpi: review_waiting,               sign: '-', measure: null,           want: null }   # 상황판에 리뷰 대기 숫자가 아직 없다(미측정 · 가장 모자란 단계 계산에서 빠짐)
+    - { stage: 판정,     kpi: greens_per_hour,              sign: '+', measure: greensPerH,     want: { at_least: $targets.greens_per_hour } }
+    - { stage: 착지,     kpi: lands_per_hour,               sign: '+', measure: landsPerH,      want: { at_least: $targets.lands_per_hour } }
+    - { stage: 레일,     kpi: late_milestones,              sign: '-', measure: null,           want: null }   # A = RELEASE-ROCKET(발행 매니저)
+
+# R&R 지도 · 책임 지도 (대표 11-30 21:2x «R&R 지도를 바탕으로 KPI 정렬 · 연락체계 정비 · 조직 정비까지 한 번에 · 책임은 누가 지는가» ·
+# 앞서 «칸보다 R&R 먼저»). ⚠ 제안값 = seat-state/OP/retro/AGENDA-20261130-2100-RnR.md 그대로 — eln OP 21:00 회고 확정 전.
+# 확정되면 이 절만 고친다(TypeScript · federation.yaml 은 손대지 않는다 — 거기서 파생·검증된다).
+# S: 단계마다 «누가 책임지나» 가 KPI 나무 주인 · 사건 구독 표 · federation.yaml duties · org-map 기본값에 따로 적혀 서로 달랐다
+#    (착지 = KPI 주인 LAND-STEWARD(답하지 않는 루프) · duty landing = TRAIN-MANAGER · org 기본값 = JUD).
+# C: 그래서 «착지가 멈췄다 → 누가 진다» 의 답이 읽는 곳마다 달랐다.
+# Q: 책임(A) 하나를 뿌리로 KPI·연락·조직을 거기서 파생·검증하려면?
+# A: 이 rnr 절 — 영역마다 A(책임 · 정확히 하나 · 답하는 행위자) · R(실행) · D(결정 → 결정자 · irreversible = 되돌리기 어려운 결정은
+#    OP/CROWN 만) · C(협의) · I(알림). 읽는 곳 = src/kit/liaison(parse · lintRnr · rnrCard) · eln rnr show · eln federation lint|export ·
+#    상황판 «가장 모자란 단계 → 주인»(KPI 나무 주인 = A).
+#    duty = org duty 이름(federation.yaml org.duties 의 그 duty 가 A 와 같아야 한다 · org-map 기본값과 다르면 경고) ·
+#    space = org space 이름(그 공간 leader 가 A 와 같아야 한다) · kpis = 단계 밖 영역에서 A 가 지는 KPI(KPI 나무 밖 · 그래도 A 의 것이어야 한다).
+#    R 이 없으면 A 가 실행한다. 묶음(groups)은 사람·손 무리 — 지도에 보이지만 버스 구독으로 파생되지 않는다(각자 칸·PR 우편으로 듣는다).
+rnr:
+  groups:
+    HANDS: 손(워커 전체)
+    TA: TA 하니스 자식
+    AUTHOR: 작성 손(그 PR 의 주인)
+    ALL-SEATS: 전 자리
+    COORDINATORS: 전 조율자
+  domains:
+    # ── 8단계 ──
+    공급:    { kind: stage, A: BRD, R: [BRD, OP], D: { 판 범위: OP }, C: [DSP, TC], I: [HANDS], space: board,
+               note: R BRD(우산 쪼개기·칸 등록) · OP(CROWN 지시 칸) }
+    배정:    { kind: stage, A: DSP, R: [DSP], D: { 강제 배정: OP }, C: [BRD, GUARDIAN], I: [HANDS, OP], space: dispatch,
+               note: 강제 배정은 사유 필수 · C BRD(순번) · 수호자(LLM 배분) }
+    구현:    { kind: stage, A: RUN-DOCTOR, R: [HANDS, TA], D: { 범위 변경: BRD }, C: [TC], I: [DSP],
+               note: A = 구현 단계 감독 · C TC(기술 막힘) }
+    pregate: { kind: stage, A: GUARDIAN, R: [GUARDIAN, HANDS], C: [TRAIN-MANAGER], I: [HANDS],
+               note: R 수호자(호스트·슬롯) · 손(실행) · D 없음 }
+    리뷰:    { kind: stage, A: REVIEW-LOOP, R: [REVIEW-LOOP], D: { 보안 실결함 HOLD: JUDGE-BUTLER }, C: [GUARDIAN], I: [AUTHOR],
+               note: R Terra/Claude ACP · C 수호자(리뷰 슬롯·LLM) }
+    판정:    { kind: stage, A: JUDGE-BUTLER, R: [JUDGE-BUTLER], D: { 정책 밖·보안 이의: OP }, C: [REVIEW-LOOP], I: [BRD, AUTHOR],
+               note: CROWN 은 비가역만 }
+    착지:    { kind: stage, A: TRAIN-MANAGER, R: [TRAIN-MANAGER, LAND-STEWARD], D: { 직권 착지: [OP, CROWN] }, irreversible: [직권 착지],
+               C: [GUARDIAN], I: [JUDGE-BUTLER, RELEASE-ROCKET], duty: landing, space: landing,
+               note: R 기차 매니저(착지 집사 병합) · 직권 착지는 요청 문으로 · C 수호자(슬롯) }
+    레일:    { kind: stage, A: RELEASE-ROCKET, R: [RELEASE-ROCKET, RAIL-CANARY], D: { 되돌림: RELEASE-ROCKET, 판 발행: OP }, irreversible: [판 발행],
+               C: [GUARDIAN], I: [ALL-SEATS], duty: release-supervision, space: release,
+               note: A REL(발행 매니저) · R 레일 카나리(되돌림 실행) · C 수호자(준비 풀·이미지 갱신) }
+    # ── 자원 ──
+    LLM 배분:        { kind: resource, A: GUARDIAN, D: { 비용 상한: CROWN, 새 공급자: CROWN }, irreversible: [비용 상한, 새 공급자],
+                       C: [DSP, REVIEW-LOOP], I: [OP], duty: resource-supervision, space: resource,
+                       note: 수호자 = 연료·열쇠지기 · 배분 결정 = 수호자(A) · DSP·리뷰 루프 = C(요청) }
+    머신 관리:       { kind: resource, A: GUARDIAN, D: { 편입·방출: OP }, irreversible: [편입·방출], I: [DSP, TRAIN-MANAGER], kpis: [host_load_per_cpu],
+                       note: 수호자 = 맥박·임대 }
+    휴식·재정비:     { kind: resource, A: GUARDIAN, I: [TRAIN-MANAGER, REVIEW-LOOP], note: 정비 창 · 슬롯 반영 }
+    Pod 관리·재활용: { kind: resource, A: GUARDIAN, C: [RUN-DOCTOR], kpis: [orphans_over_2h], note: 임대·고아 정리 }
+    준비 자원 풀:    { kind: resource, A: GUARDIAN, D: { 상시 규모: OP }, C: [DSP, RELEASE-ROCKET], note: C DSP(수요) · REL(새 sha) }
+    cloud VM 이미지: { kind: resource, A: GUARDIAN, D: { 비용 상한: CROWN }, irreversible: [비용 상한], C: [RELEASE-ROCKET] }
+    본부 이사:       { kind: resource, A: OP, R: [GUARDIAN], D: { 이사: OP }, irreversible: [이사], I: [COORDINATORS, CROWN],
+                       note: 계획 · R 수호자(federation up) · 이사(OP 결정) ↔ 승격(수호자 준비·OP 승인) 구분 }
+    임시 본부·비상 승격: { kind: resource, A: GUARDIAN, D: { 승격: OP }, irreversible: [승격], I: [ALL-SEATS, CROWN],
+                       note: 임시 본부(대기 호스트) · 수호자 = 대기·복제 · 클라우드 2단 = CROWN 알림 }
+    # ── 운영 (OP 직속 메타 일) ──
+    연락:            { kind: ops, A: OP, R: [COS], I: [CROWN],
+                       note: R 비서실장(OP 우편 문 · 대기열 · 연락 지도 팬아웃) }
+    행정:            { kind: ops, A: OP, R: [ADMIN], I: [CROWN],
+                       note: R 행정 루프(의무·기한) }

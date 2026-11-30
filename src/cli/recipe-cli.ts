@@ -1,0 +1,43 @@
+// `eln recipe …` — the recipe book (graphs/recipes/*.yaml · src/kit/recipe-book · 대표 11-30 18:3x «스스로 참조가 가능하도록»).
+//   find <signal|word…> [--json]   the recipes for a signal (pulse constraint · top-blocker kind · anomaly rule · incident key ·
+//                                  status-board state · ledger/log text) or words — best first
+//   show <id> [--json]             one recipe card: signals · check · device · manual · owner · lesson · source
+//   list [--state <s>] [--json]    every recipe, one line each (--state present|pending|missing)
+//   lint                           schema check of the book (exit 1 on any error)
+import type { Command } from 'commander';
+
+export function registerRecipeCommands(program: Command): void {
+  const recipe = program.command('recipe').description('Recipe book — signal → check → device → manual fix (graphs/recipes · read only)');
+  recipe.command('find <query...>').description('Recipes for a signal or words, best first').option('--json')
+    .action(async (query: string[], o: { json?: boolean }) => {
+      const k = await import('../kit/recipe-book/index.js');
+      const hits = k.findRecipes(k.readRecipeBook(), query.join(' '));
+      if (o.json) { console.log(JSON.stringify(hits.map(h => ({ id: h.recipe.id, score: h.score, why: h.why, recipe: h.recipe })))); return; }
+      if (!hits.length) { console.log(`레시피 없음: «${query.join(' ')}» — 새 꼴이면 graphs/recipes/<L-ID>.yaml 한 장`); process.exitCode = 3; return; }
+      for (const h of hits.slice(0, 8)) console.log(`${k.recipeLine(h.recipe)}  [${h.why}]`);
+    });
+  recipe.command('show <id>').description('One recipe card').option('--json')
+    .action(async (id: string, o: { json?: boolean }) => {
+      const k = await import('../kit/recipe-book/index.js');
+      const r = k.readRecipeBook().recipes.find(x => x.id === id.toUpperCase());
+      if (!r) { console.error(`recipe ${id}: none — eln recipe find ${id}`); process.exitCode = 3; return; }
+      console.log(o.json ? JSON.stringify(r) : k.renderRecipe(r));
+    });
+  recipe.command('list').description('Every recipe, one line each').option('--state <s>', 'present | pending | missing').option('--json')
+    .action(async (o: { state?: string; json?: boolean }) => {
+      const k = await import('../kit/recipe-book/index.js');
+      const rs = k.readRecipeBook().recipes.filter(r => !o.state || r.device.state === o.state);
+      if (o.json) { console.log(JSON.stringify(rs)); return; }
+      for (const r of rs) console.log(k.recipeLine(r));
+      const by = (s: string) => rs.filter(r => r.device.state === s).length;
+      console.log(`— ${rs.length} recipes · 장치 있음 ${by('present')} · 착지 전 ${by('pending')} · 장치 없음 ${by('missing')}`);
+    });
+  recipe.command('lint').description('Schema check of the book (exit 1 on any error)')
+    .action(async () => {
+      const k = await import('../kit/recipe-book/index.js');
+      const b = k.readRecipeBook();
+      for (const e of b.errors) console.log(`✗ ${e}`);
+      console.log(`${b.recipes.length} recipes · ${b.errors.length} errors (${b.dir})`);
+      if (b.errors.length) process.exitCode = 1;
+    });
+}

@@ -18,11 +18,11 @@
 //          수복과 인계 = an unreadable schedule or cut fact = the current board (the pre-fix answer · never a wrong jump);
 //          when the board flips at publish the board's own cut is in the future again and the answer is the board.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compareBoardVersions, isBoardVersion } from './current-board.js';
 
-export type CutEvidence = 'cut.json' | 'release-branch';
+export type CutEvidence = 'cut.json' | 'cut.sha' | 'graph-cut' | 'release-branch';
 
 /** `board` = the current board (its cut is not done) · `cut-done` = moved past a done cut to the next scheduled version ·
  *  `cut-done-no-next` = the board's cut is done but no later version is scheduled (stays on the board). */
@@ -91,6 +91,14 @@ export function liveCutEvidence(version: string, input: { roots?: readonly strin
     return [...new Set(out)];
   })();
   for (const root of roots) { try { if (existsSync(join(root, 'release', version, 'cut.json'))) return 'cut.json'; } catch { /* next */ } }
+  // CUT-NEXT-BOARD: the cut receipt (cut.sha — a hand cut writes it before cut.json) and the release graph's own cut step
+  for (const root of roots) { try { if (readFileSync(join(root, 'release', version, 'cut.sha'), 'utf8').trim()) return 'cut.sha'; } catch { /* next */ } }
+  for (const root of roots) {
+    try {
+      const st = JSON.parse(readFileSync(join(root, 'release-graph', version, 'state.json'), 'utf8')) as { kind?: string; steps?: Record<string, { status?: string }> };
+      if (st.kind !== 'rehearsal' && st.steps?.cut?.status === 'done') return 'graph-cut';
+    } catch { /* next */ }
+  }
   const repo = input.repo !== undefined ? input.repo : liveDevRepo();
   if (!repo) return null;
   const refs = [`refs/remotes/origin/release/${version}`, `refs/heads/release/${version}`];
@@ -115,11 +123,34 @@ function liveDevRepo(): string | null {
   } catch { return null; }
 }
 
+/**
+ * The next release after `version` — the first release schedule row above it in version order (0.3.40 → 0.4.1 on the 0.4
+ * line · never a computed +1). null = no later row, or the schedule store is unreadable (callers keep their own fallback).
+ * RELEASE-CUT-TRIGGER-OWNER: the cut-time rollover and the publish board flip used +1 (0.3.40 → 0.3.41) on 11-30.
+ */
+export function nextScheduledVersion(version: string, opts: { ledgerRoot?: string; schedules?: readonly { readonly version: string }[] } = {}): string | null {
+  const v = bare(version);
+  if (!isBoardVersion(v)) return null;
+  let rows: readonly { readonly version: string }[];
+  if (opts.schedules) rows = opts.schedules;
+  else {
+    try {
+      const { releaseLedgerRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+      const root = opts.ledgerRoot ?? releaseLedgerRoot();
+      if (!existsSync(join(root, 'release', 'features.sqlite'))) return null;
+      rows = (require('./feature-store.js') as typeof import('./feature-store.js')).readSchedules(root);
+    } catch { return null; }
+  }
+  const later = rows.map((r) => r.version).filter((x) => isBoardVersion(x) && compareBoardVersions(x, v) > 0).sort(compareBoardVersions);
+  return later[0] ?? null;
+}
+
 let lastLogged = '';
 
 /** The live working version. `board` = the current board pointer to start from (default `activeBoardVersion()`). */
 export function liveWorkingVersion(opts: { board?: string; nowMs?: number; ledgerRoot?: string; cutEvidence?: (v: string) => CutEvidence | null } = {}): WorkingVersion {
-  const board = opts.board ?? (require('./board-version.js') as typeof import('./board-version.js')).boardVersion();
+  // the RAW pointer (boardVersion() is already this walk's answer since CUT-NEXT-BOARD — starting there would hide the reason)
+  const board = opts.board ?? (require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js')).rawBoardVersion();
   const schedules = (() => {
     try {
       const { releaseLedgerRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
@@ -143,5 +174,5 @@ export function liveWorkingVersion(opts: { board?: string; nowMs?: number; ledge
 /** The board hands work on now — {@link liveWorkingVersion}'s version. An unreadable resolver = the current board. */
 export function workingBoardVersion(board?: string): string {
   try { return liveWorkingVersion(board !== undefined ? { board } : {}).version; }
-  catch { return bare(board ?? (require('./board-version.js') as typeof import('./board-version.js')).boardVersion()); }
+  catch { return bare(board ?? (require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js')).rawBoardVersion()); }
 }

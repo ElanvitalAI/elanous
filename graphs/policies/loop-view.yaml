@@ -1,0 +1,21 @@
+# LOOP-AGENT-SPACE (대표 11-30 08:2x «임시 셸 스크립트가 아닌 방법으로 공식화해서 루프 에이전트 특정 멤버십을 볼 수 있는 기능») —
+# the numbers of `eln loop view <agent|address>` (the live view tab) and of the loop rows `els ls` lists. Read by name through
+# src/loop-agent/v3/loop-view.ts loadLoopViewPolicy. Change the value here, not in TS. A malformed pack is refused (named field).
+#
+# S (11-30 08:1x): COS's activity was a temporary shell tab (seat-state/OP/tools/cos-view.sh — 30 s `clear` loop over three CLIs).
+# C: a loop agent is a member of an els space (agent.yaml `space:`) and has its own state home, mail and lessons — one official
+#    view and one `els ls` row read them; «stalled» is a judgement, so its threshold lives here.
+version: 1
+view:
+  # A tick older than this many wake cadences (agent.yaml wake max_wait_min · or the cron interval) = «멈춤» (stalled).
+  stale_after_cadences: 3
+  # Cadence when the agent.yaml names neither max_wait_min nor a cron (minutes).
+  default_cadence_min: 10
+  # Rows per section of the view (recent actions · unread to it · sent by it · lessons).
+  recent_rows: 12
+  mail_rows: 6
+  lesson_rows: 5
+  # File events (agent home · mail bell) are coalesced into one redraw at most this often (ms).
+  debounce_ms: 1000
+  # With no file event the screen still redraws this often so «N분 전» and «멈춤» stay true (seconds).
+  age_redraw_sec: 30

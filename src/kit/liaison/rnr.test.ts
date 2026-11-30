@@ -1,0 +1,32 @@
+// kit/liaison/rnr unit — the R&R map over the REAL graphs/policies/liaison-map.yaml (structure only: the retro may change the values ·
+// value literals live in the sim scenes' frozen fixture · src/ux-sim/sim-world/supervisors/rnr-map.ts). Expectations are literals (rule 11).
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { DEFAULT_ORG, mergeOrg } from '../../org/org-map.js';
+import { decisionRoute, LIAISON_MAP_PATH, lintRnr, parseLiaisonMap, readLoopAgentFacts } from './index.js';
+
+const map = parseLiaisonMap(readFileSync(LIAISON_MAP_PATH, 'utf8')).map!;
+const loopKpis = new Map(readLoopAgentFacts(undefined, d => DEFAULT_ORG.duties[d] ?? null).map(l => [l.address.toUpperCase(), Object.keys(l.kpis)]));
+
+test('every KPI stage has exactly one A and the stage owner is that A', () => {
+  for (const st of map.kpiTree.stages) {
+    const d = map.rnr.domains.get(st.stage);
+    expect(d?.A.length).toBe(1);
+    expect(st.owner).toBe(d!.A[0]!);
+  }
+});
+
+test('the real R&R lints 0 errors against today\'s org and the org-map default (landing → TRAIN-MANAGER) · every loop has a role', () => {
+  const org = mergeOrg({ duties: { landing: 'TRAIN-MANAGER' } }).org;
+  const f = lintRnr({ map, loopKpis, org, defaultOrg: DEFAULT_ORG });
+  expect(f.filter(x => x.level === 'error')).toEqual([]);
+  expect(f.filter(x => x.code === 'rnr-duty-default' || x.code === 'rnr-actor-unplaced')).toEqual([]);
+  expect(lintRnr({ map, loopKpis, org: DEFAULT_ORG }).filter(x => x.level === 'error')).toEqual([]);
+  expect(lintRnr({ map, loopKpis, org: mergeOrg({ duties: { landing: 'JUD' } }).org }).filter(x => x.level === 'error').map(x => x.code)).toEqual(['rnr-duty']);
+});
+
+test('irreversible decisions route to OP / CROWN only', () => {
+  for (const d of map.rnr.domains.values()) for (const r of d.D) if (r.irreversible) expect(r.by.every(p => p === 'OP' || p === 'CROWN')).toBe(true);
+  expect(decisionRoute(map.rnr, '착지', '직권 착지')).toEqual({ by: ['OP', 'CROWN'], irreversible: true });
+  expect(decisionRoute(map.rnr, '착지', '없는 결정')).toBeNull();
+});

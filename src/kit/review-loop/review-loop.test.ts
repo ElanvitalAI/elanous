@@ -1,0 +1,64 @@
+// kit/review-loop — literal expectations (OPS-RULES 11 · independent of the product's own constants).
+import { describe, expect, test } from 'bun:test';
+import { overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
+import type { ReviewDecision } from '../review-mix/index.js';
+
+const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, reviewWaitingMax: 0 };
+const H = 'a'.repeat(40);
+const dec = (pr: number, primary: 'terra' | 'claude-acp', blocked: ReviewDecision['blocked'] = {}): ReviewDecision =>
+  ({ pr, primary, reviewer: null, order: [], blocked, claudeAccount: null, env: {}, slot: 0, total: 2, fingerprint: '', line: '' });
+
+describe('review-loop kit', () => {
+  test('waits = the latest decision per PR is review-required · oldest first', () => {
+    const rows = [
+      { at: '2027-01-01T00:00:00Z', pr: 7, head: H, event: 'decision', cls: 'review-required' },
+      { at: '2027-01-01T00:01:00Z', pr: 8, head: H, event: 'decision', cls: 'review-required' },
+      { at: '2027-01-01T00:02:00Z', pr: 7, head: H, event: 'decision', cls: 'review-required' },
+      { at: '2027-01-01T00:03:00Z', pr: 8, head: H, event: 'decision', cls: 'no-receipt' },
+      { at: '2027-01-01T00:04:00Z', pr: 9, head: H, event: 'card', cls: 'review-required' },
+    ];
+    expect(reviewWaitsFromLedger(rows)).toEqual([{ pr: 7, head: H, since: '2027-01-01T00:00:00Z' }]);
+  });
+
+  test('pick: sticky primary · overloaded → other half · both out → grok · grok out → none · never GLM', () => {
+    expect(pickReviewer(dec(2, 'terra'), new Set()).reviewer).toBe('terra');
+    expect(pickReviewer(dec(2, 'terra'), new Set(['terra'])).reviewer).toBe('claude-acp');
+    expect(pickReviewer(dec(3, 'claude-acp', { terra: 'codex L3 ≥ L3' }), new Set(['claude-acp'])).reviewer).toBe('grok');
+    expect(pickReviewer(dec(3, 'claude-acp', { terra: 'x', 'claude-acp': 'y', grok: 'grok usage at/over cap or unmeasured' }), new Set()).reviewer).toBe(null);
+  });
+
+  test('overload streak counts only inside the cool window', () => {
+    const now = new Date('2027-01-01T01:00:00Z');
+    expect([...overloadedNow({ overload: { terra: { streak: 2, lastAt: '2027-01-01T00:45:00Z' }, grok: { streak: 1, lastAt: '2027-01-01T00:59:00Z' } } }, policy, now)]).toEqual(['terra']);
+    expect([...overloadedNow({ overload: { terra: { streak: 2, lastAt: '2027-01-01T00:20:00Z' } } }, policy, now)]).toEqual([]);
+  });
+
+  test('run state: result → done · alive past 15 min → stalled · dead with 529 → overload · dead otherwise → failed', () => {
+    const run: RunRow = { pr: 1, head: H, reviewer: 'terra', token: 't', pid: 1, startedAt: '2027-01-01T00:00:00Z', attempt: 1, log: '' };
+    const at = (m: number) => new Date(Date.parse('2027-01-01T00:00:00Z') + m * 60_000);
+    const res = { verdict: 'PASS', reviewer: 'terra', security: [], mustFix: [], shouldFix: [] };
+    expect([
+      runState(run, { alive: false, result: res, logTail: '', now: at(1), policy }),
+      runState(run, { alive: true, result: null, logTail: '', now: at(14), policy }),
+      runState(run, { alive: true, result: null, logTail: '', now: at(15), policy }),
+      runState(run, { alive: false, result: null, logTail: 'error 529 overloaded_error', now: at(3), policy }),
+      runState(run, { alive: false, result: null, logTail: 'diff read failed', now: at(3), policy }),
+    ]).toEqual(['done', 'running', 'stalled', 'overload', 'failed']);
+  });
+
+  test('triage: security binds · the rest is rejected with its reason · edge is FU class', () => {
+    expect(triageReview({ verdict: 'FAIL', reviewer: 'terra', security: [], mustFix: ['이름 바꾸기'], shouldFix: ['주석'] })).toEqual({
+      disposition: 'clear', must: [], edge: ['주석'], rejected: [{ text: '이름 바꾸기', why: 'CEO 11-29 17:0x 과한 지적 리젝 — 보안 4종 실결함만 구속' }] });
+    expect(triageReview({ verdict: 'FAIL', reviewer: 'terra', security: ['secrets:토큰'], mustFix: ['마스킹'], shouldFix: [] })).toEqual({
+      disposition: 'author-card', must: ['secrets:토큰'], edge: ['마스킹'], rejected: [] });
+  });
+
+  test('plan: cap 2 of 4 waits → 2 reviews · the rest wait · unknown cap → 0 reviews', () => {
+    const waits = [11, 12, 13, 14].map(pr => ({ pr, head: H, since: '2027-01-01T00:00:00Z' }));
+    const base = { waits, state: emptyReviewLoopState(), runStates: new Map(), hasResult: () => false, decide: (pr: number) => pickReviewer(dec(pr, pr % 2 ? 'claude-acp' : 'terra'), new Set()), policy };
+    const p = planReviewTick({ ...base, free: 2 });
+    expect(p.steps.map(s => `${s.action}:${s.target}:${'reviewer' in s ? s.reviewer : ''}`)).toEqual([`review:11@${H.slice(0, 12)}:claude-acp`, `review:12@${H.slice(0, 12)}:terra`]);
+    expect(p.waiting).toBe(2);
+    expect(planReviewTick({ ...base, free: null }).steps.length).toBe(0);
+  });
+});

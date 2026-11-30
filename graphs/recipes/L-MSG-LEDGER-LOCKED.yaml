@@ -1,0 +1,24 @@
+# L-MSG-LEDGER-LOCKED — 우편 원장 database is locked
+schema: recipe/1
+id: L-MSG-LEDGER-LOCKED
+title: "우편 원장 database is locked"
+signals:
+  - { source: log, match: "database is locked" }
+  - { source: log, match: "SQLITE_BUSY" }
+  - { source: top-blocker, match: "mail-backlog" }
+words: ["우편", "원장", "locked", "sqlite", "WAL"]
+check:
+  - "eln logs --grep \"database is locked\" --since 1h"
+  - "eln msg list --to OP"
+device:
+  state: present
+  name: "우편 원장 WAL — 읽기가 쓰기를 막지 않음 · 잠긴 BEGIN 은 지터 재시도 (MSG-LEDGER-LOCK-CONTENTION)"
+  evidence: "src/msg/ledger-lock.ts"
+manual:
+  - "같은 원장을 오래 붙잡은 프로세스를 정확 PID 로 찾아 끝낸다(⛔ pkill)"
+  - "설치본에 #40985 가 들어갔는지 확인"
+owner: "TC"
+lesson: "공유 sqlite 는 WAL ⊕ 짧은 쓰기 ⊕ 재시도 — 읽기 루프가 쓰기를 굶기지 않게"
+source:
+  date: "2026-11-30"
+  refs: ["#40985"]

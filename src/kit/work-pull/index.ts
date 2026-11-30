@@ -21,6 +21,7 @@ import { LEASE_MINUTES } from '../../steward/space/model.js';
 import { prNamesCell } from '../../steward/space/cell-wait.js';
 import { blockState } from '../../steward/space/cell-block.js';
 import { compareBoardVersions, isBoardVersion } from '../../release-loop/current-board.js';
+import { parseStimulusPolicy, type StimulusPolicy } from './stimulus.js';
 
 export type ProgressSignal = 'claim' | 'cell-change' | 'activity' | 'pr-update';
 export type BlockResolve = 'reply-to' | 'cell-ref' | 'cell-touch' | 'addressed-mail';
@@ -53,6 +54,8 @@ export interface PullPolicy {
   /** BLOCK-CHURN-AT-DOOR ③ — does a re-blocked cell get the 15-min re-offer to its hand after the answer
    *  (`block.reoffer_after_reblock` · absent = true: the pre-rule board)? */
   readonly reofferAfterReblock: boolean;
+  /** WORK-STIMULUS-PULL — Bonabeau·Theraulaz stimulus-threshold pull & supply-hole policy (`stimulus:` · null = off). */
+  readonly stimulus: StimulusPolicy | null;
 }
 
 /** WORK-BLOCK-CLOCK — minutes from the block row's `at` (graphs/policies/work-pull.yaml `block.clock`). */
@@ -100,6 +103,7 @@ export const legacyPullPolicy = (): PullPolicy => ({
   writerLeaseMin: LEASE_MINUTES, progress: ['claim', 'cell-change', 'activity'], blockResolve: ['reply-to', 'addressed-mail'],
   doorPrHoldMin: LEASE_MINUTES, fallthroughBoards: 0,
   blockClock: null, blockKinds: [], blockRefuseKinds: [], blockDefaultKind: 'question', blockMaxOpenPerHand: null, reofferAfterReblock: true,
+  stimulus: null,
 });
 
 export const pullPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'work-pull.yaml');
@@ -156,6 +160,7 @@ export function parsePullPolicy(text: string): PullPolicy {
   if (cap !== null && (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1)) throw new Error('work-pull policy: block.open_blocks_per_hand must be an integer ≥ 1');
   const reoffer = block.reoffer_after_reblock ?? true;
   if (typeof reoffer !== 'boolean') throw new Error('work-pull policy: block.reoffer_after_reblock must be true or false');
+  const stimulus = raw.stimulus === undefined || raw.stimulus === null ? null : parseStimulusPolicy(raw.stimulus);
   return {
     coordinatorDepths: depths as number[],
     priorities: strings(order.priorities, 'order.priorities'),
@@ -167,6 +172,7 @@ export function parsePullPolicy(text: string): PullPolicy {
     doorPrHoldMin: prHold,
     fallthroughBoards: nextBoards,
     blockClock, blockKinds, blockRefuseKinds, blockDefaultKind, blockMaxOpenPerHand: cap as number | null, reofferAfterReblock: reoffer,
+    stimulus,
   };
 }
 

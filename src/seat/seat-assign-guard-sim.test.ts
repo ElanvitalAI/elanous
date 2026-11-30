@@ -94,12 +94,12 @@ describe('SIM seat-assign guard — the 35-burst, seeds 1–5', () => {
     const w = world(9);
     const old = [...w.cells.values()].find(c => c.version === '0.3.37')!.item.id;
     expect(await seatAssign({ seat: 'TC-H-CX-1', cellId: old, actor: 'OP', caller: 'next-action' }, w.deps)).toMatchObject({ ok: false, code: 'off-target' });
-    expect(await seatAssign({ seat: 'TC-H-CX-1', cellId: old, actor: 'OP', force: true, caller: 'cli:1' }, w.deps)).toMatchObject({ ok: true });
+    expect(await seatAssign({ seat: 'TC-H-CX-1', cellId: old, actor: 'OP', force: true, why: 'OP: old board cell', caller: 'cli:1' }, w.deps)).toMatchObject({ ok: true });
     for (let i = 0; i < 30; i++) w.mails.push({ from: "OP", to: "X", cell: `Z${i}`, at: T0 });
     const cur = [...w.cells.values()].find(c => c.version === '0.3.38')!.item.id;
     expect(await seatAssign({ seat: 'TC-H-CX-3', cellId: cur, actor: 'OP' }, w.deps)).toMatchObject({ ok: false, code: 'rate-folded' });
     expect(w.hints).toEqual([`${cur}→TC-H-CX-3`]);
-    expect(await seatAssign({ seat: 'TC-H-CX-3', cellId: cur, actor: 'OP', force: true }, w.deps)).toMatchObject({ ok: true });
+    expect(await seatAssign({ seat: 'TC-H-CX-3', cellId: cur, actor: 'OP', force: true, why: 'OP: human override' }, w.deps)).toMatchObject({ ok: true });
     expect(w.logs.filter(l => l.event.startsWith('seat.assign')).at(-1)!.data.caller).toBe('unknown');
   });
 });

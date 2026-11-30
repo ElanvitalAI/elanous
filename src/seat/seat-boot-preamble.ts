@@ -3,7 +3,7 @@
 // S: `~/elanous-hq/seats/OP` 에서 TUI 를 다시 띄우면 미읽은 우편·HANDOFF·예약을 모른 채 시작했고,
 //    사람이 `eln seat boot OP` 를 손으로 돌려 붙여 넣어야 했다(PLAN-tui-self-awareness §A L1).
 // A: 대화마다 «한 번» 카드를 만들어(대화 시작 스냅샷) 그 대화의 매 턴 preamble 에 같은 문면으로 싣는다.
-//    - 자리 판정: cwd 의 `/seats/<자리>` → `COORD_ID` 순. 둘 다 없거나 `seat-state/<자리>` 가 없으면 주입 0.
+//    - 자리 판정: src/seat/seat-identity.ts 한 문(cwd `seats/<자리>` → ELANOUS_TRACK → ELANOUS_SEAT → 등록부 els 칸 → COORD_ID). 못 정하면 주입 0 · seat-state 폴더는 입력 아님.
 //    - 재료: `cli/seat-cli.ts` 의 `collectSeatBootSections`·`renderSeatBootCard`(contextNow 절은 생략 —
 //      턴 경로에서 컨텍스트 버스를 읽지 않는다).
 //    - 대시보드의 ACP sessionId 는 TUI 수명 내내 같다 ⇒ `/session new`·`/session clear` 는
@@ -25,43 +25,36 @@ import { traceMemoryRecall } from '../seat-memory/memory-trace.js';
 import { gitWorktreeRoots, resolveMemoryStore, type MemoryStore } from '../seat-memory/memory-store.js';
 import { buildActiveDirectivesBlock } from '../directives/active-directives-block.js';
 import { readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from '../tui/seat-mail-boot.js';
+import { resolveSeatIdentity, type SeatIdentitySource } from './seat-identity.js';
 
 export interface SeatDetection {
   seat: string;
-  source: 'cwd' | 'coord-id';
+  /** Which identity fact named the seat (src/seat/seat-identity.ts order) — `cwd` · `coord-id` keep their old names. */
+  source: 'cwd' | 'coord-id' | 'env-track' | 'env-seat' | 'registry';
 }
 
-const SEAT_ID = /^[A-Z][A-Z0-9_-]{0,63}$/;
-const SEAT_IN_PATH = /(?:^|\/)seats\/([A-Za-z][A-Za-z0-9_-]{0,63})(?:\/|$)/;
+const DETECTION_SOURCE: Record<SeatIdentitySource, SeatDetection['source']> = {
+  'cwd:seats': 'cwd', 'env:ELANOUS_TRACK': 'env-track', 'env:ELANOUS_SEAT': 'env-seat', 'registry:els-pane': 'registry', 'env:COORD_ID': 'coord-id',
+};
 
-/** cwd 의 `/seats/<자리>` → `COORD_ID` 순으로 자리를 판정한다. 못 하면 null. */
-export function detectSeat(cwd: string, env: NodeJS.ProcessEnv = process.env): SeatDetection | null {
+const DETECTION_LABEL: Record<SeatDetection['source'], string> = { cwd: 'cwd', 'coord-id': 'COORD_ID', 'env-track': 'ELANOUS_TRACK', 'env-seat': 'ELANOUS_SEAT', registry: 'seat-registry.json 의 els 칸' };
+
+/** The seat of this cwd ⊕ env through the one identity door (src/seat/seat-identity.ts). 못 하면 null. */
+export function detectSeat(cwd: string, env: NodeJS.ProcessEnv = process.env, home?: string): SeatDetection | null {
   // DEMO-FANOUT-LIVE-OP-SEAT: a pane els opened as another pane's worker child (ElsControl new) shares its parent's folder
-  // but is not that seat — no seat boot, no seat loop, no seat mail identity.
-  if (env.ELANOUS_ELS_PARENT_PANE?.trim()) return null;
-  const fromCwd = SEAT_IN_PATH.exec(cwd)?.[1]?.toUpperCase();
-  if (fromCwd && SEAT_ID.test(fromCwd)) return { seat: fromCwd, source: 'cwd' };
-  const coord = env.COORD_ID?.trim().toUpperCase();
-  if (coord && SEAT_ID.test(coord)) return { seat: coord, source: 'coord-id' };
-  return null;
+  // but is not that seat — no seat boot, no seat loop, no seat mail identity (the door returns null for it).
+  const id = resolveSeatIdentity({ cwd, env, ...(home ? { home } : {}) });
+  return id ? { seat: id.seat, source: DETECTION_SOURCE[id.source] } : null;
 }
 
-/** 자리(무인) TUI 판정 — `detectSeat` ⊕ `~/elanous-hq/seat-state/<자리>` 가 실재(부트 카드와 같은 기준).
- *  TUI 라우팅(TUI-H1-SEAT-GOALLOOP)이 «자리면 운영 지시를 goal loop 로» 가를 때 쓴다. 자리가 아니면 null(사람 대화 TUI) · 조회 실패는 throw. */
+/** 자리(무인) TUI 판정 — {@link detectSeat} 그대로. SEAT-IDENTITY-WITHOUT-SEAT-STATE (대표 11-30): `~/elanous-hq/seat-state/<자리>`
+ *  폴더는 더 이상 입력이 아니다 — 폴더 없이 뜬 손 탭(11-30 HAND-03·04·11·13·16)도 자리로 등록되고 우편 감시가 붙는다.
+ *  TUI 라우팅(TUI-H1-SEAT-GOALLOOP)이 «자리면 운영 지시를 goal loop 로» 가를 때 쓴다. 자리가 아니면 null(사람 대화 TUI). */
 export function detectSeatTui(
   cwd: string,
-  deps: { home?: string; env?: NodeJS.ProcessEnv; stat?: (path: string) => { isDirectory(): boolean } } = {},
+  deps: { home?: string; env?: NodeJS.ProcessEnv } = {},
 ): SeatDetection | null {
-  const detection = detectSeat(cwd, deps.env ?? process.env);
-  if (!detection) return null;
-  try {
-    return (deps.stat ?? statSync)(join(deps.home ?? homedir(), 'elanous-hq', 'seat-state', detection.seat)).isDirectory() ? detection : null;
-  } catch (error) {
-    // «없다»(ENOENT·ENOTDIR)만 «자리 아님»이다. 권한 오류 등 조회 실패는 던진다 — 호출부(bridge)가 seatKnown:false 로 남긴다.
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    throw error;
-  }
+  return detectSeat(cwd, deps.env ?? process.env, deps.home);
 }
 
 export interface SeatBootDeps {
@@ -426,13 +419,11 @@ function buildSeatMemoryImport(cwd: string, seat: string, home: string, now: Dat
 }
 
 function buildCardMessages(cwd: string, deps: SeatBootDeps): CardEntry {
-  const detection = detectSeat(cwd, deps.env ?? process.env);
+  const detection = detectSeat(cwd, deps.env ?? process.env, deps.home);
   if (!detection) return { messages: [], observed: { reason: 'no-seat' } };
   const home = deps.home ?? homedir();
+  // SEAT-IDENTITY-WITHOUT-SEAT-STATE: no folder gate — an absent seat-state folder is an empty HANDOFF/inbox, not «no card».
   const seatDir = join(home, 'elanous-hq', 'seat-state', detection.seat);
-  let isSeatDir = false;
-  try { isSeatDir = statSync(seatDir).isDirectory(); } catch { /* absent */ }
-  if (!isSeatDir) return { messages: [], observed: { reason: 'no-seat-state', seat: detection.seat, source: detection.source } };
   const { sections, unread } = collectSeatBootSections(detection.seat, { home, msgPath: deps.msgPath ?? defaultMsgStorePath() });
   const card = renderSeatBootCard(detection.seat, sections, null);
   const snapshotAt = deps.now?.() ?? new Date();
@@ -455,7 +446,7 @@ function buildCardMessages(cwd: string, deps: SeatBootDeps): CardEntry {
   const content =
     (detection.seat === 'OP' ? 'OP 첫 턴: PR 목록은 과거 스냅샷이다. 진행 중 PR을 말하기 전에 현재 GitHub 정본을 다시 확인하고, 조회 실패면 확인 불가로 말하라.\n' : '') +
     `## 자리 부트 카드 — 너는 이 작업 디렉터리의 ${detection.seat} 자리에서 일한다\n` +
-    `(판정: ${detection.source === 'cwd' ? `cwd 의 /seats/${detection.seat}` : 'COORD_ID'} · 세션 시작 스냅샷 ${at} · 이후 바뀐 값은 다시 조회하라)\n` +
+    `(판정: ${detection.source === 'cwd' ? `cwd 의 /seats/${detection.seat}` : DETECTION_LABEL[detection.source]} · 세션 시작 스냅샷 ${at} · 이후 바뀐 값은 다시 조회하라)\n` +
     `${SEAT_FIRST_ANSWER_LINE}\n` +
     (recall ? `${recall}\n` : '') +
     `${memoryImport}\n` +

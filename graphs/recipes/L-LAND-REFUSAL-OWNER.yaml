@@ -1,0 +1,22 @@
+# L-LAND-REFUSAL-OWNER — 착지 거절 카드가 전부 OP 로 — 주인·시계 없음
+schema: recipe/1
+id: L-LAND-REFUSAL-OWNER
+title: "착지 거절 카드가 전부 OP 로 — 주인·시계 없음"
+signals:
+  - { source: incident, match: "land-refusal" }
+  - { source: top-blocker, match: "landing-freeze" }
+words: ["거절", "주인", "시계", "작성"]
+check:
+  - "eln land graph status"
+device:
+  state: present
+  name: "거절 하나 = 사건 하나 · 주인 = PR 본문 «작성: <SEAT>» · 시계 → 조율자 → OP (INCIDENT-ONE-OWNER-CLOCK)"
+  evidence: "src/land-graph/refusal-incident.ts"
+manual:
+  - "PR 본문에 «작성: <SEAT>» 를 적는다 — 없으면 거절이 주인 없이 OP 로 간다"
+owner: "TRAIN-MANAGER"
+lesson: "공유 로그인 아래에서 주인은 본문 한 줄이 정한다"
+source:
+  date: "2026-11-29"
+  refs: ["src/land-graph/refusal-incident.ts"]
+  crown: "11-29 16:0x «착지 매니저 담당인데 왜 스스로 분석이 안 되나»"

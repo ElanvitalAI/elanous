@@ -1,0 +1,36 @@
+# 조율자 질문 차선 (COORD-QUESTION-LANE · 대표 11-30 13:5x «처방 추천대로») — a sub-coordinator's or a loop agent's question to the HQ
+# rides the HQ's eln TUI queue right after a person's input, and an unanswered one gets ONE «OP 가 아직 못 봄» reply to its asker.
+# Read by src/tui/coord-question-lane.ts (the notice producer's rank ⊕ the HQ seat's minute tick). Change a value here, not in TS.
+#
+# S: 11-30 COS asked OP (#232684) and waited 21 min: the question sat behind machine notices · promise digests · scheduled
+#    wakes in OP's queue, and nothing told COS that OP had not seen it (it waited, then re-raised).
+# A: ① queue rank: person / crown (0) → CEO proxy (1) → THIS lane (2) → every other notice (machine notices · digests · wakes ·
+#      urgent machine mail). ② SLA: no reply and no ack from the HQ after sla_min → one reply to the ASKER (never to COS ·
+#      not an incident) · deduped per question id.
+# Missing / unreadable file → the lane is off (questions keep the ordinary rank · no SLA replies).
+schema: coord-question-lane/1
+
+# The seat whose queue this lane orders and whose tick sends the SLA reply.
+hq: OP
+
+# Who asks: a sub-coordinator (graphs/policies/upward-mail.yaml sub_coordinators — one list, read from there) or a loop agent
+# (a declared system sender: src/kit/mail-route/system-senders.ts). Extra seats can be named here.
+extra_senders: [COS]
+
+# What a question is (structured ledger fields only — the body is never read): any one of these kinds or intents.
+question:
+  kinds: [question, ask, decision, consult, request]
+  intents: [decision, question, request]
+
+# 출처: the 11-30 #232684 wait was 21 min; MSG-WAIT-CONTRACT's own resurface is 10 min (src/msg/msg-wait-contract.ts
+# MSG_QUESTION_RESURFACE_AFTER_MS) — the asker hears at the same mark the HQ's own banner rises.
+sla_min: 10
+# Questions older than this are not swept (a day-old question is a stale row, not a waiting asker). 출처: MSG_WAIT_SWEEP_WINDOW_MS 2 h.
+sweep_window_min: 120
+
+# The one reply to the asker ({waited} = minutes · {id} = the question's mail id). It is sent by its own machine address, never
+# as the HQ: a mail «from OP» would count as OP's answer (src/msg/msg-wait-contract.ts replyMatch sender fallback) and close
+# both the asker's wait and the HQ's own question banner. `sender:` declares the address (src/kit/mail-route/system-senders.ts).
+reply:
+  sender: OP-QUEUE
+  body: "[OP 대기열 · 자동] OP 가 아직 못 봄(대기 {waited}분) — 질문 #{id} 는 OP 대기열에서 사람 입력 바로 다음 자리에 있다 · 사건 아님 · COS 경유 없음 · 답이 오면 이 줄은 무시"

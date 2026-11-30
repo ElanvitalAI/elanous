@@ -1,0 +1,65 @@
+# 질문·답 원장 ⊕ 4시간 회고 (QA-LEDGER-3H-RETRO · 대표 11-30 09:3x «질문이 생기는 것은 체계 전체의 중요 신호 · 질문과 답을 차곡차곡
+# 모아 3시간마다 Bloom 4·5 단계 회고»). Read by src/kit/qa-ledger/policy.ts. The ledger is a VIEW over the existing ledgers (no new
+# store); the retro is the graph body qa-retro.observe (graphs/triggers/qa-retro-agent.yaml · owner loop:steward-mail = COS).
+version: 1
+ledger:
+  # who answered: the chief of staff (COS ⊕ its old voice) · the docs answerer prefixes · everything in system-senders = auto
+  cos: [COS, STEWARD-MAIL]
+  doc_prefixes: [DOC]
+  mail:
+    kinds: [question]                # every mail of these kinds is a question
+    request_kinds: [request]         # these kinds count only when the intent is listed AND they go up the ladder (or to up_to)
+    request_intents: [decision]
+    up_to: [OP, COS, CLAUDE-OP]      # a decision request to these always counts (the HQ and its chief of staff)
+  block:
+    kinds: [question, receipt, decision]
+    no_answer_resumes: [clock-release, cell-closed]   # a resume with this reason closes the block WITHOUT an answer
+    auto_resumes: [auto-answer]
+  judge:
+    cases: loop-agents/judge-butler/cases.jsonl
+    refused_kinds: [sign-refused, not-signed]
+    sign_kinds: [sign]
+  land:
+    ledger: land-graph/ledger.jsonl
+    refused_events: [refused]
+    answer_events: [landed]
+    door: LAND-GRAPH
+  tail_lines: 20000                  # the jsonl sources are read from their tail (bounded cost)
+retro:
+  window_h: 4                        # 대표 10:0x 3h → 4h (slots 01·05·09·13·17·21 — the 21:00 tick also writes the daily)
+  top_patterns: 5                    # L4: the top shapes shown
+  promote_min: 3                     # L4→action: the same shape this many times with ONE answer subject → a fixed-answer rule proposal
+  same_answer_share_min: 0.8         # «답이 늘 같다» = this share of the shape's answers came from the same subject ⊕ the same how
+  upstream_min: 3                    # a shape this often with no answer (or answered by a person seat) → an upstream cell proposal to BRD
+  upstream_max: 2                    # upstream cell proposals per retro
+  promote_max: 3                     # rule proposals per retro
+  llm_per_hour: 2                    # L5·L6 sentences only (numbers stay deterministic) · over it the template sentence
+  llm_route: coordinator             # the mixed router (codex ⊕ Claude 3rd subscription) — the role, not a model name
+  retro_dir: OPS/qa-retro            # under the seat-state root: <dir>/<YYYYMMDD-HH>.md
+  # 대표 09:5x·10:0x 주기: 4시간 = 신호·질문 회고(끝 절 «OP 체계 회의 입력» = 신호·질문 위주 · 조직·KPI 는 «하루 회고 안건» 으로 쌓기만)
+  #             하루 한 번 daily_hour = 조직·KPI 하루 회고(그날 4시간 회고 6장 ⊕ 안건 ⊕ KPI 24h → <dir>/<YYYYMMDD>-daily.md ⊕ OP 카드 1)
+  daily_hour: 21                     # local hour; the tick at this hour also writes the daily (same plugin · same trigger)
+  agenda_file: agenda.jsonl          # <dir>/agenda.jsonl — the day's 조직·KPI items the 4h retros stack (the daily reads ⊕ marks them)
+  card_to: OP                        # the COS ② card (five «체계 회의» lines)
+  card_from: COS
+  upstream_to: BRD                   # upstream cell proposals
+  kpi:
+    questions_per_land_max: 15       # questions / lands in the window — first target 15 (baseline 11-30: 31.3 / 24h) → 3 (하루 회고 안건)
+    answer_wait_p50_max_min: 30
+    unanswered_share_max: 0.2
+    promoted_rules_min: 1            # per 24h
+  # L4 → 행동: where a promoted fixed answer goes (one line PR draft target) per source
+  promote_targets:
+    hand: src/kit/mail-route/steward-mail.yaml blockAnswer.rules     # ✋ rides the block A–D table (COS answers it)
+    block: src/kit/mail-route/steward-mail.yaml blockAnswer.rules
+    mail: graphs/policies/steward-mail-queue.yaml mail_queue.answers # COS fixed answers
+    judge: graphs/policies/judging.yaml                               # the refusal → the writer's next step
+    land: graphs/policies/ta-land.yaml                                # a refusal class → its prescription
+  upstream_unanswered_share_min: 0.5 # «주인 없는 꼴» = this share of the shape ended without an answer (unanswered ⊕ closed without)
+  # the proposed owner of an upstream cell per source (default = when the source has no row) — cell-door owner-valid checks it
+  upstream_owner: { default: TC, judge: JUD, land: TC }
+  # «답이 늘 같다» needs a STRUCTURED answer code (✋ outcome · block table pattern · sign · landed) — a mail reply carries none,
+  # so a mail shape is never promoted (its L6 line says the question carries no structured field instead)
+  promote_sources: [hand, block, judge, land]
+  # crown topics are never a fixed answer (steward-mail.yaml blockAnswer.crownTopics — money · security · irreversible · scope)
+  never_promote_codes: [money, security, irreversible, scope]

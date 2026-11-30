@@ -73,3 +73,16 @@ test('a malformed override row keeps the built-in row in force (review r1)', () 
   expect(b.rows.get('SIM-NEW-DEAD')?.guide).toBe('ask SIM-X');
   expect(b.problems).toEqual([`${over}: address RES: needs forward: <address> or answer: none with a guide`]);
 });
+
+test('COS-RENAME: the OP chief of staff answers at COS — a seat post to the old STEWARD-MAIL reaches COS with its ref', () => {
+  const live = readMailAddressBook([BUILTIN_MAIL_ADDRESSES_FILE]);
+  expect(live.rows.get('STEWARD-MAIL')?.forward).toBe('COS');
+  expect(live.rows.has('COS')).toBe(false); // COS itself is an answering address — no row
+  const dir = mkdtempSync(join(tmpdir(), 'mail-addr-cos-'));
+  const store = new MsgStore(join(dir, 'm.db'), { addressBook: live });
+  try {
+    const m = store.post({ from: 'TC', to: 'STEWARD-MAIL', kind: 'request', body: 'runner?' }, { dedupe: true });
+    expect([m.to, m.refs]).toEqual(['COS', ['forwarded-from:STEWARD-MAIL']]);
+    expect(store.post({ from: 'TC', to: 'loop:steward-mail', kind: 'request', body: 'runner again?' }, { dedupe: true }).to).toBe('COS');
+  } finally { store.close(); }
+});

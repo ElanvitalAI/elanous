@@ -111,6 +111,8 @@ describe('retro-draft node', () => {
       expect(queued[0]!.body).toContain('op-proxy-lesson.ts fill');
       fillProxyLesson(db, proxy.id, 'missed queue', 'queue-recovered', 'check queue');
       const signal = store.post({ from: 'TC', to: 'OP', body: 'queue-recovered' }, { dedupe: false });
+      // The simulated review clock is fixed; keep the observed mail inside that window.
+      db.query('UPDATE msg_messages SET created_at=? WHERE id=?').run('2026-11-25T10:16:20.000Z', signal.id);
       const next = ctx('live'); next.input.window = '2026-11-25T11:16:00.000Z';
       retroDraft(next, deps);
       const text = readFileSync(join(dir, 'seat', 'OP', 'retro', 'ELN-OP-RETRO-20261125.md'), 'utf8');

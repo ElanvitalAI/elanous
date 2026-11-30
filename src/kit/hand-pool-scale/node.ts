@@ -3,6 +3,7 @@
 // manual run): plan only. Always writes the guardian's KPI snapshot ({stateRoot}/loop-agents/guardian/hand-pool.json = the
 // trigger's goal) and prints one outcome JSON line for the graph runner.
 import { existsSync, readFileSync } from 'node:fs';
+import { debug } from '../../debug/log.js';
 import { applyHandPoolPlan } from './apply.js';
 import { liveHandPoolDoors, measureHandPool, writeHandPoolSnapshot } from './live.js';
 
@@ -19,6 +20,12 @@ export async function handPoolTick(stage: string): Promise<Record<string, unknow
   const tick = await measureHandPool();
   const actions = stage === 'live' ? await applyHandPoolPlan(tick, await liveHandPoolDoors()) : [];
   const wrote = writeHandPoolSnapshot(tick, { stage, actions });
+  // HAND-POOL-DOOR-OBSERVED — the decision and what the door did are in `eln logs` (11-30 05:3x: 6 h of «늘림 0/4» lived
+  // only in hand-pool.json — `eln logs --grep hand-pool` showed nothing). One line per tick that decided or did something.
+  if (tick.plan.up > 0 || tick.plan.close.length || actions.length) {
+    const opened = actions.filter((a) => /^늘림 \S+ \(/.test(a)).length; // apply.ts: `늘림 <seat> (<pane>)` = one opened hand
+    debug.log('hand-pool', tick.plan.up > 0 && opened === 0 ? 'hand-pool.scale-refused' : 'hand-pool.tick', { stage, up: tick.plan.up, opened, close: tick.plan.close.length, why: tick.plan.why, blocked: tick.plan.blocked ?? null, actions });
+  }
   return { outcome: wrote ? 'ok' : 'fail', stage, up: tick.plan.up, close: tick.plan.close.length, blocked: tick.plan.blocked ?? null, anomalies: tick.usage.anomalies.length, actions };
 }
 

@@ -112,6 +112,16 @@
       "greenSince": "0.3.40 TURN-GIVES-UP-NO-WORK",
       "reason": "TURN-GIVES-UP-NO-WORK ②: in the after-fix test universe the second memory worker was refused as verify-chain only because its prompt said 확인; a fan-out sibling now spawns while a spawn named as a check of the running agent is still refused. Real AgentSpawnGuard."
     },
+    "capsule-events/TURN-GIVEUP-TWO-FOLDERS-INLINE": {
+      "expect": "green",
+      "greenSince": "0.4.1 TURN-GIVES-UP-NO-WORK",
+      "reason": "TURN-GIVES-UP-NO-WORK two-folder end-to-end failure injection: in both small-repo and codex-copy fresh folders, the first turn executes investigation tools (>=1), recovers inline in the same turn after injected Agent delegation failure, and saves MEMORY-CONTRACT.md with grounded source citations."
+    },
+    "capsule-events/TURN-GIVEUP-FILE-WRITE-FAIL-CONTINUE": {
+      "expect": "green",
+      "greenSince": "0.4.1 TURN-GIVES-UP-NO-WORK",
+      "reason": "TURN-GIVES-UP-NO-WORK file-write failure path: in both small-repo and codex-copy fresh folders, an injected file write failure and missing declared plan artifact trigger structured continuation (CONTINUE_REASON.missingArtifact, zero regex even on non-pledge reply tail) until MEMORY-CONTRACT.md is written on disk."
+    },
     "capsule-events/BUS-P0-BUSY-ONCE": {
       "expect": "green",
       "greenSince": "BUS-P0-STEER-BUSY",

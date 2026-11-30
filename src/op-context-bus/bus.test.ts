@@ -9,6 +9,7 @@ import { Command } from 'commander';
 import { ackCursor, busAck, busDigest, busPost, captureCeoLine, catchUp, readAcks, readBus, watchBus } from './bus.js';
 import { checkBusClaim, registerBusCommands } from '../cli/bus-cli.js';
 import { verifyProxyCaller, writeProxyGrant, type ProcInfo, type ProcLookup } from '../proxy/proxy-identity.js';
+import { DEFAULT_ORG } from '../org/org-map.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -226,6 +227,27 @@ describe('--as claims', () => {
     const real = await run(102, ['post', '--as', 'CLAUDE-OP', '--type', 'opinion', '--ref', 'pr:40270', 'land', 'it', 'after', 'the', 'demo']);
     expect(real.codes).toEqual([]);
     expect(readBus(r).map((i) => [i.from, i.type, i.body, i.refs])).toEqual([['CLAUDE-OP', 'opinion', 'land it after the demo', ['pr:40270']]]);
+  });
+});
+
+describe('BRD-RENAME — a renamed seat\'s old name reaches it on the bus as in mail', () => {
+  test('--space BOARD and --owner BOARD land in BRD; an unknown name stays as given (and is refused)', async () => {
+    const r = root();
+    const run = async (args: string[]) => {
+      const out: string[] = []; const err: string[] = []; const codes: number[] = [];
+      const program = new Command();
+      registerBusCommands(program, { stateRoot: () => r, callerSeat: () => 'OP', out: (l) => out.push(l), err: (l) => err.push(l), setExitCode: (c) => codes.push(c), now: () => T0,
+        verifyProxy: () => ({ ok: false, line: 'no proxy' }), org: () => DEFAULT_ORG, canonicalSeat: (s) => (s === 'BOARD' ? 'BRD' : s) });
+      await program.parseAsync(['bus', ...args], { from: 'user' });
+      return { out, err, codes };
+    };
+    const posted = await run(['post', '--as', 'OP', '--type', 'commitment', '--space', 'board', '--owner', 'BOARD', '--done-when', 'merged', 'split', 'the', 'P0']);
+    expect(posted.codes).toEqual([]);
+    expect(readBus(r, 'BRD').map((i) => [i.from, i.type, i.body, i.owner])).toEqual([['OP', 'commitment', 'split the P0', 'BRD']]);
+    expect(readBus(r, 'BOARD')).toEqual([]);
+    const typo = await run(['post', '--as', 'OP', '--type', 'status', '--space', 'BORAD', 'x']);
+    expect(typo.codes).toEqual([2]);
+    expect(readBus(r, 'BORAD')).toEqual([]);
   });
 });
 

@@ -1,0 +1,23 @@
+# L-PREGATE-ROUTE — pregate 대기 — 같은 head 영수를 기다리는 PR 이 쌓임
+schema: recipe/1
+id: L-PREGATE-ROUTE
+title: "pregate 대기 — 같은 head 영수를 기다리는 PR 이 쌓임"
+signals:
+  - { source: pulse, match: "pregate-wait" }
+  - { source: top-blocker, match: "pregate-wait" }
+words: ["pregate", "대기", "호스트", "load"]
+check:
+  - "eln pulse throughput"
+  - "eln loop guardian world"
+device:
+  state: present
+  name: "throughput-controller L-PREGATE-ROUTE ⊕ 수호자 pregate-host-balance"
+  evidence: "graphs/loop-agents/guardian/agent.yaml"
+manual:
+  - "가장 덜 쓴 로컬 호스트(자원 원장 순서 · 수호자 pregate-host-balance)로 pregate.py <PR> --light --host <h> · 유료 VM 은 넘칠 때만"
+owner: "작성자 · GUARDIAN"
+lesson: "호스트를 옮길 땐 옮긴 쪽 부하를 다시 잰다 — 한 곳으로 몰면 그곳이 병목이 된다"
+source:
+  date: "2026-11-20"
+  refs: ["#40321", "landing-20/2026-11-20-preflight-host-follows-live-load.md"]
+  absorbed: "FEATURE-SHIP-ACCELERATION §1e · landing-20 카드"

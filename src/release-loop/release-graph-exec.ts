@@ -95,10 +95,16 @@ export interface StepState {
   logSize?: number;
   lastOutputAt?: string;
   stallWoken?: boolean;
+  /** RELEASE-CUT-TRIGGER-OWNER: the cut waits on a half-made hand cut — carded once. */
+  handWaitCarded?: boolean;
 }
 
 export interface RunState {
   rolloverAtCutDone?: boolean;
+  /** Deterministic cut event id recorded when cut rollover ran (prevents duplicate rollover on re-injection). */
+  cutRolloverEventId?: string;
+  /** Who opened the run (`release-rocket` = the cut-time owner · absent = a hand `release graph run`). */
+  createdBy?: string;
   version: string;
   quick: boolean;
   clock: ReleaseClock;
@@ -157,7 +163,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const uid = opts.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
   const pub = opts.publicRepo ?? 'ElanvitalAI/elanous';
   const repo = paths.repo ?? defaultRepoRoot();
-  const W = q(paths.worktree ?? join(repo, '.claude', 'wt', `release-${v}`));
+  const W = q(cutWorktree(v, { ...paths, repo }));
   const home = dirname(files.prepDir);
   const N = q(files.notesFile); const NP = q(files.notesFile.replace(/\.md$/, '') + '.public.md');
   const SHA = q(join(home, 'cut.sha'));
@@ -217,7 +223,10 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       cmd: `RAIL_HOSTS=${q('local mbp node-b minim5')} zsh ${q(join(seat, 'OP', 'tools', 'rail-now.sh'))}` }),
     s({ id: 'els-restart', phase: 'L-8', label: 'els server restart', needs: ['rail'], expectMin: 0.5, cmd: `launchctl kickstart -k gui/${uid}/dev.elanous.els` }),
     s({ id: 'update-all', phase: 'L-8', label: 'els update-all (after the server restart — a stale server breaks the migration)', needs: ['els-restart'], expectMin: 15, cmd: 'els update-all' }),
-    s({ id: 'dev-bump', phase: 'L-8', label: 'main → next -dev.0 (missed after 0.3.35)', needs: ['publish'], expectMin: 15,
+    // CUT-NEXT-BOARD (대표 11-30 06:3x «dev-bump 가 발행 뒤인 것은 컨셉이 맞지 않다»): main moves to the next -dev.0 right after the
+    // cut is pushed — the release branch is already its own (cut.sha), publish ships the prepared cut, never main's dev string;
+    // a failed publish leaves main on the next version.
+    s({ id: 'dev-bump', phase: 'L-1', label: 'main → next -dev.0 right after the cut push (not after publish)', needs: ['cut-push'], expectMin: 15,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts dev-bump --version ${v} --json` }),
     s({ id: 'traffic-restore', phase: 'L-8', label: 'traffic back to the pre-cut value (also after a stop)', needs: ['publish'], always: true, expectMin: 0.5,
       cmd: `zsh ${q(join(seat, 'OP', 'tools', 'traffic-knob.sh'))} restore` }),
@@ -314,6 +323,13 @@ export function earliestStart(step: StepDef, clock: ReleaseClock): number | null
 
 export interface Detected { at: string; evidence: string }
 
+/**
+ * RELEASE-CUT-TRIGGER-OWNER ③ — a cut already in place for this version (a hand cut: the worktree ⊕ cut.sha). `adopt` = the
+ * worktree HEAD is cut.sha → the graph's cut step is «already cut» (no second worktree add · the 11-30 0.3.40 exit 128);
+ * `busy` = half a cut (worktree without cut.sha · cut.sha without worktree · HEAD ≠ cut.sha) → the graph waits, one card.
+ */
+export type HandCut = { kind: 'adopt'; sha: string; worktree: string; ref: string } | { kind: 'busy'; worktree: string; reason: string };
+
 export interface ExecDeps {
   now(): Date;
   stateRoot: string;
@@ -332,6 +348,8 @@ export interface ExecDeps {
   /** CURRENT-RELEASE-ONE-SOURCE: flip the current board after the real publish of `published` (throws = retry next tick).
    *  Absent = no writer wired (sims): the step records «unwired» and is done. */
   rolloverAtCut?(version: string): string[];
+  /** RELEASE-CUT-TRIGGER-OWNER ③: a cut already in place for `version` (null = none → the cut step runs). Absent = no probe. */
+  handCut?(version: string, state: RunState): HandCut | null;
   flipBoard?(published: string, input: { by: string; cause: string; now: Date }): BoardFlipResult;
   /** RELEASE-PRESIGNED-AUTO: at `go`, a CEO pre-signed card whose conditions hold on this cut stands in for the missing OP GO
    *  vote (normal profile = auto cards only · quick-surgery = auto or surgery). `record` = live (writes the single use). */
@@ -342,6 +360,34 @@ export interface ExecDeps {
 export function releaseHome(version: string): string { return join(effectiveInstanceRoot(), 'release', version); }
 
 export function runDir(stateRoot: string, version: string): string { return join(stateRoot, 'release-graph', version); }
+
+/** The cut worktree of `version` — the same path the cut step's command creates (releaseSteps `W`). */
+export function cutWorktree(version: string, opts: (PlanOptions & PlanPaths & { worktree?: string }) = {}): string {
+  return opts.worktree ?? join(opts.repo ?? defaultRepoRoot(), '.claude', 'wt', `release-${version}`);
+}
+
+/**
+ * RELEASE-CUT-TRIGGER-OWNER ③ default probe: `<release home>/cut.sha` ⊕ the cut worktree. Both, with the worktree HEAD = cut.sha
+ * → adopt; neither → null (the cut step runs); anything in between → busy (never a second `git worktree add` over it).
+ */
+export function defaultHandCut(opts: { repo?: string; worktree?: (version: string) => string; head?: (worktree: string) => string | null } = {}) {
+  const head = opts.head ?? ((wt: string) => {
+    const r = spawnSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 10_000 });
+    return r.status === 0 ? String(r.stdout).trim() || null : null;
+  });
+  return (version: string, state: RunState): HandCut | null => {
+    const wt = opts.worktree ? opts.worktree(version) : cutWorktree(version, opts.repo ? { repo: opts.repo } : {});
+    let sha = '';
+    try { sha = readFileSync(join(dirname(state.prepDir), 'cut.sha'), 'utf8').trim().toLowerCase(); } catch { sha = ''; }
+    const hasWt = existsSync(wt);
+    if (!sha && !hasWt) return null;
+    if (!hasWt) return { kind: 'busy', worktree: wt, reason: `cut.sha ${sha.slice(0, 12)} without the cut worktree` };
+    if (!sha) return { kind: 'busy', worktree: wt, reason: 'the cut worktree exists without cut.sha (a hand cut in progress?)' };
+    const h = (head(wt) ?? '').toLowerCase();
+    if (h !== sha) return { kind: 'busy', worktree: wt, reason: `worktree HEAD ${h.slice(0, 12) || 'unreadable'} ≠ cut.sha ${sha.slice(0, 12)}` };
+    return { kind: 'adopt', sha, worktree: wt, ref: `cut.sha ${sha.slice(0, 12)} · worktree ${wt}` };
+  };
+}
 
 export function loadRun(stateRoot: string, version: string): RunState | null {
   const p = join(runDir(stateRoot, version), 'state.json');
@@ -387,7 +433,7 @@ export function listRuns(stateRoot: string): string[] {
   return readdirSync(dir).filter(v => /^\d+\.\d+\.\d+(-rehearsal)?$/.test(v) && existsSync(join(dir, v, 'state.json'))).sort();
 }
 
-export function createRun(stateRoot: string, input: { version: string; quick: boolean; clock: ReleaseClock; notesFile?: string; prepDir?: string; profile?: Profile }, now: Date): RunState {
+export function createRun(stateRoot: string, input: { version: string; quick: boolean; clock: ReleaseClock; notesFile?: string; prepDir?: string; profile?: Profile; by?: string }, now: Date): RunState {
   if (!/^\d+\.\d+\.\d+$/.test(input.version)) throw new Error(`release graph: version must be x.y.z: ${input.version}`);
   for (const k of ['rehearsalAt', 'cutAt', 'publishAt'] as const) {
     const val = input.clock?.[k];
@@ -404,6 +450,7 @@ export function createRun(stateRoot: string, input: { version: string; quick: bo
     version: input.version, quick: input.quick, clock: input.clock,
     notesFile: input.notesFile ?? join(home, `notes-${input.version}-final.md`), prepDir: input.prepDir ?? join(home, 'critpath-prepared'),
     createdAt: now.toISOString(), lastProgressAt: now.toISOString(), hardStop: null, steps: {}, profile: input.profile ?? 'quick-surgery',
+    ...(input.by ? { createdBy: input.by } : {}),
   };
   for (const s of stepsFor(state)) state.steps[s.id] = { status: 'pending' };
   criticalPath(stepsFor(state)); // refuse a broken DAG at creation
@@ -426,7 +473,7 @@ export function createRun(stateRoot: string, input: { version: string; quick: bo
   } finally {
     unlinkSync(tmp);
   }
-  ledger(stateRoot, input.version, { kind: 'created', quick: input.quick, clock: input.clock, profile: state.profile }, now);
+  ledger(stateRoot, input.version, { kind: 'created', quick: input.quick, clock: input.clock, profile: state.profile, ...(input.by ? { by: input.by } : {}) }, now);
   return state;
 }
 
@@ -443,14 +490,21 @@ export function markDone(stateRoot: string, version: string, target: string, by:
   const state = loadRun(stateRoot, version);
   if (!state) throw new Error(`release graph: no run for ${version} — start it with \`release graph run ${version}\``);
   if (!by.trim() || !ref.trim()) throw new Error('release graph mark: --by and --ref are required (who did it · msg#/receipt)');
-  for (const id of resolveTargets(stepsFor(state, opts), target)) {
+  const ids = resolveTargets(stepsFor(state, opts), target);
+  let changed = false;
+  for (const id of ids) {
     const st = state.steps[id]!;
+    if (st.status === 'done' && st.by === by && st.ref === ref) continue;
     state.steps[id] = { ...st, status: 'done', by, ref, endedAt: now.toISOString(), actualAt: st.actualAt ?? now.toISOString(), actualEvidence: st.actualEvidence ?? `marked by ${by}: ${ref}` };
     ledger(stateRoot, version, { kind: 'marked', step: id, by, ref }, now);
+    changed = true;
   }
-  clearStopIfSurgered(stateRoot, state, resolveTargets(stepsFor(state, opts), target), by, ref, now);
-  state.lastProgressAt = now.toISOString();
-  saveRun(stateRoot, state);
+  const beforeStop = state.hardStop;
+  clearStopIfSurgered(stateRoot, state, ids, by, ref, now);
+  if (changed || beforeStop !== state.hardStop) {
+    state.lastProgressAt = now.toISOString();
+    saveRun(stateRoot, state);
+  }
   return state;
 }
 
@@ -674,16 +728,17 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   // A real, successful cut (including REL's detected/marked cut) starts next-release work.
   // Never act on a shadow would-run or rehearsal. Failures retry without modifying the source.
   if (state.kind !== 'rehearsal' && state.steps.cut?.status === 'done' && !state.rolloverAtCutDone && deps.rolloverAtCut) {
+    const cutEventId = `cut:${version}:${state.steps.cut.actualAt ?? state.steps.cut.endedAt ?? state.createdAt}`;
     try {
       const copied = deps.rolloverAtCut(version);
       state.rolloverAtCutDone = true;
+      state.cutRolloverEventId = cutEventId;
       progress();
-      log({ kind: 'cut-rollover', step: 'cut', copied });
+      log({ kind: 'cut-rollover', step: 'cut', eventId: cutEventId, copied });
     } catch (error) {
-      log({ kind: 'cut-rollover-failed', step: 'cut', error: String(error) });
+      log({ kind: 'cut-rollover-failed', step: 'cut', eventId: cutEventId, error: String(error) });
     }
   }
-
   // 2b. Board flip (CURRENT-RELEASE-ONE-SOURCE): once publish is REALLY done (graph exit 0 · REL detected · marked — never a
   //     shadow would-run), the tick moves the current board in-process, in both modes (the flip records a fact that already
   //     happened; a hand publish under a shadow graph flips too). Ignores a hard stop: the release is out. A failed write
@@ -733,6 +788,30 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         if (earliest !== null && nowMs < earliest) continue;
       }
       st.readyAt ??= at;
+      // RELEASE-CUT-TRIGGER-OWNER ③ — a cut already in place (hand cut) is the cut: adopt it, never a second worktree add.
+      if (step.id === 'cut' && state.kind !== 'rehearsal' && !state.hardStop && deps.handCut) {
+        let hc: HandCut | null = null;
+        try { hc = deps.handCut(version, state); } catch (e) { log({ kind: 'hand-cut-probe-error', step: step.id, error: String(e) }); }
+        if (hc?.kind === 'adopt') {
+          if (mode === 'live') {
+            const cutJson = join(dirname(state.prepDir), 'cut.json');
+            if (!existsSync(cutJson)) { mkdirSync(dirname(cutJson), { recursive: true }); writeFileSync(cutJson, `${JSON.stringify({ sha: hc.sha })}\n`); }
+          }
+          st.status = 'done'; st.by = 'release-graph(adopt-hand-cut)'; st.ref = hc.ref; st.startedAt = at; st.endedAt = at;
+          st.actualAt ??= at; st.actualEvidence ??= `hand cut adopted: ${hc.ref}`;
+          progress(); changed = true;
+          log({ kind: 'cut-adopted', step: step.id, sha: hc.sha, worktree: hc.worktree, reason: 'a cut is already in place for this version — adopted, no second cut' });
+          continue;
+        }
+        if (hc?.kind === 'busy') {
+          if (!st.handWaitCarded) {
+            st.handWaitCarded = true;
+            log({ kind: 'cut-wait-hand', step: step.id, worktree: hc.worktree, reason: hc.reason });
+            card(step.id, 'cut-wait-hand', `[release graph · ${version}] cut waits: ${hc.reason} (${hc.worktree}). Finish the hand cut (cut.sha = worktree HEAD → adopted next tick), or remove the worktree so the graph cuts. No second cut is started.`);
+          }
+          continue;
+        }
+      }
       const warnings: string[] = [];
       for (const check of state.hardStop ? [] : step.checks) {
         try {

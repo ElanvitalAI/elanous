@@ -33,3 +33,11 @@
 - 종류: fact
 - 검증: 2026-11-15 참 (11-26 발행 런 미생성 사례)
 - 출처: OP 기억 op-check-cut-actually-started · 상태: active
+
+## K-RELEASE-ROCKET-005 컷 시각에 컷 런을 여는 것은 발행 매니저 몫 (2026-11-30)
+- 상황: 일정의 컷 시각(cutAt)이 지났는데 release.graph.version 이 지난 판에 멈춰 있거나 그 판의 발행 런이 없을 때.
+- 처방(힐링): start-cut-run — 손잡이를 컷 판으로(앞으로만) 옮기고 퀵 서저리 런을 연다(createdBy release-rocket). 손 컷(cut.sha ⊕ 작업트리)이 이미 있으면 그래프가 «이미 컷»으로 이어받는다(두 번째 worktree add 없음). 컷이 끝나고 이월이 되면 wake-after-cut 한 번.
+- 재는 명령: eln release graph status <v> (run by 줄)
+- 종류: playbook
+- 검증: 2026-11-30 참 (0.3.40 — version 0.3.39 정지 · 04:28 손 컷 · 그래프 컷 exit 128)
+- 출처: 대표 11-30 05:2x «컷 한순간 전체가 0.4.1 일을 시작» · 상태: active

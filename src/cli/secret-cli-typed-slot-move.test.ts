@@ -126,7 +126,7 @@ test('non-TTY secret set --value-fd stores a typed slot from a real descriptor w
   try {
     const cli = harness({ isInteractive: () => false, promptSecret: async () => { throw new Error('prompt must not run'); } });
     await cli.run('secret', 'set', 'cred:firecrawl.api_key', '--value-fd', String(fd));
-    expect(cli.errors).toEqual([]);
+    expect(cli.errors).toEqual(['Saved cred:firecrawl.api_key: syn…ue (32 chars)']);
     expect(cli.exitCodes).toEqual([0]);
     expect(cli.output).toEqual(['saved cred:firecrawl.api_key · file']);
     expect(cli.printed()).not.toContain(FIRECRAWL);
@@ -139,6 +139,8 @@ test('non-TTY secret set --stdin reads a pipe without echo; terminal, empty, bot
   const piped = harness({ isInteractive: () => false, isTerminalFd: () => false, readValueFd: async (fd) => (fd === 0 ? `${BRAVE}\n` : '') });
   await piped.run('secret', 'set', 'cred:brave.api_key', '--stdin');
   expect(piped.exitCodes).toEqual([0]);
+  // Piped input skips the paste guide but still confirms with a masked echo on stderr.
+  expect(piped.errors).toEqual(['Saved cred:brave.api_key: syn…ue (28 chars)']);
   expect(piped.printed()).not.toContain(BRAVE);
   expect(await getSecretAsync('cred:brave.api_key')).toBe(BRAVE);
 

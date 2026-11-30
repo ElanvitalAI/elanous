@@ -1,0 +1,53 @@
+# OUTCOME-CHECK-ONE «예정된 사건의 부재» ⑥ (대표 11-30 05:4x · OCH-HOLES-1130 ⑥): the guardian's hand_ready_per_idle read 19
+# (max 2) and the hand pool took no scale action. One condition: the hand pool's last acting tick (hand-pool.json
+# lastActedAt) is older than 15 min while ready cells per idle hand is ≥ 3 → one incident. The guard threshold is the
+# first whole ratio over the guardian's hand_ready_per_idle_max 2 (graphs/loop-agents/guardian/agent.yaml) — a small
+# excess is the scale's own 15-min sustain line; this catches the scale doing nothing at all.
+graph_id: outcome-kpi-breach-unacted
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: KPI breach without action — ready/idle ≥ 3 and no hand-pool act for 15 min (absent)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: {stateRoot}/loop-agents/guardian/hand-pool.json lastActedAt older than 15 min (never acted =
+    from the first evaluation · grace 15) while its kpi.readyPerIdleHand ≥ 3. An unreadable snapshot is unknown (alarm
+    after 3), never «fine». One silence raises one kit/incident owned by OP. Live from the first tick.
+    Done-when = the absent/mismatch receipt ledger has this window's line.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: hand-pool-act
+        source: { json: '{stateRoot}/loop-agents/guardian/hand-pool.json', field: lastActedAt }
+        within_min: 15
+        while: { quantity: { json: '{stateRoot}/loop-agents/guardian/hand-pool.json', field: kpi.readyPerIdleHand }, at_least: 3 }
+      cooldown_min: 30
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: raise
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: raise
+    kind: agent
+    recipe: 'cmd:trigger-outcome-incident'
+    max_visits: 1
+    input:
+      owner: OP
+      by: OUTCOME-CHECK
+      severity: P1
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      detail: '[부재 · KPI 위반 중 행동 없음] 준비 칸/쉬는 손이 상한을 넘었는데 손 풀이 15분째 아무것도 안 했다 — hand-pool.json 의 plan.why · blocked 를 보고 스케일을 막은 것을 푼다.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: raise, on: outcome, map: { ok: done, fail: failed, error: failed } }

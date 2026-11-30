@@ -215,8 +215,14 @@ export const SCENARIOS: Scenario[] = [
     const w = new LandWorld(s, { landResult: () => ({ rc: 9, text: 'STOP isolation-gate rc=1 (전체 트리 검사 — pr land 와 같은 검사)' }) }); w.add({ number: 26 }); await w.tick();
     const r = `refuse ${w.lastClass(26)} · card ${w.cardsTo(26).join(',')}`; w.dispose(); return r; } },
   { id: 'test-interference', expected: 'refuse test-interference', run: async s => {
-    const w = new LandWorld(s, { landResult: () => ({ rc: 6, text: 'STOP preflight rc=1' }) }); w.add({ number: 27 }); await w.tick();
+    const text = 'RATCHET_TEST (fail) 래칫 — 허용 목록 > ⭐ 저장소 전수 — 허용 목록 밖 새 위반 0 (시간·수를 함께 남긴다) [12ms]\nSTOP preflight rc=1';
+    const w = new LandWorld(s, { landResult: () => ({ rc: 6, text }) }); w.add({ number: 27 }); await w.tick();
     const r = `refuse ${w.lastClass(27)}`; w.dispose(); return r; } },
+  { id: 'ratchet-preflight', expected: 'refuse ratchet-preflight · cause in card', run: async s => {
+    const text = 'RATCHET_TEST (fail) the repo adds no new hardcoded literal in src/ [12ms]\nRATCHET_TEST +   "src/a.test.ts: path 1 > 0",\nSTOP preflight rc=1';
+    const w = new LandWorld(s, { landResult: () => ({ rc: 6, text }) }); w.add({ number: 67 }); await w.tick();
+    const hasCause = w.posts.some(p => p.body.includes('[land-graph · ratchet-preflight]') && p.body.includes('src/a.test.ts: path 1 > 0'));
+    const r = `refuse ${w.lastClass(67)} · ${hasCause ? 'cause in card' : 'cause missing'}`; w.dispose(); return r; } },
   { id: 'shadow-never-merges', expected: 'merges 0 · would-land 1', run: async s => {
     const w = new LandWorld(s, {}, 2, 'shadow'); w.add({ number: 28 }); await w.tick();
     const r = `merges ${w.merges.size} · would-land ${w.ledger().filter(x => x.action === 'land').length}`; w.dispose(); return r; } },

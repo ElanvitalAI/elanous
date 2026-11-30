@@ -236,7 +236,26 @@ export function registerMemoryCommands(program: Command): void {
   .description('Keyword search across all memories')
   .option('--type <t>', 'Filter by type')
   .option('-n, --limit <n>', 'Max results', '10')
-  .action((parts: string[], opts) => {
+  .action(async (parts: string[], opts) => {
+    await searchAction(parts, opts);
+    // LOOP-TAB-PARITY ⑥ (대표 11-30 «탭과 루프의 갭» · 기억층): a tab reads the loop agents' knowhow (K-ids) · lessons · cases here too —
+    // the same read-only recall `eln self recall` prints (src/loop-agent/cli.ts loopAgentRecall). A --type filter names seat-memory
+    // types, so it leaves this section out.
+    if (!opts.type) await printLoopAgentMemory(parts.join(' '), parseInt(opts.limit, 10));
+  });
+
+  async function printLoopAgentMemory(query: string, limit: number): Promise<void> {
+    try {
+      const { loopAgentRecall } = await import('../loop-agent/cli.js');
+      const { loopRecallLine } = await import('../loop-agent/memory.js');
+      const la = loopAgentRecall(query, Number.isFinite(limit) && limit > 0 ? limit : 10);
+      if (!la.length) return;
+      ui.header(`loop agents 기억 (${la.length})`);
+      for (const h of la) console.log(loopRecallLine(h));
+    } catch { /* fail-soft: the seat result already printed */ }
+  }
+
+  async function searchAction(parts: string[], opts: { type?: string; limit: string }): Promise<void> {
     const fileStore = cliFileStore();
     if (fileStore) {
       const found = searchSeatMemories(parts.join(' '), fileStore.dir, Number.MAX_SAFE_INTEGER)
@@ -262,7 +281,7 @@ export function registerMemoryCommands(program: Command): void {
       console.log(`  ${h.entry.id.slice(0, 8)}  score ${h.score}  [${h.entry.type}]  ${h.entry.name}`);
       if (h.entry.description) console.log(`             ${h.entry.description.slice(0, 100)}`);
     }
-  });
+  }
 
   memCmd
   .command('delete <idPrefix>')

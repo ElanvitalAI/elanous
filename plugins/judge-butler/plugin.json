@@ -21,7 +21,8 @@
             "greens_per_hour",
             "judge_queue_median_wait",
             "frozen_hands",
-            "hand_answer_sla"
+            "hand_answer_sla",
+            "live_wait_cells"
           ]
         }
       ]

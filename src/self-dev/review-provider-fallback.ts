@@ -110,7 +110,7 @@ export function parseTeamclaudeBaseUrl(stdout: string): string | undefined {
 export interface TeamclaudeReviewRoute {
   /** Present only when teamclaude printed its proxy base URL: the cct ACP spawn (billing scrub ⊕ base-url). */
   spawn?: ReturnType<typeof subscriptionReviewerSpawn>;
-  reason: 'teamclaude-base-url' | 'teamclaude-no-base-url' | 'teamclaude-unavailable';
+  reason: 'teamclaude-base-url' | 'teamclaude-no-base-url' | 'teamclaude-unavailable' | 'teamclaude-proxy-down' | 'account-home-pinned';
   exit?: number | null;
 }
 
@@ -125,12 +125,18 @@ export function resolveTeamclaudeReviewRoute(
     spawnSync(command, args, { env: { ...cleanEnv, NODE_ENV: process.env.NODE_ENV }, encoding: 'utf8', timeout: 5_000 }),
 ): TeamclaudeReviewRoute {
   const spec: SubscriptionReviewerSpec = { provider: 'claude-acp', executor: 'cct' };
+  // REVIEW-MIX-CLAUDE-ACP-HALF: the review mix chose a named Claude account home — the review runs on that login, not the proxy pool.
+  if (env.CLAUDE_CONFIG_DIR) return { reason: 'account-home-pinned' };
   try {
     const proxy = runStatus('teamclaude', ['env', '--no-mitm'], subscriptionReviewerSpawn(spec, env).env);
     // Bun reports a missing binary as `status: undefined` (Node: null) — both mean «no teamclaude here».
     if (proxy.status == null) return { reason: 'teamclaude-unavailable' };
     const baseUrl = proxy.status === 0 ? parseTeamclaudeBaseUrl(String(proxy.stdout ?? '')) : undefined;
     if (!baseUrl) return { reason: 'teamclaude-no-base-url', exit: proxy.status };
+    // `env` prints the base URL even when the proxy server is not running (11-30 08:1x measured: every Claude ACP review then died
+    // with ECONNREFUSED after 170 s). A base URL counts only while `teamclaude status --json` answers; down → the direct login.
+    const alive = runStatus('teamclaude', ['status', '--json'], subscriptionReviewerSpawn(spec, env).env);
+    if (alive.status !== 0) return { reason: 'teamclaude-proxy-down', exit: alive.status };
     return { spawn: subscriptionReviewerSpawn(spec, env, baseUrl), reason: 'teamclaude-base-url' };
   } catch {
     return { reason: 'teamclaude-unavailable' };

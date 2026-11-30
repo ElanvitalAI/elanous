@@ -93,7 +93,7 @@ test('⑥ remote kit: wrapper routes the federation verbs to HQ · tab command �
   expect(w).toContain('exec ssh -o BatchMode=yes -o ConnectTimeout=8 hqhost "cd /Users/x/hq/seats/$SEAT && ELANOUS_TRACK=$SEAT');
   expect(() => remoteHandWrapper('bad host', 'HAND-17', '/Users/x/hq/seats')).toThrow('remote hand: invalid hq ssh name bad host');
   expect(() => remoteHandWrapper('hqhost', 'hand 17', '/Users/x/hq/seats')).toThrow('remote hand: invalid seat hand 17');
-  expect(remoteHandCommand('HAND-17', '/Users/x/hq/seats/HAND-17')).toEqual(['/bin/zsh', '-lc', 'export PATH=/Users/x/hq/seats/HAND-17/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=HAND-17; exec eln']);
+  expect(remoteHandCommand('HAND-17', '/Users/x/hq/seats/HAND-17')).toEqual(['/bin/zsh', '-lc', 'export PATH=/Users/x/hq/seats/HAND-17/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=HAND-17 ELANOUS_HQ_ELN=/Users/x/hq/seats/HAND-17/.hq-bin/eln; exec eln']);
   expect(remoteTargetOf('hostb:w6086efe8/t651c639d/p76aae861', 'hostb')).toBe('els:w6086efe8/t651c639d/p76aae861');
   expect(() => remoteTargetOf('hostb:oops', 'hostb')).toThrow('remote hand: unexpected pane address hostb:oops');
   const calls: string[][] = [];
@@ -128,8 +128,8 @@ test('②b a remote row holds its host place only while its pane lives and it is
   const bindings = [row('HAND-01'), row('HAND-02'), { address: 'HAND-03', host: 'hostb', wake: 'els', target: 'els:w9/t9/p9' }];
   const live = [{ seat: 'HAND-01', address: 'w-hnd/t1/p1' }, { seat: 'HAND-02', address: 'w-hnd/t2/p2' }];
   const base = { bindings, policy, live, taken: new Set(['HAND-01', 'HAND-02', 'HAND-03']), workspaces: spaces, count: 1, placement: place };
-  // pane gone on hostb → its place is free again
-  expect(pickBurstHands({ ...base, remoteLive: new Set(['HAND-01', 'HAND-02']) }).picks).toEqual([{ seat: 'HAND-04', ws: 'w-hnd', mint: true, host: 'hostb' }]);
+  // pane gone on hostb → its place is free again, and so is its name (HAND-NAME-REUSE: the dead row reopens, no mint)
+  expect(pickBurstHands({ ...base, remoteLive: new Set(['HAND-01', 'HAND-02']) }).picks).toEqual([{ seat: 'HAND-03', ws: 'w-hnd', mint: false, host: 'hostb' }]);
   // pane alive but quarantined → free
   expect(pickBurstHands({ ...base, remoteLive: new Set(['HAND-03']), quarantined: new Set(['HAND-03']) }).picks).toEqual([{ seat: 'HAND-04', ws: 'w-hnd', mint: true, host: 'hostb' }]);
   // pane alive → hostb full, next host

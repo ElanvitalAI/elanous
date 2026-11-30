@@ -11,7 +11,7 @@ export const liveClaimForPorts = (): ClaimForPorts => ({
   claimWake: ({ seat, by, nowMs, lastActivityMs }) => {
     const w = require('../../seat/wake-ledger.js') as WakeLedgerMod;
     const c = w.claimSeatWake(w.defaultWakeLedgerPath(), { seat, by, cell: '-', atMs: nowMs, ...(lastActivityMs !== undefined ? { lastActivityMs } : {}) });
-    return c.ok ? { ok: true } : { ok: false, line: c.line };
+    return c.ok ? { ok: true } : { ok: false, line: c.line, ...(c.prior?.by ? { by: c.prior.by } : {}) };
   },
   workNext: (seat, nowMs) => {
     // work-next-cli imports kit/work-pull — read both at call time.

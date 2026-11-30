@@ -74,7 +74,7 @@
     "guardian/GRD-FUEL-SUB-FIRST": {
       "expect": "green",
       "greenSince": "2026-11-28 FALLBACK-SUBSCRIPTION-FIRST · KEYS-PROACTIVE-REFRESH sim (this PR)",
-      "reason": "zai week full with codex team/third under cap → codex luna (subscription headroom), never OpenRouter credits; every subscription full → OpenRouter credits; review never GLM"
+      "reason": "zai week full and the OpenRouter balance gone with codex team/third under cap → codex luna (subscription headroom), never codex credits; OpenRouter balance left → OpenRouter GLM first (codex protected in medium); every subscription full → OpenRouter credits; review never GLM"
     },
     "guardian/GRD-FUEL-NO-PAID-BYPASS": {
       "expect": "green",
@@ -120,6 +120,51 @@
       "expect": "green",
       "greenSince": "2026-11-29 BURST-ACTUATOR-WIRED (this PR)",
       "reason": "the 11-28 burst.json under a 150-260 ready backlog: the first pulse within 15 min opens a hand pane through the door and the beat counts that launch; a throwing door stays 손 +0 with its error named"
+    },
+    "guardian/GRD-KEYS-REMOTE-MIRROR": {
+      "expect": "green",
+      "greenSince": "2026-11-30 REMOTE-CRED-MIRROR-FRESH (this PR)",
+      "reason": "four remote tab hosts in a seed order: partial (third without auth.json) → one owner push → normal, no card · push fails (SSH) → one OP card citing the failure, no retry and no second card inside the 30-min window · owner refresh → event spawn of the 열쇠지기 before its 60-min cadence → push to every reachable mirror, retry succeeds → KPI 원격 미러 4 중 고장 0 · unreachable host never pushed · auth without config.toml → normal (named in the why), no push, no card"
+    },
+    "guardian/GRD-KEYS-REMOTE-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-11-30 REMOTE-CRED-MIRROR-FRESH (this PR)",
+      "reason": "an expired xai lease on a remote host (its key resolver fails closed every turn) → one renew → live · a revoked lease left alone · a refused renew (not allow-listed) → one OP card · two owner homes on one account (hash) → one OP card · no push on fresh mirrors · KPI 원격 미러 2 중 고장 1 · 주인 홈 계정 겹침 1"
+    },
+    "guardian/VM-ACTUATOR-ONE-T1H-UNIFIED": {
+      "expect": "green",
+      "greenSince": "2026-12-01 VM-ACTUATOR-ONE (this PR)",
+      "reason": "lease request + 11-29 night T-1h scenario: guardian/lease emits card/propose only (0 VM starts), res-burst-lease delegates (0 activations), legacy +0 VM0 drift is observed, and single vm-auto starts once -> VM running + real-work PASS durably recorded"
+    },
+    "guardian/VM-ACTUATOR-ONE-CONCURRENT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 VM-ACTUATOR-ONE (this PR)",
+      "reason": "concurrent lease activation requests injected simultaneously -> atomic leases.lock + claim ensure exactly 1 vm-auto start (0 duplicates) and running + real-work PASS"
+    },
+    "guardian/VM-ACTUATOR-ONE-RESTART": {
+      "expect": "green",
+      "greenSince": "2026-12-01 VM-ACTUATOR-ONE (this PR)",
+      "reason": "mid-run crash/restart injected right after VM start -> recovered vm-auto adopts the running VM via inflight marker and completes real-work PASS with 0 duplicate VM starts"
+    },
+    "guardian/VM-ACTUATOR-ONE-WRITE-FAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 VM-ACTUATOR-ONE (this PR)",
+      "reason": "durable execution receipt write failure injected -> fails closed as FAIL (writeFailed=true, resultWritten=false), never misreported as PASS"
+    },
+    "guardian/RES-LOOP-STABLE-24H": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RES-LOOP-STABLE (this PR)",
+      "reason": "24h virtual clock closed loop: pressure rise -> VM start 1 -> idle -> VM stop 1 -> new host real-work PASS -> enroll and route with 0 human interventions and 0 policy violations"
+    },
+    "guardian/RES-LOOP-STABLE-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RES-LOOP-STABLE (this PR)",
+      "reason": "state read fail, state write fail, concurrent pressure, and mid-cycle loop restart all fail closed with durable failure records and 0 duplicate starts"
+    },
+    "guardian/RES-LOOP-STABLE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RES-LOOP-STABLE (this PR)",
+      "reason": "empty input produces clean no-op and large input (12 hosts, 40 tasks, 6 VMs) caps active VMs at max_concurrent_vms, enrolls only passing hosts, and routes within capacity with 0 policy violations"
     }
   }
 }

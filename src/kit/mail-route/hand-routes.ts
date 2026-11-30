@@ -13,7 +13,7 @@ import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 
 /** The roots a ✋ can have. `ambiguous` = nothing decided it (the old rung). */
-export const HAND_ROOTS = ['wip-handoff', 'jud-verdict', 'hold', 'env', 'cell-scope', 'auto-continue', 'design-decision', 'ambiguous'] as const;
+export const HAND_ROOTS = ['wip-handoff', 'jud-verdict', 'hold', 'env', 'cell-scope', 'dispatch', 'auto-continue', 'design-decision', 'ambiguous'] as const;
 export type HandRoot = typeof HAND_ROOTS[number];
 const isRoot = (v: unknown): v is HandRoot => typeof v === 'string' && (HAND_ROOTS as readonly string[]).includes(v);
 
@@ -42,6 +42,16 @@ export interface HandRoutesTable {
   readonly ladderCacheMs: number;
   /** plan-limit (the TUI auto-continue cap): the 행정관 resumes the hand until it hits the cap this many times in an hour → card to its leader. */
   readonly autoContinueCardAfterHitsPerHour: number;
+  /**
+   * PLAN-LIMIT-NO-OP-MAIL (대표 11-30 06:5x «정해진 답이 있는 꼴은 OP 에 올리지 않는다»): at the card threshold the cap is extended
+   * once more when the hand committed inside this window (real progress); without progress the card goes to `cardTo`
+   * (the 행정관 · park the wait or split the cell) — never to the hand's coordinator.
+   */
+  readonly autoContinueProgressWindowMs: number;
+  readonly autoContinueCardTo: string;
+  /** DSP-DISPATCHER (대표 11-30 10:0x) — a shared-pool hand (seat-roles kind hand · no scope) has no coordinator of its own: its
+   *  kept ✋ (design · unclear) goes here — the technical first responder (TC) · null = the address it was sent to. */
+  readonly poolHandKeepTo: string | null;
   readonly dedupeWindowMs: number;
   readonly dormant: {
     readonly routes: Readonly<Record<string, string>>;
@@ -62,6 +72,12 @@ export interface HandRoutesTable {
     readonly byReason: Readonly<Record<string, string>>;
     readonly otherwise: string;
   };
+  /**
+   * HQ-NEXT-RUNG (대표 11-30 «대행 0»): the rung after the HQ coordinator's 10 minutes for a ✋ that is not CEO-only — the HQ chief
+   * of staff (COS), which answers or parks it with an owner. null = the old coach rung (CLAUDE-OP). A ✋ whose chain already passed
+   * this rung stays with HQ (its beacon card) — the ladder never bounces between the two.
+   */
+  readonly hqNext: string | null;
   /** Files read (built-in first). */
   readonly source: readonly string[];
   /** Rows dropped while reading (shown by tests and the caller's log). */
@@ -92,9 +108,10 @@ const addresses = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x 
 
 /** The empty table: nothing is moved, nothing is folded (the old behaviour of every entrance). */
 export const EMPTY_HAND_ROUTES: HandRoutesTable = {
-  relievedRungs: new Set(), roots: {}, causes: {}, reasons: {}, classifier: {}, refineReasons: new Set(), classifierTimeoutMs: 8_000, classifierMinProbability: 0.5, rootMinProbability: {}, defaultOwner: 'keep', ladderCacheMs: 5 * 60_000, autoContinueCardAfterHitsPerHour: 3, dedupeWindowMs: 0,
+  relievedRungs: new Set(), roots: {}, causes: {}, reasons: {}, classifier: {}, refineReasons: new Set(), classifierTimeoutMs: 8_000, classifierMinProbability: 0.5, rootMinProbability: {}, defaultOwner: 'keep', ladderCacheMs: 5 * 60_000, autoContinueCardAfterHitsPerHour: 3, autoContinueProgressWindowMs: 60 * 60_000, autoContinueCardTo: 'DSP', poolHandKeepTo: null, dedupeWindowMs: 0,
   dormant: { routes: {}, alternates: {}, resourceAddresses: new Set(), unansweredMs: 10 * 60_000, cardTo: 'OP', sweepWindowMs: 2 * 60 * 60_000 },
   loopHands: { receivers: new Set(), slaMs: 10 * 60_000, byReason: {}, otherwise: 'OP' },
+  hqNext: null,
   source: [], problems: [],
 };
 
@@ -153,7 +170,10 @@ export function handRoutesFrom(raw: unknown, source: readonly string[] = []): Ha
   let defaultOwner: HandDefaultOwner = EMPTY_HAND_ROUTES.defaultOwner;
   if (doc.defaultOwner === HAND_COORDINATOR || doc.defaultOwner === 'keep') defaultOwner = doc.defaultOwner;
   else if (doc.defaultOwner !== undefined) problems.push(`defaultOwner: ${String(doc.defaultOwner)} is neither ${HAND_COORDINATOR} nor keep`);
+  const hqNext = typeof doc.hqNext === 'string' && ADDRESS.test(up(doc.hqNext)) ? up(doc.hqNext) : null;
+  if (doc.hqNext !== undefined && hqNext === null) problems.push(`hqNext: ${String(doc.hqNext)} is not an address`);
   return {
+    hqNext,
     relievedRungs: new Set(addresses(doc.relievedRungs)),
     roots, causes: rootMap('causes', false), reasons: rootMap('reasons', true), classifier,
     refineReasons: new Set(addresses(doc.refineReasons)),
@@ -163,6 +183,9 @@ export function handRoutesFrom(raw: unknown, source: readonly string[] = []): Ha
       ? doc.classifierMinProbability : EMPTY_HAND_ROUTES.classifierMinProbability,
     rootMinProbability, defaultOwner, ladderCacheMs: minutes(doc.ladderCacheMinutes, EMPTY_HAND_ROUTES.ladderCacheMs),
     autoContinueCardAfterHitsPerHour: (() => { const v = obj(doc.autoContinueCap).cardAfterHitsPerHour; return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 50 ? v : EMPTY_HAND_ROUTES.autoContinueCardAfterHitsPerHour; })(),
+    autoContinueProgressWindowMs: (() => { const v = obj(doc.autoContinueCap).progressWindowMinutes; return typeof v === 'number' && v > 0 && v <= 24 * 60 ? v * 60_000 : EMPTY_HAND_ROUTES.autoContinueProgressWindowMs; })(),
+    autoContinueCardTo: (() => { const v = obj(doc.autoContinueCap).cardTo; return typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(v.trim()) ? v.trim().toUpperCase() : EMPTY_HAND_ROUTES.autoContinueCardTo; })(),
+    poolHandKeepTo: (() => { const v = doc.poolHandKeepTo; if (v === undefined) return null; if (typeof v === 'string' && ADDRESS.test(up(v))) return up(v); problems.push(`poolHandKeepTo: ${String(v)} is not an address`); return null; })(),
     dedupeWindowMs: minutes(obj(doc.dedupe).windowMinutes, 0),
     dormant: {
       routes, alternates, resourceAddresses: new Set(addresses(d.resourceAddresses)),

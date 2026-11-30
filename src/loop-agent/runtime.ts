@@ -18,8 +18,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendRetro, beginSmart, failureCause, fileSmartStore, humanMemory, readRetros, retro, retroDue, retroLine, shellIntent, shellPlan, type ActionRow, type RetroEntry, type ShellPlan, type SmartConfig } from './v3/smart.js';
 import type { AgentSoul } from './v3/agent-yaml.js';
-import { checkReadbacks, readback as incidentReadback, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
-import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, recall, type AgentLevel, type AgentMemory, type AgentState, type Recall } from './memory.js';
+import { raise as raiseIncident, readback as incidentReadback, resolve as resolveIncident, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
+import { errorLine, loadReadIncidentPolicy, readFailureBusLine, readFailureKey, readFailureOwner } from '../kit/incident/read-failure.js';
+import { checkAgentOutcomes, contractFor, expectOutcome, loadOutcomeContracts, type OutcomePorts } from '../kit/outcome-check/index.js';
+import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, recall, seatCommonRecall, type AgentLevel, type AgentMemory, type AgentState, type Recall } from './memory.js';
 
 export interface Subject { readonly id: string; readonly kind: string; readonly summary: string; readonly ageMin?: number }
 export interface Observation {
@@ -29,6 +31,11 @@ export interface Observation {
   readonly facts: readonly string[];
   /** Outcome patterns seen this tick (e.g. `tsc-timeout@node-b`) — 3× in a week → candidate lesson. */
   readonly patterns?: readonly { readonly key: string; readonly lesson: string }[];
+  /** Faults the body names this tick → kit/incident raise by the shell (key = the fault · owner = one seat). */
+  readonly incidents?: readonly { readonly key: string; readonly owner: string; readonly detail: string; readonly severity?: string; readonly refs?: readonly string[] }[];
+  /** LOOP-READ-INCIDENT: the subject's source threw / could not be read this tick — the exception line (message ⊕ `src/…:line`).
+   *  Set = this tick is unreadable whatever else was seen (the shell raises the read-failure incident with this text). */
+  readonly unreadable?: string;
 }
 export interface PlannedAction { readonly action: string; readonly target: string; readonly why: string }
 export interface ActionResult {
@@ -66,6 +73,11 @@ export interface AgentPorts {
   holdOn?(target: string, now: Date): string | null;
   /** INCIDENT-ONE-OWNER-CLOCK ⊕ CLOSED-LOOP: the shared incident ledger (kit/incident). Absent = no readbacks, no incidents (v2). */
   readonly incidents?: import('../kit/incident/index.js').IncidentIo;
+  /** OUTCOME-CHECK-ONE: the generic probe's sources (kit/outcome-check) — every acted action without its own readback gets the
+   *  contract of its name (contracts.yaml). Absent with `incidents` present = contract rows are unreadable → «미측정» at the deadline. */
+  readonly outcomes?: OutcomePorts;
+  /** LOOP-READ-INCIDENT: one context-bus line (op-context-bus · type status · deduped by key). Absent = no bus line. */
+  busLine?(line: { readonly space: string; readonly body: string; readonly refs: readonly string[]; readonly key: string }): void;
 }
 
 export interface TickReport {
@@ -77,7 +89,7 @@ export interface TickReport {
   readonly deferred?: string[];
   readonly breach: 'new' | 'ongoing' | 'recovered' | null; readonly escalated: boolean;
   readonly candidates: string[]; readonly promoted: string[]; readonly error?: string;
-  /** The subject could not be read SUBJECT_LOST_TICKS ticks in a row → a reattach proposal went to the L0 (once per episode). */
+  /** The subject could not be read SUBJECT_LOST_TICKS ticks in a row → ONE read-failure incident opened (owner GUARDIAN · once per outage ⊕ cause). */
   readonly subjectLost?: boolean;
   /** LOOP-AGENT-V3-SMART-2 (agent.yaml hook nodes): the plan with its reasons · lessons/knowhow learned this tick · the retro written. */
   readonly plan?: ShellPlan;
@@ -97,21 +109,54 @@ export const PARK_AFTER_FAILS = 3; // 출처: SUPERVISOR-REVIVE-1127 «같은 �
 export const PARK_RETRY_H = 24; // 출처: SUPERVISOR-REVIVE-1127 일일 점검 주기(lesson decay·cells_per_day 와 같은 하루 창)
 const PARK_KEEP_DAYS = 7; // 출처: notePattern 주간 창(일주일 3회) — 그보다 오래된 연속 실패 기록은 지운다
 
-/** Count an unreadable tick; on the SUBJECT_LOST_TICKS-th one card the L0 once with a reattach proposal. Mutates `state`. */
+/** Count an unreadable tick; from the SUBJECT_LOST_TICKS-th one on, raise ONE incident (LOOP-READ-INCIDENT · 대표 11-30 13:5x):
+ *  owner GUARDIAN (graphs/policies/loop-read-incident.yaml) ⊕ one context-bus line naming the related seats — never a question
+ *  to the L0. A later unreadable tick with the same cause merges into the same incident (kit/incident key = agent ⊕ cause
+ *  signature) · the first readable tick resolves it with the closing bus line. Returns true on the tick the incident opened.
+ *  Without the incident ledger (v2 ports · sims) the owner gets one deduped `incident` mail instead. Mutates `state`. */
 function noteSubject(card: AgentCard, ports: AgentPorts, state: AgentState, readable: boolean, at: string, why: string): boolean {
-  if (readable) { state.unknownTicks = 0; state.lostSince = null; state.lostAlerted = false; return false; }
+  const rp = loadReadIncidentPolicy();
+  const owner = readFailureOwner(rp, card.address);
+  if (readable) {
+    const key = state.lostIncident;
+    if (key) {
+      try { if (ports.incidents) resolveIncident(ports.incidents, key, { by: card.address, why: `${card.address} reads «${card.subject || card.id}» again` }, new Date(at)); } catch { /* fail-open: the ledger shows it open */ }
+      const line = readFailureBusLine(rp, { agent: card.address, owner, key, since: state.lostSince ?? at, state: 'resolved', why: `«${card.subject || card.id}» 읽기 회복` });
+      try { ports.busLine?.({ space: rp.busSpace, ...line }); } catch { /* fail-open */ }
+      ports.memory.appendCase({ at, kind: 'subject-found', subject: card.subject || card.id, why: `incident ${key} resolved — the subject reads again`, refs: [`incident:${key}`], decidedBy: card.address, supervisedBy: card.supervisor });
+    }
+    state.unknownTicks = 0; state.lostSince = null; state.lostAlerted = false; state.lostIncident = null; return false;
+  }
   state.unknownTicks = (state.unknownTicks ?? 0) + 1;
-  if (state.unknownTicks === 1) { state.lostSince = at; state.lostAlerted = false; }
+  if (state.unknownTicks === 1) { state.lostSince = at; state.lostAlerted = false; state.lostIncident = null; }
   const lostTicks = pv('subject_lost_ticks', SUBJECT_LOST_TICKS);
-  // ≥ (not ===): a threshold lowered below the running count mid-outage still alerts — once per outage (Terra #40447 r3)
-  if (state.unknownTicks < lostTicks || state.lostAlerted) return false;
-  state.lostAlerted = true;
+  // ≥ (not ===): a threshold lowered below the running count mid-outage still raises (Terra #40447 r3)
+  if (state.unknownTicks < lostTicks) return false;
   const since = state.lostSince ?? at;
-  const id = ports.post(`subject-lost:${card.id}:${since}`, card.supervisor,
-    `[${card.name} → L0 ${card.supervisor}] 대상 잃음 — «${card.subject || card.id}» 를 ${lostTicks}틱 연속 못 읽었다(${why.slice(0, 160)}). 쉬지 않고 다시 붙을 곳을 제안한다: 새 원천(원장·CLI 경로)을 알려 주거나 정책 focus 로 대상을 바꿔 달라 — @loop:${card.id} «대상을 <새 대상> 으로» · 그동안 KPI 는 «모름»으로 둔다(0 아님).`, 'request');
-  ports.memory.appendCase({ at, kind: 'subject-lost', subject: card.subject || card.id, why: `${lostTicks} ticks unreadable since ${since} · reattach proposed to ${card.supervisor}${id !== null ? ` #${id}` : ''} · ${why.slice(0, 160)}`,
-    ...(id !== null ? { refs: [`msg:${id}`] } : {}), decidedBy: card.address, supervisedBy: card.supervisor });
-  ports.speak?.(`❓ [${card.name}] 대상 잃음 — «${card.subject || card.id}» 를 못 읽는다 · L0 ${card.supervisor} 에 다시 붙일 곳을 물었다`);
+  const key = readFailureKey(card.id, why);
+  const detail = `${card.name} 대상 잃음 — «${card.subject || card.id}» 를 ${state.unknownTicks}틱 연속 못 읽었다: ${why.slice(0, 300)} · 그동안 KPI 는 «모름»(0 아님)`;
+  // the cause changed mid-outage: the old cause's incident is closed by its detector (the new one names the current cause)
+  if (state.lostIncident && state.lostIncident !== key && ports.incidents) {
+    try { resolveIncident(ports.incidents, state.lostIncident, { by: card.address, why: `cause changed → ${key}` }, new Date(at)); } catch { /* fail-open */ }
+  }
+  let opened: boolean;
+  if (ports.incidents) {
+    let outcome: string;
+    try { outcome = raiseIncident(ports.incidents, { key, owner, severity: rp.severity, by: card.address, detail, refs: [`loop:${card.id}`] }, new Date(at)).outcome; } catch { outcome = 'refused'; }
+    if (outcome === 'refused') return false; // ledger busy / broken — the next unreadable tick raises it again
+    opened = outcome === 'opened' || (outcome === 'flooded' && state.lostIncident !== key);
+  } else {
+    // no ledger: one deduped mail per outage ⊕ cause to the owner (kind incident · never a request to the L0)
+    opened = ports.post(`${key}:${since}`, owner, `[사건 ${key} · ${rp.severity}] ${detail}`, 'incident') !== null;
+  }
+  const first = state.lostIncident !== key && opened;
+  state.lostIncident = key; state.lostAlerted = true;
+  if (!first) return false; // the same cause again: folded into the open incident (merge count · no new mail · no new line)
+  const line = readFailureBusLine(rp, { agent: card.address, owner, key, since, state: 'opened', why, ticks: state.unknownTicks });
+  try { ports.busLine?.({ space: rp.busSpace, ...line }); } catch { /* fail-open: the incident mail is the fact */ }
+  ports.memory.appendCase({ at, kind: 'subject-lost', subject: card.subject || card.id, why: `${state.unknownTicks} ticks unreadable since ${since} · incident ${key} → owner ${owner} · ${why.slice(0, 200)}`,
+    refs: [`incident:${key}`], decidedBy: card.address, supervisedBy: card.supervisor });
+  ports.speak?.(`🚨 [${card.name}] 대상 잃음 — «${card.subject || card.id}» 를 못 읽는다 · 사건 ${key} → ${owner}(관계 ${rp.relates.join('·')})`);
   return true;
 }
 
@@ -238,19 +283,21 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     r.ctx = { now, card, state, recall: rc, level: r.lvl };
     try { r.obs = await r.body.observe(r.ctx); }
     catch (e) {
-      r.err = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      r.err = errorLine(e); // LOOP-READ-INCIDENT ⓓ: message first line ⊕ code location — never «?»
       mem.appendCase({ at, kind: 'observe-error', subject: card.subject || card.id, why: r.err, decidedBy: card.address, supervisedBy: card.supervisor });
       r.subjectLost = noteSubject(card, ports, state, false, at, `observe error: ${r.err}`);
       return 'error';
     }
     r.ok = kpiOk(card.kpi, r.obs.kpi);
-    r.subjectLost = noteSubject(card, ports, state, r.obs.kpi !== null || r.obs.subjects.length > 0, at, r.obs.facts.slice(0, 3).join(' · ') || 'KPI unknown · no subject seen');
+    r.subjectLost = noteSubject(card, ports, state, !r.obs.unreadable && (r.obs.kpi !== null || r.obs.subjects.length > 0), at,
+      r.obs.unreadable ?? (r.obs.facts.slice(0, 3).join(' · ') || 'KPI unknown · no subject seen'));
     return r.ok === false ? 'breach' : r.ok === true ? 'ok' : 'unknown';
   },
   async act(r) {
     const { card, ports, now, at, state } = r; const mem = ports.memory; const obs = r.obs; const ctx = r.ctx;
     if (!obs || !ctx) return 'ok';
     if (ports.incidents && r.lvl !== 'shadow') await closedLoop(r, obs, ctx);
+    if (ports.incidents && r.lvl !== 'shadow') raiseObserved(r, obs);
     // A planned action outside the card's rights (not granted yet · narrowed by policy) is recorded as «planned», not refused —
     // once per target per cooldown — so a body can carry an action its L0 has not switched on.
     const planned = r.lvl === 'shadow' ? [] : r.smart ? smartPlan(r, r.body.plan(obs, ctx)) : r.body.plan(obs, ctx);
@@ -268,7 +315,13 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     for (const [k, v] of Object.entries(state.failStreak ?? {})) if (now.getTime() - Date.parse(v.since) > PARK_KEEP_DAYS * 86_400_000) delete state.failStreak![k];
     for (const pa of r.plan) {
       const res = await runAction(card, r.body, ports, ctx, obs, pa, card.address);
-      if (res.status === 'acted' && res.readback && ports.incidents) expectReadback(ports.incidents, card, pa, res.readback, res.ref, now);
+      if (res.status === 'acted' && ports.incidents) {
+        // the body's own receipt (mail seen) AND the result contract (assign → claimed · claim-for → the hand's turn) when
+        // contracts.yaml names one and the body's receipt is a different one — a seen mail is not a claimed cell
+        // (VOICE-BUDGET-NOT-ACTIONS ② · 대표 11-30 09:5x); a body that already reads back the act itself keeps its one row
+        if (res.readback) { expectReadback(ports.incidents, card, pa, res.readback, res.ref, now); if (res.readback.action !== pa.action && hasContract(pa.action)) expectContract(ports.incidents, card, pa, res.ref, now); }
+        else expectContract(ports.incidents, card, pa, res.ref, now);
+      }
       if (res.status === 'cooldown' || res.status === 'parked' || res.status === 'held') r.deferred.push(res.line); // the line names the key and why («a:b: 60분 쿨다운 안 (마지막 21:28Z)»)
       else (res.status === 'acted' ? r.acted : res.status === 'failed' ? r.failed : r.refused).push(`${pa.action}:${pa.target}`);
       // v3 (LOOP-AGENT-V3-SMART-2): every decided action is an outcome row the reflection reads — a failure carries its cause
@@ -348,13 +401,40 @@ function expectReadback(io: IncidentIo, card: AgentCard, pa: PlannedAction, rb: 
   } catch { /* fail-soft: the action happened; a missing readback is visible as «no readback row» */ }
 }
 
+const hasContract = (action: string): boolean => { try { return contractFor(loadOutcomeContracts().contracts, action) !== null; } catch { return false; } };
+
+/** The incidents the body named this tick (Observation.incidents) → kit/incident raise (merged while unresolved · no
+ *  second mail). Generic: the body names the fault and its owner; the shell only carries it to the one ledger. */
+function raiseObserved(r: TickRun, obs: Observation): void {
+  const { card, ports, now } = r;
+  for (const inc of obs.incidents ?? []) {
+    try {
+      const res = raiseIncident(ports.incidents!, { key: inc.key, owner: inc.owner, by: card.address, detail: inc.detail, ...(inc.severity ? { severity: inc.severity } : {}), ...(inc.refs ? { refs: inc.refs } : {}) }, now);
+      if (res.outcome === 'opened') ports.memory.appendCase({ at: r.at, kind: 'incident', subject: inc.key, why: inc.detail.slice(0, 300), refs: [`incident:${inc.key}`], decidedBy: card.address, supervisedBy: card.supervisor });
+    } catch { /* fail-open: a broken ledger never stops the tick */ }
+  }
+}
+
+/** OUTCOME-CHECK-ONE: an acted action whose body named no readback gets its contract (kit/outcome-check contracts.yaml) —
+ *  «sent» is never «done» by default. No contract → one uncontracted row (the auditor's fact line), never silent. */
+function expectContract(io: IncidentIo, card: AgentCard, pa: PlannedAction, ref: string | undefined, now: Date): void {
+  try {
+    const { contracts } = loadOutcomeContracts();
+    if (contracts?.selfEvident.includes(pa.action)) return; // declared: the act's own return is its result (report · undo steps)
+    // no act/actTarget: the readback retry only extends the deadline once — the body's own ladder (claim-for · its next
+    // tick) is the heal, never a second identical act the contract invented
+    expectOutcome(io, contracts, { action: pa.action, target: pa.target, by: card.address, ...(ref ? { ref } : {}) }, now);
+  } catch { /* fail-soft: the action happened; the missing row is visible as «no readback row» */ }
+}
+
 /** Walk this agent's pending readbacks (met → closed · past deadline → one retry of the same action → incident) and climb
  *  the clocks of the incidents this agent raised or joined. No body probe = every receipt is unknown (never «met»). */
 async function closedLoop(r: TickRun, obs: Observation, ctx: BodyCtx): Promise<void> {
   const { card, ports, now } = r; const io = ports.incidents!;
   try {
     const probe = (rb: Readback): boolean | null => (r.body.readback ? r.body.readback(rb, { ...ctx, obs }) : null);
-    const chk = checkReadbacks(io, now, probe, { by: card.address });
+    // contract rows (rb.expect) by the generic probe · body-declared rows by the body's own
+    const chk = await checkAgentOutcomes(io, card.address, now, ports.outcomes ?? null, probe);
     const retried: string[] = [];
     for (const rb of chk.retry) {
       if (!rb.act) continue;
@@ -364,7 +444,7 @@ async function closedLoop(r: TickRun, obs: Observation, ctx: BodyCtx): Promise<v
     }
     const climbed = incidentTick(io, now, { only: i => i.meta.detectors.includes(card.address) });
     r.readback = { met: chk.met.length, retried, failed: chk.failed.map(f => f.id), waiting: chk.waiting, climbed: [...climbed.climbed, ...climbed.carded] };
-    for (const f of chk.failed) ports.memory.appendCase({ at: r.at, kind: 'readback-failed', subject: `${f.action}:${f.target}`, why: f.why ?? 'no readback', refs: [`incident:readback:${f.id}`], decidedBy: card.address, supervisedBy: card.supervisor });
+    for (const f of chk.failed) ports.memory.appendCase({ at: r.at, kind: 'readback-failed', subject: `${f.action}:${f.target}`, why: f.why ?? 'no readback', refs: [`incident:${f.unmeasured ? 'unmeasured' : 'readback'}:${f.id}`], decidedBy: card.address, supervisedBy: card.supervisor });
   } catch { /* fail-open: a broken ledger never stops the tick */ }
 }
 
@@ -476,7 +556,7 @@ export function voiceRights(card: AgentCard, body: AgentBody): string {
 export const soulBlockText = (s: AgentSoul): string => ['## 영혼 (agent.yaml soul)', `목적: ${s.purpose}`, s.values.length ? `가치: ${s.values.join(' · ')}` : '',
   s.doNot.length ? `하지 않는 것: ${s.doNot.join(' · ')}` : '', s.voice ? `말투: ${s.voice}` : '', s.serves.length ? `섬기는 이: ${s.serves.join(' · ')}` : ''].filter(Boolean).join('\n');
 
-export function buildPrompt(card: AgentCard, body: AgentBody, msg: VoiceMessage, obs: Observation | null, state: AgentState, level: AgentLevel, rc: Recall, thread: readonly { from: string; text: string; reply: string }[], journal = '', extra: { soul?: AgentSoul | null; retro?: string } = {}): { system: string; user: string } {
+export function buildPrompt(card: AgentCard, body: AgentBody, msg: VoiceMessage, obs: Observation | null, state: AgentState, level: AgentLevel, rc: Recall, thread: readonly { from: string; text: string; reply: string }[], journal = '', extra: { soul?: AgentSoul | null; retro?: string; situation?: string } = {}): { system: string; user: string } {
   const soul = [`# ${card.name} (${card.id} · 주소 ${card.address} · @loop:${card.id})`, card.role && `역할: ${card.role}`, card.temperament && `기질: ${card.temperament}`,
     card.values.length ? `가치:\n${card.values.map((v, i) => `${i + 1}. ${v}`).join('\n')}` : '', card.soulText, extra.soul ? soulBlockText(extra.soul) : ''].filter(Boolean).join('\n');
   const system = [soul,
@@ -487,6 +567,8 @@ export function buildPrompt(card: AgentCard, body: AgentBody, msg: VoiceMessage,
   const user = [
     `## 지금 (${state.lastTickAt ?? '-'} 마지막 틱 · 수준 ${level})`,
     obs ? `${kpiLine(card.kpi, obs.kpi)}\n대상 ${obs.subjects.length}: ${obs.subjects.slice(0, 10).map(s => `${s.id}(${s.kind}${s.ageMin !== undefined ? ` ${Math.round(s.ageMin)}분` : ''} · ${s.summary.slice(0, 80)})`).join(' · ') || '없음'}${obs.facts.length ? `\n사실: ${obs.facts.slice(0, 8).join(' · ')}` : ''}` : `KPI 마지막 ${state.lastKpi ?? '?'} (관측 실패)`,
+    // LIAISON-MAP (C): the same situation lines every coordinator · loop · OP turn carries (kit/liaison · one source)
+    extra.situation ? `## 연방 상황 (모두가 같은 숫자 · eln fed snapshot ⊕ pulse)\n${extra.situation}` : '',
     `KPI 이력(최근): ${state.kpiHistory.slice(-8).map(h => `${h.at.slice(11, 16)}=${h.v ?? '?'}`).join(' ') || '-'}${state.breachSince ? ` · 위반 시작 ${state.breachSince.slice(5, 16)}` : ''}`,
     journal ? `## 교정 일지 (eln loop agent journal ${card.id})\n${journal}` : '',
     extra.retro ? `## 최근 회고 (eln loop agent ${card.id} retro)\n${extra.retro}` : '',
@@ -512,7 +594,26 @@ export function parseVoice(text: string): { reply: string; actions: VoiceCmd[] }
 /** Channel action token (#40331 contract /^[A-Za-z0-9._:=-]{1,120}$/). */
 export const actionToken = (verb: string, arg = ''): string => `${verb}${arg ? `:${arg}` : ''}`.replace(/[^A-Za-z0-9._:=-]/gu, '_').slice(0, 120);
 
-export interface VoiceDeps { readonly card: AgentCard; readonly body: AgentBody; readonly ports: AgentPorts; readonly now?: Date; readonly policies?: Readonly<Record<string, number>>; /** agent.yaml soul block (LOOP-AGENT-V3-SMART-2) */ readonly soul?: AgentSoul | null }
+export interface VoiceDeps { readonly card: AgentCard; readonly body: AgentBody; readonly ports: AgentPorts; readonly now?: Date; readonly policies?: Readonly<Record<string, number>>; /** agent.yaml soul block (LOOP-AGENT-V3-SMART-2) */ readonly soul?: AgentSoul | null;
+  /** LIAISON-MAP (C): the shared situation lines (default: <snapshots>/situation.json via kit/liaison) — a seam for sims. */
+  readonly situation?: string }
+
+/** LIAISON-MAP (B): the incident key `msg` asks / answers about when `address` owns or subscribes to its kind (null = none · map unreadable). */
+export function subscribedIncidentAnswer(address: string, msg: Pick<VoiceMessage, 'body' | 'thread'>): string | null {
+  try {
+    const k = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
+    const map = k.loadLiaisonMap();
+    return map ? k.subscribedIncidentIn(map, address, `${msg.body}\n${msg.thread ?? ''}`) : null;
+  } catch { return null; }
+}
+/** LIAISON-MAP (C): the situation lines from the fed snapshots dir ('' = unread · fail-open). */
+function liveSituation(): string {
+  try {
+    const k = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
+    const { snapshotDir } = require('../fed-observe/fed-observe-cli.js') as typeof import('../fed-observe/fed-observe-cli.js');
+    return k.situationBlock(snapshotDir());
+  } catch { return ''; }
+}
 
 /** Deterministic reply when the voice cannot think (no LLM · over budget · L1 · LLM error): the facts, and where to go. */
 export function foldedReply(card: AgentCard, obs: Observation | null, state: AgentState, why: string, journal = '', knowhow: readonly string[] = [], retroText = ''): string {
@@ -522,6 +623,29 @@ export function foldedReply(card: AgentCard, obs: Observation | null, state: Age
     knowhow.length ? `노하우: ${knowhow.slice(0, 2).map(k => k.replace(/^##\s+/u, '').slice(0, 80)).join(' · ')}` : '',
     retroText ? `최근 ${retroText.slice(0, 400)}` : '',
     `판단·결정이 필요하면 L0 ${card.supervisor} 에 직접.`].filter(Boolean).join('\n');
+}
+
+/** The voice budget window (voice.per_hour_max counts turns inside it). */
+const VOICE_WINDOW_MS = 3_600_000; // not-policy: the unit of voice.per_hour_max (one hour)
+/** VOICE-BUDGET-NOT-ACTIONS: is `from` a seat this agent acted on inside the voice window? Acted targets name the seat as the
+ *  whole target (wake HAND-03) or its `@` part (assign CELL@HAND-03) — the same shape every body's actions use. */
+export function isActionAnswer(state: AgentState, from: string, now: Date): boolean {
+  const seat = from.trim().toUpperCase();
+  if (!seat) return false;
+  return Object.entries(state.acted).some(([key, at]) => {
+    if (key.startsWith('planned:') || now.getTime() - Date.parse(at) >= VOICE_WINDOW_MS) return false;
+    const t = key.slice(key.indexOf(':') + 1).toUpperCase();
+    return t === seat || t.endsWith(`@${seat}`);
+  });
+}
+/** A folded action answer is a result-contract failure (the hand asked and nobody could act), never a silent fold — one
+ *  incident per agent · merged while unresolved (kit/incident), owned by the agent, its L0 the coordinator. */
+function foldedActionIncident(deps: VoiceDeps, msg: VoiceMessage, why: string, now: Date): void {
+  const io = deps.ports.incidents; if (!io) return;
+  try {
+    raiseIncident(io, { key: `voice-action-folded:${deps.card.id}`, owner: deps.card.address, coordinator: deps.card.supervisor, by: deps.card.address,
+      detail: `${deps.card.name}: ${msg.from} 의 행동 답(${msg.channel}#${msg.id})을 처리하지 못하고 접음 — ${why}`, refs: [`${msg.channel}:${msg.id}`] }, now);
+  } catch { /* fail-soft: the folded reply still goes out */ }
 }
 
 export async function voiceAgent(deps: VoiceDeps, msg: VoiceMessage): Promise<VoiceResult> {
@@ -543,7 +667,8 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
   if (lvl.level === 'off' || lvl.level === 'shadow')
     return finish({ folded: true, reply: `[${card.name} · ${lvl.level} (by ${lvl.by} ${lvl.at})] 지금은 판단도 행동도 하지 않는다 — L0 ${card.supervisor} 에 직접.`, refs: [], actions: [], model: null, escalated: false });
   const state = mem.readState();
-  const rc = recall(mem, msg.body, now);
+  // LOOP-TAB-PARITY ⑥: the seats' shared memory (_common · crown cards) the message names — the loop reads what tabs remember
+  const rc = recall(mem, msg.body, now, { common: seatCommonRecall(msg.body) });
   const ctx: BodyCtx = { now, card, state, recall: rc, level: lvl.level };
   let obs: Observation | null = null;
   try { obs = await body.observe(ctx); } catch { obs = null; }
@@ -552,18 +677,33 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
   let retroText = '';
   try { const last = readRetros(mem.root, 1)[0]; retroText = last ? retroLine(last) : ''; } catch { retroText = ''; }
   const llm = ports.llm ?? null;
-  let budgetOk = false;
-  if (llm && lvl.level === 'live') {
-    state.voiceTurns = state.voiceTurns.filter(t => now.getTime() - t < 3_600_000);
+  // VOICE-BUDGET-NOT-ACTIONS (대표 11-30 09:4x · hand-steward 21:12Z~ KPI 7 · every hand answer folded «예산 초과(6/h)»): the
+  // voice budget is the REPORT budget — turns toward the L0 · HQ · coordinators · system senders. A mail from a seat this agent
+  // acted on inside the budget window (a hinted / claimed / woken hand answering) is the action conversation: outside it.
+  // LIAISON-MAP (B): a mail about an incident this agent owns or subscribes to (graphs/policies/liaison-map.yaml events) is the
+  // incident conversation — outside the report budget too (a subscriber must not fold the answer the incident is waiting for).
+  const answer = isActionAnswer(state, msg.from, now) || subscribedIncidentAnswer(card.address, msg) !== null;
+  let budgetOk = answer;
+  if (llm && lvl.level === 'live' && !answer) {
+    state.voiceTurns = state.voiceTurns.filter(t => now.getTime() - t < VOICE_WINDOW_MS);
     budgetOk = state.voiceTurns.length < card.voice.perHourMax;
     if (budgetOk) state.voiceTurns.push(now.getTime());
   }
   const why = lvl.level !== 'live' ? `수준 ${lvl.level}` : !llm ? 'LLM 없음' : !budgetOk ? `예산 초과(${card.voice.perHourMax}/h)` : null;
-  if (why) { mem.writeState(state); return finish({ folded: true, reply: foldedReply(card, obs, state, why, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false }); }
-  const prompt = buildPrompt(card, body, msg, obs, state, lvl.level, rc, mem.thread(threadKey, 6), journal, { soul: deps.soul ?? null, retro: retroText });
+  if (why) {
+    mem.writeState(state);
+    if (answer) foldedActionIncident(deps, msg, why, now);
+    return finish({ folded: true, reply: foldedReply(card, obs, state, why, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
+  }
+  const prompt = buildPrompt(card, body, msg, obs, state, lvl.level, rc, mem.thread(threadKey, 6), journal, { soul: deps.soul ?? null, retro: retroText, situation: deps.situation ?? liveSituation() });
   let out: { text: string; model: string };
   try { out = await llm!.complete(prompt.system, prompt.user); if (!out.text.trim()) throw new Error('empty answer'); }
-  catch (e) { mem.writeState(state); return finish({ folded: true, reply: foldedReply(card, obs, state, `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false }); }
+  catch (e) {
+    mem.writeState(state);
+    const why2 = `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`;
+    if (answer) foldedActionIncident(deps, msg, why2, now);
+    return finish({ folded: true, reply: foldedReply(card, obs, state, why2, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
+  }
   const parsed = parseVoice(out.text);
   const lines: string[] = []; const refs: string[] = []; const tokens: string[] = []; let escalated = false;
   const from = msg.from.trim().toUpperCase(); const mayPolicy = policySeats(card).has(from);

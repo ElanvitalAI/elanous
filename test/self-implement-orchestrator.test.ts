@@ -1614,6 +1614,36 @@ describe('runSelfImplement — traversal shadow observation', () => {
 });
 
 describe('runSelfImplement — in-round judge context forwarding', () => {
+  it('reenters implementation after gate and review failures before landing', async () => {
+    const calls: string[] = [];
+    const result = await runSelfImplement({
+      feature: 'retry both verdicts', maxReworkRounds: 2, completion: 'worktree-only',
+      seams: okSeams({
+        implement: async ({ roundContext }) => {
+          calls.push(`implement:${roundContext?.round ?? 0}`);
+          return { ok: true, summary: 'done' };
+        },
+        gate: async (_cwd, context) => {
+          const round = context?.round;
+          calls.push(`gate:${round}`);
+          return { passed: round !== 0, log: round === 0 ? 'test failed' : 'ok' };
+        },
+        reviewDiff: async (_cwd, context) => {
+          calls.push(`review:${context?.round}`);
+          return context?.round === 1
+            ? { verdict: 'fail', mustFix: ['fix the review finding'], shouldFix: [], summary: 'fix', reviewed: true }
+            : { verdict: 'pass', mustFix: [], shouldFix: [], summary: 'ok', reviewed: true };
+        },
+      }),
+    });
+    expect(result).toMatchObject({ ok: true, stage: 'worktree-completed' });
+    expect(calls).toEqual([
+      'implement:0', 'gate:0',
+      'implement:1', 'gate:1', 'review:1',
+      'implement:2', 'gate:2', 'review:2',
+    ]);
+  });
+
   it('passes existing rework values only to the rework implement call', async () => {
     const contexts: Array<Record<string, unknown> | undefined> = [];
     let gateCalls = 0;

@@ -8,7 +8,7 @@ const STEP_MAX = 120;
 const REASON_MAX = 200;
 const STATUSES: ReadonlySet<string> = new Set(['pending', 'in_progress', 'completed', 'blocked', 'waiting']);
 
-export interface PlanWireStep { status: PlanStepStatus; step: string; reason?: string; code?: BlockReason; cause?: HandCause; wake?: PlanWake }
+export interface PlanWireStep { artifacts?: string[]; status: PlanStepStatus; step: string; reason?: string; code?: BlockReason; cause?: HandCause; wake?: PlanWake }
 export interface PlanWire { version: number; versionAtTurnStart: number; steps: PlanWireStep[] }
 
 const clip = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
@@ -21,6 +21,7 @@ export function planWireFromState(state: PlanState, versionAtTurnStart: number):
     versionAtTurnStart,
     steps: state.steps.map((step: PlanStep): PlanWireStep => ({
       status: step.status, step: clip(step.step, STEP_MAX),
+      ...(step.artifacts ? { artifacts: step.artifacts } : {}),
       ...(step.reason ? { reason: clip(step.reason, REASON_MAX) } : {}),
       ...(step.code ? { code: step.code } : {}),
       ...(step.cause ? { cause: step.cause } : {}),
@@ -39,9 +40,11 @@ export function parsePlanWire(value: unknown): PlanWire | undefined {
     if (item === null || typeof item !== 'object') return undefined;
     const step = item as Record<string, unknown>;
     if (typeof step.step !== 'string' || typeof step.status !== 'string' || !STATUSES.has(step.status)) return undefined;
+    if (step.artifacts !== undefined && (!Array.isArray(step.artifacts) || step.artifacts.length > 32 || step.artifacts.some((p: unknown) => typeof p !== "string" || !p.startsWith("/") || p.length > 4096 || p.includes("\0")))) return undefined;
     const wake = step.wake !== null && typeof step.wake === 'object' ? step.wake as Record<string, unknown> : undefined;
     steps.push({
       status: step.status as PlanStepStatus, step: clip(step.step, STEP_MAX),
+      ...(Array.isArray(step.artifacts) ? { artifacts: step.artifacts as string[] } : {}),
       ...(typeof step.reason === 'string' && step.reason ? { reason: clip(step.reason, REASON_MAX) } : {}),
       ...(step.status === 'blocked' && isBlockReason(step.code) ? { code: step.code } : {}),
       ...(step.status === 'blocked' && isHandCause(step.cause) ? { cause: step.cause } : {}),

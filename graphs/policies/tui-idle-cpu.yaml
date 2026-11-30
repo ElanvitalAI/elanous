@@ -1,0 +1,14 @@
+# ELN-TUI-IDLE-CPU-SPIN (RES-INFRA 11-18 17:2x · idle TUI CPU spin SLO)
+# Single idle TUI PID over 60s must consume <= 1.0s CPU time with a valid --cpu-prof receipt,
+# and 10 simultaneous idle seat TUIs must sum to <= 50.0% CPU.
+version: 1
+single_pid:
+  observe_seconds: 60
+  max_cpu_delta_seconds: 1.0
+  top_functions: 5
+  settle_ms: 200
+  sigint_grace_ms: 2000
+  sigterm_grace_ms: 1000
+fleet_idle:
+  seat_count: 10
+  max_total_cpu_percent: 50.0

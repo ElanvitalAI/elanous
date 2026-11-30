@@ -70,7 +70,8 @@ const GLM = { provider: 'glm', model: 'glm-5.3' } as const;
 // (prepaid credits · auto top-up) — ZAI_OPENROUTER_FALLBACK_MODEL; OpenRouter out too → step UP to luna, never a stall.
 const OR_GLM = { provider: 'openrouter', model: 'z-ai/glm-5.3' } as const;
 
-/** Tier → the models to try (the code default of the pack's `hand_models` — graphs/policies/llm-accounts.yaml states the same). */
+/** Tier → the models to try — the code default used only when the pack has no `hand_models` (the pre-11-30 plan). The live
+ *  order is graphs/policies/llm-accounts.yaml `hand_models.tiers` (HAND-MODEL-MIX 대표 11-30: flash · glm before codex). */
 export const TIER_CHAIN: Readonly<Record<DifficultyTier, readonly { provider: string; model: string }[]>> = {
   hard: [TERRA, LUNA, GLM, OR_GLM],
   medium: [LUNA, GLM, OR_GLM, TERRA],
@@ -83,7 +84,6 @@ export const TIER_MODEL: Readonly<Record<DifficultyTier, HandModel>> = {
 // 출처: CEO 11-27 «codex team/third ~95%» — an account at or above this share used is not given new cells.
 // RESOURCE-FACTS-FROM-LEDGER: the cap is a resource fact (policy file `caps.accountCap` · default in kit/resource-facts).
 export const accountCap = (): number => capOf('accountCap');
-const tierOf = (m: { provider: string; model: string }): DifficultyTier => (m.model === TERRA.model ? 'hard' : m.model === LUNA.model ? 'medium' : 'easy');
 
 // FALLBACK-SUBSCRIPTION-FIRST (0.3.39 P0 · 대표 11-28 12:3x «구독 여유 → 유료 크레딧»): 11-27 21:59 HAND-ELN-TA went to paid
 // openrouter/z-ai/glm-5.3 when the zai week hit 100 % while codex team (11 %) and third (3 %) had headroom — the chain was one
@@ -92,7 +92,11 @@ const tierOf = (m: { provider: string; model: string }): DifficultyTier => (m.mo
 export type HandUse = 'implementation' | 'review' | 'judge' | 'chat';
 export type HandFallbackStep = 'subscription-headroom' | 'credits-by-balance';
 export interface HandPlanModel { readonly provider: string; readonly model: string; readonly accounts: string; readonly uses: Readonly<Record<HandUse, boolean>> }
-export interface HandPlan { readonly tiers: Readonly<Record<DifficultyTier, readonly HandPlanModel[]>>; readonly fallback: readonly HandFallbackStep[]; readonly source: 'pack' | 'code' }
+export interface HandPlan {
+  readonly tiers: Readonly<Record<DifficultyTier, readonly HandPlanModel[]>>; readonly fallback: readonly HandFallbackStep[]; readonly source: 'pack' | 'code';
+  /** codex 보호 (pack hand_models.protect_subscription): in `tiers`, the models `payers` bill come after every other model's steps. */
+  readonly protect?: { readonly payers: readonly string[]; readonly tiers: readonly DifficultyTier[] } | null;
+}
 const ALL_USES = { implementation: true, review: true, judge: true, chat: true } as const;
 const NO_REVIEW = { ...ALL_USES, review: false } as const;
 const payerOf = (m: { provider: string }) => (m.provider === GLM.provider ? 'zai' : m.provider);
@@ -109,7 +113,7 @@ export function handPlan(): HandPlan {
     const hm = loadLlmAccountPack().pack?.handModels;
     if (!hm) return CODE_HAND_PLAN;
     const list = (t: DifficultyTier) => hm.tiers[t].map(id => hm.models[id]!).map(m => ({ provider: m.provider, model: m.model, accounts: m.accounts, uses: m.uses }));
-    return { tiers: { hard: list('hard'), medium: list('medium'), easy: list('easy') }, fallback: hm.fallback, source: 'pack' };
+    return { tiers: { hard: list('hard'), medium: list('medium'), easy: list('easy') }, fallback: hm.fallback, source: 'pack', protect: hm.protectSubscription };
   } catch { return CODE_HAND_PLAN; }
 }
 
@@ -182,18 +186,30 @@ export function pickHandModel(tier: DifficultyTier, usedShare: (provider: string
     say(`${m.provider} at ${Math.round(used * 100)}% (cap ${Math.round(cap * 100)}%)`);
     return 'no';
   };
-  for (const step of plan.fallback) {
-    for (const m of chain.slice(start)) {
-      const bySub = subscription(m.accounts);
-      const room = step === 'subscription-headroom' ? (bySub ? headroom(m) : 'no')
-        // credits: a prepaid-only payer needs its balance (usedShare 1 = gone) · a subscription payer needs the decision's credit route
-        : !creditsOk(m.accounts) ? 'no' : bySub ? 'yes' : headroom(m);
-      if (room === 'no') continue;
-      const picked = { tier: tierOf(m), provider: m.provider, model: m.model };
-      const why = step === 'subscription-headroom' ? (room === 'unknown' ? 'subscription — usage unknown' : 'subscription headroom')
-        : room === 'unknown' ? 'paid credits — balance unknown' : 'paid credits — no subscription headroom';
-      const first = m === chain[0];
-      return first && !skipped.length ? { ...picked, via: step } : { ...picked, via: step, note: `budget: ${skipped.join(' · ')} → ${m.provider}/${m.model} (${why})` };
+  // HAND-MODEL-MIX codex 보호 (OP 11-30): in a protected tier the protected payers' models are a second pass — every other model
+  // of the tier gets both steps first (OpenRouter credits before codex headroom); the general fallback order is untouched.
+  const rest = chain.slice(start);
+  const guarded = plan.protect && plan.protect.tiers.includes(tier) ? plan.protect.payers : [];
+  const kept = rest.filter(m => guarded.includes(m.accounts));
+  const passes = kept.length ? [rest.filter(m => !guarded.includes(m.accounts)), kept] : [rest];
+  const keptPayers = [...new Set(kept.map(m => m.accounts))].join(',');
+  for (const [pass, models] of passes.entries()) {
+    for (const step of plan.fallback) {
+      for (const m of models) {
+        const bySub = subscription(m.accounts);
+        const room = step === 'subscription-headroom' ? (bySub ? headroom(m) : 'no')
+          // credits: a prepaid-only payer needs its balance (usedShare 1 = gone) · a subscription payer needs the decision's credit route
+          : !creditsOk(m.accounts) ? 'no' : bySub ? 'yes' : headroom(m);
+        if (room === 'no') continue;
+        // HAND-MODEL-MIX: the tier is the cell's difficulty (the plan row walked), never guessed from the model name — a medium cell
+        // on glm stays «medium» in the directive · mail line · fingerprint.
+        const picked = { tier, provider: m.provider, model: m.model };
+        const guard = kept.length && pass === 0 ? `${keptPayers} protected` : null;
+        const why = step === 'subscription-headroom' ? (room === 'unknown' ? 'subscription — usage unknown' : 'subscription headroom')
+          : room === 'unknown' ? `paid credits — balance unknown${guard ? ` · ${guard}` : ''}` : guard ? `paid credits — ${guard}` : 'paid credits — no subscription headroom';
+        const first = m === chain[0];
+        return first && !skipped.length ? { ...picked, via: step } : { ...picked, via: step, note: `budget: ${skipped.join(' · ')} → ${m.provider}/${m.model} (${why})` };
+      }
     }
   }
   // Terra #40656 r1 ④: never the list's last as a bypass — that was a paid model whose credits were just refused
@@ -252,6 +268,53 @@ export function directiveFor(input: { seat: string; cell: string; facts: Difficu
   }
   return { seat: input.seat.toUpperCase(), cell: input.cell, tier: m.tier, provider: m.provider, model: m.model, score: d.score, reasons: d.reasons,
     ...(m.note ? { note: m.note } : {}), by: input.by, at: input.now.toISOString() };
+}
+
+// HAND-MODEL-MIX (대표 11-30 08:0x «난이도별로 배정») — the model directive is written by the ONE claim row every `work next` door
+// shares (CLI · TUI knock · hand-steward/steward/idle-wake claim-for · board walk — steward/space/work-next-cli record), not only
+// by the CLI: before, the knock and claim-for doors claimed a cell and left the hand on its previous model, and the claim
+// event's fingerprint had no model.
+// 세 얼굴: 관측 = seat-model/<SEAT>.json ⊕ `seat.model-directive` (via claim) ⊕ the claim work event's `model` ·
+//          인지 = cellDifficulty over the cell's target paths ⊕ prior attempts · pickHandModel over the pack's hand_models ·
+//          수복과 인계 = no acceptable model → noModelFallback (old directive removed · one fuel case) · never blocks the claim.
+const claimModels = new Map<string, { at: number; out: ClaimModel }>();
+const CLAIM_MODEL_MEMO_MS = 60_000; // not-policy: the claim row and the CLI's print of the same claim are one call — a later re-claim recomputes
+export interface ClaimModel { readonly line: string; readonly model?: string }
+export interface ClaimModelOptions {
+  /** instance root of the directive (the caller's effectiveInstanceRoot) */
+  readonly root: string;
+  readonly by?: string;
+  /** used share per provider (default liveUsedShare — the status line snapshot) */
+  readonly usedShare?: (provider: string) => number | null;
+  readonly priorAttempts?: (cell: string) => number;
+  readonly pick?: PickHandOptions;
+  readonly now?: Date;
+}
+/** The model directive for `seat` claiming `cellId` — written once per claim · the mail line and the fingerprint
+ *  `provider/model` (absent = no acceptable model). Never throws (null = routing unavailable). */
+export function claimModelDirective(seat: string, cellId: string, cell: { readonly title: string; readonly body?: string; readonly doneCriterion?: string } | undefined, opts: ClaimModelOptions): ClaimModel | null {
+  try {
+    const now = opts.now ?? new Date();
+    const key = `${opts.root}|${seat}|${cellId}`;
+    const memo = claimModels.get(key);
+    if (memo && now.getTime() - memo.at >= 0 && now.getTime() - memo.at < CLAIM_MODEL_MEMO_MS) return memo.out;
+    const by = opts.by ?? 'work-next';
+    const { cellTargetPaths } = require('./seat-assign.js') as typeof import('./seat-assign.js');
+    const prior = opts.priorAttempts ?? (require('./seat-assign-live.js') as typeof import('./seat-assign-live.js')).priorAttempts;
+    const paths = cell ? cellTargetPaths(cell) : [];
+    const d = directiveFor({ seat, cell: cellId, facts: { cellId, paths, priorAttempts: prior(cellId) }, usedShare: opts.usedShare ?? liveUsedShare, by, now, ...(opts.pick ? { pick: opts.pick } : {}) });
+    let out: ClaimModel;
+    if (!d) {
+      noModelFallback({ root: opts.root, seat, cell: cellId, note: 'no acceptable model under the budget', by, now });
+      out = { line: 'model: no acceptable model under the budget — your tab returns to its default model (no paid bypass)' };
+    } else {
+      writeSeatModelDirective(opts.root, d);
+      try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('seat', 'seat.model-directive', { seat: d.seat, cell: d.cell, tier: d.tier, model: `${d.provider}/${d.model}`, score: d.score, reasons: d.reasons, ...(d.note ? { note: d.note } : {}), via: 'claim' }); } catch { /* observation only */ }
+      out = { line: directiveLine(d), model: `${d.provider}/${d.model}` };
+    }
+    claimModels.set(key, { at: now.getTime(), out });
+    return out;
+  } catch { return null; /* routing never blocks a claim */ }
 }
 
 export function directiveLine(d: Pick<SeatModelDirective, 'tier' | 'provider' | 'model' | 'reasons' | 'note'>): string {

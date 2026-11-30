@@ -1,0 +1,28 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "admin",
+  "name": "admin",
+  "version": "1.0.0",
+  "description": "회사 행정 의무 원장을 하루 1회(⊕ 원장이 바뀌면 바로) 읽어 — 기한 확정 항목은 D-30·D-7·D-1 준비물 카드, 미확정은 주 1회 확인 질문 묶음 — 카드는 OP 앞 결정 우편(COS ② 중요 차선) 한 통씩 · 원장·원본 서류 수정 0 · 외부 전달 0",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [],
+      "graphManifests": {},
+      "capabilities": [
+        "proc:elanous"
+      ],
+      "authoredTrust": "builtin",
+      "loopAgents": [
+        {
+          "id": "admin",
+          "agent": "../../graphs/loop-agents/admin/agent.yaml",
+          "trigger": "../../graphs/triggers/admin-agent.yaml",
+          "kpis": [
+            "deadline_missed",
+            "d7_ready_pct"
+          ]
+        }
+      ]
+    }
+  }
+}

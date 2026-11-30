@@ -40,3 +40,5 @@ scenarios:
   - { id: TURN-GIVEUP-DELEGATION-INLINE, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }
   - { id: TURN-GIVEUP-CONTINUE-ROWS, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }
   - { id: TURN-GIVEUP-FANOUT-NOT-VERIFY, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }
+  - { id: TURN-GIVEUP-TWO-FOLDERS-INLINE, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }
+  - { id: TURN-GIVEUP-FILE-WRITE-FAIL-CONTINUE, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }

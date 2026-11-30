@@ -47,7 +47,9 @@ export const DUTY_ROLES: Readonly<Record<string, readonly OrgRole[]>> = {
 };
 export type OrgDutyName = keyof typeof DUTY_ROLES & string;
 
-export interface OrgSpace { readonly leader: string; readonly advisor?: string; readonly steward?: string }
+/** `workspace` (DSP-DISPATCHER · 대표 11-30 10:1x): the els space the leader's tab sits in when it is not the leader's own name
+ *  (tc → OP: TC's tab moved to the HQ space and its hands to HND). Absent = the leader's name. */
+export interface OrgSpace { readonly leader: string; readonly advisor?: string; readonly steward?: string; readonly workspace?: string }
 export interface OrgMap {
   readonly seats: Readonly<Record<string, { readonly role: OrgRole }>>;
   readonly spaces: Readonly<Record<string, OrgSpace>>;
@@ -57,18 +59,29 @@ export interface OrgMap {
 /** Today's organization (11-25), unchanged: OP = COO runs HQ and holds every HQ duty; REL/RES/JUD hold their kingdoms. */
 // KPI-OWNERS (OP 11-29): the release · resource kingdoms are loop agents — RELEASE-ROCKET · GUARDIAN hold their seats, spaces and
 // duties (the REL · RES seats have no reader · kit/mail-door addresses.yaml). A federation.yaml that maps a duty elsewhere still wins.
+// DSP-DISPATCHER (대표 11-30 10:0x · 10:1x): DSP (배정자 · loop agent hand-steward) is the ONE assigner for every worker kind —
+// OP's direct loop agent (space `dispatch` → its ladder parent is OP · its els space is OP, like COS). TC keeps its space on the
+// ladder (TC-ADV still answers TC's precedents) but its tab sits in the OP space (workspace OP) — HQ = OP · BRD · TC · (JUD) ·
+// COS · DSP · MK · UX; HND = workers only; SUP = infra loop agents (내부 문서 `FEDERATION-ORG` 공간 원칙).
+// BRD (대표 11-30 · 판·피처 서브 조율자 · eln tab in the OP space · was BOARD) leads the board space: a conversational coordinator, so it reads
+// the HQ context bus (op-context-bus/spaces.ts isBusCoordinator). It holds no duty here — `board` stays OP's.
+// AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x «AUD 좋습니다»): AUD (감독 감사관 · graph body supervisor-auditor) represents the SUP space —
+// the supervision loop agents (수호자 · DOC · 열차 관리자 · 판정 집사 · 발행 매니저 · AUD) — to OP: one «SUP 한 장» per 4h slot ⊕ adjustment
+// proposals (graphs/policies/sup-report.yaml). It holds no duty and decides nothing (OP decides) · the members keep their own spaces.
 export const DEFAULT_ORG: OrgMap = {
   seats: {
     OP: { role: 'coo' }, TC: { role: 'cto' }, MK: { role: 'cmo' }, UX: { role: 'cxo' },
     JUD: { role: 'judge' }, 'RELEASE-ROCKET': { role: 'steward' }, GUARDIAN: { role: 'steward' }, 'TC-ADV': { role: 'advisor' },
-    'CLAUDE-OP': { role: 'proxy' },
+    'CLAUDE-OP': { role: 'proxy' }, BRD: { role: 'leader' }, DSP: { role: 'steward' }, AUD: { role: 'steward' },
+    'TRAIN-MANAGER': { role: 'steward' },
   },
   spaces: {
-    hq: { leader: 'OP' }, tc: { leader: 'TC', advisor: 'TC-ADV' }, mk: { leader: 'MK' }, ux: { leader: 'UX' },
-    judge: { leader: 'JUD' }, release: { leader: 'RELEASE-ROCKET' }, resource: { leader: 'GUARDIAN' },
+    hq: { leader: 'OP' }, tc: { leader: 'TC', advisor: 'TC-ADV', workspace: 'OP' }, mk: { leader: 'MK' }, ux: { leader: 'UX' },
+    judge: { leader: 'JUD' }, release: { leader: 'RELEASE-ROCKET' }, resource: { leader: 'GUARDIAN' }, board: { leader: 'BRD' },
+    dispatch: { leader: 'DSP' }, sup: { leader: 'AUD' }, landing: { leader: 'TRAIN-MANAGER' },
   },
   duties: {
-    'board': 'OP', 'beacon-watch': 'OP', 'release-supervision': 'RELEASE-ROCKET', 'resource-supervision': 'GUARDIAN', 'landing': 'JUD', 'veto': 'JUD',
+    'board': 'OP', 'beacon-watch': 'OP', 'release-supervision': 'RELEASE-ROCKET', 'resource-supervision': 'GUARDIAN', 'landing': 'TRAIN-MANAGER', 'veto': 'JUD',
     'pulse-owner': 'OP', 'digest-recipient': 'OP', 'escalation-parent': 'OP', 'trigger-owner': 'OP', 'steward-cards': 'OP',
     'brand': 'MK', 'digital-marketing': 'MK', 'promotion': 'MK',
     'surface-owner:mobile': 'UX', 'surface-owner:desktop': 'UX', 'surface-owner:messenger': 'UX', 'surface-owner:web': 'UX',
@@ -96,7 +109,7 @@ export function mergeOrg(raw: unknown, base: OrgMap = DEFAULT_ORG): { org: OrgMa
   for (const [name, v] of Object.entries(rec(r.spaces) ? r.spaces : {})) {
     if (v === null) { delete spaces[name]; continue; }
     if (!rec(v) || typeof v.leader !== 'string') { errors.push(`org.spaces.${name}: leader required`); continue; }
-    spaces[name] = { leader: up(v.leader), ...(typeof v.advisor === 'string' ? { advisor: up(v.advisor) } : {}), ...(typeof v.steward === 'string' ? { steward: up(v.steward) } : {}) };
+    spaces[name] = { leader: up(v.leader), ...(typeof v.advisor === 'string' ? { advisor: up(v.advisor) } : {}), ...(typeof v.steward === 'string' ? { steward: up(v.steward) } : {}), ...(typeof v.workspace === 'string' ? { workspace: up(v.workspace) } : {}) };
   }
   for (const [duty, v] of Object.entries(rec(r.duties) ? r.duties : {})) {
     if (!Object.hasOwn(DUTY_ROLES, duty)) { errors.push(`org.duties.${duty}: unknown duty`); continue; }
@@ -116,6 +129,19 @@ export function orgParentOf(org: OrgMap, seat: string): string {
   return hq;
 }
 
+/**
+ * LOOP-AGENT-SPACE (대표 11-30 08:2x): the els space a seat's members live in — the seat itself when it reads mail in a conversation
+ * (its space is named after it: OP · JUD · TC), else up the ✋ ladder until such a seat (RELEASE-ROCKET · GUARDIAN are loop-agent
+ * seats → OP). A loop agent that declares no `space:` in its agent.yaml is a member of the space of its L0 seat.
+ */
+export function orgSpaceOfSeat(org: OrgMap, seat: string): string {
+  let cur = up(seat); const seen = new Set<string>();
+  while (cur !== 'CEO' && !isConversationalSeat(org, cur) && !seen.has(cur)) { seen.add(cur); cur = orgParentOf(org, cur); }
+  if (cur === 'CEO') return org.duties['escalation-parent'] ?? 'OP';
+  // DSP-DISPATCHER (대표 11-30 10:1x): a leader whose tab sits in another space (tc → OP) — its members live there too.
+  return Object.values(org.spaces).find(sp => sp.leader === cur && sp.workspace)?.workspace ?? cur;
+}
+
 /** Pure: every invariant a move must keep. Empty = valid. */
 export function validateOrg(org: OrgMap): string[] {
   const errs: string[] = [];
@@ -127,7 +153,7 @@ export function validateOrg(org: OrgMap): string[] {
     const role = org.seats[seat]!.role;
     if (!DUTY_ROLES[duty]!.includes(role)) errs.push(`duty ${duty} → ${seat}: role ${role} not allowed (${DUTY_ROLES[duty]!.join('|')})`);
   }
-  for (const [name, sp] of Object.entries(org.spaces)) for (const k of ['leader', 'advisor', 'steward'] as const) {
+  for (const [name, sp] of Object.entries(org.spaces)) for (const k of ['leader', 'advisor', 'steward', 'workspace'] as const) {
     const s = sp[k];
     if (s && !has(s)) errs.push(`space ${name}.${k} → ${s}: seat does not exist`);
   }

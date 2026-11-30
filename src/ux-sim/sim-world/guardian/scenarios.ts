@@ -28,6 +28,9 @@ import { codexHomeMeta, liveFuelRoutes, runResidentPulse, type PulseDeps, type P
 import type { SupervisorIn } from '../../../guardian-agent/world.js';
 import type { SimWorldDeviceDef, SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 import { burstScenarios, burstWorldDevice, type BurstWorld } from './burst-scenes.js';
+import { vmActuatorOneScenarios } from './vm-actuator-one-scenes.js';
+import { resLoopStableScenarios } from './res-loop-stable-scenes.js';
+import { remoteCredScenarios } from './remote-cred-scenes.js';
 
 const DEVICE = 'GUARDIAN-WORLD';
 const REPO = resolve(import.meta.dir, '../../../..');
@@ -499,16 +502,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         // the pack's credit route decides codex credits; the scene pins «no codex credits» so OpenRouter is the only paid path
         const noCodexCredits = { creditsAllowed: (payer: string) => payer === 'openrouter' };
         const a = snap(full, team, third, 877);
-        const easy = pickHandModel('easy', p => usedShareFromSnapshot(a, p), noCodexCredits);
+        // HAND-MODEL-MIX (대표 11-30 · codex 보호): easy lists no codex and medium walks codex last — the subscription-first walk is
+        // medium with the OpenRouter balance gone (glm full → luna by its subscription, never codex credits)
+        const a0 = snap(full, team, third, 0);
+        const easy = pickHandModel('medium', p => usedShareFromSnapshot(a0, p), noCodexCredits);
+        const guarded = pickHandModel('medium', p => usedShareFromSnapshot(a, p), noCodexCredits);
         const b = snap(full, full, full, 877);
-        const dry = pickHandModel('easy', p => usedShareFromSnapshot(b, p), noCodexCredits);
+        const dry = pickHandModel('medium', p => usedShareFromSnapshot(b, p), noCodexCredits);
         const hard = pickHandModel('hard', p => usedShareFromSnapshot(b, p), noCodexCredits);
         const review = (['hard', 'medium', 'easy'] as const).map(t => pickHandModel(t, p => usedShareFromSnapshot(b, p), { use: 'review', ...noCodexCredits }));
         const plan = handPlan();
         ctx.recorder.event('guardian:fuel-sub-first', { team, third, full, easy: `${easy.provider}/${easy.model}`, dry: `${dry.provider}/${dry.model}`, hard: `${hard.provider}/${hard.model}`, review: review.map(m => m.model) });
         if (plan.source !== 'pack' || plan.fallback.join(',') !== 'subscription-headroom,credits-by-balance') return fail('plan-not-yaml', `${plan.source} ${plan.fallback.join(',')}`);
         if (`${easy.provider}/${easy.model}` !== 'openai-codex/gpt-6-luna' || easy.via !== 'subscription-headroom') return fail('paid-before-subscription', `${easy.provider}/${easy.model} via ${easy.via ?? '-'} · ${easy.note ?? ''}`);
-        if (!(easy.note ?? '').startsWith(`budget: glm at ${full}% (cap 95%) → openai-codex/gpt-6-luna (subscription headroom)`)) return fail('note', easy.note ?? '-');
+        if (!(easy.note ?? '').startsWith(`budget: glm at ${full}% (cap 95%) · openrouter at 100% (cap 95%) → openai-codex/gpt-6-luna (subscription headroom)`)) return fail('note', easy.note ?? '-');
+        if (`${guarded.provider}/${guarded.model}` !== 'openrouter/z-ai/glm-5.3' || guarded.note !== `budget: glm at ${full}% (cap 95%) → openrouter/z-ai/glm-5.3 (paid credits — openai-codex protected)`) return fail('codex-not-protected', `${guarded.provider}/${guarded.model} · ${guarded.note ?? ''}`);
         if (`${dry.provider}/${dry.model}` !== 'openrouter/z-ai/glm-5.3' || dry.via !== 'credits-by-balance') return fail('no-credits-when-dry', `${dry.provider}/${dry.model} via ${dry.via ?? '-'}`);
         if (`${hard.provider}/${hard.model}` !== 'openrouter/z-ai/glm-5.3') return fail('hard-dry', `${hard.provider}/${hard.model}`);
         if (review.some(m => (m.model ?? '').includes('glm'))) return fail('review-glm', review.map(m => `${m.provider}/${m.model}`).join(','));
@@ -587,7 +595,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       try {
         const used = between(ctx.random, 0, 50) / 100;
         const base = handPlan();
-        const glmOnly = base.tiers.easy.filter(m => m.model.includes('glm'));
+        const glmOnly = base.tiers.medium.filter(m => m.model.includes('glm'));
         const plan = { tiers: { hard: glmOnly, medium: glmOnly, easy: glmOnly }, fallback: base.fallback, source: base.source };
         const picks = (['hard', 'medium', 'easy'] as const).map(t => pickHandModel(t, () => used, { use: 'review', plan, creditsAllowed: () => true }));
         const impl = pickHandModel('easy', () => used, { plan, creditsAllowed: () => true });
@@ -725,4 +733,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   // BURST-ACTUATOR-WIRED — the resource kingdom's elastic lanes: a started burst raises a real lane (burst-scenes.ts).
   ...burstScenarios,
+  // REMOTE-CRED-MIRROR-FRESH — the 열쇠지기 proves every remote tab host's mirror and leases on its disk (remote-cred-scenes.ts).
+  ...remoteCredScenarios,
+  // VM-ACTUATOR-ONE — unified VM authority (vm-auto) & thresholds + concurrent / restart / write-fail failure paths.
+  ...vmActuatorOneScenarios,
+  // RES-LOOP-STABLE — 24h autonomous closed loop (start/stop · new-host enroll · routing) + faults + edges.
+  ...resLoopStableScenarios,
 ];

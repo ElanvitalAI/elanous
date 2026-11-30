@@ -15,6 +15,9 @@ import { readSeatRegistry, readSeatRegistryV2, seatRegistryPath } from '../loops
 import { openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { releaseLedgerRoot } from '../instance/resolve.js';
 import { assertNotTestWritingOps } from '../instance/test-write-guard.js';
+import type { CellOrigin, DoneProof } from '../kit/principles-lint/index.js';
+import { principlesDoor } from '../kit/principles-lint/live.js';
+import { checkAssignDoor, isVacancy, liveAssignPolicy, liveCoordinator, recordAssign, type AssignRequest } from '../kit/stage-ledger/assign.js';
 export { parseTargetPathHintLine } from './checklist-target-path-hint.js';
 export type { TargetPathHintLine } from './checklist-target-path-hint.js';
 
@@ -55,6 +58,9 @@ export interface ChecklistItem {
   body?: string;
   /** The completion criterion: what must be observed to call this cell done. */
   doneCriterion?: string;
+  /** PRINCIPLES-LINT — the structured E4 proof of done: a synthetic universe (test · ops-synthetic · sim) and its one
+   *  command, or `live` (then the cell door wants an exception row). The cell door judges this field, never the criterion text. */
+  doneProof?: DoneProof;
   /** Where the cell came from — the original request wording or the origin message id. */
   source?: string;
   disposition?: ChecklistDisposition;
@@ -321,21 +327,69 @@ function decodeWriterHistory(data: Checklist): Checklist {
   }) };
 }
 
+/** WORK-STIMULUS-PULL — atomic cross-board WIP-1 check inside the same SQLite BEGIN IMMEDIATE transaction as a claim. */
+export interface AtomicWipGuard {
+  /** All boards to check for an active yellow cell held by the claiming hand (default: current board `v`). */
+  readonly versions?: readonly string[];
+  /** Cell ids already known to be waiting/parked (excluded from active WIP conflict). */
+  readonly excludeCells?: readonly string[];
+}
+
+function findActiveWipConflict(
+  targetSeatRaw: string,
+  currentVersion: string,
+  currentId: string,
+  currentBoard: Checklist,
+  readVersion: (version: string) => Checklist,
+  guard: AtomicWipGuard,
+): string | null {
+  const target = targetSeatRaw.split('/')[0]!.trim().toUpperCase();
+  if (!target) return null;
+  const excluded = new Set(guard.excludeCells ?? []);
+  const versions = [...new Set([currentVersion, ...(guard.versions ?? [])])];
+  for (const ver of versions) {
+    let board: Checklist;
+    if (ver === currentVersion) {
+      board = currentBoard;
+    } else {
+      try { board = readVersion(ver); } catch { continue; }
+    }
+    const writers = writerOf(board.history);
+    for (const other of board.items) {
+      if (ver === currentVersion && other.id === currentId) continue;
+      if (other.status !== 'yellow') continue;
+      if (other.dispatchKind === 'decision' || other.dispatchKind === 'umbrella') continue;
+      if (excluded.has(other.id)) continue;
+      const holderRaw = writers.get(other.id)?.seat ?? other.owner ?? '';
+      const holder = holderRaw.split('/')[0]!.trim().toUpperCase();
+      if (holder === target) return other.id;
+    }
+  }
+  return null;
+}
+
 /**
  * WORK-PULL-REACHES-ROSTER — compare-and-set the WRITER of a yellow cell whose owner (a coordinator) stays: succeeds only
  * when the owner is still `expectedOwner` and the current writer seat is `expectedWriter` (null = none). `to` null =
  * release. One `writer` history event (by = actor · reason) — the claim ledger every reader restores the writer from.
  */
-export function setWriterIf(v: string, id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string }):
-  { outcome: 'swapped' | 'lost' | 'missing'; writer: string | null } {
+export function setWriterIf(v: string, id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard }):
+  { outcome: 'swapped' | 'lost' | 'missing'; writer: string | null; wipConflict?: string } {
   if (input.to !== null) parseOwner(input.to);
   let outcome: 'swapped' | 'lost' | 'missing' = 'missing';
   let writer: string | null = null;
-  mutate(v, (data) => {
+  let priority: string | undefined;
+  let wipConflict: string | undefined;
+  mutate(v, (data, _otherItems, readVersion) => {
     const item = data.items.find((i) => i.id === id);
     if (!item) return false;
+    priority = item.priority;
     writer = writerOf(data.history, id).get(id)?.seat ?? null;
     if ((item.owner ?? null) !== input.expectedOwner || writer !== input.expectedWriter || item.status !== 'yellow') { outcome = 'lost'; return false; }
+    if (input.to !== null && input.wipGuard) {
+      const conflict = findActiveWipConflict(input.to, v, id, data, readVersion, input.wipGuard);
+      if (conflict) { outcome = 'lost'; wipConflict = conflict; return false; }
+    }
     const at = new Date().toISOString();
     item.updatedAt = at;
     item.updatedBy = input.actor;
@@ -344,8 +398,44 @@ export function setWriterIf(v: string, id: string, input: { expectedOwner: strin
     writer = input.to;
     return true;
   });
-  debug.log('release-loop.checklist', 'set-writer', { version: v, id, expectedOwner: input.expectedOwner, expectedWriter: input.expectedWriter, to: input.to, actor: input.actor, outcome });
-  return { outcome, writer };
+  debug.log('release-loop.checklist', 'set-writer', { version: v, id, expectedOwner: input.expectedOwner, expectedWriter: input.expectedWriter, to: input.to, actor: input.actor, outcome, ...(wipConflict ? { wipConflict } : {}) });
+  atDoor({ version: v, cell: id, via: 'writer', field: 'writer', actor: input.actor, reason: input.reason, from: input.expectedWriter, to: input.to, ...(priority ? { priority } : {}) }, outcome);
+  return { outcome, writer, ...(wipConflict ? { wipConflict } : {}) };
+}
+
+/** ASSIGN-ONE-DOOR — every writer / owner write is one request at DSP's door (kit/stage-ledger/assign · assign.yaml): request ⊕
+ *  result rows, and a `vacated` event when a P0 cell's writer / hand owner empties. Fail-soft (never blocks the write). */
+function atDoor(req: AssignRequest, outcome: 'swapped' | 'lost' | 'missing' | 'claimed' | 'assigned' | 'same' | 'refused'): void {
+  if (outcome === 'missing') return;
+  const done = outcome === 'swapped' || outcome === 'claimed' || outcome === 'assigned';
+  let vacancy = false;
+  let coord: ((seat: string) => boolean) | undefined;
+  try { vacancy = done && isVacancy(liveAssignPolicy().policy, req, (seat) => (coord ??= liveCoordinator())(seat)); } catch { vacancy = false; }
+  recordAssign(req, done ? 'done' : outcome === 'same' ? 'same' : outcome === 'refused' ? 'refused' : 'lost', { vacancy });
+}
+
+/** ASSIGN-ONE-DOOR — a PUSH that moves a hand (claim --by · seat assign) empties the hand's writer row on its other open cells of
+ *  the vacancy priorities (P0): the hand cannot write two cells, and the old cell must not look held while nobody writes it
+ *  (11-30 LAND-AUTHOR-ATTRIBUTION lost its writer twice). Inside the write transaction · returns the vacated requests. A pull
+ *  (`work next`) never comes here — WIP 1 already handed the hand its active cell first. */
+function vacateMovedWriter(data: Checklist, seat: string, id: string, actor: string): AssignRequest[] {
+  const hand = seat.split('/')[0]!.trim().toUpperCase();
+  let priorities: readonly string[] = ['P0'];
+  try { priorities = liveAssignPolicy().policy.vacancyPriorities; } catch { /* the file's rule */ }
+  const writers = writerOf(data.history);
+  const out: AssignRequest[] = [];
+  for (const other of data.items) {
+    if (other.id === id || other.status !== 'yellow' || !priorities.includes(other.priority ?? '')) continue;
+    const w = writers.get(other.id);
+    if (!w || w.seat.toUpperCase() !== hand || (other.owner ?? '').split('/')[0]!.trim().toUpperCase() === hand) continue;
+    const at = new Date().toISOString();
+    const reason = `moved: ${hand} now on ${id} (by ${actor}) — ${other.id} writer emptied for DSP`;
+    data.history.push({ at, by: actor, id: other.id, field: 'writer', from: w.seat, to: null, released: data.released, dev: data.dev, reason });
+    other.updatedAt = at;
+    other.updatedBy = actor;
+    out.push({ version: data.version, cell: other.id, via: 'writer', field: 'writer', actor, reason, from: w.seat, to: null, ...(other.priority ? { priority: other.priority } : {}) });
+  }
+  return out;
 }
 
 /** Events for this id across every release, ordered by event time (then ledger sequence). */
@@ -372,7 +462,7 @@ function assertPredecessorsExist(predecessors: readonly string[] | undefined, da
   }
 }
 
-function mutate(v: string, apply: (data: Checklist, otherItems: (id: string) => store.ChecklistCollision[]) => boolean): Checklist {
+function mutate(v: string, apply: (data: Checklist, otherItems: (id: string) => store.ChecklistCollision[], readVersion: (version: string) => Checklist) => boolean): Checklist {
   // addItem/setItem/claimItem/removeItem/seedFromRoadmap/setMust reach the generation-fenced ledger write here.
   return decodeWriterHistory(decodeMustHistory(decodeClaimHistory(store.mutate(v, store.releasedVersion(), devVersion(), apply))));
 }
@@ -593,7 +683,26 @@ function assertNoOuterWhitespaceCellId(id: string): void {
   if (id !== id.trim()) throw new CliUserError('checklist id must not carry leading or trailing whitespace', '칸 id 앞뒤 공백을 직접 없애 준다 — 자동 손질은 조용한 별칭(aliasing)이 된다');
 }
 
-export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; body?: string; doneCriterion?: string; source?: string };
+export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; source?: string;
+  /** PRINCIPLES-LINT — who writes the cell. A generator names itself and the cell's purpose (edge-fu · e4-paper are refused
+   *  at the cell door); absent = a hand at the CLI. Not stored: it is the door's input. */
+  origin?: CellOrigin };
+
+/** PRINCIPLES-LINT — a doneProof value is { universe, command } strings (the universe vocabulary is the policy's). */
+function validateDoneProof(value: unknown): void {
+  if (value === undefined || value === null) return;
+  const v = value as Record<string, unknown>;
+  if (typeof v !== 'object' || typeof v.universe !== 'string' || !v.universe.trim() || typeof v.command !== 'string')
+    throw new CliUserError('잘못된 완료 증명: { universe, command }', '--proof-universe test|ops-synthetic|sim --proof-command <명령>');
+}
+
+/** PRINCIPLES-LINT cell door — the one principles checker on a cell write (refuse = throws with the fix line). Every store
+ *  write of a new cell (addItem · addItems · every generator) and of a done-when change (setItem*) passes it; retitle calls it
+ *  with the cell as it stands. Rollover copies are not new cells and do not pass it. */
+export function cellDoor(input: Pick<ChecklistAddInput, 'id' | 'owner' | 'kind' | 'dispatchKind' | 'doneProof' | 'origin'>): void {
+  principlesDoor('cell-door', { subject: 'cell', id: input.id, ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
+    ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.doneProof ? { doneProof: input.doneProof } : {}), ...(input.origin ? { origin: input.origin } : {}) });
+}
 
 /** Content fields (body · done criterion · source) are free text; an empty or whitespace-only value is not stored. */
 function contentText(value: string | undefined, label: string): string | undefined {
@@ -602,8 +711,8 @@ function contentText(value: string | undefined, label: string): string | undefin
   return value.trim() ? value : undefined;
 }
 
-/** Row-local checks (no ledger read). Returns the normalized refs. */
-function validateAddInput(input: ChecklistAddInput): string[] | undefined {
+/** Row-local checks (no ledger read). Returns the normalized refs. `door: false` = a copy (rollover), not a new cell. */
+function validateAddInput(input: ChecklistAddInput, door = true): string[] | undefined {
   if (typeof input.id !== 'string' || !input.id.trim()) throw new CliUserError('칸 id 가 비었다');
   assertNoOuterWhitespaceCellId(input.id);
   if (typeof input.title !== 'string' || !input.title.trim()) throw new CliUserError('칸 제목이 비었다');
@@ -617,12 +726,14 @@ function validateAddInput(input: ChecklistAddInput): string[] | undefined {
   if (input.refs !== undefined && (!Array.isArray(input.refs) || input.refs.some((ref) => typeof ref !== 'string'))) throw new CliUserError('잘못된 근거 문서 목록');
   contentText(input.body, 'body'); contentText(input.doneCriterion, 'done'); contentText(input.source, 'source');
   validateCeoLoad(input);
+  validateDoneProof(input.doneProof);
+  if (door) cellDoor(input);
   return input.refs !== undefined && input.refs.length ? normalizeRefs(input.refs) : undefined;
 }
 
 function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by: string, at: string): ChecklistItem {
   const body = contentText(input.body, 'body'), doneCriterion = contentText(input.doneCriterion, 'done'), source = contentText(input.source, 'source');
-  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
+  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
 }
 
 export function addItem(v: string, input: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
@@ -652,6 +763,7 @@ export function rolloverYellowAtCut(from: string, to: string): string[] {
     const source = readVersion(from);
     const marker = `[rollover:${from}]`;
     const open = source.items.filter(item => item.status === 'yellow');
+    const writers = writerOf(source.history);
     for (const item of open) {
       const existing = target.items.find(row => row.id === item.id);
       if (existing && !existing.source?.startsWith(`${marker}\n`))
@@ -665,13 +777,17 @@ export function rolloverYellowAtCut(from: string, to: string): string[] {
         id: item.id, title: item.title, owner: item.owner, priority: item.priority,
         kind: item.kind, dispatchKind: item.dispatchKind, predecessors: item.predecessors,
         deadlineVersion: item.deadlineVersion, ceoMinutes: item.ceoMinutes, ceoDate: item.ceoDate,
-        accelerator: item.accelerator, refs: item.refs, doneCriterion: item.doneCriterion,
+        accelerator: item.accelerator, refs: item.refs, doneCriterion: item.doneCriterion, doneProof: item.doneProof,
         source: `${marker}\n${item.source ?? ''}`,
         body: [item.body, item.evidence ? `이전 판 ${from} 근거 (참고):\n${item.evidence}` : undefined].filter(Boolean).join('\n\n') || undefined,
       };
-      const added = buildAddedItem(input, validateAddInput(input), by, at);
+      const added = buildAddedItem(input, validateAddInput(input, false), by, at);
       target.items.push(added);
       change(target, added.id, 'add', null, added, by, at);
+      const writer = writers.get(item.id);
+      // Always append a boundary, even for no writer: older target history may belong to a former assignment.
+      target.history.push({ at: writer?.at ?? at, by: writer?.by ?? by, id: added.id, field: 'writer', from: null,
+        to: writer ? { seat: writer.seat } : null, released: target.released, dev: target.dev, reason: `carry writer from ${from}` });
       copied.push(added.id);
     }
     return copied.length > 0;
@@ -748,9 +864,9 @@ export function parseChecklistBulkFile(text: string, format?: 'jsonl' | 'md'): C
   return detected === 'jsonl' ? parseBulkJsonl(lines) : parseBulkMarkdown(lines);
 }
 
-const BULK_FIELDS = ['id', 'title', 'priority', 'owner', 'body', 'done', 'source', 'refs', 'deadline-version', 'accelerator', 'predecessors', 'kind'] as const;
+const BULK_FIELDS = ['id', 'title', 'priority', 'owner', 'body', 'done', 'source', 'refs', 'deadline-version', 'accelerator', 'predecessors', 'kind', 'proof-universe', 'proof-command'] as const;
 type BulkField = typeof BULK_FIELDS[number];
-const BULK_FIELD_ALIASES: Record<string, BulkField> = { deadlineversion: 'deadline-version', deadline_version: 'deadline-version', ref: 'refs', predecessor: 'predecessors', donecriterion: 'done' };
+const BULK_FIELD_ALIASES: Record<string, BulkField> = { proofuniverse: 'proof-universe', proof_universe: 'proof-universe', proofcommand: 'proof-command', proof_command: 'proof-command', deadlineversion: 'deadline-version', deadline_version: 'deadline-version', ref: 'refs', predecessor: 'predecessors', donecriterion: 'done' };
 
 function bulkField(name: string, where: string): BulkField {
   const key = name.trim().toLowerCase();
@@ -793,6 +909,7 @@ function bulkRow(values: Partial<Record<BulkField, unknown>>, where: string): Ch
     ...(accel ? { accelerator: true } : {}),
     ...(kind !== undefined && !dispatchKind ? { kind: kind as ChecklistKind } : {}),
     ...(dispatchKind ? { dispatchKind } : {}),
+    ...(text('proof-universe') !== undefined ? { doneProof: { universe: text('proof-universe')!, command: text('proof-command') ?? '' } } : {}),
   };
 }
 
@@ -841,7 +958,7 @@ function parseBulkMarkdown(lines: string[]): ChecklistAddInput[] {
   });
 }
 
-export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null }, by: string): Checklist {
+export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null }, by: string): Checklist {
   const out = setItemGuarded(v, id, patch, by);
   recordCellFacts(v, [id], patch, by);
   return out;
@@ -1027,14 +1144,20 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
           throw new CliUserError(`지금 주인: ${item.owner} — --force 로만 바꾼다`, 'release checklist claim <id> --by <자리> --force');
         }
       }
-      const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
+      validateDoneProof(patch.doneProof);
+      // PRINCIPLES-LINT cell door on a done-when change: the cell as it will be (owner only when this write sets it)
+      if (patch.doneCriterion !== undefined || patch.doneProof !== undefined || patch.kind !== undefined || patch.dispatchKind !== undefined || patch.owner !== undefined) {
+        const proof = patch.doneProof === null ? undefined : patch.doneProof ?? item.doneProof;
+        cellDoor({ id, ...(patch.owner !== undefined ? { owner: patch.owner } : {}), kind: patch.kind ?? item.kind, dispatchKind: patch.dispatchKind ?? item.dispatchKind, ...(proof ? { doneProof: proof } : {}) });
+      }
+      const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
       if (fields.length === 0) continue;
       changed = true;
       const at = new Date().toISOString();
       for (const field of fields) {
         const from = item[field];
         const to = patch[field]!;
-        if ((field === 'accelerator' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'source') && to === null) delete (item as unknown as Record<string, unknown>)[field];
+        if ((field === 'accelerator' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'doneProof' || field === 'source') && to === null) delete (item as unknown as Record<string, unknown>)[field];
         else (item as unknown as Record<string, unknown>)[field] = to;
         item.updatedAt = at;
         item.updatedBy = by;
@@ -1051,13 +1174,20 @@ export function claimItem(v: string, id: string, by: string, options: { force?: 
   let actorSeat: string | undefined;
   try { actorSeat = parseOwner(actor).seat; } catch { actorSeat = undefined; }
   if (options.force && process.env.ELANOUS_TRACK !== 'OP') throw new CliUserError('--force 는 OP 서명으로만 사용할 수 있다');
-  if (options.force && !options.reason?.trim()) throw new CliUserError('--force 에는 --reason 이 필요하다');
+  // ASSIGN-ONE-DOOR — a forced claim without a reason is refused at DSP's door (a refused row in the assign stage ledger).
+  if (options.force && checkAssignDoor({ version: v, cell: id, via: 'claim', field: 'owner', actor: actor || 'cli', reason: options.reason ?? '', from: null, to: by, force: true }))
+    throw new CliUserError('--force 에는 --reason 이 필요하다');
   let outcome: 'claimed' | 'same' | 'refused' = 'refused';
   let from: string | null = null;
+  let priority: string | undefined;
+  let found = false;
+  let moved: AssignRequest[] = [];
   try {
     const result = mutate(v, (data) => {
       const item = data.items.find((i) => i.id === id);
       if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
+      found = true;
+      priority = item.priority;
       from = item.owner ?? null;
       if (from === by) { outcome = 'same'; return false; }
       // OP-signed force with a reason can repair legacy owner text; keep it verbatim in history.
@@ -1074,12 +1204,16 @@ export function claimItem(v: string, id: string, by: string, options: { force?: 
       item.updatedBy = options.force ? actor : by;
       data.history.push({ at, by: options.force ? actor : by, id, field: 'claim', from, to: options.force ? { owner: by, force: true, actor, reason: options.reason!.trim() } : by,
         released: data.released, dev: data.dev, ...(options.force ? { force: true as const, reason: options.reason!.trim() } : {}) });
+      moved = vacateMovedWriter(data, by, id, options.force ? actor : by);
       outcome = 'claimed';
       return true;
     });
     return result;
   } finally {
     debug.log('release-loop.checklist', 'claim', { version: v, id, from, to: by, force: options.force === true, outcome });
+    if (found) atDoor({ version: v, cell: id, via: 'claim', field: 'owner', actor: (options.force ? actor : by) || 'cli', reason: options.reason?.trim() || 'release checklist claim',
+      from, to: by, ...(options.force ? { force: true } : {}), ...(priority ? { priority } : {}) }, outcome);
+    for (const m of moved) atDoor(m, 'swapped');
   }
 }
 
@@ -1088,15 +1222,21 @@ export function claimItem(v: string, id: string, by: string, options: { force?: 
  * seat-assign command) has already checked the actor is a coordinator and that no other live writer holds the cell's
  * paths. A changed owner is recorded like an OP-forced claim (actor ⊕ reason) so history shows who moved it and why.
  */
-export function assignItem(v: string, id: string, seat: string, options: { actor: string; reason: string }): { checklist: Checklist; from: string | null; outcome: 'assigned' | 'same' } {
+export function assignItem(v: string, id: string, seat: string, options: { actor: string; reason: string; force?: boolean }): { checklist: Checklist; from: string | null; outcome: 'assigned' | 'same' } {
   parseOwner(seat);
   const actor = options.actor.trim();
+  // ASSIGN-ONE-DOOR — a forced assignment states why (DSP door · assign.yaml force.require_reason) · an unforced one may default.
+  if (options.force && checkAssignDoor({ version: v, cell: id, via: 'assign', field: 'owner', actor, reason: options.reason, from: null, to: seat, force: true }))
+    throw new CliUserError(`강제 배정에는 사유가 필요하다: ${id} → ${seat}`, 'seat assign --force --why "<사유>"');
   const reason = options.reason.trim() || 'seat assign';
   let from: string | null = null;
   let outcome: 'assigned' | 'same' = 'same';
+  let priority: string | undefined;
+  let moved: AssignRequest[] = [];
   const checklist = mutate(v, (data) => {
     const item = data.items.find((i) => i.id === id);
     if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
+    priority = item.priority;
     from = item.owner ?? null;
     if (from === seat) return false;
     const at = new Date().toISOString();
@@ -1106,10 +1246,13 @@ export function assignItem(v: string, id: string, seat: string, options: { actor
     const forced = from !== null;
     data.history.push({ at, by: actor, id, field: 'claim', from, to: forced ? { owner: seat, force: true, actor, reason } : seat,
       released: data.released, dev: data.dev, ...(forced ? { force: true as const, reason } : {}) });
+    moved = vacateMovedWriter(data, seat, id, actor);
     outcome = 'assigned';
     return true;
   });
   debug.log('release-loop.checklist', 'assign', { version: v, id, from, to: seat, actor, outcome });
+  atDoor({ version: v, cell: id, via: 'assign', field: 'owner', actor, reason, from, to: seat, ...(options.force ? { force: true } : {}), ...(priority ? { priority } : {}) }, outcome);
+  for (const m of moved) atDoor(m, 'swapped');
   return { checklist, from, outcome };
 }
 
@@ -1119,16 +1262,23 @@ export function assignItem(v: string, id: string, seat: string, options: { actor
  * seats racing for one cell: the first commit wins, the second sees a changed owner and gets `lost`. History keeps a
  * `claim` row (actor ⊕ reason) like a forced claim.
  */
-export function swapOwnerIf(v: string, id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string }):
-  { outcome: 'swapped' | 'lost' | 'missing'; owner: string | null } {
+export function swapOwnerIf(v: string, id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard }):
+  { outcome: 'swapped' | 'lost' | 'missing'; owner: string | null; wipConflict?: string } {
   if (input.to !== null) parseOwner(input.to);
   let outcome: 'swapped' | 'lost' | 'missing' = 'missing';
   let owner: string | null = null;
-  mutate(v, (data) => {
+  let priority: string | undefined;
+  let wipConflict: string | undefined;
+  mutate(v, (data, _otherItems, readVersion) => {
     const item = data.items.find((i) => i.id === id);
     if (!item) return false;
+    priority = item.priority;
     owner = item.owner ?? null;
     if (owner !== input.expectedOwner || item.status !== 'yellow') { outcome = 'lost'; return false; }
+    if (input.to !== null && input.wipGuard) {
+      const conflict = findActiveWipConflict(input.to, v, id, data, readVersion, input.wipGuard);
+      if (conflict) { outcome = 'lost'; wipConflict = conflict; return false; }
+    }
     const at = new Date().toISOString();
     if (input.to === null) delete item.owner; else item.owner = input.to;
     item.updatedAt = at;
@@ -1140,8 +1290,9 @@ export function swapOwnerIf(v: string, id: string, input: { expectedOwner: strin
     owner = input.to;
     return true;
   });
-  debug.log('release-loop.checklist', 'swap-owner', { version: v, id, expected: input.expectedOwner, to: input.to, actor: input.actor, outcome });
-  return { outcome, owner };
+  debug.log('release-loop.checklist', 'swap-owner', { version: v, id, expected: input.expectedOwner, to: input.to, actor: input.actor, outcome, ...(wipConflict ? { wipConflict } : {}) });
+  atDoor({ version: v, cell: id, via: 'swap', field: 'owner', actor: input.actor, reason: input.reason, from: input.expectedOwner, to: input.to, ...(priority ? { priority } : {}) }, outcome);
+  return { outcome, owner, ...(wipConflict ? { wipConflict } : {}) };
 }
 
 export function removeItem(v: string, id: string, by: string): Checklist {

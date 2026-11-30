@@ -5,16 +5,16 @@
 // outside is faked: the LLM (answers like the live model), the board (an in-memory map) and the CLI entry the claim spawns.
 // Engines: legacy = the kit functions composed in TS (the TA's in-process path) · graph = runGraph on the unit files with the
 // handler set. Five seeded variants per scene (cell id · title words · edge text) from ctx.seed. Expectations are literals
-// built from how the world was made (rule 11: FU ids are computed here with node:crypto, not with the product's edgeFuCell).
+// built from how the world was made (rule 11). NO-AUTO-PAPER-CELLS (대표 11-29 17:0x): the board ports have no door to add a cell —
+// edges are counted, a non-severe gap is ONE PR comment «리젝 사유», a security-4 gap is a same-PR fix request.
 // Nothing outside ctx.universeRoot is opened.
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { classifyBoardRequirements, decomposeDoneCriterion } from '../../../kit/requirement-judge/index.js';
 import { assessCriterionForSign, DEFAULT_SIGN_POLICY } from '../../../kit/requirement-judge/sign-decision.js';
 import {
   createDevReviewHandlers, defaultDevReviewPolicy, postImplCheck, preImplSplit, reviewCellCriterion,
-  type CellReviewDeps, type DevReviewLedgerRow, type DevReviewPorts, type FuCell,
+  type CellReviewDeps, type DevReviewLedgerRow, type DevReviewPorts,
 } from '../../../kit/dev-review/index.js';
 import { onWorkClaimed, runReviewUnit, startCellReviewDetached } from '../../../kit/dev-review/live.js';
 import { getElanousConfigDirOverride } from '../../../elanous-config-dir.js';
@@ -36,7 +36,6 @@ function variant(ctx: SimWorldScenarioContext, i: number): { cell: string; words
   const words = WORDS[pick % WORDS.length]!;
   return { cell: `SIM-DR-${(pick % 97).toString(36).toUpperCase()}${i}`, words, edge: `${words} 화면 문구 정리` };
 }
-const fuId = (cell: string, text: string) => `${cell}-FU-${createHash('sha256').update(text).digest('hex').slice(0, 8).toUpperCase()}`;
 
 // ── the outside: an LLM answering the judge kit's prompts and the criterion author ─────────────────────────────────────
 type Judge = (reqs: ReadonlyArray<{ id: string; text: string; classification?: string }>, evidenceIds: readonly string[]) => unknown[];
@@ -73,7 +72,7 @@ function fakeAuthor(mode: 'good' | 'rewrites', calls: { n: number }) {
 }
 
 // ── the board: an in-memory checklist behind the kit's ports ───────────────────────────────────────────────────────────
-interface Board { cells: Map<string, BoardCell & { owner?: string; status: string; evidence?: string }>; writes: Array<{ cell: string; after: string }>; fus: Map<string, string>; lines: Array<{ cell: string; line: string }>; ledger: DevReviewLedgerRow[] }
+interface Board { cells: Map<string, BoardCell & { owner?: string; status: string; evidence?: string }>; writes: Array<{ cell: string; after: string }>; comments: Array<{ pr: number; body: string }>; lines: Array<{ cell: string; line: string }>; ledger: DevReviewLedgerRow[] }
 function boardPorts(b: Board): DevReviewPorts {
   return {
     write: true, now: () => new Date(AT),
@@ -82,12 +81,12 @@ function boardPorts(b: Board): DevReviewPorts {
       if (!c || (c.doneCriterion ?? '').trim() !== before.trim()) return false;
       b.cells.set(cell, { ...c, doneCriterion: after }); b.writes.push({ cell, after }); return true;
     },
-    addFollowUp: (fu: FuCell) => { if (b.fus.has(fu.id) || b.cells.has(fu.id)) return 'exists'; b.fus.set(fu.id, fu.title); return 'added'; },
+    commentPr: (pr, body) => { b.comments.push({ pr, body }); return true; },
     appendEvidence: (cell, line) => { if (b.lines.some(l => l.cell === cell && l.line === line)) return true; b.lines.push({ cell, line }); return true; },
     record: (row) => { b.ledger.push(row); },
   };
 }
-const newBoard = (): Board => ({ cells: new Map(), writes: [], fus: new Map(), lines: [], ledger: [] });
+const newBoard = (): Board => ({ cells: new Map(), writes: [], comments: [], lines: [], ledger: [] });
 
 /** Run cell-review then pre-impl on one engine; the answer is the two exits. */
 async function reviewOnEngine(engine: SimWorldEngine, ctx: SimWorldScenarioContext, b: Board, cellId: string, deps: { decompose: CellReviewDeps['decompose']; author?: (p: string) => Promise<string> }, tag: string): Promise<{ cell: string; pre: string }> {
@@ -101,8 +100,8 @@ async function reviewOnEngine(engine: SimWorldEngine, ctx: SimWorldScenarioConte
     const rec = await handlers['dev-review-record-cell']!({ input: {}, outputs: { criterion: { result: r } } } as never);
     const reqs = r.requirements;
     if (!reqs.length) return { cell: rec.outcome, pre: 'hold' };
-    const s = preImplSplit({ cell: cellId, requirements: reqs }, defaultDevReviewPolicy);
-    const open = await handlers['dev-review-open-fu']!({ input: {}, outputs: { 'core-edge': { result: s } } } as never);
+    const s = preImplSplit({ cell: cellId, requirements: reqs });
+    const open = await handlers['dev-review-record-split']!({ input: {}, outputs: { 'core-edge': { result: s } } } as never);
     return { cell: rec.outcome, pre: open.outcome };
   }
   const saved = process.env.ELANOUS_STATE_DIR;
@@ -117,10 +116,10 @@ async function reviewOnEngine(engine: SimWorldEngine, ctx: SimWorldScenarioConte
 }
 const allMust: Judge = (reqs, ev) => reqs.map(r => ({ id: r.id, classification: r.classification ?? 'must', fulfilled: true, evidenceIds: [ev[0]], reason: 'shown', gap: 'none', clause: '' }));
 
-/** TA-DR1 · a hand claims a criterion-less cell → the claim spawns the review detached (≤ max_block_ms) → criterion written 1 → the edge FU opened now. */
+/** TA-DR1 · a hand claims a criterion-less cell → the claim spawns the review detached (≤ max_block_ms) → criterion written 1 → the edge is recorded, no cell. */
 const dr1: SimWorldScenario = {
   id: 'TA-DR1',
-  title: 'work next claims a cell with no doneCriterion → detached cell-review (claim never waits) → criterion written once with 판정식·필수/엣지·실패 경로 → pre-impl opens the edge FU with the judge id',
+  title: 'work next claims a cell with no doneCriterion → detached cell-review (claim never waits) → criterion written once with 판정식·필수/엣지·실패 경로 → pre-impl core · the edge counted on the ledger, no cell',
   async run(ctx) {
     const misses: string[] = [];
     for (let i = 0; i < SEEDS; i += 1) {
@@ -140,7 +139,8 @@ const dr1: SimWorldScenario = {
         writeFileSync(script, `require('fs').writeFileSync(${JSON.stringify(rec)}, JSON.stringify(process.argv.slice(2)));\n`);
         // the hook `eln work next` runs on its result (work-next-cli.ts calls onWorkClaimed) — fed the REAL claim result
         const src = readFileSync(join(REPO, 'src/steward/space/work-next-cli.ts'), 'utf8');
-        if (!/onWorkClaimed\(result, deps\.version\)/u.test(src)) misses.push('work-next-cli.ts no longer calls onWorkClaimed(result, deps.version)');
+        // #40879 passes the claimed board's own version (result.version) — either spelling is the same hook
+        if (!/onWorkClaimed\(result, (?:deps|result)\.version\)/u.test(src)) misses.push('work-next-cli.ts no longer calls onWorkClaimed(result, <version>)');
         if (onWorkClaimed({ code: 3 }, '9.9.9', () => ({ started: true, why: 'must not start' })) !== null) misses.push('exit 3 started a review');
         const t0 = performance.now();
         const door = onWorkClaimed(claim, '9.9.9', (id, ver) => startCellReviewDetached(id, ver, [process.execPath, script])) ?? { started: false, why: 'hook returned null on a claim' };
@@ -158,10 +158,10 @@ const dr1: SimWorldScenario = {
       if (out.cell !== 'written') misses.push(`${v.cell}: cell-review → ${out.cell} (want written)`);
       if (b.writes.length !== 1 || b.writes[0]!.after !== want) misses.push(`${v.cell}: writes ${JSON.stringify(b.writes)} (want 1 × ${want})`);
       if (b.cells.get(v.cell)!.doneCriterion !== want) misses.push(`${v.cell}: board criterion ${b.cells.get(v.cell)!.doneCriterion}`);
-      if (out.pre !== 'split') misses.push(`${v.cell}: pre-impl → ${out.pre} (want split)`);
-      const edgeText = `엣지(FU): ${v.edge}`;
-      const wantFu = { [fuId(v.cell, edgeText)]: `${v.cell} — ${edgeText}` };
-      if (JSON.stringify(Object.fromEntries(b.fus)) !== JSON.stringify(wantFu)) misses.push(`${v.cell}: FU ${JSON.stringify(Object.fromEntries(b.fus))} (want ${JSON.stringify(wantFu)})`);
+      if (out.pre !== 'core') misses.push(`${v.cell}: pre-impl → ${out.pre} (want core)`);
+      if (b.cells.size !== 1) misses.push(`${v.cell}: board ${JSON.stringify([...b.cells.keys()])} (want the one cell — no FU)`);
+      const pre = b.ledger.find(r => r.unit === 'pre-impl' && r.cell === v.cell);
+      if (pre?.edges !== 1) misses.push(`${v.cell}: pre-impl ledger edges ${String(pre?.edges)} (want 1)`);
       // empty criterion: no split before the author · the written text is split + audited once (2 judge calls) · 1 author call
       if (llm.n !== 2 || authored.n !== 1) misses.push(`${v.cell}: llm ${llm.n} (want 2: decompose+review of the written text) · author ${authored.n} (want 1)`);
       if (!b.ledger.some(r => r.unit === 'cell-review' && r.outcome === 'written' && r.cell === v.cell)) misses.push(`${v.cell}: no written ledger row`);
@@ -198,41 +198,41 @@ const dr2: SimWorldScenario = {
   },
 };
 
-/** TA-DR3 · first pregate: a PR whose diff misses the must → post-impl flags it (one cell line) BEFORE the judge; the judge's
- *  own sign decision on the same facts refuses with the same clause · a PR that meets the must but not the edge → edge FU now,
- *  and the judge's later sign names the same FU id (nothing new). */
+/** TA-DR3 · first pregate (NO-AUTO-PAPER-CELLS · 대표 11-29): a must missed by a docs-only diff → ONE PR comment «리젝 사유», no cell
+ *  line (not security-4 · data-loss · money) · the same miss on a security-4 path → same-PR fix (comment ⊕ one cell line) · the
+ *  judge's own sign decision on the same facts refuses with the same clause · edge unmet → ONE «리젝 사유» comment, no cell. */
 const dr3: SimWorldScenario = {
   id: 'TA-DR3',
-  title: 'post-impl on the first pregate: must missed by the diff → flagged before the judge (judge refuses with the same clause) · edge unmet → FU opened with the judge id (the sign adds none)',
+  title: 'post-impl on the first pregate: must missed by a docs diff → rejected (one PR comment, no cell · the judge signs it too) · on a security-4 path → fix in the same PR (comment ⊕ one line · the judge refuses) · edge unmet → rejected (one comment) · 0 cells',
   async run(ctx) {
     const misses: string[] = [];
     for (let i = 0; i < SEEDS; i += 1) {
       const v = variant(ctx, i);
       const criterion = writtenFor(v.words, v.edge);
       const mustClause = `${v.words} 동작이 원장에 남는다`;
-      const edgeText = `엣지(FU): ${v.edge}`;
       const pr = 41_000 + i; const head = `${(i + 10).toString(16).repeat(6)}`.slice(0, 12).padEnd(40, 'a');
-      // PR A touches only docs (the diff never reaches the ledger code) → the must is contradicted by PR-<n>
+      const tag = `[post-impl@1 · PR ${pr}@${head.slice(0, 12)}]`;
+      // the must is contradicted by PR-<n>
       const missJudge: Judge = (reqs, ev) => reqs.map(r => r.classification === 'must' && r.text.includes(mustClause)
         ? { id: r.id, classification: 'must', fulfilled: false, evidenceIds: [ev[0]], reason: 'the PR files never touch the ledger writer', gap: 'contradicted', clause: mustClause }
         : { id: r.id, classification: r.classification ?? 'must', fulfilled: r.classification !== 'edge', evidenceIds: r.classification === 'edge' ? [] : [ev[0]], reason: 'x', gap: r.classification === 'edge' ? 'not-shown' : 'none', clause: '' });
-      // PR B meets every must, leaves the edge
+      // meets every must, leaves the edge
       const edgeJudge: Judge = (reqs, ev) => reqs.map(r => ({ id: r.id, classification: r.classification ?? 'must', fulfilled: r.classification !== 'edge', evidenceIds: r.classification === 'edge' ? [] : [ev[0]], reason: 'x', gap: r.classification === 'edge' ? 'not-shown' : 'none', clause: '' }));
-      for (const [name, judge, files] of [['miss', missJudge, ['docs/x.md']], ['edge', edgeJudge, [`src/${v.words.replace(/ /gu, '-')}.ts`]]] as const) {
+      for (const [name, judge, files] of [['miss', missJudge, ['docs/x.md']], ['sec', missJudge, [`src/auth/session-${i}.ts`]], ['edge', edgeJudge, [`src/${v.words.replace(/ /gu, '-')}.ts`]]] as const) {
         const b = newBoard();
         b.cells.set(v.cell, { id: v.cell, title: `${v.cell} — ${v.words}`, status: 'yellow', updatedAt: new Date(AT).toISOString(), doneCriterion: criterion });
         const callLLM = fakeLlm(judge, { n: 0 });
         const deps = { decompose: (id: string, c: string) => decomposeDoneCriterion(id, c, { callLLM }), judge: (inp: Parameters<typeof classifyBoardRequirements>[0]) => classifyBoardRequirements(inp, { callLLM }), signPolicy: DEFAULT_SIGN_POLICY };
         const facts = { merged: false, head, files, body: `칸: ${v.cell}` };
         let exit: string;
-        // variant 0 also replays a board that refuses the FU write: the PR is not reviewed (incomplete → the scan retries it)
+        // variant 0 also replays a host that refuses the PR comment: the PR is not reviewed (incomplete → the scan retries it)
         if (name === 'edge' && i === 0) {
-          const refusing = { ...boardPorts(b), addFollowUp: () => 'failed' as const };
+          const refusing = { ...boardPorts(b), commentPr: () => false };
           const r = await postImplCheck({ cell: v.cell, criterion, pr, head, facts }, { ...deps, policy: defaultDevReviewPolicy });
           const out = await createDevReviewHandlers({ ports: refusing, policy: defaultDevReviewPolicy })['dev-review-record-post']!({ input: {}, outputs: { check: { result: r } } } as never);
           const row = b.ledger.at(-1);
-          if (out.outcome !== 'untrusted' || row?.outcome !== 'write-failed' || row?.incomplete !== true) misses.push(`${v.cell} edge refused FU: ${out.outcome} · row ${JSON.stringify(row).slice(0, 160)}`);
-          b.ledger.length = 0; b.lines.length = 0;
+          if (out.outcome !== 'untrusted' || row?.outcome !== 'write-failed' || row?.incomplete !== true) misses.push(`${v.cell} edge refused comment: ${out.outcome} · row ${JSON.stringify(row).slice(0, 160)}`);
+          b.ledger.length = 0; b.lines.length = 0; b.comments.length = 0;
         }
         if (ctx.engine === 'legacy') {
           const r = await postImplCheck({ cell: v.cell, criterion, pr, head, facts }, { ...deps, policy: defaultDevReviewPolicy });
@@ -245,22 +245,32 @@ const dr3: SimWorldScenario = {
         }
         // the judge itself, later, on the same facts (body.ts evidence shape «PR-<n>» = JSON of the PR facts)
         const judged = await assessCriterionForSign({ cellId: v.cell, criterion, evidence: [{ id: `PR-${pr}`, text: JSON.stringify({ pr, ...facts }) }] }, { ...deps, policy: DEFAULT_SIGN_POLICY });
+        const bodies = b.comments.map(c => `${c.pr}:${c.body}`);
+        if (b.cells.size !== 1) misses.push(`${v.cell} ${name}: board ${JSON.stringify([...b.cells.keys()])} (want the one cell)`);
+        if (b.comments.length !== 1 || b.comments[0]!.pr !== pr) misses.push(`${v.cell} ${name}: comments ${JSON.stringify(bodies)} (want 1 on #${pr})`);
+        const body = b.comments[0]?.body ?? '';
         if (name === 'miss') {
+          if (exit !== 'rejected') misses.push(`${v.cell} miss: post-impl → ${exit} (want rejected)`);
+          if (!body.startsWith(`${tag} 리젝 사유: 필수 미충족 지적 1 («${mustClause}» — the PR files never touch the ledger writer`) || !body.includes('보안 4종·데이터 손실·돈 실결함이 아니다')) misses.push(`${v.cell} miss: comment «${body}»`);
+          if (b.lines.length !== 0) misses.push(`${v.cell} miss: lines ${JSON.stringify(b.lines)} (want none)`);
+        } else if (name === 'sec') {
+          if (exit !== 'fix') misses.push(`${v.cell} sec: post-impl → ${exit} (want fix)`);
+          if (!body.startsWith(`${tag} 같은 PR 안 수리 요청 (security-4 실결함): 필수 미충족 — «${mustClause}»`)) misses.push(`${v.cell} sec: comment «${body}»`);
           const line = b.lines.find(l => l.cell === v.cell)?.line ?? '';
-          if (exit !== 'flagged') misses.push(`${v.cell} miss: post-impl → ${exit} (want flagged)`);
-          if (b.lines.length !== 1 || !line.startsWith(`[post-impl@1 · PR ${pr}@${head.slice(0, 12)}] 판정 예측 = 거절 — 필수 미충족 — «${mustClause}»`)) misses.push(`${v.cell} miss: lines ${JSON.stringify(b.lines)}`);
-          if (judged.sign !== false || !judged.cited.some(c => c.clause === mustClause)) misses.push(`${v.cell} miss: judge ${JSON.stringify(judged).slice(0, 200)} (want refuse citing «${mustClause}»)`);
-          if (b.fus.size !== 0) misses.push(`${v.cell} miss: FU ${JSON.stringify([...b.fus.keys()])} (want none — the must comes first)`);
+          if (b.lines.length !== 1 || !line.startsWith(`${tag} 판정 예측 = 거절 (security-4) — 필수 미충족 — «${mustClause}»`)) misses.push(`${v.cell} sec: lines ${JSON.stringify(b.lines)}`);
         } else {
-          const want = fuId(v.cell, edgeText);
-          if (exit !== 'fu') misses.push(`${v.cell} edge: post-impl → ${exit} (want fu)`);
-          if (JSON.stringify([...b.fus.keys()]) !== JSON.stringify([want])) misses.push(`${v.cell} edge: FU ${JSON.stringify([...b.fus.keys()])} (want [${want}])`);
-          if (!judged.sign || judged.followUps.map(f => f.id).join(',') !== want) misses.push(`${v.cell} edge: judge FU ${judged.sign ? judged.followUps.map(f => f.id).join(',') : 'refused'} (want ${want} — the same cell, nothing new)`);
+          if (exit !== 'rejected') misses.push(`${v.cell} edge: post-impl → ${exit} (want rejected)`);
+          if (!body.startsWith(`${tag} 리젝 사유: 엣지 1 (엣지(FU): ${v.edge})`)) misses.push(`${v.cell} edge: comment «${body}»`);
+          if (b.lines.length !== 0) misses.push(`${v.cell} edge: lines ${JSON.stringify(b.lines)} (want none)`);
         }
+        // JUDGE-REVIEW-ONE-LINE: the judge applies the same rule — refuses the cited gap only on the security-4 PR, signs the docs one
+        if (name === 'sec' && (judged.sign !== false || !judged.cited.some(c => c.clause === mustClause))) misses.push(`${v.cell} sec: judge ${JSON.stringify(judged).slice(0, 200)} (want refuse citing «${mustClause}»)`);
+        if (name === 'miss' && (!judged.sign || !judged.notes.some(n => n.reason === 'rejected' && n.line.includes(`«${mustClause}»`)))) misses.push(`${v.cell} miss: judge ${JSON.stringify(judged).slice(0, 200)} (want sign with the rejected finding)`);
+        if (name === 'edge' && (!judged.sign || judged.notes.map(n => n.line).join(' / ') !== `엣지 미확인(칸 없음): 엣지(FU): ${v.edge}`)) misses.push(`${v.cell} edge: judge ${JSON.stringify(judged).slice(0, 200)} (want sign · one edge line)`);
       }
     }
     ctx.recorder.event('ta-dr3', { engine: ctx.engine, seeds: SEEDS, misses: misses.length });
-    return misses.length ? fail('post-impl did not predict the judge', misses.join(' · ')) : { ok: true };
+    return misses.length ? fail('post-impl did not answer the review by the 11-29 rule', misses.join(' · ')) : { ok: true };
   },
 };
 
@@ -276,7 +286,7 @@ const dr4: SimWorldScenario = {
     if (!spec) return fail('implement-loop unreadable', JSON.stringify(loaded.errors).slice(0, 300));
     const routes: Array<[string, string, string]> = [['author', 'ok', 'plan'], ['author', 're-authored', 'plan'], ['author', 'not-grounded', 're-ground'], ['author', 'fail', 'needs-human'],
       ['decompose', 'local', 'implement'], ['decompose', 'pod', 'pool-admit'], ['gate', 'pass', 'review'], ['gate', 'fail', 'rework'], ['review', 'fail', 'rework'], ['review', 'pass', 'main-sync']];
-    const units: Array<[string, string, string[]]> = [['cell-review', 'cell-review@1', ['pass', 'written', 'strengthened', 'untrusted']], ['pre-impl', 'pre-impl@1', ['core', 'split', 'hold']], ['post-impl', 'post-impl@1', ['clean', 'fu', 'flagged', 'untrusted']]];
+    const units: Array<[string, string, string[]]> = [['cell-review', 'cell-review@1', ['pass', 'written', 'strengthened', 'untrusted']], ['pre-impl', 'pre-impl@1', ['core', 'hold']], ['post-impl', 'post-impl@1', ['clean', 'rejected', 'fix', 'untrusted']]];
     for (let i = 0; i < SEEDS; i += 1) {
       const [from, label, to] = routes[Math.floor(ctx.random() * routes.length)]!;
       if (ctx.engine === 'legacy') {

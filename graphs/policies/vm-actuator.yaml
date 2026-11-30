@@ -1,0 +1,42 @@
+# VM-ACTUATOR-ONE — unified VM authority and threshold policy pack (SSOT).
+# S: guardian/lease only emits card/propose (cannot start VMs), res-burst-lease had 0 activations,
+#    and legacy vm-auto thresholds (local_free == 0 && waiters >= 3 for 15m) disagreed with burst
+#    pressure and did not read RES/graph-state/leases.json -> repeated "+0 VM0" (11-29 T-1h manual start).
+# A: One policy pack read by src/res-graphs/vm-actuator-one.ts — single actuator (vm-auto),
+#    guardian/lease stays card/propose only, res-burst-lease delegates activation (0 direct starts),
+#    unified thresholds honor explicit lease requests + burst/pre-cut pressure + queue/load triggers,
+#    and PASS requires VM running + real-work exit 0 + durable result write.
+schema: 1
+
+authority:
+  single_actuator: vm-auto
+  guardian_lease_actions: [card, propose]
+  res_burst_lease_direct_activations: 0
+
+thresholds:
+  # Explicit requested leases in RES/graph-state/leases.json are honored immediately by vm-auto.
+  lease_request_honored: true
+  # Legacy queue/load triggers preserved under one policy pack.
+  queue_waiters_min: 3
+  sustain_min: 15
+  load_per_cpu_min: 1.2
+  # Aligned with graphs/policies/burst-actuators.yaml pressure_targets so burst and vm-auto agree.
+  burst_gate_wait_min: 10
+  burst_land_queue_min: 6
+  # Pre-cut T-1h window (11-29 night incident): active burst/lease pressure inside T-60m triggers vm-auto.
+  pre_cut_lead_min: 60
+  idle_stop_min: 30
+  lock_stale_min: 30
+
+real_work:
+  required: true
+  require_durable_receipt: true
+
+res_loop:
+  # RES-LOOP-STABLE: autonomous 24h closed loop (VM start/stop · new-host real-work enroll · routing · 0 human · 0 violations).
+  tick_interval_min: 15
+  max_concurrent_vms: 2
+  max_host_slots: 4
+  new_host_verify_required: true
+  idle_stop_grace_min: 30
+  horizon_hours: 24

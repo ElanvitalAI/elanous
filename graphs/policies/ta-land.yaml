@@ -1,0 +1,21 @@
+# TA-LAND-NORMALIZE (대표 11-30 05:2x «TA 정상화 … 누가 책임소재를 쥐고 있는지 … 액션이 없지 않도록») — the class table of the
+# ta-land-rate graph (graphs/triggers/ta-land-rate.yaml · kind ta-land.observe · src/kit/ta-land). The numbers live in that
+# graph's body.policies; this pack says which death classes count (the autopsy ledger's classes) and which EXISTING graph is the
+# prescription for each (the trigger registry runs it once more · first prefix match wins · `*` = the rest). The same class
+# ta_pattern_repeat times inside the window → one upstream cell owned by cell.owner (one per class · never two: a class the
+# autopsy already opened a cell for is skipped).
+include: ['land:', 'run:']
+exclude: ['run:natural-language-research']   # research runs are not TA runs (the run ledger is shared)
+prescriptions:
+  - { match: 'land:stale-head', trigger: train-manager-agent, why: '머리가 낡은 PR — 열차 관리자가 갱신·재정렬' }
+  - { match: 'land:head-moved', trigger: train-manager-agent, why: '착지 중 머리 이동 — 열차 관리자가 다시 줄 세움' }
+  - { match: 'land:stale-base', trigger: train-manager-agent, why: '낡은 base — 열차 관리자 smart-merge 갱신' }
+  - { match: 'land:merge-conflict', trigger: train-manager-agent, why: '충돌 — 열차 관리자 충돌 사건·smart-merge' }
+  - { match: 'land:base-not-main', trigger: pr-triage, why: 'base 가 main 아님 — PR 트리아지' }
+  - { match: 'land:review', trigger: judge-butler, why: '리뷰 대기·처분 — 판정 집사 줄' }
+  - { match: 'land:gh-error', trigger: land-graph, why: 'gh 일시 오류 — 착지 그래프 한 번 더' }
+  - { match: 'land:land-error', trigger: land-graph, why: '착지 오류 — 착지 그래프 한 번 더' }
+  - { match: 'land:', trigger: run-doctor-agent, why: 'RED·tsc·시험 간섭 — 런 닥터 진단·다른 호스트 재실행' }
+  - { match: 'run:', trigger: run-supervisor-agent, why: '멈춘·죽은 TA 런 — 런 슈퍼바이저 닫기·재발사' }
+  - { match: '*', trigger: autopsy-agent, why: '꼴 모름 — 부검반 재분류' }
+cell: { owner: TC, priority: P2, prefix: TA-LAND }

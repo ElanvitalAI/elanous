@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { cutReleaseBranchForRun, main as versionNodeMain, nextDevVersion } from './version-node';
+import { cutReleaseBranchForRun, devBumpTarget, main as versionNodeMain, nextDevVersion } from './version-node';
 import { createTempGitRemote } from '../../src/ux-sim/temp-git-remote';
 import { runGraph } from '../../src/graph-runner/runner';
 import { releaseGateCutoverPath } from '../../src/graph-runner/release-gate-cutover-policy.js';
@@ -1845,4 +1845,11 @@ test('gate-image-prebuild still refuses an explicit CLI --cut-commit', () => {
     if (previous === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT;
     else process.env.ELANOUS_GRAPH_CONTEXT = previous;
   }
+});
+
+test('dev-bump target = the next SCHEDULED release -dev.0 (0.3.40 → 0.4.1-dev.0) · +1 only when nothing later is scheduled', () => {
+  expect(devBumpTarget('0.3.40', ['0.3.39', '0.3.40', '0.4.2', '0.4.1'])).toBe('0.4.1-dev.0');
+  expect(devBumpTarget('0.4.9', ['0.4.10', '0.4.9'])).toBe('0.4.10-dev.0');
+  expect(devBumpTarget('0.4.1', ['0.3.40', '0.4.1'])).toBe('0.4.2-dev.0');
+  expect(devBumpTarget('0.4.1', [])).toBe('0.4.2-dev.0');
 });

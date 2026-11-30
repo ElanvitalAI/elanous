@@ -26,6 +26,13 @@ export interface GhGovernorPolicy {
     readonly graphqlPerSeatPerHour: number; readonly overrides: Readonly<Record<string, number>>;
     /** GH-BUDGET-PER-ACTOR: the inner cap — one actor (governorActor) of a seat, per rolling hour. */
     readonly graphqlPerActorPerHour: number; readonly actorOverrides: Readonly<Record<string, number>>;
+    /** LATEST-LOCAL-GIT-SOURCE safety net: global sum cap across every seat + reserved lane per rolling hour. */
+    readonly graphqlGlobalPerHour: number;
+  };
+  /** Local git single source of truth (LATEST-LOCAL-GIT-SOURCE · open-pr-snapshot.ts). */
+  readonly localGitLatest: {
+    readonly refreshIntervalSec: number; readonly staleMaxSec: number;
+    readonly fetchTimeoutSec: number; readonly prRefPrefix: string;
   };
   /** Reserved lanes: an actor listed here is metered against its lane only — never the seat ceiling or the actor cap. */
   readonly lanes: readonly GhBudgetLane[];
@@ -73,6 +80,13 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       lanes.push({ name, actors: actors as string[], graphqlPerHour: n });
     }
   }
+  const prRefPrefix = (): string => {
+    const raw = v?.local_git_latest?.pr_ref_prefix;
+    if (typeof raw !== 'string' || !/^refs\/[A-Za-z0-9._/-]+$/.test(raw) || raw.endsWith('/')) {
+      throw new Error('gh-governor policy: invalid local_git_latest.pr_ref_prefix');
+    }
+    return raw;
+  };
   return {
     snapshot: {
       ttlSec: num('open_pr_snapshot', 'ttl_sec'), staleMaxSec: num('open_pr_snapshot', 'stale_max_sec'),
@@ -86,6 +100,13 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
     budget: {
       graphqlPerSeatPerHour: num('budget', 'graphql_per_seat_per_hour', 0), overrides,
       graphqlPerActorPerHour: num('budget', 'graphql_per_actor_per_hour', 0), actorOverrides,
+      graphqlGlobalPerHour: num('budget', 'graphql_global_per_hour', 0),
+    },
+    localGitLatest: {
+      refreshIntervalSec: num('local_git_latest', 'refresh_interval_sec'),
+      staleMaxSec: num('local_git_latest', 'stale_max_sec'),
+      fetchTimeoutSec: num('local_git_latest', 'fetch_timeout_sec'),
+      prRefPrefix: prRefPrefix(),
     },
     lanes,
   };
@@ -261,16 +282,17 @@ export function graphqlUsedLastHour(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, 
   return lastHour(d).filter(r => r.s === seat && !r.ln).length;
 }
 
-export interface GraphqlUse { readonly seat: number; readonly actor: number; readonly lane: number }
-/** One ledger read → this caller's three counters for the last hour (seat ceiling · actor cap · lane). */
+export interface GraphqlUse { readonly seat: number; readonly actor: number; readonly lane: number; readonly global: number }
+/** One ledger read → this caller's four counters for the last hour (seat ceiling · actor cap · lane · global sum). */
 export function graphqlUseLastHour(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, who: GovernorWho): GraphqlUse {
+  const rows = lastHour(d);
   let seat = 0; let actor = 0; let lane = 0;
-  for (const r of lastHour(d)) {
+  for (const r of rows) {
     if (r.s === who.seat && !r.ln) seat++;
     if (rowActor(r) === who.actor && !r.ln) actor++;
     if (who.lane && r.ln === who.lane.name) lane++;
   }
-  return { seat, actor, lane };
+  return { seat, actor, lane, global: rows.length };
 }
 
 export const seatBudget = (policy: GhGovernorPolicy, seat: string): number => policy.budget.overrides[seat.toUpperCase()] ?? policy.budget.graphqlPerSeatPerHour;
@@ -366,15 +388,17 @@ export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
   // An unattributed caller (daemon · no seat) is metered, never refused — the allocation identity rule (allocation/identity.ts) —
   // unless it is a reserved-lane actor (it then has its own lane number). A lane actor is never refused by a seat or actor cap.
   const who = governorWho(d);
-  if (c.kind === 'graphql' && !c.write && (who.lane || d.seat !== 'unattributed')) {
+  if (c.kind === 'graphql' && !c.write) {
     const use = graphqlUseLastHour(d, who);
     const refuse = (what: string): Preflight => {
       appendLedger(d, { ...ledgerWho(d), k: c.kind, w: 0, l: c.label, o: 'budget' });
       return { allow: false, outcome: 'budget', message: `[gh-governor] REFUSED ${c.label} · ${what} per hour (graphs/policies/gh-governor.yaml) — 반복 조회 대신: ${GIT_ALTERNATIVES}` };
     };
+    const globalCap = d.policy.budget.graphqlGlobalPerHour;
+    if (use.global >= globalCap) return refuse(`global GraphQL budget ${use.global}/${globalCap}`);
     if (who.lane) {
       if (use.lane >= who.lane.graphqlPerHour) return refuse(`lane ${who.lane.name} (${who.actor}) GraphQL budget ${use.lane}/${who.lane.graphqlPerHour}`);
-    } else {
+    } else if (d.seat !== 'unattributed') {
       const actorCap = actorBudget(d.policy, who.actor);
       if (use.actor >= actorCap) return refuse(`actor ${who.actor} GraphQL budget ${use.actor}/${actorCap} (seat ${d.seat} ${use.seat}/${seatBudget(d.policy, d.seat)})`);
       const cap = seatBudget(d.policy, d.seat);

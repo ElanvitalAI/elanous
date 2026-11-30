@@ -155,7 +155,7 @@ export const ghProxyScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SM-GH-MIRROR-STALE-FALLBACK',
-    title: 'GitHub unreachable for the refresher past stale_fallback_min → every consumer fetches GitHub directly · GitHub back → the next tick restores the mirror',
+    title: 'Refresher failure immediately routes consumers to GitHub, including past stale_fallback_min · a successful refresh restores the mirror',
     devices: [GH_PROXY_DEVICE],
     run: (ctx) => withWorld(ctx, async (d) => {
       const root = d.tmp();
@@ -170,7 +170,7 @@ export const ghProxyScenarios: readonly SimWorldScenario[] = [
       const urlOf = (s: string) => realGit(['--git-dir', s, 'ls-remote', '--get-url', 'origin']).stdout.trim();
       const before = seats.map(urlOf);
       gh.down(true);
-      now = T0 + 5 * 60_000; // inside the window: still the mirror
+      now = T0 + 5 * 60_000; // refresh failure routes around the mirror immediately
       const t1 = mirrorTick(deps);
       const mid = seats.map(urlOf);
       now = T0 + (11 + (ctx.seed % 3)) * 60_000; // past stale_fallback_min (10)
@@ -182,9 +182,9 @@ export const ghProxyScenarios: readonly SimWorldScenario[] = [
       const t3 = mirrorTick(deps);
       const after = seats.map(urlOf);
       ctx.recorder.event('smart-merge:gh-mirror-stale', { t1: t1.outcome, t2: t2.outcome, t3: t3.outcome, fallback: st2?.fallback ?? null });
-      if (!before.every(u => u === mirror) || !mid.every(u => u === mirror)) return fail('not-mirror-before', JSON.stringify({ before, mid }));
-      if (t1.outcome !== 'fail' || t1.fresh !== true) return fail('t1', JSON.stringify(t1));
-      if (t2.outcome !== 'fail' || t2.fresh !== false || !t2.reconcile.every(r => r.change === 'to-github')) return fail('t2', JSON.stringify(t2));
+      if (!before.every(u => u === mirror)) return fail('not-mirror-before', JSON.stringify({ before }));
+      if (!mid.every(u => u === GITHUB) || t1.outcome !== 'fail' || t1.fresh !== false || !t1.reconcile.every(r => r.change === 'to-github')) return fail('t1', JSON.stringify({ mid, t1 }));
+      if (t2.outcome !== 'fail' || t2.fresh !== false || !t2.reconcile.every(r => r.change === 'none' && !r.error)) return fail('t2', JSON.stringify(t2));
       if (!fallback.every(u => u === GITHUB) || st2?.fallback !== true || !/Could not resolve host/.test(st2.lastError)) return fail('fallback', JSON.stringify({ fallback, st2 }));
       if (t3.outcome !== 'ok' || !t3.reconcile.every(r => r.change === 'to-mirror')) return fail('t3', JSON.stringify(t3));
       return after.every(u => u === mirror) && readMirrorState(deps.stateRoot)?.fallback === false ? { ok: true } : fail('restored', JSON.stringify(after));

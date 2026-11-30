@@ -1,0 +1,19 @@
+# 행정 집사 어휘 팩 (ADMIN-STEWARD-LOOP · 대표 11-30 10:5x) — read by src/kit/obligation-ledger parseObligationPack for every agent.yaml
+# on the shared kind obligation-ledger.observe whose `obligations.pack` names this file. Numbers live in the agent.yaml policies:.
+version: 1
+# 원장 위치 = 인스턴스 설정 키. The ledger is private: no path to it is ever written in the repo (this file refuses any other key
+# under ledger:). The host keeps `<loop-agents home>/<agent id>/<instance_file>` with `<instance_key>: <absolute path or ~/…>`;
+# the agent keeps `<link>` (a symlink to the ledger, in the same home) fresh so the wake condition sees an edit to the ledger.
+ledger:
+  instance_file: instance.yaml
+  instance_key: obligations_ledger
+  link: ledger.link
+card:
+  # consult = a router decision kind (src/kit/mail-route/steward-mail.yaml decisionKinds) → the COS door's ② important lane
+  # (graphs/policies/cos-door.yaml) — OP sees it in COS's decision card, not as a wake of its own.
+  kind: consult
+  # the kinds the public GitHub mirror copies (src/msg/msg-mirror-policy.ts MIRROR_EVENT_KINDS) — a card kind here is refused
+  never_kinds: [incident, decision, correction]
+statuses:
+  done: [done]                 # closes the item (no card · not counted)
+  human: [waiting-human]       # a person holds it — counts as ready inside D-7

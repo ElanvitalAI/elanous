@@ -53,7 +53,9 @@ describe('guardian pack registration', () => {
     expect(pack.scenarios.map(s => s.id)).toEqual(['GRD-PATROL-ZOMBIE', 'GRD-PATROL-RUN-FAILED', 'GRD-PATROL-LOOP-EXC', 'GRD-PATROL-UNCLASSIFIED', 'GRD-PATROL-CONCURRENT', 'GRD-PATROL-PEER-SILENT',
       'GRD-POST-SLA', 'GRD-POST-READ-NOTICE', 'GRD-POST-DORMANT', 'GRD-POST-RAIL', 'GRD-FUEL-ROUTE-NEXT', 'GRD-FUEL-ALL-DRY', 'GRD-FUEL-7DAY', 'GRD-KEYS-REAL-VS-PAUSED',
       'GRD-FUEL-SUB-FIRST', 'GRD-FUEL-NO-PAID-BYPASS', 'GRD-FUEL-NONE-CLEARS-DIRECTIVE', 'GRD-FUEL-REVIEW-NEVER-FORBIDDEN', 'GRD-KEYS-REFRESH', 'GRD-KEYS-REFRESH-FAIL', 'GRD-KEYS-USAGE-EXP',
-      'GRD-KIND-RESOURCE-CHECK-PARAMS', 'GRD-KIND-ROLLUP-PARAMS', 'BURST-ACTUATES']);
+      'GRD-KIND-RESOURCE-CHECK-PARAMS', 'GRD-KIND-ROLLUP-PARAMS', 'BURST-ACTUATES', 'GRD-KEYS-REMOTE-MIRROR', 'GRD-KEYS-REMOTE-LEASE',
+      'VM-ACTUATOR-ONE-T1H-UNIFIED', 'VM-ACTUATOR-ONE-CONCURRENT', 'VM-ACTUATOR-ONE-RESTART', 'VM-ACTUATOR-ONE-WRITE-FAIL',
+      'RES-LOOP-STABLE-24H', 'RES-LOOP-STABLE-FAULTS', 'RES-LOOP-STABLE-EDGES']);
     expect(simWorldScenarios.map(s => s.id)).toEqual(pack.scenarios.map(s => s.id));
     const table = JSON.parse(readFileSync(join(repo, 'src/ux-sim/worlds/expect/guardian.json'), 'utf8')) as { entries: Record<string, { expect: string }> };
     expect(Object.entries(table.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(pack.scenarios.map(s => `guardian/${s.id}=green`));

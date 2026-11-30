@@ -55,36 +55,57 @@ sim_evidence:
   sim_tests:
     paths: ["src/ux-sim/"]
     suffixes: [".sim.test.ts", "-sim.test.ts"]
+  # JUDGE-SYNTHETIC-AS-LIVE (대표 11-30 05:5x «합성 이벤트까지 쳐서 green 으로 인정 · 진짜 live 가 필요한 것은 많지 않아야»): the
+  # cell's own E4 run line («E4 <layer> 층 — … · 칸 <id> · … · rc 0») on one of `layers` is the same evidence as a live / ops
+  # measurement. A cell that cites NO PR and whose criterion reads as a sim / synthetic event (markers) or as a live measurement
+  # (live_markers) closes on that line alone (no_pr_cell). A cell that cites a PR still needs the baseline (same-head receipt +
+  # focused exit 0) — this never makes a code cell green without its PR.
+  synthetic_as_live:
+    layers: [test, sim, ops-synthetic]
+    live_markers: ["운영 실측", "실측", "실운영", "실가동", "운영 우주", "운영에서", "실제 사건", "실사건", "발생 대기", "회 연속", "live", "라이브", "24h", "24시간"]
+    no_pr_cell: true
+  # JUDGE-MAIN-RED-NOT-BLOCKING (11-30 10:40 · greens 0/h — four cells refused for reds main has too · 대표 «판정·증거 기준 필요 이상
+  # 빡빡 금지 · 같은 head 영수 + focused exit 0 충분»): a named scene whose every red record is red on main the same way is no gap of
+  # the cell — «main 기존 빨강 · PR 새 실패 0» on the sign line — and goes to ONE «main 빨강» cell (MAIN-RED-<scene> · owner = the
+  # seat of the PR that last changed the scene · an existing cell is merged).
+  #   known_red_verdicts  verdicts that ARE «registered red on main» (xfail = sim-world-expect.json expect red with its redReason)
+  #   baseline_run_id     a main baseline run («main-<head12>-s<seed>-<scene>» under the same roots) — counts only on a main commit
+  #                       that does not carry the cell's PR, for the same scene · engine · verdict · observedReason
+  # The receipt's focused stage red only on main-also failures (pregate focusedBaseline newFailures [] · FOCUSED_PREEXISTING_ONLY)
+  # is «focused exit 0» here too (sim_tests) — the same rule as green_rules.focused_ok preexisting-on-main.
+  main_red:
+    known_red_verdicts: [xfail]
+    baseline_run_id: "main-{head12}"
 
 # A «must unmet» from the LLM refuses the sign only when the judgment cites BOTH:
 #   clause       — the exact criterion text that is unmet (a verbatim substring of the requirement)
 #   evidence_gap — gap «contradicted» with the evidence ids that show it is NOT met (e.g. the PR's files never touch it)
 # Anything less («not shown» · no clause · no evidence id · a clause that is not in the criterion) is an unverified part:
-# the baseline signs and the part becomes the FU below (미재현 추론 = FU).
+# the baseline signs and the part becomes one line on the signed cell (미재현 추론 = 근거 줄 · 새 칸 없음).
 refuse_must_unmet_when:
   gap: contradicted
   requires: [clause, evidence_ids]
 
-# What the butler does when the LLM layer cannot judge. sign-with-fu = sign on the baseline + one FU cell «<cell>-FU».
+# What the butler does when the LLM layer cannot judge. sign-with-note = sign on the baseline + ONE line on the signed
+# cell's own sign line naming the unverified part. NO-AUTO-PAPER-CELLS (대표 11-29 17:0x «엣지 FU 는 만들지 않는다» ⊕ 11-22
+# «같은 head 영수 + focused exit 0 충분»): no «{cell}-FU» · «{cell}-E4» · «{cell}-FU-<hash>» cell is ever created by a sign —
+# 0.4.1 had 140 of 216 cells made this way (E4 93 · edge FU 41). A missing E4 is the line «E4 대기» on the same cell; the
+# butler runs the evidence command itself later and the run's E4 line lands on that same cell (src/judge-butler/body.ts).
 fallback:
-  empty_criterion: sign-with-fu           # no doneCriterion on the cell
-  judge_unavailable: sign-with-fu         # no judge port · LLM error/timeout/quota · forbidden provider routed
-  decomposition_uncertain: sign-with-fu   # decomposition rejected by its own review · malformed · no must segment
-  judgment_untrusted: sign-with-fu        # malformed judgment · wrong row count · invented evidence id
-  must_unmet_uncited: sign-with-fu        # «must unmet» without clause + contradicting evidence
+  empty_criterion: sign-with-note           # no doneCriterion on the cell
+  judge_unavailable: sign-with-note         # no judge port · LLM error/timeout/quota · forbidden provider routed
+  decomposition_uncertain: sign-with-note   # decomposition rejected by its own review · malformed · no must segment
+  judgment_untrusted: sign-with-note        # malformed judgment · wrong row count · invented evidence id
+  must_unmet_uncited: sign-with-note        # «must unmet» without clause + contradicting evidence
 
-follow_up:
-  id: "{cell}-FU"                         # one FU per cell (the edge FUs of a trusted split keep «{cell}-FU-<hash>»)
-  priority: P2
-  # FU-FLOOD (OP 11-28 · replay: 48 signs → 48 new «-FU»): these kinds add ONE evidence line to the cell's existing
-  # «{cell}-E4» FU — created (E4 form) only when absent · a re-sign adds no cell. Other kinds keep «{cell}-FU».
-  fold_into_e4: [must_unmet_uncited, decomposition_uncertain]
-  # new FU cells the criterion path may create in one butler tick; over it the sign waits for the next tick (no JUD mail)
-  max_new_per_tick: 3
-  titles:
-    e4: "{cell} — E4 sim/test-universe evidence (green signed on same-head receipt + focused exit 0; 판정 미확인 부분 = 근거 줄)"
-    empty_criterion: "{cell} — doneCriterion 채우기 (판정 집사가 같은 head 영수 + focused exit 0 으로 서명 · 기준이 비어 있었다)"
-    unverified: "{cell} — 판정 미확인 부분 검증: {detail} (서명 근거 = 같은 head 영수 + focused exit 0 · 미재현 추론 = FU)"
+# NO-AUTO-PAPER-CELLS ① (OP 11-30 06:2x · 대표 11-29 «과한 리뷰 지적 리젝 후 머지 · 보안4 실결함만») — a cited must gap (refuse_must_unmet_when)
+# refuses ONLY when the PR it cites is in a same-PR-fix class; any other cited gap signs with «리젝된 지적 N» on the sign line.
+# The judge butler and the dev-review post-impl share this one judgment (src/kit/requirement-judge/same-pr-fix.ts).
+#   security-4  — src/judge-butler/done-when.ts security4Hits (graphs/policies/security4-paths.yaml) ⊕ Terra security findings · not here
+#   data-loss · money — path regexes below («정규식 · 후속»: no file-class ledger / ownership table exists to read instead)
+same_pr_fix:
+  data_loss_paths: ['(^|/)migrations?/', 'src/release-loop/checklist[^/]*\.ts$', 'src/msg/msg-store[^/]*\.ts$', '(^|/)[^/]*(ledger|store)[^/]*\.ts$']
+  money_paths: ['(^|/)(billing|payments?|credits?|pricing|metering|topup)[^/]*(/|\.ts$)']
 
 # The judge LLM (decomposition · its review · the judgment). Explicit routing: the provider comes from the role's configured
 # provider (config.roleLlm.<role>), the tier is pinned here and never below min_tier (codex: better = gpt-6.1-terra medium).
@@ -96,3 +117,11 @@ judge_llm:
   reasoning: medium
   timeout_ms: 90000
   forbid: ["glm", "zai", "z-ai", "zhipu"]
+
+# Default lifetime of newly created HOLDs; explicit TTLs remain supported (JUDGE-LOAD-REDUCTION §0b · J10).
+hold:
+  ttl_min: 120
+  escalate_to: OP
+
+# Expiring policy restrictions; no restriction when the list is empty.
+restrictions: []

@@ -109,6 +109,9 @@ export interface AttachAppDeps {
   /** ELS-ZAXIS S2: the els server's overlay stack, pushed on change (never polled). The client draws it and routes input through
    *  it but never edits its copy: a click or Esc goes back to the server as an act. Absent = no overlays (an older server, tests). */
   readonly overlays?: OverlayDeps;
+  /** REMOTE-HAND-HND-POOL: seat-roles.yaml `display` names («🖐️ HAND-07» · «🛰️ HAND-21 · minim5») and the hands' home space for a
+   *  remote hand whose host names none. Absent = plain ids, remote hands homed by their own space name only (tests). */
+  readonly seatDisplay?: { readonly name: (seat: string, host?: string) => string | undefined; readonly hands?: { readonly isHand: (seat: string) => boolean; readonly home: string } };
   readonly remote?: { readonly list: () => Promise<ElsResult>; readonly read: (address: string) => Promise<ElsResult>;
     /** REMOTE-PANE-SIZE: set the remote pane's PTY to this viewer's pane area (the remote SIGWINCH). */
     readonly resize?: (address: string, cols: number, rows: number) => Promise<ElsResult> };
@@ -220,6 +223,12 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     try { deps.memory.save({ sidebar: sidebarOpen, ...(lastLocal ? { lastPane: lastLocal } : {}), ...(groupFolds.size > 0 ? { groupFolds: Object.fromEntries(groupFolds) } : {}), ...(activeOnly ? { activeOnly } : {}) }); } catch { /* the view works without its memory */ }
   };
   // SIDETAB-LOOP-AGENTS-FU: a loop tab's state = its trigger's (exception → failed/red) in the side list, tab row and tiles.
+  // REMOTE-HAND-HND-POOL ③: the display name rides on the row (the view draws it instead of the id · the id stays the key).
+  const withDisplay = (list: PaneRow[]): PaneRow[] => {
+    const name = deps.seatDisplay?.name;
+    if (!name) return list;
+    return list.map((row) => { const display = row.seat ? name(row.seat, row.remote) : undefined; return display ? { ...row, display } : row; });
+  };
   const everyRow = (): PaneRow[] => withLoopStates([...rows, ...remoteRows], deps.loopFacts?.facts());
   // ELS-MOUSE (OP #100984): 마우스 해석용 마지막 배치 + 스크롤백 히스토리/오프셋
   // ELS-NARROW-TAB-DROPDOWN: under NARROW_BELOW_COLS the top row is «emoji tab ▾»; open, the tab list is drawn under it.
@@ -1134,7 +1143,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       // ELS-REMOTE-MARKER: a host reported down keeps its last known panes in the list (dimmed «?»), so they do not
       // silently vanish; they are replaced as soon as the host answers again. A failed list as a whole still drops them.
       const wasRemote = remoteRows.some(row => row.pane === selected);
-      const fresh = parseRemoteRows(answer.message);
+      const fresh = withDisplay(parseRemoteRows(answer.message, deps.seatDisplay?.hands));
       remoteEmpty = [...emptyRemoteCoordinators(answer.message, fresh), ...remoteEmpty
         .filter((space) => downHosts.has(space.remote) && !fresh.some((row) => row.wsId === space.wsId))
         .map((space) => ({ ...space, stale: true }))];
@@ -1167,7 +1176,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     everListed = true;
     if (selectedEmpty && selectedEmpty === emptyFocusPending) flushEmptyFocus();
     const before = rows;
-    rows = parsePaneRows(answer.message);
+    rows = withDisplay(parsePaneRows(answer.message));
     popupRows = rows.filter(isPopupRow);                         // ELS-POPUP-TERM: the reserved workspace stays out of every view
     rows = rows.filter((row) => !isPopupRow(row));
     lsAnswer = answer.message;

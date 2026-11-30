@@ -166,7 +166,9 @@ test('routing table: the built-in hand-routes.yaml reads with no problems and na
   expect([...t.relievedRungs].sort()).toEqual(['OP', 'TC']);
   expect(t.roots.hold).toEqual({ owner: { kind: 'address', address: 'JUDGE-BUTLER' } });
   expect(t.roots.env).toEqual({ owner: { kind: 'address', address: 'GUARDIAN' } });
-  expect(t.roots['cell-scope']).toEqual({ owner: { kind: 'cell-owner', otherwise: { kind: 'keep' } } });
+  expect(t.roots['cell-scope']).toEqual({ owner: { kind: 'cell-owner', otherwise: { kind: 'address', address: 'DSP' } } });
+  expect(t.roots.dispatch).toEqual({ owner: { kind: 'address', address: 'DSP' } }); // DSP-DISPATCHER 11-30
+  expect(t.poolHandKeepTo).toBe('TC');
   expect(t.roots['design-decision']).toEqual({ owner: { kind: 'keep' } });
   expect(t.causes.hold).toBe('hold');
   expect(t.dedupeWindowMs).toBe(1_800_000);
@@ -193,15 +195,15 @@ test('routing table: an override replaces a section · a broken file or wrong ve
   expect(routeHandBlock({ seat: 'TC-H-1', defaultTo: 'TC', reason: 'TOOL_DENIED', detail: 'x' }, undefined, { table: EMPTY_HAND_ROUTES })).toMatchObject({ to: 'TC', rerouted: false });
 });
 
-test('HOLD → JUDGE-BUTLER · cell scope → the cell owner (asking seat owns it → TC fallback) · design keeps TC', () => {
+test('HOLD → JUDGE-BUTLER · cell scope → the cell owner (asking seat owns it → DSP · DSP-DISPATCHER) · design keeps TC', () => {
   const owners: Record<string, string> = { 'CELL-A': 'UX', 'CELL-B': 'TC-H-POOL-1/note' };
   const cellOwnerOf = (c: string): string | null => owners[c] ?? null;
   expect(routeHandBlock({ seat: 'TC-H-POOL-1', defaultTo: 'TC', cause: 'hold', detail: 'is the TC HOLD on my cell still on?' })).toMatchObject({ to: 'JUDGE-BUTLER', root: 'hold', by: 'cause', rerouted: true });
   expect(routeHandBlock({ seat: 'TC-H-POOL-1', defaultTo: 'TC', cause: 'cell-scope', detail: 'is the PWA path in scope?', cell: 'CELL-A' }, undefined, { cellOwnerOf }))
     .toMatchObject({ to: 'UX', root: 'cell-scope', rerouted: true });
   expect(routeHandBlock({ seat: 'TC-H-POOL-1', defaultTo: 'TC', cause: 'cell-scope', detail: 'scope?', cell: 'CELL-B' }, undefined, { cellOwnerOf }))
-    .toMatchObject({ to: 'TC', rerouted: false });
-  expect(routeHandBlock({ seat: 'TC-H-POOL-1', defaultTo: 'TC', cause: 'cell-scope', detail: 'scope?', cell: 'CELL-X' }, undefined, { cellOwnerOf }).to).toBe('TC');
+    .toMatchObject({ to: 'DSP', rerouted: true });
+  expect(routeHandBlock({ seat: 'TC-H-POOL-1', defaultTo: 'TC', cause: 'cell-scope', detail: 'scope?', cell: 'CELL-X' }, undefined, { cellOwnerOf }).to).toBe('DSP');
   expect(routeHandBlock({ seat: 'TC-H-POOL-1', defaultTo: 'TC', reason: 'HUMAN_DECISION', detail: 'which design' }).to).toBe('TC');
   expect(handAskRef('env', 'cell-a')).toBe('hand-ask:env:CELL-A');
   expect(handAskRef('hold', null)).toBe('hand-ask:hold:*');
@@ -210,7 +212,7 @@ test('HOLD → JUDGE-BUTLER · cell scope → the cell owner (asking seat owns i
 test('classifier words come from the table: the Jev choice criteria are the YAML words ⊕ unclear', () => {
   const q = handJevQuestion();
   expect(q.type).toBe('choice');
-  expect(Object.keys((q as { criteria: Record<string, string> }).criteria)).toEqual(['wip', 'jud', 'hold', 'guardian', 'autocontinue', 'approval', 'runstate', 'policy', 'cell', 'decision', 'unclear']);
+  expect(Object.keys((q as { criteria: Record<string, string> }).criteria)).toEqual(['wip', 'jud', 'hold', 'guardian', 'autocontinue', 'approval', 'runstate', 'policy', 'cell', 'assign', 'decision', 'unclear']);
   expect((q as { criteria: Record<string, string> }).criteria.hold).toContain('a HOLD / freeze');
   expect(readHandRoutes([BUILTIN_HAND_ROUTES_FILE]).classifierMinProbability).toBe(0.5);
 });
@@ -268,10 +270,21 @@ test('ask identity cell: explicit cell · named cells (not mail ids · not the s
   expect(handAskCell({ seat: 'TC-H-1', detail: 'nothing named' })).toBeNull();
 });
 
-test('plan-limit is structured: cause plan-limit → auto-continue root (no classifier) · stays at the leader for the 행정관', async () => {
+test('plan-limit is structured: cause plan-limit → auto-continue root (no classifier) · goes to DSP (the dispatcher · was HAND-STEWARD), not the leader', async () => {
   const input = { seat: 'TC-H-CX-7', defaultTo: 'TC', reason: 'HUMAN_DECISION', cause: 'plan-limit', detail: 'plan-limit · auto-continue cap 10/10' };
   expect(classifyHandBlock(input)).toEqual({ root: 'auto-continue', by: 'cause' });
   expect(await resolveHandRoot(input, async () => 'env')).toEqual({ root: 'auto-continue', by: 'cause' }); // Jev never asked
-  expect(routeHandBlock(input)).toMatchObject({ to: 'TC', root: 'auto-continue', rerouted: false });
+  // PLAN-LIMIT-NO-OP-MAIL (대표 11-30 06:5x) — a fixed-answer family never lands at the coordinator rung (OP · TC).
+  expect(routeHandBlock(input)).toMatchObject({ to: 'DSP', root: 'auto-continue', rerouted: true });
   expect(pickHandRoot({ type: 'choice', probabilities: { autocontinue: 0.9, guardian: 0.1 } })).toEqual({ root: 'auto-continue', word: 'autocontinue', p: 0.9 });
+});
+
+test('DSP-DISPATCHER (CEO 11-30 10:0x): a pool hand\'s technical ✋ → TC · an assignment ✋ → DSP · a coordinator\'s own ✋ keeps its rung', () => {
+  const pool = (s: string) => s.startsWith('HAND-');
+  expect(routeHandBlock({ seat: 'HAND-13', defaultTo: 'OP', reason: 'HUMAN_DECISION', detail: 'which design' }, undefined, { isPoolHand: pool })).toMatchObject({ to: 'TC', root: 'design-decision', rerouted: true });
+  expect(routeHandBlock({ seat: 'HAND-13', defaultTo: 'OP', reason: 'DEPENDENCY_WAIT', detail: 'x' }, { root: 'ambiguous', by: 'classifier' }, { isPoolHand: pool }).to).toBe('TC');
+  expect(routeHandBlock({ seat: 'HAND-13', defaultTo: 'OP', reason: 'DEPENDENCY_WAIT', detail: '일감 0 — next cell?' }, { root: 'dispatch', by: 'classifier' }, { isPoolHand: pool })).toMatchObject({ to: 'DSP', root: 'dispatch', rerouted: true });
+  expect(routeHandBlock({ seat: 'HAND-13', defaultTo: 'TC', reason: 'DEPENDENCY_WAIT', detail: 'claimed twice?' }, { root: 'dispatch', by: 'classifier' }, { isPoolHand: pool }).to).toBe('DSP');
+  expect(routeHandBlock({ seat: 'UX', defaultTo: 'OP', reason: 'HUMAN_DECISION', detail: 'which layout' }, undefined, { isPoolHand: pool }).to).toBe('OP');
+  expect(routeHandBlock({ seat: 'HAND-13', defaultTo: 'JUD', reason: 'HUMAN_DECISION', detail: 'x' }, undefined, { isPoolHand: pool }).to).toBe('JUD'); // not a relieved rung
 });

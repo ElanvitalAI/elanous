@@ -1298,7 +1298,8 @@ async function runOneTurn(
   try {
     const recall = (require('../seat-memory/seat-memory-layers.js') as typeof import('../seat-memory/seat-memory-layers.js'))
       // CEO-UTTERANCE-TAGGED-LAST ⑦ — keyed on the person's line only (a bundle keys on mail bodies, never on harness lines).
-      .seatMemoryRecallText({ cwd: getSessionCwd(), userText: (require('../session/human-envelope.js') as typeof import('../session/human-envelope.js')).recallKeyText(userText, from?.kind), sessionId });
+      // CONTEXT-MEMORY-UPGRADE — pass active provider:model so a mid-session model switch re-delivers recalled memories.
+      .seatMemoryRecallText({ cwd: getSessionCwd(), userText: (require('../session/human-envelope.js') as typeof import('../session/human-envelope.js')).recallKeyText(userText, from?.kind), sessionId, modelKey: `${cfg.llm.provider}:${cfg.llm.model ?? ''}` });
     if (recall) userImages.unshift({ type: 'text', text: recall });
   } catch { /* 회상만 빠진다 */ }
   const surfaceRunId = onJsonMessageBlock ? randomUUID() : undefined;

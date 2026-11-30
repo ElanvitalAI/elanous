@@ -151,6 +151,18 @@ test('a non-RLA supervisor completes the ARG lifecycle only with matching graph 
       from: retry.from, to: retry.to, eventId: 'host-reservation-watch-failed', subscriberId: loopId,
     })]);
 
+    for (const cap of [0, 1, 2, 3] as const) {
+      const state: ArgMutationState = { graphRevision: initialRevision, adaptiveGraphEdges: [], adaptiveGraphVocabulary: [], effectiveCap: cap };
+      const gated = await runArgSupervisorTick({ loopPath, root, targetGraphId: 'release-loop',
+        targetRunId: `cap-run-${cap}`, gateEventId: `cap-event-${cap}`,
+        graphRevision: initialRevision, operation: 'reroute', mutableState: state, ports });
+      expect(gated.resultType).toBe(cap < 2 ? 'input_required' : 'complete');
+      expect(state.adaptiveGraphEdges?.length).toBe(cap < 2 ? 0 : 1);
+      const ledger = readLedger(root);
+      expect(ledger.some(row => row.gateEventId === `cap-event-${cap}` && row.verb === 'apply' &&
+        row.outcome === (cap < 2 ? 'input_required' : 'ok'))).toBe(true);
+    }
+
     writeFileSync(loopPath, genericLoopSource.replace(loopId, 'invalid-identity'));
     const invalidState: ArgMutationState = { graphRevision: initialRevision, adaptiveGraphEdges: [], adaptiveGraphVocabulary: [] };
     await expect(runArgSupervisorTick({ loopPath, root, targetGraphId: 'release-loop',

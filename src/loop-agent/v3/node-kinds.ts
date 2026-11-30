@@ -9,6 +9,11 @@
 
 import { FLEET_POLICY_NAMES } from '../../kit/fleet-audit/policy-names.js';
 import { CANARY_POLICY_NAMES } from '../../kit/canary/policy-names.js';
+import { TAB_POLICY_NAMES } from '../../kit/tab-health/index.js';
+import { TA_LAND_POLICY_NAMES } from '../../kit/ta-land/index.js';
+import { ORG_CHANGE_POLICY_NAMES } from '../../kit/org-change/index.js';
+import { OBLIGATION_POLICY_NAMES } from '../../kit/obligation-ledger/policy-names.js';
+import { REVIEW_LOOP_POLICY_NAMES } from '../../kit/review-loop/policy-names.js';
 
 /** Policies each v3 hook node reads (LOOP-AGENT-V3-SMART) — lint refuses an agent.yaml with the hook but not the policy. */
 export const HOOK_POLICIES = {
@@ -51,7 +56,7 @@ export const SUPERVISOR_BODY_POLICIES: Readonly<Record<string, readonly string[]
   'silence-watch': ['sla_min', 'sla_min_op', 'lookback_h', 'page_rows', 'pages_max', 'notice_close_max'],
   'train-manager': ['churn_window_min'],
   'release-rocket': ['grace_min', 'waiver_window_min'],
-  'hand-steward': [],
+  'hand-steward': ['claim_start_min', 'idle_floor_hands', 'idle_floor_min'],
   'fed-analyst': ['window_min', 'publish_slack_min', 'prose_llm_per_tick', 'op_inbound_per_h_max', 'machine_ratio_max_pct', 'edge_min_requests', 'edge_answer_min_pct',
     'dormant_edges_max', 'hand_to_tc_per_h_max', 'coord_eigen_max_pct', 'hand_stale_min', 'lands_per_h_min', 'greens_per_h_min', 'recheck_min'],
 };
@@ -118,6 +123,68 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     describe: 'build canary (kit/canary) — install.json swap → pack probes vs the previous build inside the watch window (confirm re-reads) → rollback once per sha (existing door ⊕ restart doors ⊕ OP card with prev..new suspects) · limit / unknown target / false rollback → one OP card',
     needsKpis: ['canary_fail_to_rollback_minutes'],
     needsPolicies: ['subject_lost_ticks', ...CANARY_POLICY_NAMES],
+  },
+  // HAND-TAB-NORMALIZE (대표 11-30 05:2x): hand tab health as ONE shared kind — fed snapshot rows → kit/tab-health → restart on the
+  // same session (seat-control migrate · exited → --resume) → one work-next wake → an incident after N restarts (tab-health-kind.ts).
+  'tab-health.observe': {
+    kind: 'tab-health.observe', status: 'ready', step: 'observe',
+    describe: 'hand tab health (kit/tab-health) — old build · mail watch · stuck queue · no turn · failed turn · exited → same-session restart (≤ per tick · working hands never) → one eln work next wake → incident (GUARDIAN · OP) after N restarts',
+    needsKpis: ['hand_tab_healthy'],
+    needsPolicies: ['subject_lost_ticks', ...TAB_POLICY_NAMES],
+  },
+  // TA-LAND-NORMALIZE (대표 11-30 05:2x): TA run → landed rate as ONE shared kind — finish metrics ⊕ autopsy classes → prescription
+  // (the class's graph refired) → same class N× → one upstream cell (graphs/policies/ta-land.yaml · ta-land-kind.ts).
+  'ta-land.observe': {
+    kind: 'ta-land.observe', status: 'ready', step: 'observe',
+    describe: 'TA land rate (kit/ta-land) — 24h landed self-impl PRs ÷ launched harness runs · death classes from the autopsy ledger → prescription graph refired once per class episode → same class N× → one upstream cell (owner from the pack)',
+    needsKpis: ['ta_land_rate'],
+    needsPolicies: ['subject_lost_ticks', ...TA_LAND_POLICY_NAMES],
+  },
+  // ORG-CHANGE-ALWAYS-TO-OP (대표 11-30 11:0x «주요 보직 변경 등은 OP 가 무조건 알게» · «배치도 그렇고요 els»): 보직·배치 변경 as ONE
+  // shared kind — canon landings (YAML key diff) ⊕ ops ledgers ⊕ els layout → OP card (COS ①) ⊕ HQ bus ⊕ pinned memory card (org-change-kind.ts).
+  'org-change.observe': {
+    kind: 'org-change.observe', status: 'ready', step: 'observe',
+    describe: '보직·배치 변경 (kit/org-change · graphs/policies/org-change.yaml) — main first-parent landings × canon YAML keys (seat-roles · org-map · agent.yaml · 주소록 · ✋ 사다리) ⊕ ops ledgers ⊕ els journal/layout audit → one OP card per PR / command / actor batch (COS ① urgent) ⊕ HQ bus decision ⊕ org-current memory card · unseen → one re-notify → incident (AUD) · hand tabs → DSP ledger',
+    needsKpis: ['org_change_unseen'],
+    needsPolicies: ['subject_lost_ticks', ...ORG_CHANGE_POLICY_NAMES],
+  },
+  // QA-LEDGER-3H-RETRO (대표 11-30 09:3x · 10:0x 4h): the question ⊕ answer ledger (a view over ✋ · blocks · mail · judge · land) →
+  // L4 shapes → L5 leverage → L6 hypotheses → rule-promotion ⊕ upstream-cell proposals ⊕ the COS card · 21:00 the daily (qa-retro-kind.ts).
+  'qa-retro.observe': {
+    kind: 'qa-retro.observe', status: 'ready', step: 'observe',
+    describe: 'question retro (kit/qa-ledger) — every window_h: questions by structured shape (top N) · what vanishes with each · which door/policy/owner is missing → fixed-answer rule proposals (same shape ≥ promote_min · one answer) ⊕ upstream cell proposals to BRD (cell-door lint) ⊕ one COS card to OP (five «체계 회의» lines) · daily_hour: the org/KPI daily',
+    needsKpis: ['questions_per_land'],
+    needsPolicies: ['subject_lost_ticks'],
+  },
+  // OP-CHIEF-OF-STAFF (대표 11-30 06:1x «OP 비서실장 · 지능 있는 루프 에이전트»): a recipient seat's queue as ONE shared kind — unacked
+  // ledger mail ⊕ open ✋ → pass · answer (pack rule inside the authority ceiling) · close · fold (one card) · brief (one mail ⊕
+  // a decision-bus pointer) · 대표 원문 → 소화 초안 (src/loop-agent/v3/mail-queue-kind.ts ⊕ graphs/policies/<mail_queue.pack>.yaml).
+  'mail-queue.observe': {
+    kind: 'mail-queue.observe', status: 'ready', step: 'observe',
+    describe: 'recipient queue (unacked mail ⊕ open ✋) → structured class first · Jev closed choice for the rest (down → brief) · answer by pack rule (✋ ladder resolve · writer-check · block table) · fold → one card · brief → one mail ⊕ decision-bus pointer · close via the handled-by door (proxy-ack) · 👑 ceo-request → digest draft card · OUTCOME probes',
+    needsKpis: ['op_queue_depth'],
+    needsPolicies: ['subject_lost_ticks', 'steward_tick_every_min', 'jev_calls_per_tick', 'brief_llm_per_hour', 'crown_drafts_per_tick', 'outcome_after_min', 'kpi_window_h', 'state_keep_h'],
+    acts: ['answer', 'brief', 'fold', 'close', 'crown-draft', 'reopen'],
+  },
+  // ADMIN-STEWARD-LOOP (대표 11-30 10:5x «ADMIN 은 2번 — 루프 에이전트로»): a deadline ledger as ONE shared kind — the ledger location is an
+  // instance setting (never the repo) · confirmed dates → D-30·D-7·D-1 preparation cards · unknown dates → a weekly question batch ·
+  // every card is one mail to the L0 (src/loop-agent/v3/obligation-kind.ts ⊕ kit/obligation-ledger ⊕ graphs/policies/<pack>.yaml).
+  'obligation-ledger.observe': {
+    kind: 'obligation-ledger.observe', status: 'ready', step: 'observe',
+    describe: 'deadline ledger (kit/obligation-ledger) — instance setting → ledger read only → confirmed due: one preparation card per rung (evidence paths ⊕ human steps in order) · past due: one check card · unknown due: one question batch per question_every_days · cards = mail to the L0 (pack card kind · never a mirrored kind) · ledger and documents never written',
+    needsKpis: ['deadline_missed'],
+    needsPolicies: ['subject_lost_ticks', ...OBLIGATION_POLICY_NAMES],
+    acts: ['prep-card', 'overdue-card', 'questions'],
+  },
+  // JUD-LOOP-REVIEW (대표 11-30 18:4x · 판정국 루프화 · REVIEW-1 탭 흡수): the land graph's review-required PRs → one review each inside the
+  // review slot cap (ReviewSlotLedger) with the review-mix reviewer minus overloaded ones · triage = security-4 real defects bind, the
+  // rest is rejected as over-strict · none left → one delta-waiver card to the L0 (src/loop-agent/v3/review-loop-kind.ts ⊕ kit/review-loop).
+  'review-loop.observe': {
+    kind: 'review-loop.observe', status: 'ready', step: 'observe',
+    describe: 'review loop (kit/review-loop) — land graph review-required rows → reviews inside the slot cap · reviewer = review-mix (Terra:Claude ACP sticky by PR) minus overload_streak_max overloads → the other half → grok under cap → delta-waiver card to the L0 · triage: security-4 must → author · rest rejected (reason) ⊕ edge FU class · no result in no_result_min → stop ⊕ retry once → incident · GLM never',
+    needsKpis: ['review_waiting'],
+    needsPolicies: ['subject_lost_ticks', ...REVIEW_LOOP_POLICY_NAMES],
+    acts: ['review', 'settle', 'waiver-card'],
   },
   'judge-butler.tick': {
     kind: 'judge-butler.tick', status: 'ready',

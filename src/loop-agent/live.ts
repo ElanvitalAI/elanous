@@ -45,7 +45,9 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
   const mail = (key: string, to: string, body: string, kind = 'request'): number | null => {
     try {
       const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
-      const w = appendOnce(openStore(), key, () => ({ from: card.address, to, body, kind, intent: kind === 'info' || kind === 'status' ? 'info' : 'decision', refs: [key.slice(0, 200)] }));
+      // LOOP-TAB-PARITY ⓓ: every loop mail leaves as ONE line with an evidence id (voice-line.ts · the provenance key when none is named)
+      const { loopVoiceLine } = require('./voice-line.js') as typeof import('./voice-line.js');
+      const w = appendOnce(openStore(), key, () => ({ from: card.address, to, body: loopVoiceLine(body, [key.slice(0, 120)], 8_000), kind, intent: kind === 'info' || kind === 'status' ? 'info' : 'decision', refs: [key.slice(0, 200)] }));
       return w.fresh ? w.mail.id : null;
     } catch { return null; }
   };
@@ -69,15 +71,25 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
     // INCIDENT-ONE-OWNER-CLOCK ⊕ LOOP-AGENT-V3-CLOSED-LOOP: the shared incident ledger (kit/incident) — ladder mails go out
     // through this agent's deduped mail port, the 대표 rung is one decision card. A broken policy file → no port (v2 tick).
     ...liveIncidentPort(stateRoot, (key, to, body) => post(key, to, body, 'request')),
+    // LOOP-READ-INCIDENT: one context-bus line (type status · deduped by key) — the read-failure incident's open / close line
+    busLine(line) {
+      try {
+        const { busPost } = require('../op-context-bus/bus.js') as typeof import('../op-context-bus/bus.js');
+        busPost(stateRoot, { type: 'status', from: card.address, body: line.body, refs: line.refs, key: line.key }, { space: line.space });
+      } catch { /* fail-open: the incident ledger ⊕ its owner mail are the fact */ }
+    },
     close() { try { (store as { close(): void } | null)?.close(); } catch { /* closed */ } },
   };
 }
 
-function liveIncidentPort(stateRoot: string, mail: (key: string, to: string, body: string) => unknown): { incidents?: import('../kit/incident/index.js').IncidentIo } {
+function liveIncidentPort(stateRoot: string, mail: (key: string, to: string, body: string) => unknown): { incidents?: import('../kit/incident/index.js').IncidentIo; outcomes?: import('../kit/outcome-check/index.js').OutcomePorts } {
   try {
     const k = require('../kit/incident/live.js') as typeof import('../kit/incident/live.js');
     const io = k.liveIncidentIo(stateRoot, mail);
-    return io ? { incidents: io } : {};
+    if (!io) return {};
+    // OUTCOME-CHECK-ONE: the generic contract probe's sources (files · ledgers · JSON · receipts) — fail-soft to «미측정»
+    const o = require('../kit/outcome-check/live.js') as typeof import('../kit/outcome-check/live.js');
+    return { incidents: io, outcomes: o.liveOutcomePorts(stateRoot) };
   } catch { return {}; }
 }
 
@@ -109,23 +121,7 @@ export async function liveJournalRollup(id: string, now = new Date()): Promise<s
   } catch { return []; } finally { try { (store as { close(): void } | null)?.close(); } catch { /* closed */ } }
 }
 
-/** Mail to the agent's own address (alias loop:<id>) not yet answered by it, newest 6 h, ✋ hand mail excluded — the voice
- *  answers these on each tick (≤ max per tick), the reply goes back as `kind: reply` with `replyTo`. */
-export interface MailInbox { pending(nowMs: number, max?: number): import('./runtime.js').VoiceMessage[]; reply(msg: import('./runtime.js').VoiceMessage, text: string, refs: readonly string[]): number | null }
-export function mailInbox(address: string, store: import('../msg/msg-store.js').MsgStore, lookbackMs = 6 * 3_600_000): MailInbox {
-  return {
-    pending(nowMs, max = 5) {
-      const rows = store.db.query(`SELECT id, sender, body, created_at, refs_json FROM msg_messages m WHERE recipient = ? AND sender != ? AND created_at >= ?
-        AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id) ORDER BY id ASC LIMIT 20`)
-        .all(address, address, new Date(nowMs - lookbackMs).toISOString(), address) as Array<{ id: number; sender: string; body: string; created_at: string; refs_json: string | null }>;
-      return rows.filter(r => !/"block:/u.test(r.refs_json ?? '')).slice(0, max)
-        .map(r => ({ id: r.id, from: r.sender, body: r.body, at: r.created_at, channel: 'mail', thread: `mail:${r.sender}` }));
-    },
-    reply(msg, text, refs) {
-      try { return store.post({ from: address, to: msg.from, body: text, kind: 'reply', replyTo: Number(msg.id), refs: [...refs].slice(0, 12) }).id; } catch { return null; }
-    },
-  };
-}
+// The agent's own mail (address · loop:<id>) is answered by the shared door src/loop-agent/own-inbox.ts (LOOP-TAB-PARITY).
 
 /** Open the live msg store once (callers close it). */
 export function openLiveStore(): import('../msg/msg-store.js').MsgStore {

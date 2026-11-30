@@ -58,7 +58,7 @@ export async function runWorkAnswerCli(cells: readonly string[], opts: WorkAnswe
   }
   // Batch by pattern.
   const pattern = opts.pattern?.trim().toUpperCase();
-  if (pattern && !['A', 'B', 'C', 'D'].includes(pattern)) { console.error('work answer: --pattern is one of A · B · C · D'); return 2; }
+  if (pattern && !['A', 'B', 'C', 'D', 'E', 'F'].includes(pattern)) { console.error('work answer: --pattern is one of A · B · C · D · E · F'); return 2; }
   if (pattern && opts.all) {
     const rows = liveBlockAnswerSweep({ on: seat, pattern, anyRecipient: true, by: seat, source: 'work-answer', now });
     const n = rows.filter((r) => r.written).length;
@@ -73,6 +73,6 @@ export async function runWorkAnswerCli(cells: readonly string[], opts: WorkAnswe
   const order = Object.entries(counts).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => `${k} ${v}`).join(' · ');
   console.log(`${seat} 앞 열린 block ${rows.length}${order ? ` — ${order}` : ''}`);
   for (const l of lines) console.log(`  ${l}`);
-  if (rows.some((r) => r.decision.verdict === 'answer')) console.log('→ 꼴 답 일괄: eln work answer --pattern <A|B|C|D> --all · 남은 결정: eln work answer <칸> --text "<결정>"');
+  if (rows.some((r) => r.decision.verdict === 'answer')) console.log('→ 꼴 답 일괄: eln work answer --pattern <A–F> --all · 남은 결정: eln work answer <칸> --text "<결정>"');
   return 0;
 }

@@ -50,7 +50,7 @@ import { CitationLedger, countVerifiedCitations, createCitationStreamFilter, san
 import { coreStopReasonFromProvider } from './provider-stop-reason.js';
 import { createToolBatchObserver } from './tool-batch-observation.js';
 import type { TurnNoProgressFire } from '../llm/turn-progress.js';
-import { delegationFailedResult, delegationFailureMessage, delegationResultFailed, isDelegationTool } from './delegation-fallback.js';
+import { DelegationRecoveryTracker, delegationFailedResult, delegationFailureMessage, delegationResultFailed, delegationWasStopped, isDelegationTool } from './delegation-fallback.js';
 import { TURN_STALL_DEFAULT_RECIPIENTS, createTurnStallReporter, defaultTurnStallMailer, type TurnStallMailer } from './turn-stall-report.js';
 import {
   isResearchToolAllowed,
@@ -511,6 +511,7 @@ export async function runCoreTurn(
 
     let accumulatedText = '';
     let dispatchCount = 0;
+    const delegationRecovery = new DelegationRecoveryTracker();
     // ELN-GLM-TOOL-EFFICIENCY — 도구 수·실제 겹쳐 돈 수·같은 경로 재읽기를 구조 카운트로 모아 dispatch-summary 에 싣는다.
     const toolBatch = createToolBatchObserver();
     let resolvedModel: string | undefined;
@@ -729,7 +730,7 @@ export async function runCoreTurn(
               result = delegationFailedResult('spawn-refused', delegationFailureMessage(result));
             }
           } catch (error) {
-            if (ctx.signal.aborted) throw error;
+            if (ctx.signal.aborted || delegationWasStopped(error)) { delegationRecovery.observe(name, error); throw error; }
             debug.log('core.turn', 'delegation-failed', {
               sessionId: ctx.sessionId, tool: name, reason: 'spawn-threw', fallback: 'inline', dispatchCount: currentDispatchCount,
             }, { level: 'warn' });
@@ -756,6 +757,7 @@ export async function runCoreTurn(
         // WAKE-CAP-RECLAIM (OP 11-25 12:03:57): a tool that answers with an explicit refusal (`success:false`) did not
         // succeed — the capsule-exit line must not say success:true for a refused ScheduleWakeup.
         success = !isExplicitToolRefusal(result);
+        delegationRecovery.observe(name, result);
         return result;
       } finally {
         endToolBatchObservation?.();
@@ -1416,13 +1418,14 @@ export async function runCoreTurn(
       let provisionalTurnMessages: Parameters<NonNullable<StreamWithToolsHandlers['onTurnComplete']>>[0] | undefined;
       let firstPassTimedOut = false;
       let firstPassEndedByRoute = false;
+      let ordinaryFirstPassMessages: TurnCompletion | undefined;
       const baseFirstPassHandlers: StreamWithToolsHandlers = researchResultPromise
         ? {
           ...handlers,
           onText: (delta, full) => { if (!firstPassTimedOut && !firstPassEndedByRoute) handlers.onText?.(delta, full); },
           onTurnComplete: (newMessages) => { if (!firstPassTimedOut && !firstPassEndedByRoute) provisionalTurnMessages = newMessages; },
         }
-        : handlers;
+        : { ...handlers, onTurnComplete: (newMessages) => { ordinaryFirstPassMessages = newMessages; } };
       // Citation guard (OP79035/79069): on information, grounding-first and research turns an answer URL must be one
       // this turn fetched (exact normalized match); user-typed URLs are marked, others never reach the screen.
       const citationGuarded = groundingFirst || researchTurn || isCitationGuardedQuestion(surfaceUserText);
@@ -1699,6 +1702,32 @@ export async function runCoreTurn(
         if (firstPassEndedByRoute && structuredRoute?.decision === 'skipped' && !ctx.signal.aborted) return reenterAsOrdinaryTurn(structuredRoute);
       } else {
         finalText = settleFirstPassCitations(await streamLLMWithTools(firstPassMessages, firstPassHandlers, streamOptions(turnTools)));
+      }
+      if (!firstPassTimedOut && !firstPassEndedByRoute && !ctx.signal.aborted) {
+        const firstCompletion = researchResultPromise ? provisionalTurnMessages : ordinaryFirstPassMessages;
+        const failure = delegationRecovery.claim(ctx.signal.aborted || researchStopReason === 'tool-budget' || researchStopReason === 'wall-clock-budget');
+        if (failure && firstCompletion) {
+          // Continue the existing conversation once, never respawn a delegate from this recovery.
+          // Keep the failed call/result in the provider transcript; publish completion only once.
+          const recoveryMessages = [...firstPassMessages, ...firstCompletion, {
+            role: 'system' as const,
+            content: failure.instruction,
+          }];
+          let recoveryCompletion: TurnCompletion | undefined;
+          const recoveryHandlers: StreamWithToolsHandlers = {
+            ...handlers,
+            onTurnComplete: (newMessages) => { recoveryCompletion = newMessages; },
+            ...(ctx.callbacks?.onReplaceText ? { onText: () => { /* replace the provisional answer below */ } } : {}),
+          };
+          finalText = await streamLLMWithTools(recoveryMessages, recoveryHandlers,
+            streamOptions(turnTools.filter(tool => !isDelegationTool(tool.name))));
+          if (ctx.callbacks?.onReplaceText) ctx.callbacks.onReplaceText(finalText);
+          const combined = [...firstCompletion, ...(recoveryCompletion ?? [])];
+          if (researchResultPromise) provisionalTurnMessages = combined;
+          else handlers.onTurnComplete?.(combined);
+        } else if (!researchResultPromise && ordinaryFirstPassMessages) {
+          handlers.onTurnComplete?.(ordinaryFirstPassMessages);
+        }
       }
       if (!groundingFirst && researchResultPromise && firstPassStartedAt !== undefined) {
         debug.log('research.turn', 'first-pass-answer-ready', {

@@ -47,6 +47,17 @@ export interface HandRouteOptions {
   readonly cellOwnerOf?: ((cell: string) => string | null) | null;
   /** The federation ladder parent of a seat (hand → its coordinator · coordinator → HQ). Needed by `defaultOwner: coordinator`. */
   readonly parentOf?: ((seat: string) => string | null) | null;
+  /** DSP-DISPATCHER — is `seat` a shared-pool hand (seat-roles kind hand · pool · no scope)? Default = the shipped seat roles. */
+  readonly isPoolHand?: ((seat: string) => boolean) | null;
+}
+
+/** The shipped seat roles' answer (kit/seat-area): kind hand ⊕ pool ⊕ no scope = the shared HND pool. Never throws. */
+function livePoolHand(seat: string): boolean {
+  try {
+    const sa = require('../seat-area/index.js') as typeof import('../seat-area/index.js');
+    const { rule } = sa.seatRuleOf(seat, sa.liveSeatRoles().policy);
+    return rule.kind === 'hand' && rule.pool && !rule.scope;
+  } catch { return false; }
 }
 
 const tableOf = (opts?: HandRouteOptions): HandRoutesTable => opts?.table ?? readHandRoutes();
@@ -114,6 +125,16 @@ function ownerFor(spec: HandOwnerSpec, input: HandBlockInput & { readonly seat: 
  * wrote to TC keeps TC) · `keep` / unknown parent = `defaultTo`. Never throws.
  */
 function keepAddress(seat: string, defaultTo: string, table: HandRoutesTable, opts?: HandRouteOptions): string {
+  const to = coordinatorAddress(seat, defaultTo, table, opts);
+  if (to !== defaultTo || !table.poolHandKeepTo || !table.relievedRungs.has(defaultTo) || defaultTo === table.poolHandKeepTo) return to;
+  // DSP-DISPATCHER: a shared-pool hand with no coordinator above it — its kept (technical · unclear) ✋ goes to the technical
+  // first responder (hand-routes.yaml poolHandKeepTo · TC); assignment ✋ already left through the `dispatch` root (DSP).
+  let pool = false;
+  try { pool = (opts?.isPoolHand ?? livePoolHand)(seat); } catch { pool = false; }
+  return pool && seat !== table.poolHandKeepTo ? table.poolHandKeepTo : to;
+}
+
+function coordinatorAddress(seat: string, defaultTo: string, table: HandRoutesTable, opts?: HandRouteOptions): string {
   if (table.defaultOwner !== 'coordinator' || !table.relievedRungs.has(defaultTo) || !opts?.parentOf) return defaultTo;
   const parent = (s: string): string => { try { return (opts.parentOf!(s) ?? '').trim().toUpperCase(); } catch { return ''; } };
   const coordinator = parent(seat);

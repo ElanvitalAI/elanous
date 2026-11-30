@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { ChecklistItem } from './checklist.js';
 import type { PrCellBinding } from '../land-graph/cell-link.js';
 import { bindingOf, boundPrs, liveBindingContext, readPrMetaCache, type BindingContext, type PrMetaIn } from '../land-graph/pr-binding.js';
+import { noFocusedStage, preexistingOnly } from '../land-graph/receipt-rules.js';
 import { freshButlerQueue, loadJudgeQueuePolicy, type ButlerQueueSnapshot, type QueueReason } from '../kit/judge-queue/index.js';
 
 /**
@@ -24,11 +25,50 @@ import { freshButlerQueue, loadJudgeQueuePolicy, type ButlerQueueSnapshot, type 
  * another bound PR) moves to «produce evidence» with the butler's reason. One rule for both lanes; no queue → as before.
  */
 export type GreenTriageBucket = 'judge' | 'evidence' | 'supply';
+/** GREEN-TRIAGE-READY-SEMANTICS: separates candidate path existence from verified signing readiness. */
+export type GreenTriageReadiness =
+  | 'verified-pass'
+  | 'preexisting-only'
+  | 'head-mismatch'
+  | 'independent-fail'
+  | 'unverified';
+
+export const isVerifiedSignable = (readiness: GreenTriageReadiness): boolean =>
+  readiness === 'verified-pass' || readiness === 'preexisting-only';
+
+export interface GreenTriageReceiptProbe {
+  readonly state: 'parsed' | 'path-only' | 'empty' | 'read-error';
+  readonly expectedHead?: string | null;
+  readonly receiptHead?: string | null;
+  readonly grade?: string;
+  readonly focusedCount?: number;
+  readonly focusedExit?: number | null;
+  readonly focusedBaseline?: { readonly mine: number; readonly newFailures: readonly string[] } | null;
+  readonly securityStatus?: string | null;
+  readonly rawOutputMissing?: boolean;
+  readonly priorVerdict?: 'fail' | 'partial' | null;
+  readonly error?: string;
+}
+
+export interface GreenTriageReadinessCounts {
+  readonly candidates: number;
+  readonly verifiedSignable: number;
+  readonly verifiedPass: number;
+  readonly preexistingOnly: number;
+  readonly unverified: number;
+  readonly headMismatch: number;
+  readonly independentFail: number;
+}
+
 export interface GreenTriageRow { id: string; owner: string | null; bucket: GreenTriageBucket; prs: number[]; mergedPrs: number[]; receipt: string | null; reason: string;
   /** JUD-LOOP-SIGN: who closes a «judge now» row (the butler's queue lane) · absent = no fresh butler queue. */
   judge?: 'butler' | 'JUD';
   /** JUD-LOOP-SIGN: the butler's structured reason for the row (its queue). */
   butlerReason?: QueueReason;
+  /** GREEN-TRIAGE-READY-SEMANTICS: verified readiness classification when inspected (or independent fail observed). */
+  readiness?: GreenTriageReadiness;
+  /** GREEN-TRIAGE-READY-SEMANTICS: concise reason for the readiness classification. */
+  readinessDetail?: string;
   /** Merged PRs the cell cites that are not its own (binding) — named, never judged. */
   notMine?: string[] }
 /** JUDGE-GREEN-PR-BINDING: the facts a PR's binding is built from (the same ones the judge butler reads). */
@@ -43,6 +83,8 @@ export interface GreenTriageResult {
   counts: Record<GreenTriageBucket, number>;
   rows: Record<GreenTriageBucket, GreenTriageRow[]>;
   warnings: string[];
+  /** GREEN-TRIAGE-READY-SEMANTICS: breakdown of judge candidates vs verified-signable / unverified / blocked. */
+  readinessCounts?: GreenTriageReadinessCounts;
 }
 export interface GreenTriageSources {
   /** PR number → merge commit sha on origin/main. */
@@ -57,6 +99,8 @@ export interface GreenTriageSources {
   butlerQueue?: ButlerQueueSnapshot | null;
   /** Why the butler queue was not applied (stale · absent) — shown as a warning. */
   butlerQueueNote?: string | null;
+  /** GREEN-TRIAGE-READY-SEMANTICS: optional receipt payload probe for judge candidates (pure/isolated or disk). */
+  receiptProbe?: (pr: number, receiptPath: string, item: ChecklistItem) => GreenTriageReceiptProbe | null;
 }
 
 export const GREEN_TRIAGE_ROW_LIMIT = 20;
@@ -97,6 +141,159 @@ export function receiptFor(pr: number, evidence: string, greenLanes: readonly st
   return lane ? `PREGATE-GREEN/${lane}` : null;
 }
 
+const INDEPENDENT_FAIL_PATTERNS: readonly { readonly label: string; readonly re: RegExp }[] = [
+  { label: 'JUD focused exit 1', re: /focused\s+exit\s*1\b/iu },
+  { label: 'security FAIL', re: /(?:security\s+fail|보안\s*FAIL)/iu },
+  { label: '원출력 결손', re: /원출력\s*결손|raw\s+output\s+missing/iu },
+  { label: 'B2 미증명', re: /B2\s*미증명/iu },
+  { label: '독립 FAIL/PARTIAL', re: /(?:독립\s*(?:판정\s*)?FAIL|\bJUD\b[^\n]*\b(?:FAIL|PARTIAL)\b|\bPARTIAL\b[^\n]*(?:미완|유지|yellow))/iu },
+];
+
+/** Detect explicit unresolved independent JUD FAIL/PARTIAL/security FAIL/missing-raw-output markers in cell evidence. */
+export function detectEvidenceIndependentFail(evidence: string): string | null {
+  for (const { label, re } of INDEPENDENT_FAIL_PATTERNS) {
+    if (re.test(evidence)) return label;
+  }
+  return null;
+}
+
+/** Parse one on-disk receipt.json into a structured readiness probe without ever assuming path existence equals PASS. */
+export function parseReceiptProbeFromFile(receiptFile: string, expectedHead?: string | null): GreenTriageReceiptProbe {
+  let rawText: string;
+  try {
+    rawText = readFileSync(receiptFile, 'utf8');
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return { state: 'read-error', expectedHead: expectedHead ?? null, error: msg.slice(0, 120) };
+  }
+  if (!rawText.trim()) return { state: 'empty', expectedHead: expectedHead ?? null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return { state: 'read-error', expectedHead: expectedHead ?? null, error: `malformed JSON: ${msg.slice(0, 100)}` };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { state: 'empty', expectedHead: expectedHead ?? null };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (Object.keys(obj).length === 0) return { state: 'empty', expectedHead: expectedHead ?? null };
+  const receiptHead = typeof obj.head === 'string' && obj.head.trim() ? obj.head.trim() : null;
+  const grade = typeof obj.grade === 'string' ? obj.grade : undefined;
+  const focusedList = Array.isArray(obj.focused) ? obj.focused : [];
+  const steps = Array.isArray(obj.steps) ? obj.steps as Array<Record<string, unknown>> : [];
+  const focusedStep = steps.find((s) => s && typeof s === 'object' && s.name === 'focused');
+  const focusedExit = typeof obj.focusedExit === 'number'
+    ? obj.focusedExit
+    : focusedStep && typeof focusedStep.exit === 'number'
+      ? focusedStep.exit
+      : focusedStep && typeof focusedStep.exitCode === 'number'
+        ? focusedStep.exitCode
+        : null;
+  const rawFb = obj.focusedBaseline && typeof obj.focusedBaseline === 'object'
+    ? obj.focusedBaseline as Record<string, unknown>
+    : null;
+  const focusedBaseline = rawFb && typeof rawFb.mine === 'number' && Array.isArray(rawFb.newFailures)
+    ? { mine: rawFb.mine, newFailures: rawFb.newFailures.filter((x): x is string => typeof x === 'string') }
+    : null;
+  const securityStatus = typeof obj.security === 'string' ? obj.security : null;
+  const rawOutputMissing = obj.rawOutputMissing === true || focusedStep?.rawMissing === true;
+  return {
+    state: 'parsed',
+    expectedHead: expectedHead ?? null,
+    receiptHead,
+    ...(grade ? { grade } : {}),
+    focusedCount: focusedList.length,
+    focusedExit,
+    focusedBaseline,
+    securityStatus,
+    rawOutputMissing,
+  };
+}
+
+/** Build a disk receipt probe for `PREGATE-GREEN/<lane>/receipt.json` paths (preserves path-only when no file exists). */
+export function createDiskReceiptProbe(
+  pregateGreenDir: string = PREGATE_GREEN_DIR,
+  expectedHeadForPr?: (pr: number) => string | null,
+): (pr: number, receiptPath: string) => GreenTriageReceiptProbe {
+  return (pr: number, receiptPath: string): GreenTriageReceiptProbe => {
+    const expectedHead = expectedHeadForPr ? expectedHeadForPr(pr) : null;
+    const laneMatch = /PREGATE-GREEN\/([^/\s]+)/u.exec(receiptPath);
+    const file = laneMatch
+      ? join(pregateGreenDir, laneMatch[1]!, 'receipt.json')
+      : receiptPath.endsWith('.json') && existsSync(receiptPath)
+        ? receiptPath
+        : null;
+    if (!file || !existsSync(file)) {
+      return { state: 'path-only', expectedHead };
+    }
+    return parseReceiptProbeFromFile(file, expectedHead);
+  };
+}
+
+function headsMatch(expected: string, actual: string): boolean {
+  const a = expected.trim().toLowerCase();
+  const b = actual.trim().toLowerCase();
+  if (!a || !b) return false;
+  const n = Math.min(12, a.length, b.length);
+  return a.slice(0, n) === b.slice(0, n);
+}
+
+/**
+ * GREEN-TRIAGE-READY-SEMANTICS: classify a candidate `(merged PR + receipt path)` without ever turning
+ * path existence, read errors, empty receipts, HEAD mismatches, or prior independent FAIL/PARTIAL into PASS.
+ * Preserves approved `preexisting-only` baseline exceptions and existing JUD authority (no new security/full gate).
+ */
+export function assessGreenTriageReadiness(input: {
+  readonly evidence: string;
+  readonly receiptPath: string | null;
+  readonly probe?: GreenTriageReceiptProbe | null;
+}): { readonly readiness: GreenTriageReadiness; readonly detail: string } {
+  const { evidence, probe } = input;
+  if (probe?.priorVerdict === 'fail' || probe?.priorVerdict === 'partial') {
+    return { readiness: 'independent-fail', detail: `prior independent ${probe.priorVerdict.toUpperCase()}` };
+  }
+  if (probe?.rawOutputMissing === true) {
+    return { readiness: 'independent-fail', detail: '원출력 결손 (raw output missing)' };
+  }
+  if (probe?.securityStatus && /\b(?:fail|failed|reject|rejected|veto)\b/iu.test(probe.securityStatus)) {
+    return { readiness: 'independent-fail', detail: `security ${probe.securityStatus}` };
+  }
+  const evFail = detectEvidenceIndependentFail(evidence);
+  if (evFail) {
+    return { readiness: 'independent-fail', detail: `prior ${evFail} in evidence` };
+  }
+  if (!probe || probe.state === 'path-only') {
+    return { readiness: 'unverified', detail: 'path-only (receipt payload unverified)' };
+  }
+  if (probe.state === 'empty') {
+    return { readiness: 'unverified', detail: 'empty receipt (no verification payload)' };
+  }
+  if (probe.state === 'read-error') {
+    return { readiness: 'unverified', detail: `receipt read error (${probe.error ?? 'unreadable'})` };
+  }
+  if (probe.expectedHead && probe.receiptHead && !headsMatch(probe.expectedHead, probe.receiptHead)) {
+    return {
+      readiness: 'head-mismatch',
+      detail: `receipt head ${probe.receiptHead.slice(0, 12)} !== expected ${probe.expectedHead.slice(0, 12)}`,
+    };
+  }
+  if (probe.expectedHead && !probe.receiptHead) {
+    return { readiness: 'unverified', detail: 'receipt head missing' };
+  }
+  if (probe.focusedExit === 0 || noFocusedStage({ focusedCount: probe.focusedCount ?? 0, grade: probe.grade, focusedExit: probe.focusedExit })) {
+    return { readiness: 'verified-pass', detail: 'same-head receipt + focused pass' };
+  }
+  if (preexistingOnly(probe.focusedBaseline)) {
+    return { readiness: 'preexisting-only', detail: `preexisting-only baseline exception (${probe.focusedBaseline!.mine} main-also, 0 new)` };
+  }
+  if (probe.focusedExit !== null && probe.focusedExit !== undefined) {
+    return { readiness: 'independent-fail', detail: `focused exit ${probe.focusedExit}` };
+  }
+  return { readiness: 'unverified', detail: 'focused exit unrecorded' };
+}
+
 export function triageGreen(version: string, items: readonly ChecklistItem[], sources: GreenTriageSources): GreenTriageResult {
   const rows: Record<GreenTriageBucket, GreenTriageRow[]> = { judge: [], evidence: [], supply: [] };
   const ctx = sources.binding ? sources.binding.context(items) : null;
@@ -119,12 +316,41 @@ export function triageGreen(version: string, items: readonly ChecklistItem[], so
     const withReceipt = mergedPrs.map((pr) => ({ pr, receipt: receiptFor(pr, evidence, sources.greenLanes) })).find((entry) => entry.receipt);
     const q = withReceipt ? queued.get(item.id) : undefined;
     if (withReceipt && q?.lane === 'evidence') rows.evidence.push({ ...base, bucket: 'evidence', receipt: withReceipt.receipt, butlerReason: q.reason, reason: `#${withReceipt.pr} merged + receipt · butler: ${q.reason} — ${q.why.slice(0, 160)}` });
-    else if (withReceipt) rows.judge.push({ ...base, bucket: 'judge', receipt: withReceipt.receipt, reason: `#${withReceipt.pr} merged ${sources.merged.get(withReceipt.pr)!.slice(0, 12)} · receipt ${withReceipt.receipt}${q?.lane === 'jud' ? ` · JUD (${q.reason})` : ''}`,
-      ...(sources.butlerQueue ? { judge: q?.lane === 'jud' ? 'JUD' as const : 'butler' as const } : {}), ...(q ? { butlerReason: q.reason } : {}) });
+    else if (withReceipt) {
+      const inspected = sources.receiptProbe
+        ? assessGreenTriageReadiness({ evidence, receiptPath: withReceipt.receipt, probe: sources.receiptProbe(withReceipt.pr, withReceipt.receipt!, item) })
+        : null;
+      rows.judge.push({
+        ...base,
+        bucket: 'judge',
+        receipt: withReceipt.receipt,
+        reason: `#${withReceipt.pr} merged ${sources.merged.get(withReceipt.pr)!.slice(0, 12)} · receipt ${withReceipt.receipt}${q?.lane === 'jud' ? ` · JUD (${q.reason})` : ''}${inspected ? ` · ${inspected.readiness} (${inspected.detail})` : ''}`,
+        ...(sources.butlerQueue ? { judge: q?.lane === 'jud' ? 'JUD' as const : 'butler' as const } : {}),
+        ...(q ? { butlerReason: q.reason } : {}),
+        ...(inspected ? { readiness: inspected.readiness, readinessDetail: inspected.detail } : {}),
+      });
+    }
     else rows.evidence.push({ ...base, bucket: 'evidence', receipt: null, reason: `${mergedPrs.map((pr) => `#${pr}`).join(' ')} merged · no receipt — produce evidence (sim/test/ops world + synthetic events)` });
   }
+  const readinessCounts: GreenTriageReadinessCounts | undefined = sources.receiptProbe
+    ? {
+        candidates: rows.judge.length,
+        verifiedSignable: rows.judge.filter((r) => r.readiness && isVerifiedSignable(r.readiness)).length,
+        verifiedPass: rows.judge.filter((r) => r.readiness === 'verified-pass').length,
+        preexistingOnly: rows.judge.filter((r) => r.readiness === 'preexisting-only').length,
+        unverified: rows.judge.filter((r) => r.readiness === 'unverified').length,
+        headMismatch: rows.judge.filter((r) => r.readiness === 'head-mismatch').length,
+        independentFail: rows.judge.filter((r) => r.readiness === 'independent-fail').length,
+      }
+    : undefined;
   const warnings = [...(sources.history?.shallow ? [`shallow git history (${sources.history.repo}) — merges older than its first commit read as supply`] : []), ...(sources.butlerQueueNote ? [sources.butlerQueueNote] : [])];
-  return { version, counts: { judge: rows.judge.length, evidence: rows.evidence.length, supply: rows.supply.length }, rows, warnings };
+  return {
+    version,
+    counts: { judge: rows.judge.length, evidence: rows.evidence.length, supply: rows.supply.length },
+    rows,
+    warnings,
+    ...(readinessCounts ? { readinessCounts } : {}),
+  };
 }
 
 const BUCKET_TITLE: Record<GreenTriageBucket, string> = {
@@ -133,12 +359,20 @@ const BUCKET_TITLE: Record<GreenTriageBucket, string> = {
   supply: '(c) supply — no merged PR',
 };
 export function renderGreenTriage(result: GreenTriageResult, limit = GREEN_TRIAGE_ROW_LIMIT): string {
-  const lines = [`${result.version} green-triage · judge ${result.counts.judge} · evidence ${result.counts.evidence} · supply ${result.counts.supply}`,
+  const rc = result.readinessCounts;
+  const headReadiness = rc
+    ? ` (verified-signable ${rc.verifiedSignable} · unverified ${rc.unverified} · blocked ${rc.headMismatch + rc.independentFail})`
+    : '';
+  const lines = [`${result.version} green-triage · judge ${result.counts.judge}${headReadiness} · evidence ${result.counts.evidence} · supply ${result.counts.supply}`,
     ...result.warnings.map((warning) => `⚠ ${warning}`)];
   for (const bucket of ['judge', 'evidence', 'supply'] as const) {
     const rows = result.rows[bucket];
     const byJudge = bucket === 'judge' && rows.some((row) => row.judge) ? ` (butler ${rows.filter((row) => row.judge === 'butler').length} · JUD ${rows.filter((row) => row.judge === 'JUD').length})` : '';
-    lines.push(`${BUCKET_TITLE[bucket]}: ${rows.length}${byJudge}`);
+    const byReady = bucket === 'judge' && rc
+      ? ` [verified-signable ${rc.verifiedSignable} (pass ${rc.verifiedPass} · preexisting-only ${rc.preexistingOnly}) · unverified ${rc.unverified} · head-mismatch ${rc.headMismatch} · independent-fail ${rc.independentFail}]`
+      : '';
+    const title = bucket === 'judge' && rc ? '(a) judge candidates — merged + receipt path' : BUCKET_TITLE[bucket];
+    lines.push(`${title}: ${rows.length}${byJudge}${byReady}`);
     for (const row of rows.slice(0, limit)) lines.push(`  ${row.id} · ${row.mergedPrs.length ? row.mergedPrs.map((pr) => `#${pr}`).join(' ') : '-'} · ${row.reason}${row.owner ? ` · ${row.owner}` : ''}`);
     if (rows.length > limit) lines.push(`  … ${rows.length - limit} more (--json for all)`);
   }
@@ -147,7 +381,9 @@ export function renderGreenTriage(result: GreenTriageResult, limit = GREEN_TRIAG
 
 export interface GreenTriageReadDeps { gitLog?: () => string; greenLanes?: () => string[]; binding?: () => GreenTriageBinding | undefined;
   /** JUD-LOOP-SIGN: the butler's last-tick.json (parsed) · default = the live one under the instance root. */
-  butlerTick?: () => unknown }
+  butlerTick?: () => unknown;
+  /** GREEN-TRIAGE-READY-SEMANTICS: optional receipt payload probe (absent = path-only candidate read). */
+  receiptProbe?: GreenTriageSources['receiptProbe'] }
 /** HQ canonical checkout — used when the current directory is not a full-history clone (a seat cwd, a shallow worker). */
 export const HQ_REPO_DIR = join(homedir(), 'elanous-hq/repo.git');
 
@@ -179,7 +415,7 @@ export function readGreenTriageSources(deps: GreenTriageReadDeps = {}): GreenTri
   const greenLanes = deps.greenLanes ?? (() => existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : []);
   const binding = deps.binding ? deps.binding() : liveGreenTriageBinding();
   const queue = freshButlerQueue((deps.butlerTick ?? liveButlerTick)(), new Date(), loadJudgeQueuePolicy());
-  return { merged: parseMergeLog(log), greenLanes: greenLanes(), ...(history ? { history } : {}), ...(binding ? { binding } : {}), butlerQueue: queue.snapshot, butlerQueueNote: queue.note };
+  return { merged: parseMergeLog(log), greenLanes: greenLanes(), ...(history ? { history } : {}), ...(binding ? { binding } : {}), butlerQueue: queue.snapshot, butlerQueueNote: queue.note, ...(deps.receiptProbe ? { receiptProbe: deps.receiptProbe } : {}) };
 }
 
 /** The judge butler's last tick (<instance>/loop-agents/judge-butler/last-tick.json) · unreadable → null. */

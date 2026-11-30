@@ -40,7 +40,8 @@ function fixture(opts: { failRead?: () => boolean } = {}) {
     timer: { set: () => 'poll-timer', clear: () => {} },
     retryTimer: { set: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clear: () => {} },
   });
-  const notices = () => queue.items.filter((item) => item.kind === 'notice').map((item) => item.msgId);
+  // Mail notices may share a physical slot; assertions track every logical message.
+  const notices = () => queue.logicalItems.filter((item) => item.kind === 'notice').map((item) => item.msgId);
   const states = (id: number) => store.listReceipts({ messageId: id }).map((r) => r.state);
   const doneAt = (id: number): number | null => {
     // The clock table is created lazily by the first clock write — no table means no clock row at all.

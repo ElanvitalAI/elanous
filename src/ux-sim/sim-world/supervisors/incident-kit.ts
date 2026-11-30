@@ -6,7 +6,8 @@
 //                            second detection shortens the clock · owner silent → coordinator → eln OP → 대표 card, each climb
 //                            at the exact clock minute · an owner who resolves inside the clock → no climb at all
 //   INCIDENT-READBACK        assign → the seat claims inside 15 min → met, nothing else · never claims → at 15 one retry (the
-//                            action runs again) → at 30 an incident owned by the issuer · unknown probe = not met at deadline
+//                            action runs again) → at 30 an incident owned by the issuer · unknown probe = not met at deadline,
+//                            raised as its own «미측정» incident (unmeasured:<id> · OUTCOME-CHECK-ONE)
 //   INCIDENT-FLOOD-OWNERLESS a detector without owners raises 30 faults → 12 incidents to its coordinator + 1 roll-up (13
 //                            mails, not 30) · listed as a demotion candidate · the clock climbs 10 per tick, 4 the next ·
 //                            one 대표 card for that detector per hour, the rest fold into it · a named coordinator owns its own
@@ -139,9 +140,9 @@ async function readbackScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
     for (let m = 0; m <= end; m++) {
       w.set(m);
       if (m === claimAt) claims.set('CELL-A', m);
-      const chk = checkReadbacks(w.io, w.now(), probe, { by: 'HAND-STEWARD' });
+      const chk = checkReadbacks(w.io, w.now(), probe, { by: 'DSP' });
       for (const r of chk.retry) assigns.push({ m, t: `${r.ref}@${r.target}` });
-      for (const p of plan.filter(x => x.m === m)) { assigns.push({ m, t: `cell:${p.cell}@${p.seat}` }); readback(w.io, { action: 'assign', target: p.seat, by: 'HAND-STEWARD', act: 'assign', ref: `cell:${p.cell}` }, w.now()); }
+      for (const p of plan.filter(x => x.m === m)) { assigns.push({ m, t: `cell:${p.cell}@${p.seat}` }); readback(w.io, { action: 'assign', target: p.seat, by: 'DSP', act: 'assign', ref: `cell:${p.cell}` }, w.now()); }
       tick(w.io, w.now());
     }
   } else {
@@ -169,10 +170,11 @@ async function readbackScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   const wantAssigns = ['0:cell:CELL-A@HAND-A', '0:cell:CELL-B@HAND-B', ...(unknownFor ? ['0:cell:CELL-C@HAND-C'] : []), `${dl}:cell:CELL-B@HAND-B`, ...(unknownFor ? [`${dl}:cell:CELL-C@HAND-C`] : [])];
   if (!same(assigns.map(x => `${x.m}:${x.t}`).sort(), wantAssigns.sort())) return fail('retry-once', assigns);
   const keys = readIncidents(w.io).map(i => `${i.key}:${i.owner}:${i.meta.severity}`).sort();
-  const wantKeys = [`readback:assign:HAND-B:cell:CELL-B:HAND-STEWARD:P1`, ...(unknownFor ? [`readback:assign:HAND-C:cell:CELL-C:HAND-STEWARD:P1`] : [])];
+  // OUTCOME-CHECK-ONE: CELL-C's source never read (probe null) → its own «미측정» key, not folded into «not met»
+  const wantKeys = [`readback:assign:HAND-B:cell:CELL-B:DSP:P1`, ...(unknownFor ? [`unmeasured:assign:HAND-C:cell:CELL-C:DSP:P1`] : [])];
   if (!same(keys, wantKeys.sort())) return fail('readback-incident', keys);
-  const first = w.sent.filter(s => s.key.startsWith('readback:')).map(s => `${s.m}:${s.to}`);
-  if (!same(first, [`${2 * dl}:HAND-STEWARD`, ...(unknownFor ? [`${2 * dl}:HAND-STEWARD`] : [])])) return fail('incident-mail', first);
+  const first = w.sent.filter(s => s.key.startsWith('readback:') || s.key.startsWith('unmeasured:')).map(s => `${s.m}:${s.to}`);
+  if (!same(first, [`${2 * dl}:DSP`, ...(unknownFor ? [`${2 * dl}:DSP`] : [])])) return fail('incident-mail', first);
   return { ok: true };
 }
 

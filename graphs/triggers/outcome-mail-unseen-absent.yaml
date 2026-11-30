@@ -1,0 +1,51 @@
+# OUTCOME-CHECK-ONE «예정된 사건의 부재» ⑦ (대표 11-30 05:4x · OCH-HOLES-1130 ⑦): eln OP's mail queue only drained at idle
+# boundaries — 13 P0 starved while OP kept talking (so op-silence-absent, which watches OP's OWN mail, never fired). One
+# condition: OP left no seen-or-later receipt on ANY mail for 15 min while its inbox holds unread mail → one incident.
+graph_id: outcome-mail-unseen-absent
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: eln OP reads nothing — no seen receipt from OP in 15 min while its inbox holds unread mail (absent)
+  root: 우체국
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: the newest seen-or-later receipt OP left (msg_receipts · recipient OP) is older than 15 min AND
+    OP has ≥ 1 unread mail. One silence (keyed by OP's last seen receipt) raises one kit/incident owned by OPC (TF · the
+    TUI/wake repair hand) — the reader is the one not reading, so it cannot own its own fix. Live from the first tick.
+    Done-when = the absent/mismatch receipt ledger has this window's line.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: op-seen
+        source: { seen: { by: OP } }
+        within_min: 15
+        while: { quantity: { value: hands-up-count }, at_least: 1 }
+      cooldown_min: 15
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: raise
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: raise
+    kind: agent
+    recipe: 'cmd:trigger-outcome-incident'
+    max_visits: 1
+    input:
+      owner: OPC
+      by: OUTCOME-CHECK
+      severity: P0
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      detail: '[부재 · eln OP 15분 읽음 0 ⊕ 미읽음 있음] OP 우편 대기열이 돌지 않는다 — els 의 OP 탭 상태와 대기열(eln msg list --to OP)을 보고 대기열을 돌린다(why 의 마지막 읽음 시각).'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: raise, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -9,9 +9,11 @@
 // 재는 명령: `bun scripts/land-global-checks.ts` (표) · `bun scripts/land-global-checks.ts <바뀐 파일…>` (끌려오는 시험)
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { SimAtLandPolicy } from '../src/kit/sim-at-land/index.js';
+import type { SimWorldPack, SimWorldSummary } from '../src/ux-sim/sim-world/types.js';
 
 type LandGlobalCheck = {
   /** 바뀐 파일 경로(저장소 루트 기준 · `/` 구분)에 대는 꼴. */
@@ -111,6 +113,17 @@ export function landNextMdGate(cwd: string, io: { log: (message: string) => void
   return false;
 }
 
+export interface LandSimContext {
+  readonly pr: number;
+  readonly head: string;
+  readonly base: string;
+  readonly receiptDirs?: readonly string[];
+  readonly basePacks?: readonly SimWorldPack[];
+  readonly headPacks?: readonly SimWorldPack[];
+  readonly summaries?: readonly SimWorldSummary[];
+  readonly policy?: SimAtLandPolicy;
+}
+
 type LandGlobalChecksGateIo = {
   changedFiles: readonly string[];
   cwd: string;
@@ -118,7 +131,89 @@ type LandGlobalChecksGateIo = {
   error: (message: string) => void;
   /** 시험 주입용 — 기본은 결정적 러너(`scripts/test-deterministic.ts`)로 끌려온 시험만 돌린다. */
   runTests?: (tests: readonly string[], cwd: string) => LandGlobalChecksRun;
+  /** SIM-AT-LAND-NOT-RAIL — PR 착지 컨텍스트가 주어지면 감독·그래프·시뮬 등록 PR 의 바뀐 장면 영수를 검사한다. */
+  simContext?: LandSimContext;
 };
+
+function readPacksAtRev(rev: string, cwd: string): SimWorldPack[] {
+  const { loadSimWorldPack } = require('../src/ux-sim/sim-world/kernel.js') as typeof import('../src/ux-sim/sim-world/kernel.js');
+  const { SIM_WORLD_IDS } = require('../src/ux-sim/sim-world/types.js') as typeof import('../src/ux-sim/sim-world/types.js');
+  const dir = mkdtempSync(join(tmpdir(), 'land-sim-packs-'));
+  try {
+    mkdirSync(dir, { recursive: true });
+    const packs: SimWorldPack[] = [];
+    for (const world of SIM_WORLD_IDS) {
+      const r = spawnSync('git', ['show', `${rev}:src/ux-sim/worlds/sim-world-${world}.yaml`], { cwd, encoding: 'utf8' });
+      if (r.error || r.status !== 0) { packs.push({ schema: 1, world, scenarios: [] }); continue; }
+      writeFileSync(join(dir, `sim-world-${world}.yaml`), r.stdout);
+      packs.push(loadSimWorldPack(world, dir));
+    }
+    return packs;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * SIM-AT-LAND-NOT-RAIL — single landing-stage sim verification gate.
+ * - Non-trigger PRs skip simulation completely (returns true).
+ * - Supervisor/graph/sim-registry PRs reuse existing same-head seed 1..5 both-engine receipts for changed scenes (no duplicate run).
+ * - Missing/stale receipts fail closed with exact missing matrix entries.
+ */
+export function landSimGate(io: {
+  readonly changedFiles: readonly string[];
+  readonly cwd: string;
+  readonly log: (message: string) => void;
+  readonly error: (message: string) => void;
+  readonly simContext: LandSimContext;
+}): boolean {
+  const {
+    assessLandSimEvidence,
+    collectSimSummariesFromDirs,
+    formatLandSimReceiptLine,
+    loadSimAtLandPolicy,
+    selectChangedLandSimScenes,
+    touchesSimAtLandPaths,
+  } = require('../src/kit/sim-at-land/index.js') as typeof import('../src/kit/sim-at-land/index.js');
+  const { loadSimEvidencePolicy } = require('../src/kit/requirement-judge/sim-evidence.js') as typeof import('../src/kit/requirement-judge/sim-evidence.js');
+  const ctx = io.simContext;
+  const policy = ctx.policy ?? loadSimAtLandPolicy();
+  if (policy.error) {
+    io.error(`[sim-at-land] FAIL policy unreadable: ${policy.error}`);
+    return false;
+  }
+  if (!touchesSimAtLandPaths(io.changedFiles, policy)) {
+    const skipped = assessLandSimEvidence({
+      pr: ctx.pr, head: ctx.head, selection: { triggered: false, scenes: [], removed: [] }, summaries: [], policy,
+    });
+    io.log(formatLandSimReceiptLine(ctx.pr, ctx.head, skipped));
+    return true;
+  }
+  const basePacks = ctx.basePacks ?? readPacksAtRev(ctx.base, io.cwd);
+  const headPacks = ctx.headPacks ?? readPacksAtRev(ctx.head, io.cwd);
+  const selection = selectChangedLandSimScenes(io.changedFiles, basePacks, headPacks, policy);
+  const summaries = ctx.summaries ?? (() => {
+    const dirs = ctx.receiptDirs ?? [
+      ...(process.env.ELANOUS_LAND_SIM_RECEIPTS ? [process.env.ELANOUS_LAND_SIM_RECEIPTS] : []),
+      ...loadSimEvidencePolicy().roots,
+    ];
+    return collectSimSummariesFromDirs(dirs);
+  })();
+  const result = assessLandSimEvidence({ pr: ctx.pr, head: ctx.head, selection, summaries, policy });
+  const line = formatLandSimReceiptLine(ctx.pr, ctx.head, result);
+  if (result.ok) {
+    io.log(line);
+    return true;
+  }
+  io.error(line);
+  for (const gap of result.missing.slice(0, 15)) io.error(`[sim-at-land] missing: ${gap}`);
+  const head12 = ctx.head.slice(0, 12).toLowerCase();
+  const sample = selection.scenes[0];
+  if (sample) {
+    io.error(`[sim-at-land] run: eln --test sim world run ${sample.world} --seed 1 --engine both --only ${sample.scenario} --run-id ${ctx.pr}-${head12}-s1-${sample.scenario}`);
+  }
+  return false;
+}
 
 function runDeterministic(tests: readonly string[], cwd: string): LandGlobalChecksRun {
   const r = spawnSync('bun', ['run', 'scripts/test-deterministic.ts', ...tests], {
@@ -131,11 +226,15 @@ function runDeterministic(tests: readonly string[], cwd: string): LandGlobalChec
  * 반환: true = 해당 없음 또는 끌려온 시험 통과 · false = 끌려온 시험이 실패했다(착지를 막는다).
  * 실물 next.md 판정(landNextMdGate)은 이번 착지가 release/next.md 를 바꿀 때만 돈다 — 머리 주석의
  * «바뀐 파일 꼴로 끌어온다» 계약을 따른다. next.md 를 건드리지 않은 PR 은 main 의 next.md 상태를 보지 않는다.
+ * SIM-AT-LAND-NOT-RAIL: `simContext` 가 주어지면 감독·그래프·시뮬 등록 PR 의 바뀐 장면 영수를 착지 단계 한 곳에서 검사한다.
  * ⛔ 러너가 «못 돌았다»(spawn 실패·시간 초과)면 던진다 — 호출부(`gateVerdict`)가 「검사 못 함」으로 말한다.
  */
 export function runLandGlobalChecksGate(io: LandGlobalChecksGateIo): boolean {
   if (io.changedFiles.some((file) => NEXT_MD_PATTERN.test(file.replace(/\\/g, '/')))) {
     if (!landNextMdGate(io.cwd, io)) return false;
+  }
+  if (io.simContext) {
+    if (!landSimGate({ changedFiles: io.changedFiles, cwd: io.cwd, log: io.log, error: io.error, simContext: io.simContext })) return false;
   }
   const tests = landGlobalChecks(io.changedFiles);
   if (tests.length === 0) {

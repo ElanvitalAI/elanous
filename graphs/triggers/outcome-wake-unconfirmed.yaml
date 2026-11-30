@@ -1,0 +1,52 @@
+# OUTCOME-CHECK-ONE «예정된 사건의 부재» ⑭ (대표 11-30 05:4x · OCH-HOLES-1130 ⑦ ⑭): «not confirmed» wakes repeated all night with
+# no incident. Each unconfirmed wake is already a result contract (kit/outcome-check · seen within 5 min · 2nd → coordinator);
+# this catches the wake PATH itself broken: ≥ 3 wake contracts failed in the last hour and not one wake confirmed for 30 min.
+graph_id: outcome-wake-unconfirmed
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: wake path broken — ≥ 3 wake result contracts failed in 60 min and none met for 30 min (absent)
+  root: 우체국
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: no `met` wake readback ({stateRoot}/incidents/readbacks.jsonl · action wake) issued in the last
+    30 min (never met = 30 min from the first evaluation) while ≥ 3 wake readbacks failed with a deadline in the last 60 min. One episode raises one kit/incident owned by
+    OPC (TF · the wake path repair hand). Live from the first tick. Done-when = the absent/mismatch receipt ledger has
+    this window's line.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: wake-met
+        source: { ledger: '{stateRoot}/incidents/readbacks.jsonl', match: { action: wake, state: met }, at_field: issuedAt }
+        within_min: 30
+        grace_min: 30
+        while: { quantity: { count: '{stateRoot}/incidents/readbacks.jsonl', match: { action: wake, state: failed }, within_min: 60, at_field: deadlineAt }, at_least: 3 }
+      cooldown_min: 30
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: raise
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: raise
+    kind: agent
+    recipe: 'cmd:trigger-outcome-incident'
+    max_visits: 1
+    input:
+      owner: OPC
+      by: OUTCOME-CHECK
+      severity: P0
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      detail: '[부재 · 깨움 확인 1시간 0 ⊕ 실패 ≥ 3] 깨움 길 자체가 고장났다 — eln msg post 의 «not confirmed» 사유(els 주입 · 탭 주소)를 보고 깨움 길을 고친다.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: raise, on: outcome, map: { ok: done, fail: failed, error: failed } }

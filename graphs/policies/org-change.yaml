@@ -1,0 +1,111 @@
+# 보직·배치 변경 → OP 는 무조건 안다 (ORG-CHANGE-ALWAYS-TO-OP · 대표 11-30 11:0x «주요 보직 변경 등은 OP 가 무조건 알게» ·
+# «배치도 그렇고요 els»). Read by src/kit/org-change/index.ts (parseOrgChangePack) inside the shared kind org-change.observe
+# (src/loop-agent/v3/org-change-kind.ts) — the graph body graphs/triggers/org-change-notify.yaml (owner AUD · supervised by
+# loop:judge-butler, the same owner as AUD's audit graph). The numbers live in that graph's body.policies; this pack holds WHAT
+# counts as a 보직 (which canon files · which YAML keys) and where the card goes.
+#
+# S: 11-30 하루에 COS·BRD·DSP·AUD·ADMIN 루프 전환 · TC 공간 이동 · 공간 원칙이 착지했고, OP 는 Claude OP 가 손으로 보낸 우편과
+#    손으로 만든 고정 기억 카드(org-current-1130)로만 알았다.
+# C: 보직의 정본은 이미 파일이다 — seat-roles.yaml · org-map.ts DEFAULT_ORG · loop-agent agent.yaml · 주소록 · ✋ 사다리 ⊕ 운영
+#    명령이 쓰는 원장(seat-registry.json · 주소 덮어쓰기 · els journal). 바뀐 것을 «구조 사실»(YAML 키 비교)로 읽으면 된다.
+# A: ① 감지 — main 의 first-parent 착지 커밋마다 정본 파일의 before/after 를 이 표의 keys 로 펼쳐 키 단위로 비교(정규식·문장 0) ⊕
+#       운영 원장 스냅숏 diff(이전 틱 대비) · ② 알림 — 착지 1건(PR) = OP 카드 1(COS 문 ① 긴급 차선 · kind urgent) ⊕ HQ 버스 decision 1 ·
+#       els 배치는 같은 명령 주체 layout_batch_min 안 묶음 = 카드 1 · 손 탭(pool 손) 열기·닫기·이동은 DSP 원장 한 줄(OP 0) ·
+#    ③ OP 고정 기억 카드 org-current = 정본에서 매 변경 재생성(사본 아님) · ④ 카드 seen 없음 renotify_after_min → 재알림 1회 →
+#       사건(주인 AUD) · ⑤ sim supervisors/SUP-ORG-CHANGE-* (seeds 1–5 · legacy/graph).
+# Change a value here, not in TypeScript. An unreadable / refused pack = the body reports «모름» (no card, no silent zero).
+version: 1
+
+# Who the card is for (COS 문 ① 긴급: kind urgent → the router's wake-now p0 → OP at once · cos-door.yaml urgent_reasons)
+card_to: OP
+card_kind: urgent
+# The incident owner when OP never sees a card (after one re-notify) — AUD = SUP 공간 대표 (결과 계약)
+incident_owner: AUD
+incident_severity: P1
+# The HQ context bus: one `decision` pointer per card (every coordinator's turn digest carries HQ)
+bus_space: HQ
+bus_owner: OP
+
+# ── ① repo canon (착지) ──────────────────────────────────────────────────────────────────────────────────────────────
+# ref: the branch whose first-parent commits are landings · a commit's PR = its squash subject's «(#N)» trailer, cross-checked
+# against the land ledger (land-graph/ledger.jsonl `landed`).
+ref: origin/main
+# A source = one canon file (or glob) ⊕ the YAML key paths that are a 보직 there. `*` = every key at that level (each child is
+# compared as one value). read: yaml | org-map (src/org/org-map.ts DEFAULT_ORG — a TS object literal, read as the object itself).
+# who: the key segment that names the seat / agent the change is about (index into the key path · `dir` = the glob's directory).
+# impact: what else moves with it (주소 별칭 · 사다리 · KPI 주인 …) — the card's «영향» line.
+sources:
+  - id: seat-roles
+    label: 자리 규칙
+    path: graphs/policies/seat-roles.yaml
+    read: yaml
+    keys: ['seats.*', 'hands.home_workspace']
+    who: 1
+    impact: 배정 풀·사다리(scope)
+  - id: org-map
+    label: 조직 지도
+    path: src/org/org-map.ts
+    read: org-map
+    keys: ['seats.*', 'spaces.*', 'duties.*']
+    who: 1
+    impact: 직무 주인·✋ 사다리·공간 대표
+  - id: loop-agent
+    label: 루프 에이전트
+    path: graphs/loop-agents/*/agent.yaml
+    read: yaml
+    keys: ['identity.address', 'identity.voices', 'space', 'supervisor', 'kpis', 'supervises']
+    who: dir
+    impact: 주소·공간·L0·KPI 주인
+  - id: addresses
+    label: 주소록
+    path: src/kit/mail-door/addresses.yaml
+    read: yaml
+    keys: ['addresses.*']
+    who: 1
+    impact: 주소 별칭(우편이 가는 곳)
+  - id: hand-routes
+    label: ✋ 사다리
+    path: src/kit/mail-route/hand-routes.yaml
+    read: yaml
+    keys: ['relievedRungs', 'defaultOwner', 'roots.*', 'dormant.routes.*', 'dormant.alternates.*', 'hqNext', 'loopHands.receivers']
+    who: 1
+    impact: ✋ 가 가는 곳
+
+# ── ① operations (운영 명령의 원장) — compared tick to tick (the first tick is the baseline, never a card) ────────────────
+# path templates: {stateRoot} {seatState}. rows: an array to index by a field before the keys apply.
+ops:
+  - id: seat-registry
+    label: 자리 등록부
+    command: eln seat rename · els seat
+    path: '{seatState}/seat-registry.json'
+    read: json
+    rows: { at: seats, id: address }
+    keys: ['seats.*.aliases', 'seats.*.host']
+    who: 1
+    impact: 자리 이름·별칭
+  - id: address-override
+    label: 주소 덮어쓰기
+    command: eln msg address register
+    path: '{stateRoot}/msg/mail-addresses.yaml'
+    read: yaml
+    keys: ['addresses.*']
+    who: 1
+    impact: 주소 별칭(우편이 가는 곳)
+
+# ── els 배치 (대표 11:0x «배치도 그렇고요 els») — the els journal (<stateRoot>/els/journal.json) tick to tick ⊕ the server's
+# layout audit (<stateRoot>/els/layout-audit.jsonl · who ran the command). Spaces (create · rename · close) and the tabs of
+# seats · sub-coordinators · loop views (open · close · move) go to OP; a hand tab (a seat-roles pool hand · or an
+# automatic worker child) goes to DSP's ledger only — automatic restarts and pool growth are DSP's noise, not OP's news.
+layout:
+  dsp_ledger: org-change/dsp-layout.jsonl     # under the state root
+  hand_kinds: [hand]                          # seat-roles kind whose pool: true rows are hands (non-pool hands like BRD · ADMIN = OP)
+
+# ── ③ OP 고정 기억 카드 ───────────────────────────────────────────────────────────────────────────────────────────────
+memory:
+  seat: OP
+  name: org-current
+  # the hand-made card this one replaces (deleted once, when the generated card is first written)
+  replaces: [org-current-1130]
+  type: project
+  kind: 교정
+  scope: role

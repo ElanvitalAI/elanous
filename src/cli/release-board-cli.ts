@@ -11,6 +11,7 @@ import { createReplay, REPLAY_SECONDS, SCENARIOS, type Replay } from '../release
 import { markDone, resumeFrom, skipStep, type Mode, type PlanOptions } from '../release-loop/release-graph-exec.js';
 import { renderReleaseBoard, renderReleaseBoardNoData, type ReleaseBoardSnapshot } from '../tui/widgets/scenes/release-board.js';
 import { boardKey, initialUi, parseKeys, type BoardAction, type KeyState } from '../tui/widgets/scenes/release-board-keys.js';
+import { runBoardTerminal } from '../tui/board-terminal.js';
 
 export const REFRESH_MS = 2000;
 
@@ -127,43 +128,13 @@ export async function runReleaseBoard(o: BoardOptions): Promise<void> {
     out.write(`${session.frame(w, h).join('\n')}\n`);
     return;
   }
-  const tty = out.isTTY;
-  const paint = () => {
-    const { w, h } = size();
-    const lines = session.frame(w, h).map(l => (tty ? colorize(l) : l));
-    out.write(`\x1b[H${lines.map(l => `${l}\x1b[K`).join('\r\n')}\x1b[J`);
-  };
-  out.write('\x1b[?1049h\x1b[?25l');
-  const stdin = process.stdin;
-  let done = false;
-  let finish: () => void = () => {};
-  const closed = new Promise<void>(r => { finish = r; });
-  const stop = () => { if (done) return; done = true; finish(); };
-  const onData = (d: Buffer) => { if (session.key(d.toString('utf8'))) stop(); else paint(); };
-  if (stdin.isTTY) stdin.setRawMode(true);
-  stdin.on('data', onData);
-  stdin.resume();
-  const onResize = () => paint();
-  out.on('resize', onResize);
   const tickMs = replay ? Math.max(50, (REPLAY_SECONDS * 1000) / 165 / (o.speed && o.speed > 0 ? o.speed : 1)) : REFRESH_MS;
   let replayDone = false;
-  const timer = setInterval(() => {
-    void (async () => {
-      if (replay && !replayDone) replayDone = (await replay.step()).done;
-      session.refresh();
-      paint();
-    })();
-  }, tickMs);
-  session.refresh();
-  paint();
-  try { await closed; } finally {
-    clearInterval(timer);
-    stdin.off('data', onData);
-    out.off('resize', onResize);
-    if (stdin.isTTY) stdin.setRawMode(false);
-    stdin.pause();
-    out.write('\x1b[?25h\x1b[?1049l');
-  }
+  // the shared board terminal loop (src/tui/board-terminal.ts — also the loop agent view's)
+  await runBoardTerminal(session, {
+    ...(o.width !== undefined ? { width: o.width } : {}), ...(o.height !== undefined ? { height: o.height } : {}), tickMs, colorize,
+    onTick: async () => { if (replay && !replayDone) replayDone = (await replay.step()).done; },
+  });
 }
 
 export const defaultTrafficRoots = (seatState: string, stateRoot: string): string[] => [join(seatState, 'RES', 'graph-state'), join(stateRoot, 'loops', 'shadow', 'release-traffic')];

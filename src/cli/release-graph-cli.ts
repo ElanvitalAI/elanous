@@ -7,7 +7,7 @@
  *   nogo <v>                 explicit NO-GO (CEO/REL/OP/security) — the only non-mechanical hard stop
  *   status <v>               «graph would-run vs REL actual» per step
  *   board [<v>]              interactive Release Board (TUI) · --replay <scenario> = test universe
- *   tick                     one tick over every run (the trigger-registry graph graphs/release/release-rocket.yaml calls this)
+ *   tick                     one tick over every run (the trigger-registry graph graphs/release-rocket/release-rocket.yaml calls this)
  *
  * Mode is never a flag: live only when config `release.graph.mode` = live AND `release.graph.version` = <v>; else shadow.
  */
@@ -22,9 +22,10 @@ import { defaultConditionProbes } from '../loops/trigger-conditions.js';
 import { readSchedule } from '../release-loop/feature-store.js';
 import { dispatchScheduledGraph } from '../release-loop/scheduled-graph-dispatch.js';
 import { announceBoardFlip, flipBoardAfterPublish, nextBoardVersion } from '../release-loop/current-board.js';
-import { rolloverPublishedYellow } from '../release-loop/placement.js';
+import { rolloverAtCutBoard } from '../release-loop/cut-rollover.js';
+import { nextScheduledVersion } from '../release-loop/working-version.js';
 import {
-  compareTable, configuredMode, createRun, criticalPath, defaultDetect, defaultStart, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
+  compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
   releaseHome, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock,
 } from '../release-loop/release-graph-exec.js';
 
@@ -68,7 +69,9 @@ export async function scheduleGraphTick(input: {
     mode: 'live', version, now: d.now(), hasRun,
     schedule, claimPath: join(stateRoot, 'release-graph', 'schedule-claims.sqlite'),
     red: async (v, reason) => { d.post('OP', 'alert', `🔴 release graph ${v}: ${reason}`); },
-    create: async (v, clock) => { createRun(stateRoot, { version: v, quick: true, clock }, d.now()); },
+    // RELEASE-CUT-TRIGGER-OWNER: this tick is the release manager's countdown executor (graphs/release-rocket · supervised by
+    // loop:release-rocket) — a run it opens at the cut time is the release manager's, recorded as such.
+    create: async (v, clock) => { createRun(stateRoot, { version: v, quick: true, clock, profile: 'quick-surgery', by: 'release-rocket' }, d.now()); },
   });
   if (outcome === 'already-claimed' && !loadRun(stateRoot, version)) {
     d.post('OP', 'alert', `🔴 release graph ${version}: creation claim exists without a run; reconcile before retry`);
@@ -97,9 +100,14 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
     },
     planOptions,
     // CURRENT-RELEASE-ONE-SOURCE: the one current-board record (release ledger root) + one bus/fact announcement per flip.
-    rolloverAtCut: (version) => rolloverPublishedYellow(version, nextBoardVersion(version)),
+    // RELEASE-CUT-TRIGGER-OWNER ④a: the next board is the next SCHEDULED version (0.3.40 → 0.4.1), not +1 (the 11-30 cut
+    // copied 3 cells to a 0.3.41 board nobody reads); +1 only when no later row is scheduled.
+    rolloverAtCut: (version) => [...rolloverAtCutBoard({ from: version, to: nextScheduledVersion(version) ?? nextBoardVersion(version), by: 'release-graph' }).moved],
+    // RELEASE-CUT-TRIGGER-OWNER ③: a hand cut already in place (cut.sha ⊕ its worktree) is adopted, never cut twice. The
+    // worktree is the one the cut step would create — from the plan paths actually in use (an override's repo wins).
+    handCut: (v, st) => defaultHandCut({ worktree: (x) => cutWorktree(x, over.planOptions ?? planOptions) })(v, st),
     flipBoard: (published, input) => {
-      const r = flipBoardAfterPublish({ published, by: input.by, cause: input.cause, now: input.now });
+      const r = flipBoardAfterPublish({ published, to: nextScheduledVersion(published) ?? nextBoardVersion(published), by: input.by, cause: input.cause, now: input.now });
       const announced = r.kind === 'flipped' ? announceBoardFlip(r.record, { stateRoot }) : undefined;
       return { kind: r.kind, current: r.record.current, previous: r.record.previous, ...(r.kind === 'refused' ? { reason: r.reason } : {}), ...(announced ? { announced } : {}) };
     },
@@ -172,7 +180,7 @@ function printTable(version: string, stateRoot: string, opts?: PlanOptions): voi
   const state = loadRun(stateRoot, version);
   if (!state) { console.log(`no run for ${version}`); return; }
   const kst = (iso: string | null) => iso ? new Date(Date.parse(iso) + 9 * 3600_000).toISOString().slice(5, 16).replace('T', ' ') : '—';
-  console.log(`release graph ${version} · ${state.quick ? 'quick' : 'full'} · ${state.profile ?? 'quick-surgery'} · ${state.hardStop ? `HARD STOP: ${state.hardStop.reason}` : state.done ? 'finished' : 'open'}`);
+  console.log(`release graph ${version} · ${state.quick ? 'quick' : 'full'} · ${state.profile ?? 'quick-surgery'} · run by ${state.createdBy ?? 'hand'} · ${state.hardStop ? `HARD STOP: ${state.hardStop.reason}` : state.done ? 'finished' : 'open'}`);
   console.log('phase | step | status | graph would-run/start (KST) | REL actual (KST) | Δmin | by | warnings');
   for (const r of compareTable(state, opts)) console.log(`${r.phase} | ${r.step} | ${r.status} | ${kst(r.graphAt)} | ${kst(r.relActual)} | ${r.deltaMin ?? '—'} | ${r.by ?? '—'} | ${r.warnings}`);
 }
@@ -220,7 +228,7 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
         if (!loadRun(stateRoot, version)) {
           if (!o.cutAt || !o.publishAt) throw new Error('first run needs --cut-at and --publish-at (and --rehearsal-at)');
           createRun(stateRoot, { version, quick: !o.full, clock: { rehearsalAt: o.rehearsalAt ?? o.cutAt, cutAt: o.cutAt, publishAt: o.publishAt, ...(o.demoAt ? { demoAt: o.demoAt } : {}) },
-            ...(o.notesFile ? { notesFile: o.notesFile } : {}), ...(o.prepDir ? { prepDir: o.prepDir } : {}), profile: o.normal ? 'normal' : 'quick-surgery' }, d.now());
+            ...(o.notesFile ? { notesFile: o.notesFile } : {}), ...(o.prepDir ? { prepDir: o.prepDir } : {}), profile: o.normal ? 'normal' : 'quick-surgery', by: o.by }, d.now());
           // The rehearsal is the dry-run subset of the same DAG; the tick fires it at --rehearsal-at.
           if (o.rehearsalAt) createRehearsal(stateRoot, { version, clock: loadRun(stateRoot, version)!.clock }, d.now());
         }
@@ -286,7 +294,7 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
         const s = loadRun(root(), version);
         if (!s) throw new Error(`no run for ${version}`);
         const planOpts = exec(root()).planOptions;
-        out({ version, runId: version, kind: s.kind ?? 'release', instance: Number(/#(\d+)$/.exec(version)?.[1] ?? 0) || (s.kind === 'rehearsal' ? 'latest' : null), mode: configuredMode(s.version, readConfig()), hardStop: s.hardStop ?? null, done: !!s.done, rows: compareTable(s, planOpts), runDir: runDir(root(), version) }, o.json, () => printTable(version, root(), planOpts));
+        out({ version, runId: version, createdBy: s.createdBy ?? null, kind: s.kind ?? 'release', instance: Number(/#(\d+)$/.exec(version)?.[1] ?? 0) || (s.kind === 'rehearsal' ? 'latest' : null), mode: configuredMode(s.version, readConfig()), hardStop: s.hardStop ?? null, done: !!s.done, rows: compareTable(s, planOpts), runDir: runDir(root(), version) }, o.json, () => printTable(version, root(), planOpts));
       } catch (e) { fail(e, o.json); }
     });
 
@@ -313,7 +321,7 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
       } catch (e) { fail(e); }
     });
 
-  graph.command('tick').description('모든 런 한 틱(트리거 그래프 graphs/release/release-rocket.yaml 이 부른다)')
+  graph.command('tick').description('모든 런 한 틱(트리거 그래프 graphs/release-rocket/release-rocket.yaml 이 2분마다 부른다)')
     .option('--at <iso>', '가상 시각(그림자 전용)').option('--json')
     .action(async (o: { at?: string; json?: boolean }) => {
       try {

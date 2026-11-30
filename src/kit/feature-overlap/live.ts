@@ -12,7 +12,9 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadLivenessPolicy, type Evidence, type LivenessPolicy } from '../pin-liveness/index.js';
 import { buildOverlapMap, loadOverlapPolicy, overlapPeersOf, type FeatureNode, type OverlapMap, type OverlapPolicy } from './index.js';
-import { commitTimeMs, fetchPrHead, hasCommit, headSymbols, mergeTreeConflicts, spawnGit, worktreeDiff, type GitRunner } from './git.js';
+import { commitTimeMs, fetchPrHead, hasCommit, headSymbols, localPrDiffFiles, localPrRefHead, mergeTreeConflicts, spawnGit, worktreeDiff, type GitRunner } from './git.js';
+import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../gh-governor/index.js';
+import { assessLocalGitLatest, type LocalGitFreshness, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const req = <T>(p: string): T => require(p) as T;
@@ -22,6 +24,10 @@ export interface LiveOverlapOpts {
   readonly policy?: OverlapPolicy; readonly liveness?: LivenessPolicy; readonly git?: GitRunner;
   /** fetch missing queued heads into the object store (no ref written) — default true */
   readonly fetch?: boolean;
+  /** Optional repo slug / governor policy / open PRs for local-git-latest lookup (defaults to live repo/snapshot). */
+  readonly slug?: string | null;
+  readonly governorPolicy?: GhGovernorPolicy | null;
+  readonly openPrs?: readonly OpenPrRecord[];
 }
 export interface LiveOverlap { readonly map: OverlapMap; readonly unmeasured: readonly string[]; readonly version: string | null }
 
@@ -113,7 +119,10 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
         const hr = req<typeof import('../hand-release/live.js')>('../hand-release/live.js');
         const seatDir = join(handRelease.seatsRoot, c.seat);
         const names = req<typeof import('../hand-release/index.js')>('../hand-release/index.js').namesCell;
-        const wt = existsSync(seatDir) ? hr.findWorktrees(seatDir, handRelease.depth, handRelease.seatsRoot).find(w => w.branch && names(w.branch, c.cell)) : undefined;
+        // only the trees whose branch names the cell are read (branch from the HEAD file · head ⊕ branch · bounded git) —
+        // LOOP-TICK-ORPHANS: describing every hand tree (≈600 × 5 git · status --ignored) kept the tick past its timeout.
+        const wt = existsSync(seatDir) ? hr.findWorktrees(seatDir, handRelease.depth, handRelease.seatsRoot, { branch: b => names(b, c.cell), light: true, timeoutMs: t })
+          .find(w => w.branch && names(w.branch, c.cell)) : undefined;
         const d = wt ? worktreeDiff(git, wt.path, base, t) : null;
         if (d && d.files.length) { stage = 'wip'; files = d.files; evidence.push({ source: 'diff-change', atMs: d.changedMs }, { source: 'commit', atMs: d.commitMs }); }
       } catch { /* the claim stays a prediction */ }
@@ -122,8 +131,32 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   }
 
   // PR nodes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
-  let prs: Array<import('../gh-governor/open-pr-snapshot.js').OpenPrRecord> = [];
-  try { prs = req<typeof import('../work-pull/open-pr-pages.js')>('../work-pull/open-pr-pages.js').readAllOpenPrs({ cwd: repo, args: [] }) as typeof prs; } catch (e) { miss('open-prs', e); }
+  let prs: Array<OpenPrRecord> = [];
+  if (o.openPrs) {
+    prs = [...o.openPrs];
+  } else {
+    try { prs = req<typeof import('../work-pull/open-pr-pages.js')>('../work-pull/open-pr-pages.js').readAllOpenPrs({ cwd: repo, args: [] }) as typeof prs; } catch (e) { miss('open-prs', e); }
+  }
+  // LATEST-LOCAL-GIT-SOURCE: prefer synced local git refs (`refs/remotes/origin/pr/<N>` + `origin/main...pr/<N>`) when fresh.
+  let localLatest: LocalGitFreshness | null = null;
+  try {
+    const govPolicy = o.governorPolicy !== undefined ? o.governorPolicy : liveGhGovernorPolicy();
+    if (govPolicy) {
+      const slug = o.slug !== undefined ? o.slug : (() => {
+        try {
+          const url = req<typeof import('../../git-fs/origin-url.js')>('../../git-fs/origin-url.js').readRemoteUrl(repo);
+          const m = url ? /(?:github\.com[:/])([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim()) : null;
+          return m?.[1] ?? null;
+        } catch { return null; }
+      })();
+      const primary = assessLocalGitLatest(stateRoot, { slug, cwd: repo }, govPolicy, nowMs);
+      localLatest = !primary.ok && primary.status === 'absent' && slug !== null ? assessLocalGitLatest(stateRoot, { slug: null, cwd: repo }, govPolicy, nowMs) : primary;
+      if (!localLatest.ok && localLatest.state !== null) unmeasured.push(`local-git-latest (${localLatest.reason})`);
+    }
+  } catch (e) { miss('local-git-latest', e); }
+  const localBase = localLatest?.ok ? localLatest.state.mainRef : base;
+  const localPrefix = localLatest?.ok ? localLatest.state.prRefPrefix : null;
+
   let ledger: Array<import('../../land-graph/land-graph.js').LedgerRow> = [];
   try { ledger = req<typeof import('../../land-graph/land-graph.js')>('../../land-graph/land-graph.js').readLedger(stateRoot).filter(r => !r.synthetic); } catch (e) { miss('land-ledger', e); }
   const lastDecision = new Map<number, import('../../land-graph/land-graph.js').LedgerRow>();
@@ -138,7 +171,8 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   let symbolBudget = policy.symbolHeadsMax; let fetchBudget = policy.fetchHeadsMax;
   for (const p of prs) {
     if (p.state && p.state !== 'OPEN') continue;
-    const head = p.headRefOid; const body = p.body ?? '';
+    const syncedHead = localPrefix ? localPrRefHead(git, repo, p.number, t, localPrefix) : null;
+    const head = syncedHead ?? p.headRefOid; const body = p.body ?? '';
     const receipt = greens.find(n => n.startsWith(`${p.number}-${head.slice(0, 12)}-`));
     const dec = lastDecision.get(p.number);
     const queuedNow = !p.isDraft && dec && dec.head === head && (dec.action === 'land' || dec.action === 'wait');
@@ -154,12 +188,14 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
       if (!have && o.fetch !== false && fetchBudget > 0) { fetchBudget--; have = fetchPrHead(git, repo, p.number, t) && hasCommit(git, repo, head, t); }
       if (have) {
         evidence.push({ source: 'commit', atMs: commitTimeMs(git, repo, head, t) });
-        if (symbolBudget > 0) { symbolBudget--; symbols = headSymbols(git, repo, base, head, t) ?? undefined; }
+        if (symbolBudget > 0) { symbolBudget--; symbols = headSymbols(git, repo, localBase, head, t) ?? undefined; }
       }
     }
+    const localFiles = syncedHead ? localPrDiffFiles(git, repo, localBase, syncedHead, t) : null;
+    const files = localFiles ?? [...new Set(p.files.map(f => f.path))].sort();
     nodes.push({ id: `pr:${p.number}`, stage, pr: p.number, head, ...(p.headRefName ? { branch: p.headRefName } : {}), cell, author: p.author?.login ?? null, draft: !!p.isDraft,
       writer: wip ? wip.prWriterSeat({ number: p.number, title: p.title ?? '', branch: p.headRefName ?? '', body }, writerPolicy) ?? null : null,
-      files: [...new Set(p.files.map(f => f.path))].sort(), ...(symbols ? { symbols } : {}),
+      files, ...(symbols ? { symbols } : {}),
       concepts: c && cell ? cellConcepts(cell, c.text, c.refs) : cell ? [`cell:${cell}`] : [], doneWhen: c?.doneWhen ?? null, evidence,
       ended: c?.status === 'green' ? 'cell-green' : null });
   }

@@ -1,0 +1,60 @@
+# JUD-LOOP-STANDARDS (0.4.1 P0 · 대표 11-30 18:4x 승인) — 판정 기준 · HOLD · 거부권 = 이 정책 한 장 ⊕ 조율자 L0(OP) 사다리.
+# 우산: JUD-LOOP-KINGDOM (판정국 탭 5 JUD·JUD-3·JUD-B·JUD-C·REVIEW-1 → 루프 · 탭 0).
+#
+# S: JUD 조율 탭이 손으로 하던 판단 — 기준 적용 · HOLD 걸기/풀기 · 거부권 · 이의 처리 — 이 판정 집사의 «JUD 로 올림» 우편과
+#    judge-queue 의 JUD 탭 깨우기로 남아 있었다(보안 4종 경로 · HOLD · 서명 실패 · 판단 ✋ 가 모두 JUD 탭으로).
+# C: 기준은 judging.yaml 에 있었지만 HOLD·거부권·이의의 처분 규칙은 사람 머리에만 있었다 → 탭이 쉬면 칸이 멈췄다.
+# Q: 사람 탭 없이 같은 판단을 내리고, 정책 밖·애매한 것만 위로 한 장 올리려면?
+# A: 처분 규칙을 이 YAML 의 표로 둔다. 읽는 곳 = src/kit/judge-standards (순수 decide) · 실행 = 판정 집사 몸
+#    (graphs/loop-agents/judge-butler/agent.yaml · judge-butler.tick). 정책 밖·애매한 것 = L0(OP) 카드 1장(추천 포함).
+#    대표 결정 카드는 crown 표의 꼴만 — OP 가 올린다(결정은 OP 가 소화). 기준 변경 = 이 파일·judging.yaml PR 하나.
+#
+# 세 얼굴: 관측 = 판정 집사 cases.jsonl (standard-* 사례 · 근거 id) ⊕ hold-ledger (policy 표시 HOLD) ⊕ 우편 키 ·
+#          판단 근거 = 이 표 · 수복과 인계 = 거부권 HOLD 는 실결함이 닫히면 집사가 스스로 푼다 · 정책 밖 = OP 카드 1.
+# 대표 원칙(OPS-RULES §판정·증거 기준 · 11-22 · 11-29): 필요 이상 빡빡 금지 · 같은 head 영수 + focused exit 0 충분 · 합성 = green ·
+# 필수/엣지 분리 · 과한 리뷰 지적 = 리젝 후 머지 · 보안 4종 실결함만 구속.
+version: 1
+
+# 기준 표 — 정본은 아래 파일들. 바꾸는 길은 PR 하나뿐(자리 결정·우편 합의로 기준이 바뀌지 않는다).
+criteria:
+  tables: [graphs/policies/judging.yaml, graphs/policies/security4-paths.yaml, graphs/policies/judge-standards.yaml]
+  change: yaml-pr                     # 기준 변경 요청 → «이 파일의 PR 하나» 답 1회(같은 요청자·같은 대상은 1번만) · 서명 0
+
+# 거부권 범위 — 이 네 꼴의 «실결함»만 서명을 막는다. 그 밖의 지적은 리젝 기록(서명 줄에 «리젝된 지적 N»).
+veto:
+  classes: [security-4, data-loss, money, main-path]
+  # 거부권 = HOLD(칸 이름으로 · 서명 0) ⊕ OP 카드 1장(L0 이 보고 풀 수 있다). 집사가 정책으로 건 HOLD 는 실결함이 닫히면
+  # (같은 PR 의 새 리뷰에 실결함 0) 집사가 스스로 푼다 — 사람 손 없이.
+  hold:
+    owner: JUD                        # 거부권 직무(veto duty)의 이름 — 사람 탭이 아니라 이 정책이 집행한다
+    ttl: 24h
+    unlock: "실결함 0 — 같은 PR 새 head 리뷰에 보안 4종·데이터 손실·돈·주경로 지적 없음(판정 집사가 다음 틱에 스스로 푼다)"
+
+# 보안 4종 경로를 건드린 칸 (security4-paths.yaml).
+security4:
+  finding: veto                       # Terra 보안 지적(실결함) 있음 → 거부권
+  reviewed_clear: sign                # 같은 landed head 의 Terra PASS/WARN · 보안 지적 0 → 서명(착지 그래프와 같은 기준)
+  unreviewed: review                  # 리뷰 없음 → 작성자(칸 주인)에게 리뷰 명령 한 줄 — JUD 탭 아님
+  review_command: "elanous self review {pr}"
+  clear_verdicts: [pass, warn]
+
+# 리뷰·손·리더의 지적(이의) — 필수/엣지 분리.
+findings:
+  bind_when: real-defect-in-veto-class   # 거부권 꼴 ∧ 실결함 → 거부권 · 그 밖(엣지·스타일·추론) → 리젝 기록 · FU 칸 0
+
+# 기준 미달 — 필수만 칸 주인에게 반송(엣지는 버린다 · 새 칸 0).
+must_unmet:
+  to: owner
+  edges: drop
+
+# HOLD 좁히기 제안에 주인이 grace 안 무응답 → L0 카드(사람 탭 아님).
+hold:
+  unanswered_to: l0
+
+# 조율자 사다리 — L0 = OP. 카드는 사건마다 1장 · 추천 포함. 대표 카드는 crown 꼴만(OP 경유).
+ladder:
+  l0: OP
+  crown_via: OP
+  crown: [security-4-dispute, irreversible-external]
+  cards_per_case: 1
+  # 판정 집사의 «올림» 우편이 가는 곳 = l0. JUD 탭을 깨우는 줄은 없다(judge-queue.yaml wake_for: []).

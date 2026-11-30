@@ -1,5 +1,7 @@
 // kit/top-blocker — pure rank · route · line · KPI (OP-TURN-STATE-FIRST). Expected values are literals (rule 11).
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fedCandidates, parseTopBlockerPolicy, rankTopBlocker, topBlockerKpi, topBlockerLine, type TopLedgerRow } from './index.js';
 
 const POLICY = `top_blocker:
@@ -19,6 +21,12 @@ const NOW = new Date('2026-11-29T11:00:00.000Z');
 const p = parseTopBlockerPolicy(POLICY);
 
 describe('kit/top-blocker', () => {
+  test('shipped op-world.yaml: land/pregate kinds go to the loop agent that does the work · no kind owned by a seat-less address', () => {
+    const shipped = parseTopBlockerPolicy(readFileSync(join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'op-world.yaml'), 'utf8'));
+    const owner = (k: string) => shipped.kinds[k]?.owner;
+    expect([owner('land-dead'), owner('land-stale'), owner('pregate-blind'), owner('pregate-wait')]).toEqual(['TRAIN-MANAGER', 'TRAIN-MANAGER', 'GUARDIAN', 'GUARDIAN']);
+    expect(Object.entries(shipped.kinds).filter(([, v]) => ['RES', 'REL', 'RES-INFRA'].includes(v.owner)).map(([k]) => k)).toEqual([]);
+  });
   test('policy: numbers from YAML · unreadable = nothing AUTO', () => {
     expect(p.readable).toBe(true);
     expect(p.autoGraceMin).toBe(120);

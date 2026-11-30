@@ -48,6 +48,8 @@ export function missionChildEnv(root: string, missionId: string, base: NodeJS.Pr
   };
 }
 
+/** Mission hands. codex/claude are CLI children; agy is an ACP hand (`agy acp` · acp-hand-runner). */
+export type MissionAgent = 'codex' | 'claude' | 'agy';
 export type MissionOutStatus = 'running' | 'completed' | 'cancelled' | 'failed' | 'timeout';
 export class MissionReplyStateError extends Error {
   constructor(readonly status: 404 | 409, message: string) { super(message); this.name = 'MissionReplyStateError'; }
@@ -99,7 +101,7 @@ export interface MissionReplyMessageFields {
 }
 export interface MissionOutRecord {
   missionId: string;
-  agent: 'codex' | 'claude';
+  agent: MissionAgent;
   prompt: string;
   cwd: string;
   outputPath: string;
@@ -264,7 +266,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
     } catch { return []; }
   };
   return {
-    create(input: { missionId?: string; agent: 'codex' | 'claude'; prompt: string; cwd: string; outputPath: string; targetOutputPath: string; linearLink?: LinearMissionLink }): MissionOutRecord {
+    create(input: { missionId?: string; agent: MissionAgent; prompt: string; cwd: string; outputPath: string; targetOutputPath: string; linearLink?: LinearMissionLink }): MissionOutRecord {
       const dir = join(root, 'agent-missions');
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const createdAt = now().toISOString();
@@ -432,7 +434,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       if (persistedFinal) {
         // NEXUS may have durably appended the final row but lost its HTTP
         // response. Reuse that row; never append a second terminal event.
-      } else if (lineToken && lineAttemptId) {
+      } else if (lineToken && lineAttemptId && record.agent !== 'agy') {
         try {
           await postMissionLineEvent({ lineId, missionId, attemptId: lineAttemptId, agent: record.agent, type: 'final', source: 'mission-worker', text: finalText, state: 'completed' });
         } catch (error) {
@@ -472,6 +474,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
 
 export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn): MissionAgentRunner {
   return async (record, prompt) => {
+    if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt);
     const backend = record.agent === 'codex'
       ? { command: 'codex', args: ['exec', '--approve-for-me', '--output-last-message', record.outputPath, '-'], scrub: ['OPENAI_API_KEY'] }
       : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'], scrub: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'] };
@@ -516,7 +519,7 @@ const missionUsage = {
   command: 'eln mission',
   commands: {
     run: {
-      args: [], flags: ['--agent codex|claude', '--prompt <text>|--prompt-file <path>', '--out <path>', '--linear-issue-id <id>', '--dry-run', '--output-format json'],
+      args: [], flags: ['--agent codex|claude|agy', '--prompt <text>|--prompt-file <path>', '--out <path>', '--linear-issue-id <id>', '--dry-run', '--output-format json'],
       responseSchema: { type: 'object', required: ['id', 'missionId', 'status'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { const: 'running' }, artifacts: { type: 'array', items: { type: 'string' } } } },
     },
     status: {
@@ -600,7 +603,7 @@ export function registerMissionOutCommand(program: Command, deps: {
   });
 
   cmd.command('run')
-    .option('--agent <name>', 'codex or claude')
+    .option('--agent <name>', 'codex, claude or agy')
     .option('--prompt <text>', 'Mission prompt')
     .option('--prompt-file <path>', 'Read the prompt from a UTF-8 file')
     .option('--out <path>', 'Internal result file required for fail-closed completion')
@@ -612,7 +615,7 @@ export function registerMissionOutCommand(program: Command, deps: {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.run); return; }
       if (!opts.agent) { error('--agent 는 필수입니다\n'); process.exitCode = 2; return; }
       if (!opts.out) { error('--out 은 필수입니다\n'); process.exitCode = 2; return; }
-      if (!['codex', 'claude'].includes(opts.agent)) { error('--agent 는 codex 또는 claude 여야 합니다\n'); process.exitCode = 2; return; }
+      if (!['codex', 'claude', 'agy'].includes(opts.agent)) { error('--agent 는 codex · claude · agy 중 하나여야 합니다\n'); process.exitCode = 2; return; }
       if ((opts.prompt === undefined) === (opts.promptFile === undefined)) { error('--prompt 와 --prompt-file 중 하나만 지정하세요\n'); process.exitCode = 2; return; }
       let prompt = opts.prompt ?? '';
       try { if (opts.promptFile) prompt = readFileSync(resolve(opts.promptFile), 'utf8'); }
@@ -629,7 +632,7 @@ export function registerMissionOutCommand(program: Command, deps: {
           : undefined;
         const missionId = randomUUID();
         const outputPath = `${targetOutputPath}.eln-mission-${missionId}.tmp`;
-        record = store.create({ missionId, agent: opts.agent as 'codex' | 'claude', prompt, cwd: process.cwd(), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) });
+        record = store.create({ missionId, agent: opts.agent as MissionAgent, prompt, cwd: process.cwd(), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) });
         // Injected state roots are test fixtures: avoid discovering a global
         // daemon whose state belongs to another instance. Production callers
         // use effectiveInstanceRoot and resolve their registered NEXUS here.
@@ -642,9 +645,12 @@ export function registerMissionOutCommand(program: Command, deps: {
             if (parsed.protocol === 'http:' || parsed.protocol === 'https:') nexusUrl = parsed.origin;
           } catch { /* invalid NEXUS configuration cannot receive a mission token */ }
         }
-        const handLine = nexusUrl ? createMissionLineStore(await root()).issue({
-          missionId, attemptId: randomUUID(), agent: record.agent,
-          who: record.agent === 'claude' ? 'Claude' : 'Codex',
+        // The NEXUS hand line authenticates CLI children that call `eln mission reply`;
+        // the agy ACP hand reports through its worker into the local mission ledger.
+        const lineAgent = record.agent === 'agy' ? undefined : record.agent;
+        const handLine = nexusUrl && lineAgent ? createMissionLineStore(await root()).issue({
+          missionId, attemptId: randomUUID(), agent: lineAgent,
+          who: lineAgent === 'claude' ? 'Claude' : 'Codex',
           what: prompt.replace(/\s+/g, ' ').trim().slice(0, 180) || 'hand mission',
         }) : undefined;
         const { mkdirSync } = await import('node:fs');
@@ -657,7 +663,7 @@ export function registerMissionOutCommand(program: Command, deps: {
           if (!entry) throw new Error('CLI 엔트리 경로를 확인할 수 없습니다');
           const stateRoot = await root();
           const child = spawn(process.execPath, [entry, 'mission', '__worker', record.missionId], {
-            cwd: record.cwd, detached: true, stdio: 'ignore', env: missionChildEnv(stateRoot, record.missionId, process.env, handLine && nexusUrl ? { ...handLine, agent: record.agent, nexusUrl } : undefined),
+            cwd: record.cwd, detached: true, stdio: 'ignore', env: missionChildEnv(stateRoot, record.missionId, process.env, handLine && nexusUrl && lineAgent ? { ...handLine, agent: lineAgent, nexusUrl } : undefined),
           });
           if (!child.pid) throw new Error('미션 워커 PID 생성 실패');
           child.unref();

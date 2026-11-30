@@ -20,10 +20,16 @@ export interface WorkspaceConfig {
   readonly seats: Record<string, SeatConfig>;
   /** `lead` (SPACE-LEAD-HUMAN) — who leads the space: a tab (`llm`, the default) or a person (`human`). */
   readonly spaces: Record<string, { coordinator: string; seats: string[]; description?: string; lead?: SpaceLeadDecl }>;
+  /** FEDERATION-ONE-SHOT-UP: resident services the federation needs (a launchd label each) — `eln federation up` checks them first. */
+  readonly services?: Record<string, { readonly launchd: string }>;
+  /** FEDERATION-ONE-SHOT-UP: loop agents (graphs/loop-agents/<id>) — the space their view tab lives in. A loop body is restored
+   *  by its trigger registration, never by a seat tab; a seat id equal to a loop's id or address is never opened as a tab. */
+  readonly loops?: Record<string, { readonly space: string }>;
 }
 type Row = Record<string, unknown>;
 const record = (x: unknown): x is Row => !!x && typeof x === 'object' && !Array.isArray(x);
-const runtime = ['eln', 'codex', 'claude', 'grok', 'shell'];
+// agy = Antigravity CLI hand tab (12-01 · HAND-CONTRACT §2a) — hand seats only, never a commander seat.
+const runtime = ['eln', 'codex', 'claude', 'grok', 'agy', 'shell'];
 const seatKeys = ['role','description','runtime','provider','model','profile','host','cwd','title','tags','capabilities','languages','max_parallel','remote','parent'];
 const roleKeys = ['description','runtime','provider','model','profile','capabilities','languages','max_parallel','remote'];
 const secretKey = /^(token|password|secret|api_key)$/i;
@@ -71,11 +77,11 @@ export function parseWorkspaceConfig(text: string, path: string, home = process.
   if (!record(raw)) return { errors: [...errors, `error: ${path}: expected object`], warnings };
   const keys = (obj: Row, allowed: string[], ctx: string) => Object.keys(obj).forEach(k => { if (!allowed.includes(k)) bad(k, `unknown key "${k}" in ${ctx}`, obj); });
   scope = raw;
-  keys(raw, ['version','root','hosts','roles','seats','spaces','hq','grids','org'], 'workspace');
+  keys(raw, ['version','root','hosts','roles','seats','spaces','hq','grids','org','services','loops'], 'workspace');
   for (const k of ['hq', 'grids']) if (raw[k] !== undefined && !record(raw[k])) bad(k, `${k} must be an object`);
   if (raw.version !== 1) bad('version', `unsupported version ${JSON.stringify(raw.version)} (this els reads 1)`);
   const maps: Record<string, Row> = {};
-  for (const k of ['hosts','roles','seats','spaces']) { if (raw[k] !== undefined && !record(raw[k])) bad(k, `${k} must be an object`); maps[k] = record(raw[k]) ? raw[k] as Row : {}; }
+  for (const k of ['hosts','roles','seats','spaces','services','loops']) { if (raw[k] !== undefined && !record(raw[k])) bad(k, `${k} must be an object`); maps[k] = record(raw[k]) ? raw[k] as Row : {}; }
   const rootBase = dirname(dirname(resolve(path)));
   if (raw.root !== undefined && (typeof raw.root !== 'string' || !raw.root || raw.root.includes('\0'))) bad('root', 'root must be a path');
   const rootText = typeof raw.root === 'string' && raw.root ? raw.root : rootBase;
@@ -131,14 +137,32 @@ export function parseWorkspaceConfig(text: string, path: string, home = process.
         else value.coordinator = matched[0]!.id;
       }
     }
-    if (typeof value.coordinator !== 'string' || !Object.hasOwn(seats, value.coordinator)) { bad('coordinator', `spaces.${name}.coordinator is not a seat`); continue; }
+    // FEDERATION-ONE-SHOT-UP: a space may have no coordinator seat (the hand pool HND · a loop-view space SUP) — `coordinator: ''`.
+    if (value.coordinator === undefined || value.coordinator === null) value.coordinator = '';
+    if (typeof value.coordinator !== 'string' || (value.coordinator !== '' && !Object.hasOwn(seats, value.coordinator))) { bad('coordinator', `spaces.${name}.coordinator is not a seat`); continue; }
     if (value.description !== undefined && typeof value.description !== 'string') bad('description', `spaces.${name}.description must be a string`);
     if (value.seats !== undefined && (!Array.isArray(value.seats) || !value.seats.every(x => typeof x === 'string'))) { bad('seats', `spaces.${name}.seats must be an array of seat ids`); continue; }
-    const members = [value.coordinator, ...((value.seats ?? []) as string[]).filter(x => x !== value.coordinator)];
+    const members = [...(value.coordinator ? [value.coordinator] : []), ...((value.seats ?? []) as string[]).filter(x => x !== value.coordinator)];
     for (const id of members) { if (!Object.hasOwn(seats,id)) bad('seats', `space ${name} references unknown seat ${id}`); else if (placed.has(id)) bad('seats', `seat ${id} is in two spaces: ${placed.get(id)} and ${name}`); else placed.set(id, name); }
     let lead: SpaceLeadDecl | undefined;
     if (value.lead !== undefined) { const parsed = parseSpaceLead(value.lead, `spaces.${name}`); if (parsed.error) bad('lead', parsed.error); else lead = parsed.lead; }
     spaces[name] = { coordinator: value.coordinator, seats: members, ...(typeof value.description === 'string' ? { description: value.description } : {}), ...(lead ? { lead } : {}) };
+  }
+  const services: Record<string, { launchd: string }> = {};
+  for (const [name, value] of Object.entries(maps.services!)) {
+    scope = maps.services;
+    if (!/^[a-z][a-z0-9-]{0,39}$/.test(name) || !record(value)) { bad(name, `invalid service ${name}`); continue; }
+    scope = value; keys(value, ['launchd'], `services.${name}`);
+    if (typeof value.launchd !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value.launchd)) bad('launchd', `services.${name}.launchd must be a launchd label`);
+    else services[name] = { launchd: value.launchd };
+  }
+  const loops: Record<string, { space: string }> = {};
+  for (const [id, value] of Object.entries(maps.loops!)) {
+    scope = maps.loops;
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(id) || !record(value)) { bad(id, `invalid loop ${id}`); continue; }
+    scope = value; keys(value, ['space'], `loops.${id}`);
+    if (typeof value.space !== 'string' || !value.space.trim()) bad('space', `loops.${id}.space must name an els space`);
+    else loops[id] = { space: value.space.trim() };
   }
   let hq: WorkspaceConfig['hq'];
   if (record(raw.hq)) {
@@ -170,7 +194,7 @@ export function parseWorkspaceConfig(text: string, path: string, home = process.
     else if (seat.parent && !coordinatorIds.has(seat.parent)) { scope = seat as unknown as Row; bad('parent', `seats.${seat.id}.parent must name a space coordinator`); }
   }
   for (const id of Object.keys(seats)) if (!placed.has(id)) warnings.push(`warning: seat ${id} is defined but not placed in any space`);
-  return { ...(errors.length ? {} : { config: { version: 1 as const, root, hosts, seats, spaces, ...(hq ? { hq } : {}) } }), errors, warnings };
+  return { ...(errors.length ? {} : { config: { version: 1 as const, root, hosts, seats, spaces, ...(hq ? { hq } : {}), ...(Object.keys(services).length ? { services } : {}), ...(Object.keys(loops).length ? { loops } : {}) } }), errors, warnings };
 }
 
 /** Project overrides user; never merge or accept an ambiguous pair. */

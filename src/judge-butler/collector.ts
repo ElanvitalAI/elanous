@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CellTrail, OwnCell } from '../land-graph/cell-link.js';
 import { bindingOf, type PrBindingPolicy } from '../land-graph/pr-binding.js';
-import type { PrFacts, ReceiptFacts } from './done-when.js';
+import { security4Hits, type PrFacts, type ReceiptFacts } from './done-when.js';
 import { diffScenesOf, loadSimEvidencePolicy, scenesNamed, simSceneIndex, simTestsInReceipt, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
 
 /** `body` absent = a cache row from before JUDGE-GREEN-PR-BINDING (re-read) · null = the PR has no body. */
@@ -34,6 +34,8 @@ export interface CollectorDeps {
   /** The newest GREEN receipt head ≠ `head` (only read when no receipt counts — names the refusal). */
   readonly olderReceiptHead?: (pr: number, head: string) => string | null;
   readonly security: (pr: number, head: string) => string[];
+  /** JUD-LOOP-STANDARDS: the review verdict of `head` (the land graph's Terra read · security-4 paths only) · absent = none on file. */
+  readonly terra?: (pr: number, head: string) => { readonly verdict: string } | null;
   readonly cacheDir?: string;
   /** JUDGE-GREEN-PR-BINDING: the release's cells (ids for the «칸»/title/branch match · `source` «PR #N» = registered from it). Absent → every PR unbound. */
   readonly cells?: ReadonlyArray<OwnCell & { readonly source?: string }>;
@@ -104,8 +106,10 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
       diffScenes = ds ?? [];
     }
     // JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files its same-head receipt's focused stage ran and passed
-    const simTests = receipt ? simTestsInReceipt(meta.files, receipt.focusedList, receipt.focused, receipt.focusedExit, simPolicy) : [];
-    out.set(pr, { pr, merged: true, landedHead, receipt, files: meta.files, securityFindings, binding: own, ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(simTests.length ? { simTests } : {}) });
+    // (JUDGE-MAIN-RED-NOT-BLOCKING: a focused stage red only on main-also failures passed · FOCUSED_PREEXISTING_ONLY)
+    const simTests = receipt ? simTestsInReceipt(meta.files, receipt.focusedList, receipt.focused, receipt.focusedExit, simPolicy, receipt.focusedBaseline) : [];
+    const terraVerdict = landedHead && d.terra && meta.files && security4Hits(meta.files).length ? (() => { try { return d.terra!(pr, landedHead)?.verdict ?? null; } catch { return null; } })() : null;
+    out.set(pr, { pr, merged: true, landedHead, receipt, files: meta.files, securityFindings, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(simTests.length ? { simTests } : {}) });
   }
   if (dirty && cachePath) { try { mkdirSync(d.cacheDir!, { recursive: true }); writeFileSync(cachePath, JSON.stringify(cache)); } catch { /* cache only */ } }
   return out;

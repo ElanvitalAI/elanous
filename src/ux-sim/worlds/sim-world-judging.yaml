@@ -1,0 +1,14 @@
+# SIM-WORLD judging pack — SIM-WORLD-JUDGING (JUDGE-LOAD-REDUCTION §0e J1~J10)
+schema: 1
+world: judging
+scenarios:
+  - { id: J1, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J2, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J3, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J4, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J5, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J6, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J7, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J8, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J9, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J10, module: src/ux-sim/sim-world/judging/scenarios.ts }

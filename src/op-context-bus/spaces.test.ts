@@ -20,6 +20,8 @@ describe('busSpacesForSeat (DEFAULT_ORG)', () => {
     for (const s of ['TC', 'UX', 'MK', 'JUD']) expect(busSpacesForSeat(s.toLowerCase(), DEFAULT_ORG)).toEqual([{ space: s, view: 'full' }, { space: 'HQ', view: 'full' }, { space: 'OP', view: 'addressed' }]);
   });
   test('a loop-agent kingdom and a hand never read HQ', () => {
+    // BRD (대표 11-30 · 판·피처 서브 조율자 · was BOARD): a conversational space leader → reads HQ like the other coordinators
+    expect(busSpacesForSeat('BRD', DEFAULT_ORG)).toEqual([{ space: 'BRD', view: 'full' }, { space: 'HQ', view: 'full' }, { space: 'OP', view: 'addressed' }]);
     expect(busSpacesForSeat('RES', DEFAULT_ORG)).toEqual([{ space: 'RES', view: 'full' }, { space: 'OP', view: 'addressed' }]);
     expect(busSpacesForSeat('TC-1', DEFAULT_ORG)).toEqual([{ space: 'TC-1', view: 'full' }, { space: 'OP', view: 'addressed' }]);
   });

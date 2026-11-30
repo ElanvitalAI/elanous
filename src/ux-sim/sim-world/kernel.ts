@@ -370,9 +370,11 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   const sha = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main^{commit}'], { cwd: options.mainRefRoot ?? REPO_ROOT, encoding: 'utf8' });
   const mainSha = sha.status === 0 && /^[0-9a-f]{40}$/u.test(sha.stdout.trim()) ? sha.stdout.trim() : null;
   if (mainSha === null) kernelEvent(events, 'main-sha-unmeasured', null, `refs/remotes/origin/main not found${sha.stderr?.trim() ? `: ${firstLine(sha.stderr)}` : ''}`);
+  const headRun = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const sourceHead = headRun.status === 0 && /^[0-9a-f]{40}$/u.test(headRun.stdout.trim()) ? headRun.stdout.trim() : null;
   const fatal = events.some((event) => event.kind.startsWith('ratchet-') || ['only-matched-nothing', 'sandbox-failed', 'replay-mismatch', 'world-unmeasured'].includes(event.kind));
   const summary: SimWorldSummary = { schema: 'sim-world.summary/1', runId: options.runId, seed: options.seed, engine: options.engine, only: options.only,
-    worlds, mainSha, expectBase: options.expectBaseFile ? { path: resolve(options.expectBaseFile), sha256: tableSha256(options.expectBaseFile), hashKind: 'table-sha256/1' } : null,
+    worlds, mainSha, sourceHead, expectBase: options.expectBaseFile ? { path: resolve(options.expectBaseFile), sha256: tableSha256(options.expectBaseFile), hashKind: 'table-sha256/1' } : null,
     counts, scenarios, worldWallMs, replay, events, ok: !fatal && !scenarios.some((row) => SIM_WORLD_RED_VERDICTS.includes(row.verdict)) };
   const summaryPath = join(runDir, 'summary.json');
   writeFileSync(summaryPath, `${canonicalJson(summary, 2)}\n`);

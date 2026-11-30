@@ -1,0 +1,199 @@
+// kit/review-loop — JUD-LOOP-REVIEW (대표 11-30 18:4x «네» · 판정국 루프화 · REVIEW-1 탭 흡수). Pure decisions of the review loop:
+// which review-required PRs to review this tick (inside the review slot cap), which reviewer (the ONE review mix —
+// graphs/policies/review-mix.yaml · kit/review-mix decideReviewer — minus a reviewer that overloaded overload_streak_max times in a
+// row), what a finished run means (done · overload · failed · stalled) and how a review result is triaged (보안 4종 실결함만 구속 ·
+// 과한 지적 리젝 — 대표 11-29 17:0x). IO lives in src/loop-agent/v3/review-loop-kind.ts.
+//
+// 세 얼굴: 관측 = the land graph's review-required rows ⊕ the slot ledger ⊕ <home>/review-loop.json (runs · overload streaks ·
+//          retries · verdict rows) / 판단 근거 = review-mix.yaml ⊕ the agent.yaml policies / 수복과 인계 = overload ×N → the other
+//          half · both halves out → grok (usage < cap) · grok out too → one 판정국 delta-waiver card to the L0 (JUD) · no result
+//          past no_result_min → stop that run, retry once · again → incident to the L0. GLM is never a reviewer (refused here too).
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ReviewDecision, Reviewer } from '../review-mix/index.js';
+
+export { REVIEW_LOOP_POLICY_NAMES } from './policy-names.js';
+
+export interface ReviewLoopPolicy {
+  readonly overloadStreakMax: number;
+  readonly overloadCoolMin: number;
+  readonly noResultMin: number;
+  readonly retryMax: number;
+  readonly reviewWaitingMax: number;
+}
+export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy {
+  return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), noResultMin: pn('no_result_min'),
+    retryMax: pn('retry_max'), reviewWaitingMax: pn('review_waiting_max') };
+}
+
+/** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head). */
+export interface ReviewWait { readonly pr: number; readonly head: string; readonly since: string }
+
+/** The land graph ledger rows → the PRs whose LATEST decision is review-required (same head), oldest wait first. */
+export function reviewWaitsFromLedger(rows: ReadonlyArray<{ at?: string; pr?: number; head?: string; event?: string; cls?: string }>): ReviewWait[] {
+  const latest = new Map<number, { at: string; head: string; cls: string }>();
+  const since = new Map<string, string>();
+  for (const r of rows) {
+    if (r.event !== 'decision' || typeof r.pr !== 'number' || typeof r.head !== 'string' || typeof r.at !== 'string') continue;
+    latest.set(r.pr, { at: r.at, head: r.head, cls: r.cls ?? '' });
+    const k = `${r.pr}@${r.head}`;
+    if (r.cls === 'review-required' && !since.has(k)) since.set(k, r.at);
+  }
+  return [...latest.entries()].filter(([, v]) => v.cls === 'review-required')
+    .map(([pr, v]) => ({ pr, head: v.head, since: since.get(`${pr}@${v.head}`) ?? v.at }))
+    .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
+}
+
+export const runKey = (pr: number, head: string): string => `${pr}@${head.slice(0, 12)}`;
+
+export interface RunRow {
+  readonly pr: number; readonly head: string; readonly reviewer: Reviewer;
+  readonly token: string | null; readonly pid: number | null; readonly startedAt: string; readonly attempt: number; readonly log: string;
+}
+export interface VerdictRow {
+  readonly at: string; readonly pr: number; readonly head: string; readonly reviewer: string; readonly verdict: string;
+  readonly disposition: Triage['disposition']; readonly must: readonly string[]; readonly edge: readonly string[]; readonly rejected: readonly { text: string; why: string }[];
+}
+export interface ReviewLoopState {
+  v: 1;
+  runs: RunRow[];
+  /** Consecutive overloads per reviewer (a completed review by that reviewer resets it). */
+  overload: Record<string, { streak: number; lastAt: string }>;
+  /** Runs that ended without a result (stalled · failed) per pr@head12 — retry_max bounds them. */
+  retries: Record<string, number>;
+  /** Settled pr@head12 → the verdict row (the round ended: clear, or must-fix to the author). */
+  settled: Record<string, VerdictRow>;
+  /** Incidents opened for a pr@head12 (one per run key). */
+  incidents: string[];
+  /** Delta-waiver cards sent (pr@head12 · one per head). */
+  waived: string[];
+  /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
+  picks: { at: string; pr: number; reviewer: string }[];
+  kpi?: { review_waiting: number; running: number; cap: number | null };
+}
+export const emptyReviewLoopState = (): ReviewLoopState => ({ v: 1, runs: [], overload: {}, retries: {}, settled: {}, incidents: [], waived: [], picks: [] });
+export const reviewLoopStatePath = (home: string): string => join(home, 'review-loop.json');
+export function readReviewLoopState(home: string): ReviewLoopState {
+  try {
+    const d = JSON.parse(readFileSync(reviewLoopStatePath(home), 'utf8')) as Partial<ReviewLoopState>;
+    return { ...emptyReviewLoopState(), ...d, v: 1 };
+  } catch { return emptyReviewLoopState(); }
+}
+export function writeReviewLoopState(home: string, s: ReviewLoopState): boolean {
+  try {
+    if (!existsSync(home)) mkdirSync(home, { recursive: true });
+    const p = reviewLoopStatePath(home); const tmp = `${p}.${process.pid}.tmp`;
+    s.picks = s.picks.slice(-200);
+    writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, p);
+    return true;
+  } catch { return false; }
+}
+
+/** What a saved review result says (review-results/pr-<PR>-<head12>.json · a completed review only). */
+export interface ReviewResultView {
+  readonly verdict: string; readonly reviewer: string;
+  /** Security-4 findings (structured securityFindings · securityClass · security-4 category findings without disposition). */
+  readonly security: readonly string[];
+  readonly mustFix: readonly string[]; readonly shouldFix: readonly string[];
+}
+
+/** «Provider said: too many at once» — the only failure that moves a PR off its sticky reviewer. */
+export const OVERLOAD_RE = /overload|rate[ _-]?limit|too many requests|\b429\b|\b529\b|at capacity|usage limit|quota exceeded/iu;
+
+export type RunState = 'running' | 'done' | 'overload' | 'failed' | 'stalled';
+export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultView | null; logTail: string; now: Date; policy: ReviewLoopPolicy }): RunState {
+  if (o.result) return 'done';
+  if (o.alive) return o.now.getTime() - Date.parse(run.startedAt) >= o.policy.noResultMin * 60_000 ? 'stalled' : 'running';
+  return OVERLOAD_RE.test(o.logTail) ? 'overload' : 'failed';
+}
+
+const FORBIDDEN = /glm|z-?ai|zhipu/iu;
+const KNOWN: readonly Reviewer[] = ['terra', 'claude-acp', 'grok'];
+
+/** Reviewers out for overload now: streak ≥ overload_streak_max and the last one inside overload_cool_min. */
+export function overloadedNow(s: Pick<ReviewLoopState, 'overload'>, policy: ReviewLoopPolicy, now: Date): Set<Reviewer> {
+  const out = new Set<Reviewer>();
+  for (const [r, v] of Object.entries(s.overload)) {
+    if (v.streak >= policy.overloadStreakMax && now.getTime() - Date.parse(v.lastAt) < policy.overloadCoolMin * 60_000) out.add(r as Reviewer);
+  }
+  return out;
+}
+
+export interface ReviewerPick { readonly reviewer: Reviewer | null; readonly line: string }
+/** The mix decision (sticky by PR · blocked halves) minus reviewers out for overload. Both halves out → grok when the decision
+ *  allows it (usage under its cap) and grok did not overload too; else none (→ 판정국 delta-waiver card). Never GLM. */
+export function pickReviewer(d: ReviewDecision, overloaded: ReadonlySet<Reviewer>): ReviewerPick {
+  const why = (r: Reviewer) => d.blocked[r] ?? (overloaded.has(r) ? 'overloaded' : null);
+  const halves = (['terra', 'claude-acp'] as const);
+  const order = [d.primary, d.primary === 'terra' ? 'claude-acp' : 'terra'] as Reviewer[];
+  let reviewer: Reviewer | null = order.find(r => !why(r)) ?? null;
+  if (!reviewer && halves.every(r => why(r)) && !d.blocked.grok && !overloaded.has('grok')) reviewer = 'grok';
+  if (reviewer && (!KNOWN.includes(reviewer) || FORBIDDEN.test(reviewer))) reviewer = null;
+  const skips = [...halves, 'grok' as const].flatMap(r => (why(r) && r !== reviewer ? [`${r} ${why(r)}`] : []));
+  return { reviewer, line: `#${d.pr} primary ${d.primary} → ${reviewer ?? 'none (판정국 delta waiver)'}${skips.length ? ` · ${skips.join(' · ')}` : ''}` };
+}
+
+export const REJECT_WHY = 'CEO 11-29 17:0x 과한 지적 리젝 — 보안 4종 실결함만 구속';
+export interface Triage {
+  /** clear = the round ends (no security-4 real defect) · author-card = security must-fix goes to the author (the land graph's
+   *  security-finding refusal carries the card) and the next head is reviewed again. */
+  readonly disposition: 'clear' | 'author-card';
+  readonly must: readonly string[];
+  /** Edge = FU class only: recorded, never binding, no cell (대표 11-29 «엣지 FU 도 안 만듦»). */
+  readonly edge: readonly string[];
+  readonly rejected: readonly { text: string; why: string }[];
+}
+export function triageReview(r: ReviewResultView): Triage {
+  const must = [...r.security];
+  const rejected = must.length ? [] : r.mustFix.map(text => ({ text: text.slice(0, 200), why: REJECT_WHY }));
+  const edge = [...(must.length ? r.mustFix : []), ...r.shouldFix].map(t => t.slice(0, 200));
+  return { disposition: must.length ? 'author-card' : 'clear', must, edge, rejected };
+}
+/** The land graph clears a security-4 PR on a PASS/WARN review; a clear triage of any other verdict needs the triage file. */
+export const verdictClears = (verdict: string): boolean => ['pass', 'warn'].includes(verdict.toLowerCase());
+
+export type Step =
+  | { readonly action: 'review'; readonly target: string; readonly pr: number; readonly head: string; readonly reviewer: Reviewer; readonly why: string }
+  | { readonly action: 'settle'; readonly target: string; readonly run: RunRow; readonly state: Exclude<RunState, 'running'>; readonly why: string }
+  | { readonly action: 'waiver-card'; readonly target: string; readonly pr: number; readonly head: string; readonly why: string };
+
+export interface PlanInput {
+  readonly waits: readonly ReviewWait[];
+  readonly state: ReviewLoopState;
+  /** Each current run's state this tick (runKey → state). */
+  readonly runStates: ReadonlyMap<string, RunState>;
+  /** A saved completed review exists for this head (the land graph will read it on its next tick). */
+  readonly hasResult: (pr: number, head: string) => boolean;
+  /** Free review slots now (cap − occupied in the slot ledger) · null = unknown → no new review (fail closed). */
+  readonly free: number | null;
+  readonly decide: (pr: number) => ReviewerPick;
+  readonly policy: ReviewLoopPolicy;
+}
+export interface Plan { readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[] }
+
+export function planReviewTick(i: PlanInput): Plan {
+  const steps: Step[] = []; const lines: string[] = []; const incidents: { key: string; detail: string }[] = [];
+  for (const run of i.state.runs) {
+    const st = i.runStates.get(runKey(run.pr, run.head)) ?? 'running';
+    if (st !== 'running') steps.push({ action: 'settle', target: runKey(run.pr, run.head), run, state: st, why: `${run.reviewer} 리뷰 ${st}` });
+  }
+  const busy = new Set(i.state.runs.map(r => runKey(r.pr, r.head)));
+  // a settle releases its slot before the reviews of the same tick acquire (acts run in step order)
+  let free = i.free === null ? 0 : i.free + steps.length; let waiting = 0;
+  for (const w of i.waits) {
+    const k = runKey(w.pr, w.head);
+    if (busy.has(k) || i.state.settled[k] || i.hasResult(w.pr, w.head)) continue;
+    if ((i.state.retries[k] ?? 0) > i.policy.retryMax) {
+      if (!i.state.incidents.includes(k)) incidents.push({ key: `review-loop:no-result:${k}`, detail: `#${w.pr} @${w.head.slice(0, 12)} — 결과 없는 리뷰 ${i.state.retries[k]}회(재시도 ${i.policy.retryMax}회 뒤) · 리뷰어·자원 확인` });
+      waiting += 1; continue;
+    }
+    const pick = i.decide(w.pr);
+    lines.push(pick.line);
+    if (!pick.reviewer) { if (!i.state.waived.includes(k)) steps.push({ action: 'waiver-card', target: k, pr: w.pr, head: w.head, why: pick.line }); waiting += 1; continue; }
+    if (free <= 0) { waiting += 1; continue; }
+    free -= 1;
+    steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line });
+  }
+  if (i.free === null) lines.push('리뷰 슬롯 cap 을 읽지 못함 — 새 리뷰 0 (fail closed)');
+  return { steps, waiting, lines, incidents };
+}

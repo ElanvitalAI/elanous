@@ -22,6 +22,7 @@ import { parse as parseYaml } from 'yaml';
 import type { SimWorldDeviceDef, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 import { ghGovernorDevice, ghGovernorScenarios, type GhGovDevice } from './gh-governor-scenes.js';
 import { ghProxyDevice, ghProxyScenarios, type GhProxyDevice } from './gh-proxy-scenes.js';
+import { localGitLatestScenarios } from './local-git-latest-scenes.js';
 
 const DEVICE = 'SMART-MERGE-GIT-WORLD';
 interface Device { world(files: Record<string, string>): GitWorld; disposeAll(): void }
@@ -656,4 +657,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   // GH-BUDGET-GOVERNOR (0.3.39 P0): the one gh door — shared open-PR snapshot · global cooldown · per-seat budget.
   ...ghGovernorScenarios,
   ...ghProxyScenarios,
+  // LATEST-LOCAL-GIT-SOURCE (0.4.2 P0): local git refs + shared open-PR snapshot (0 gh pr view) · global GraphQL sum cap.
+  ...localGitLatestScenarios,
 ];

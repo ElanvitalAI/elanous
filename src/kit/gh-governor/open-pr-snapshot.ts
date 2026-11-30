@@ -8,6 +8,7 @@
 // snapshot is served ≤ stale_max_sec); one PR whose head moved mid-refresh (or whose files are unreadable) is left out of this
 // snapshot (meta `skipped`) and re-read next refresh — a PR is never listed with an unknown file set.
 // During a cooldown / budget refusal no refresh is tried: stale snapshot or a GhGovernorRefusal (the land graph skips its tick).
+import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GhGovernorRefusal, activeCooldown, governorHome, type GhGovernorPolicy } from './index.js';
@@ -236,4 +237,403 @@ export function readOpenPrSnapshot(t: SnapshotTarget, d: SnapshotDeps): Snapshot
 /** Blocking sleep for the sync readers (the snapshot wait is ≤ wait_for_refresher_sec). */
 export function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ms));
+}
+
+// ── Local git single source of truth (LATEST-LOCAL-GIT-SOURCE) ───────────────────────────────────────────────────────
+// latest-refresh fetches origin/main + open PR heads (+refs/pull/<N>/head:<prRefPrefix>/<N>) via git (0 GitHub API calls).
+// Landing detection · PR head · changed files · file overlap are answered from local git refs + the shared open-PR snapshot.
+// On fetch failure or stale state/snapshot, callers receive an explicit non-ok status (never a false "latest" verdict), and
+// both failure reason and subsequent recovery are recorded durably in <stateRoot>/gh-governor/local-git-latest-<repo>.json.
+
+export interface LocalGitRun { readonly status: number | null; readonly stdout: string; readonly stderr: string }
+export type LocalGitRunner = (cwd: string, args: readonly string[], timeoutMs: number) => LocalGitRun;
+
+export const defaultLocalGitRunner: LocalGitRunner = (cwd, args, timeoutMs) => {
+  const r = spawnSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    maxBuffer: 64 * 1024 * 1024, // not-policy: git stdout buffer cap
+  });
+  return {
+    status: r.error ? null : r.status,
+    stdout: String(r.stdout ?? ''),
+    stderr: `${r.stderr ?? ''}${r.error ? String(r.error) : ''}`,
+  };
+};
+
+export interface LocalGitFailureRecord { readonly at: number; readonly reason: string }
+export interface LocalGitRecoveryRecord { readonly at: number; readonly fromFailureAt: number; readonly previousReason: string }
+
+export interface LocalGitLatestState {
+  readonly v: 1;
+  readonly slug: string | null;
+  readonly repo: string;
+  readonly mainRef: string;
+  readonly mainSha: string | null;
+  readonly prRefPrefix: string;
+  /** PR number string → 40-hex commit SHA synced into `<prRefPrefix>/<N>`. */
+  readonly prHeads: Readonly<Record<string, string>>;
+  readonly lastOkAt: number | null;
+  readonly lastTryAt: number | null;
+  readonly lastError: string | null;
+  readonly lastFailure: LocalGitFailureRecord | null;
+  readonly lastRecovery: LocalGitRecoveryRecord | null;
+  readonly refreshes: number;
+  readonly failures: number;
+}
+
+export const localGitLatestPath = (stateRoot: string, t: SnapshotTarget): string =>
+  join(governorHome(stateRoot), `local-git-latest-${repoKey(t)}.json`);
+
+export const localPrRef = (pr: number, prefix = 'refs/remotes/origin/pr'): string =>
+  `${prefix.replace(/\/+$/, '')}/${pr}`;
+
+export function readOpenPrSnapshotFile(stateRoot: string, t: SnapshotTarget): { readonly fetchedAt: number; readonly prs: readonly OpenPrRecord[]; readonly skipped?: readonly SkippedPr[] } | null {
+  const f = readSnapshotFile(stateRoot, t);
+  return f ? { fetchedAt: f.fetchedAt, prs: f.prs, ...(f.skipped?.length ? { skipped: f.skipped } : {}) } : null;
+}
+
+export function readLocalGitLatestState(stateRoot: string, t: SnapshotTarget): LocalGitLatestState | null {
+  try {
+    const raw = JSON.parse(readFileSync(localGitLatestPath(stateRoot, t), 'utf8')) as Partial<LocalGitLatestState>;
+    if (!raw || raw.v !== 1 || typeof raw.repo !== 'string' || typeof raw.mainRef !== 'string' || typeof raw.prRefPrefix !== 'string') return null;
+    const prHeads: Record<string, string> = {};
+    if (raw.prHeads && typeof raw.prHeads === 'object') {
+      for (const [k, v] of Object.entries(raw.prHeads)) {
+        if (/^\d+$/.test(k) && typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v)) prHeads[k] = v;
+      }
+    }
+    return {
+      v: 1,
+      slug: typeof raw.slug === 'string' ? raw.slug : null,
+      repo: raw.repo,
+      mainRef: raw.mainRef,
+      mainSha: typeof raw.mainSha === 'string' && /^[0-9a-f]{40}$/i.test(raw.mainSha) ? raw.mainSha : null,
+      prRefPrefix: raw.prRefPrefix,
+      prHeads,
+      lastOkAt: typeof raw.lastOkAt === 'number' ? raw.lastOkAt : null,
+      lastTryAt: typeof raw.lastTryAt === 'number' ? raw.lastTryAt : null,
+      lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
+      lastFailure: raw.lastFailure && typeof raw.lastFailure.at === 'number' && typeof raw.lastFailure.reason === 'string'
+        ? { at: raw.lastFailure.at, reason: raw.lastFailure.reason } : null,
+      lastRecovery: raw.lastRecovery && typeof raw.lastRecovery.at === 'number' && typeof raw.lastRecovery.fromFailureAt === 'number' && typeof raw.lastRecovery.previousReason === 'string'
+        ? { at: raw.lastRecovery.at, fromFailureAt: raw.lastRecovery.fromFailureAt, previousReason: raw.lastRecovery.previousReason } : null,
+      refreshes: typeof raw.refreshes === 'number' ? raw.refreshes : 0,
+      failures: typeof raw.failures === 'number' ? raw.failures : 0,
+    };
+  } catch { return null; }
+}
+
+export type LocalGitFreshness =
+  | { readonly ok: true; readonly ageSec: number; readonly state: LocalGitLatestState }
+  | { readonly ok: false; readonly status: 'absent' | 'failed' | 'stale'; readonly reason: string; readonly ageSec: number | null; readonly state: LocalGitLatestState | null };
+
+/** Strict freshness check: failed fetch or age > stale_max_sec never passes as fresh latest. */
+export function assessLocalGitLatest(stateRoot: string, t: SnapshotTarget, policy: GhGovernorPolicy, nowMs: number): LocalGitFreshness {
+  const state = readLocalGitLatestState(stateRoot, t);
+  if (!state) return { ok: false, status: 'absent', reason: 'local-git-latest absent — run latest-refresh', ageSec: null, state: null };
+  const ageSec = state.lastOkAt !== null ? Math.round((nowMs - state.lastOkAt) / 1000) : null;
+  if (state.lastError !== null) {
+    return { ok: false, status: 'failed', reason: `local-git-latest fetch failed: ${state.lastError}`, ageSec, state };
+  }
+  if (state.lastOkAt === null || !state.mainSha) {
+    return { ok: false, status: 'failed', reason: 'local-git-latest has no successful main ref', ageSec, state };
+  }
+  if (isFutureClock(state.lastOkAt, nowMs)) {
+    return { ok: false, status: 'stale', reason: `local-git-latest clock skew (${state.lastOkAt} > ${nowMs})`, ageSec, state };
+  }
+  if (nowMs - state.lastOkAt > policy.localGitLatest.staleMaxSec * 1000) {
+    return { ok: false, status: 'stale', reason: `local-git-latest stale (${ageSec}s > ${policy.localGitLatest.staleMaxSec}s)`, ageSec, state };
+  }
+  return { ok: true, ageSec: ageSec ?? 0, state };
+}
+
+export interface LocalGitRefreshDeps {
+  readonly stateRoot: string;
+  readonly repo: string;
+  readonly now: () => number;
+  readonly policy: GhGovernorPolicy;
+  readonly prNumbers: readonly number[];
+  readonly git?: LocalGitRunner;
+  readonly remote?: string;
+  readonly mainBranch?: string;
+  readonly force?: boolean;
+}
+
+export type LocalGitRefreshResult =
+  | { readonly ok: true; readonly skipped?: 'fresh'; readonly recovered: boolean; readonly missingPrs: readonly number[]; readonly state: LocalGitLatestState }
+  | { readonly ok: false; readonly reason: string; readonly state: LocalGitLatestState };
+
+const isSha = (s: string): boolean => /^[0-9a-f]{40}$/i.test(s);
+// Source: 5s tolerance matches open-PR snapshot clock-skew guard on line 196.
+const isFutureClock = (ts: number, nowMs: number): boolean => ts > nowMs + 5_000;
+
+/**
+ * latest-refresh (API 0): fetches origin/main + every open PR head (`+refs/pull/<N>/head:<prRefPrefix>/<N>`) in one git fetch
+ * on the configured cadence (`local_git_latest.refresh_interval_sec`). Records durable failure reasons and recovery transitions.
+ */
+export function refreshLocalGitLatest(t: SnapshotTarget, d: LocalGitRefreshDeps): LocalGitRefreshResult {
+  const now = d.now();
+  const git = d.git ?? defaultLocalGitRunner;
+  const remote = d.remote ?? 'origin';
+  const mainBranch = d.mainBranch ?? 'main';
+  const mainRef = `refs/remotes/${remote}/${mainBranch}`;
+  const prRefPrefix = d.policy.localGitLatest.prRefPrefix;
+  const timeoutMs = d.policy.localGitLatest.fetchTimeoutSec * 1000;
+  const uniqPrs = [...new Set(d.prNumbers.filter(n => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+  const prev = readLocalGitLatestState(d.stateRoot, t);
+
+  if (
+    !d.force &&
+    prev &&
+    prev.lastError === null &&
+    prev.lastOkAt !== null &&
+    now - prev.lastOkAt >= 0 &&
+    now - prev.lastOkAt < d.policy.localGitLatest.refreshIntervalSec * 1000 &&
+    uniqPrs.every(n => typeof prev.prHeads[String(n)] === 'string')
+  ) {
+    return { ok: true, skipped: 'fresh', recovered: false, missingPrs: [], state: prev };
+  }
+
+  const mainSpec = `+refs/heads/${mainBranch}:${mainRef}`;
+  const prSpecs = uniqPrs.map(n => `+refs/pull/${n}/head:${localPrRef(n, prRefPrefix)}`);
+  const missingPrs: number[] = [];
+
+  const recordFail = (reason: string): LocalGitRefreshResult => {
+    const clean = reason.trim().slice(0, 240) || 'git fetch failed';
+    const next: LocalGitLatestState = {
+      v: 1,
+      slug: t.slug,
+      repo: d.repo,
+      mainRef,
+      mainSha: prev?.mainSha ?? null,
+      prRefPrefix,
+      prHeads: prev?.prHeads ?? {},
+      lastOkAt: prev?.lastOkAt ?? null,
+      lastTryAt: now,
+      lastError: clean,
+      lastFailure: { at: now, reason: clean },
+      lastRecovery: prev?.lastRecovery ?? null,
+      refreshes: prev?.refreshes ?? 0,
+      failures: (prev?.failures ?? 0) + 1,
+    };
+    writeAtomic(localGitLatestPath(d.stateRoot, t), `${JSON.stringify(next)}\n`);
+    return { ok: false, reason: clean, state: next };
+  };
+
+  const batch = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, mainSpec, ...prSpecs], timeoutMs);
+  if (batch.status !== 0) {
+    if (uniqPrs.length === 0) return recordFail(batch.stderr || `git fetch rc=${batch.status ?? 'err'}`);
+    // Isolate whether origin/main itself failed (network/remote fault) vs one disappeared PR ref.
+    const mainOnly = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, mainSpec], timeoutMs);
+    if (mainOnly.status !== 0) return recordFail(mainOnly.stderr || batch.stderr || `git fetch main rc=${mainOnly.status ?? 'err'}`);
+    for (const n of uniqPrs) {
+      const one = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, `+refs/pull/${n}/head:${localPrRef(n, prRefPrefix)}`], timeoutMs);
+      if (one.status !== 0) missingPrs.push(n);
+    }
+  }
+
+  const mainRev = git(d.repo, ['rev-parse', '--verify', mainRef], timeoutMs);
+  const mainSha = mainRev.status === 0 ? mainRev.stdout.trim() : '';
+  if (!isSha(mainSha)) return recordFail(`rev-parse ${mainRef} failed: ${mainRev.stderr}`);
+
+  const prHeads: Record<string, string> = {};
+  for (const n of uniqPrs) {
+    if (missingPrs.includes(n)) continue;
+    const rev = git(d.repo, ['rev-parse', '--verify', localPrRef(n, prRefPrefix)], timeoutMs);
+    const sha = rev.status === 0 ? rev.stdout.trim() : '';
+    if (isSha(sha)) prHeads[String(n)] = sha;
+    else missingPrs.push(n);
+  }
+
+  const recovered = prev !== null && prev.lastError !== null && prev.lastFailure !== null;
+  const lastRecovery: LocalGitRecoveryRecord | null = recovered
+    ? { at: now, fromFailureAt: prev!.lastFailure!.at, previousReason: prev!.lastFailure!.reason }
+    : prev?.lastRecovery ?? null;
+  const next: LocalGitLatestState = {
+    v: 1,
+    slug: t.slug,
+    repo: d.repo,
+    mainRef,
+    mainSha,
+    prRefPrefix,
+    prHeads,
+    lastOkAt: now,
+    lastTryAt: now,
+    lastError: null,
+    lastFailure: prev?.lastFailure ?? null,
+    lastRecovery,
+    refreshes: (prev?.refreshes ?? 0) + 1,
+    failures: prev?.failures ?? 0,
+  };
+  writeAtomic(localGitLatestPath(d.stateRoot, t), `${JSON.stringify(next)}\n`);
+  return { ok: true, recovered, missingPrs, state: next };
+}
+
+export interface LocalGitQueryDeps {
+  readonly stateRoot: string;
+  readonly repo: string;
+  readonly now: () => number;
+  readonly policy: GhGovernorPolicy;
+  readonly git?: LocalGitRunner;
+}
+
+export type LocalGitPrHeadResult =
+  | { readonly ok: true; readonly pr: number; readonly head: string; readonly ref: string; readonly mainSha: string; readonly ageSec: number }
+  | { readonly ok: false; readonly status: 'absent' | 'failed' | 'stale' | 'missing-ref'; readonly reason: string };
+
+/** Local git PR head from `<prRefPrefix>/<N>` (0 GitHub API calls). Fails closed when state is absent/failed/stale. */
+export function readLocalPrHead(t: SnapshotTarget, pr: number, d: LocalGitQueryDeps): LocalGitPrHeadResult {
+  const fresh = assessLocalGitLatest(d.stateRoot, t, d.policy, d.now());
+  if (!fresh.ok) return { ok: false, status: fresh.status, reason: fresh.reason };
+  const git = d.git ?? defaultLocalGitRunner;
+  const ref = localPrRef(pr, fresh.state.prRefPrefix);
+  const timeoutMs = d.policy.localGitLatest.fetchTimeoutSec * 1000;
+  const rev = git(d.repo, ['rev-parse', '--verify', ref], timeoutMs);
+  const head = rev.status === 0 ? rev.stdout.trim() : '';
+  if (!isSha(head)) return { ok: false, status: 'missing-ref', reason: `local ref ${ref} absent` };
+  return { ok: true, pr, head, ref, mainSha: fresh.state.mainSha!, ageSec: fresh.ageSec };
+}
+
+export type LocalGitChangedFilesResult =
+  | { readonly ok: true; readonly pr: number; readonly head: string; readonly files: readonly string[] }
+  | { readonly ok: false; readonly status: 'absent' | 'failed' | 'stale' | 'missing-ref'; readonly reason: string };
+
+/** Local git PR changed files (`git diff --name-only <mainRef>...<prRef>`, 0 GitHub API calls). */
+export function readLocalPrChangedFiles(t: SnapshotTarget, pr: number, d: LocalGitQueryDeps): LocalGitChangedFilesResult {
+  const fresh = assessLocalGitLatest(d.stateRoot, t, d.policy, d.now());
+  if (!fresh.ok) return { ok: false, status: fresh.status, reason: fresh.reason };
+  const headRes = readLocalPrHead(t, pr, d);
+  if (!headRes.ok) return headRes;
+  const git = d.git ?? defaultLocalGitRunner;
+  const timeoutMs = d.policy.localGitLatest.fetchTimeoutSec * 1000;
+  const diff = git(d.repo, ['diff', '--name-only', `${fresh.state.mainRef}...${headRes.ref}`], timeoutMs);
+  if (diff.status !== 0) {
+    return { ok: false, status: 'failed', reason: `git diff ${fresh.state.mainRef}...${headRes.ref} failed: ${diff.stderr.trim().slice(0, 160)}` };
+  }
+  const files = [...new Set(diff.stdout.split('\n').map(s => s.trim()).filter(Boolean))].sort();
+  return { ok: true, pr, head: headRes.head, files };
+}
+
+export type LocalGitOverlapResult =
+  | { readonly ok: true; readonly prA: number; readonly prB: number; readonly sharedFiles: readonly string[]; readonly filesA: readonly string[]; readonly filesB: readonly string[] }
+  | { readonly ok: false; readonly status: 'absent' | 'failed' | 'stale' | 'missing-ref'; readonly reason: string };
+
+/** Local git file overlap between two open PRs (0 GitHub API calls). */
+export function detectLocalPrOverlap(t: SnapshotTarget, prA: number, prB: number, d: LocalGitQueryDeps): LocalGitOverlapResult {
+  const a = readLocalPrChangedFiles(t, prA, d);
+  if (!a.ok) return a;
+  const b = readLocalPrChangedFiles(t, prB, d);
+  if (!b.ok) return b;
+  const setB = new Set(b.files);
+  const sharedFiles = a.files.filter(f => setB.has(f));
+  return { ok: true, prA, prB, sharedFiles, filesA: a.files, filesB: b.files };
+}
+
+export type LocalGitLandedResult =
+  | { readonly ok: true; readonly landed: true; readonly basis: 'ancestor' | 'squash-grep' | 'tree-contained'; readonly mainSha: string; readonly mergeCommit?: string }
+  | { readonly ok: true; readonly landed: false; readonly mainSha: string }
+  | { readonly ok: false; readonly status: 'absent' | 'failed' | 'stale'; readonly reason: string };
+
+/** Local git landing detection against synced `origin/main` (ancestor · squash `(#<pr>)` subject · tree containment, 0 API calls). */
+export function detectLocalPrLanded(t: SnapshotTarget, pr: number, d: LocalGitQueryDeps, opts: { readonly expectedHead?: string } = {}): LocalGitLandedResult {
+  const fresh = assessLocalGitLatest(d.stateRoot, t, d.policy, d.now());
+  if (!fresh.ok) return { ok: false, status: fresh.status, reason: fresh.reason };
+  const git = d.git ?? defaultLocalGitRunner;
+  const timeoutMs = d.policy.localGitLatest.fetchTimeoutSec * 1000;
+  const mainRef = fresh.state.mainRef;
+  const mainSha = fresh.state.mainSha!;
+
+  const localRef = localPrRef(pr, fresh.state.prRefPrefix);
+  const refRev = git(d.repo, ['rev-parse', '--verify', localRef], timeoutMs);
+  const candidateHead = opts.expectedHead && isSha(opts.expectedHead)
+    ? opts.expectedHead
+    : refRev.status === 0 && isSha(refRev.stdout.trim())
+      ? refRev.stdout.trim()
+      : null;
+
+  if (candidateHead) {
+    const anc = git(d.repo, ['merge-base', '--is-ancestor', candidateHead, mainRef], timeoutMs);
+    if (anc.status === 0) return { ok: true, landed: true, basis: 'ancestor', mainSha };
+  }
+
+  const grep = git(d.repo, ['log', mainRef, `--grep=(#${pr})`, '-n', '20', '--format=%H\t%s'], timeoutMs);
+  if (grep.status === 0 && grep.stdout.trim()) {
+    const exact = new RegExp(`\\(#${pr}\\)(?!\\d)`);
+    for (const line of grep.stdout.split('\n')) {
+      const [sha, ...rest] = line.split('\t');
+      if (sha && isSha(sha) && exact.test(rest.join('\t'))) {
+        return { ok: true, landed: true, basis: 'squash-grep', mainSha, mergeCommit: sha };
+      }
+    }
+  }
+
+  if (candidateHead && git(d.repo, ['cat-file', '-e', `${candidateHead}^{commit}`], timeoutMs).status === 0) {
+    const mt = git(d.repo, ['merge-tree', '--write-tree', mainRef, candidateHead], timeoutMs);
+    if (mt.status === 0) {
+      const mergedTree = mt.stdout.split('\n')[0]?.trim() ?? '';
+      const mainTree = git(d.repo, ['rev-parse', `${mainRef}^{tree}`], timeoutMs).stdout.trim();
+      if (mergedTree && mainTree && mergedTree === mainTree) {
+        return { ok: true, landed: true, basis: 'tree-contained', mainSha };
+      }
+    }
+  }
+
+  return { ok: true, landed: false, mainSha };
+}
+
+export type LocalLatestPrRead =
+  | { readonly ok: true; readonly source: 'local-git'; readonly landed: boolean; readonly basis?: 'ancestor' | 'squash-grep' | 'tree-contained'; readonly pr: OpenPrRecord | null }
+  | { readonly ok: false; readonly status: 'absent' | 'failed' | 'stale' | 'missing-ref'; readonly reason: string };
+
+/**
+ * Single local-git + shared-snapshot PR lookup (0 `gh pr view` calls):
+ * 1) Strict freshness gate on local-git-latest (failed/stale → fail closed, never false latest).
+ * 2) Local git landing check against synced `origin/main` → `state: 'MERGED'`.
+ * 3) Shared open-PR snapshot (metadata) overlaid with local git PR head + changed files (`origin/main...pr/<N>`).
+ */
+export function readPrFromLocalLatest(
+  t: SnapshotTarget,
+  pr: number,
+  d: LocalGitQueryDeps & { readonly snapshot?: { readonly fetchedAt: number; readonly prs: readonly OpenPrRecord[] } | null },
+): LocalLatestPrRead {
+  const now = d.now();
+  const fresh = assessLocalGitLatest(d.stateRoot, t, d.policy, now);
+  if (!fresh.ok) return { ok: false, status: fresh.status, reason: fresh.reason };
+
+  const snap = d.snapshot !== undefined ? d.snapshot : readOpenPrSnapshotFile(d.stateRoot, t);
+  const snapStale = snap ? (isFutureClock(snap.fetchedAt, now) || now - snap.fetchedAt > d.policy.snapshot.staleMaxSec * 1000) : false;
+  const snapRow = snap && !snapStale ? snap.prs.find(p => p.number === pr) ?? null : null;
+
+  const landed = detectLocalPrLanded(t, pr, d, snapRow ? { expectedHead: snapRow.headRefOid } : {});
+  if (!landed.ok) return landed;
+  if (landed.landed) {
+    const headRes = readLocalPrHead(t, pr, d);
+    const headRefOid = headRes.ok ? headRes.head : snapRow?.headRefOid ?? landed.mergeCommit ?? landed.mainSha;
+    const record: OpenPrRecord = snapRow
+      ? { ...snapRow, headRefOid, state: 'MERGED' }
+      : { number: pr, headRefOid, baseRefName: 'main', isDraft: false, state: 'MERGED', title: '', files: [] };
+    return { ok: true, source: 'local-git', landed: true, basis: landed.basis, pr: record };
+  }
+
+  if (!snap) return { ok: false, status: 'absent', reason: 'open-pr-snapshot absent' };
+  if (snapStale) {
+    const ageSec = Math.round((now - snap.fetchedAt) / 1000);
+    return { ok: false, status: 'stale', reason: `open-pr-snapshot stale (${ageSec}s > ${d.policy.snapshot.staleMaxSec}s)` };
+  }
+  if (!snapRow) return { ok: true, source: 'local-git', landed: false, pr: null };
+
+  const filesRes = readLocalPrChangedFiles(t, pr, d);
+  if (!filesRes.ok) return filesRes;
+  return {
+    ok: true,
+    source: 'local-git',
+    landed: false,
+    pr: {
+      ...snapRow,
+      headRefOid: filesRes.head,
+      state: 'OPEN',
+      files: filesRes.files.map(path => ({ path })),
+    },
+  };
 }

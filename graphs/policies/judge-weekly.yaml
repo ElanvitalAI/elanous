@@ -1,0 +1,7 @@
+# JUDGE-LOAD-EFFECT-MEASURE (M7) — Federation Board weekly comparison targets and ledger lock policy.
+# Read by src/kit/judge-weekly/{weekly-board,event-ledger}.ts (YAML-first: no hardcoded policy thresholds in src/).
+version: 1
+window_hours: 168                # 7-day rolling comparison window (current vs previous week)
+judge_wait_target_min: 30        # PASS target: current-week judge wait median <= 30 min
+hold_close_target_hours: 4       # PASS target: current-week HOLD add->close median <= 4 h
+lock_stale_ms: 60000             # O_EXCL judge-events ledger lock takeover threshold (ms)

@@ -11,7 +11,10 @@
 version: 1
 readback_min: 15                 # a woken judge seat has this long to start (its own update on the cell) before the next seat
 rota: [JUD, JUD-3, JUD-B, JUD-C, REVIEW-1]   # judge seats in wake order (the first is the butler's L0)
-wake_for: [security-4, hold]     # human reasons that wake a judge seat · veto = JUD's own verdict stands (the owner moves)
+# JUD-LOOP-STANDARDS (대표 11-30 18:4x · judge-standards.yaml): no reason wakes a judge tab any more — security-4 = the standard
+# (real defect → veto HOLD + one OP card · unreviewed path → the author's review) · a HOLD-named cell = its HOLD's owner / unlock /
+# expiry · anything outside the table = one OP card. The lanes and the wait-age KPI stay (green-triage reads them).
+wake_for: []                     # was [security-4, hold] — the JUD tab's wakes, absorbed by the standard
 wake_kind: request               # mail kind of the wake (seat-inbox wakes an idle seat on unread mail)
 escalate_to: OP                  # rota spent without a start → one card here (L0 of the federation)
 triage_fresh_min: 30             # green-triage trusts the butler's queue only while last-tick.json is this fresh

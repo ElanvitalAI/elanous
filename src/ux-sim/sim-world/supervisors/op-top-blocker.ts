@@ -49,7 +49,7 @@ function sources(now: Date, w: World, blocks: boolean): FedSources {
 interface Tp { verdict: string; actor: 'machine' | 'op'; sent: number; inflight: number }
 function writeVerdict(instanceRoot: string, now: Date, t: Tp | null): void {
   const p = join(instanceRoot, 'loops', 'throughput-controller.jsonl'); mkdirSync(join(instanceRoot, 'loops'), { recursive: true });
-  const rows = t ? [{ at: now.toISOString(), verdict: t.verdict, lever: t.verdict === 'green-judge' ? 'L-GREEN-BATCH' : 'L-SUPPLY', signal: `sim ${t.verdict}`, actor: t.actor, owner: t.actor === 'machine' ? 'JUD' : 'OP · leaders', sent: t.sent, inflight: t.inflight, failed: 0 }] : [];
+  const rows = t ? [{ at: now.toISOString(), verdict: t.verdict, lever: t.verdict === 'green-judge' ? 'L-GREEN-BATCH' : 'L-SUPPLY', signal: `sim ${t.verdict}`, actor: t.actor, owner: t.actor === 'machine' ? 'JUD' : 'BRD', sent: t.sent, inflight: t.inflight, failed: 0 }] : [];
   writeFileSync(p, rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''));
 }
 
@@ -84,6 +84,8 @@ async function oneSeed(base: string, seed: number, policyText: string): Promise<
   const b = await run(join(root, 'b'), at(0), w, { blocks: false, clock: false, tp: { verdict: 'ready-drought', actor: 'op', sent: 0, inflight: 0 }, policyText });
   if (b.top?.kind !== 'ready-drought' || b.top.route !== 'op' || !b.head.includes('make this the FIRST action of this turn (before mail)')) return fail('drought-op', b.head);
   if (!b.head.includes('no prescription in policy')) return fail('drought-why', b.head);
+  // 대표 11-30: the ready supply (L-SUPPLY) is BRD's (판·피처 서브 조율자) — the line names it
+  if (b.top.owner !== 'BRD' || !b.head.includes('· owner BRD ·')) return fail('drought-owner', b.head);
 
   // ③ shadow: the machine lever «would» send — nothing sent → never AUTO
   const c = await run(join(root, 'c'), at(0), w, { blocks: false, clock: false, tp: { verdict: 'green-judge', actor: 'machine', sent: 0, inflight: 0 }, policyText });

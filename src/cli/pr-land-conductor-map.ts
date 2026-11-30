@@ -81,8 +81,9 @@ export async function openConductorMapRefreshPr(sourcePr: number, cwd: string, r
     if (worktreeHead !== head) throw new Error(`generated-map worktree head differs from PR #${prNumber}`);
     if (!existsSync(join(worktree, 'node_modules')) && existsSync(join(cwd, 'node_modules')))
       symlinkSync(join(cwd, 'node_modules'), join(worktree, 'node_modules'), 'dir');
+    // REVIEW-MIX-CLAUDE-ACP-HALF: no reviewer flag — `self review` asks graphs/policies/review-mix.yaml (terra | claude-acp).
     const reviewOutput = requireOk(runner('bun', ['bin/elanous.mjs', 'self', 'review', prNumber,
-      '--model', 'gpt-6.1-terra', '--json', '--save', `conductor-map-refresh-${prNumber}`], worktree), 'review generated-map PR');
+      '--json', '--save', `conductor-map-refresh-${prNumber}`], worktree), 'review generated-map PR');
     const review = JSON.parse(reviewOutput) as { verdict?: string; mustFix?: unknown[]; headCommit?: string };
     if (!['pass', 'warn'].includes(review.verdict ?? '') || !Array.isArray(review.mustFix) || review.mustFix.length !== 0 || review.headCommit?.toLowerCase() !== head)
       throw new Error(`generated-map PR review is not enqueueable: verdict=${review.verdict} mustFix=${review.mustFix?.length ?? 'missing'} head=${review.headCommit ?? 'missing'}`);

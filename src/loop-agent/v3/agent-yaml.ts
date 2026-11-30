@@ -109,6 +109,9 @@ export interface CompiledAgent {
   readonly rank: string;
   /** L0 by org duty (portable) or a literal seat (warned). */
   readonly supervisor: { readonly duty?: string; readonly seat?: string };
+  /** LOOP-AGENT-SPACE (대표 11-30 08:2x): the els space this agent is a member of (its tab · its `els ls` row) · null = the space of
+   *  its L0 seat (src/org/org-map.ts orgSpaceOfSeat — read through src/kit/supervisor-index/owners.ts loopMembership). */
+  readonly space?: string | null;
   readonly goal: string;
   /** Resolved numbers (facts read now, defaults when a fact is absent). */
   readonly policies: Readonly<Record<string, number>>;
@@ -226,6 +229,10 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     supervisor.seat = str(sup.seat).toUpperCase();
     warnings.push(`supervisor.seat ${supervisor.seat} is a seat id — use supervisor.duty to stay portable`);
   } else errors.push('supervisor.duty (org duty) is required — an agent without an L0 is unaccountable');
+
+  // ── space (membership · optional) — an els space name (OP · SUP · HND …), never a host or path ──
+  const space = j.space === undefined || j.space === null ? null : str(j.space).toUpperCase();
+  if (space !== null && !SEAT_RE.test(space)) errors.push(`space ${JSON.stringify(j.space)} is not an els space name (${SEAT_RE})`);
 
   // ── policies (the only numbers) ──
   const policies: Record<string, number> = {};
@@ -596,7 +603,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
 
   const ok = errors.length === 0;
   const compiled: CompiledAgent | null = ok && wake ? {
-    id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), supervisor, goal: str(j.goal),
+    id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), supervisor, space, goal: str(j.goal),
     policies, kpis, doneWhen: strs(j.done_when), neverAuto: strs(j.never_auto), wake,
     body: { entry, terminal, nodes, edges }, voice, subs, budget: { llmTurnsPerHour: typeof bud.llm_turns_per_hour === 'number' ? bud.llm_turns_per_hour : 0 },
     levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority, supervises,

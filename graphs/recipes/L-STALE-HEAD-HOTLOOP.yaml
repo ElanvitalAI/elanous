@@ -1,0 +1,22 @@
+# L-STALE-HEAD-HOTLOOP — 같은 PR 이 낡은 head 로 매 틱 재배정
+schema: recipe/1
+id: L-STALE-HEAD-HOTLOOP
+title: "같은 PR 이 낡은 head 로 매 틱 재배정"
+signals:
+  - { source: log, match: "remote head mismatch" }
+  - { source: log, match: "stale-head" }
+words: ["head", "재배정", "hotloop", "낡은"]
+check:
+  - "eln land graph status"
+device:
+  state: present
+  name: "land-graph finisher — stale-head 거절은 pregate 재실행으로 보냄 · 사건은 head 이동 때 닫힘"
+  evidence: "src/land-graph/finisher.ts"
+manual:
+  - "큐 행을 실 head 로 고치지 말고 빼고, 주인이 새 head 로 다시 ready"
+owner: "작성자 · TRAIN-MANAGER"
+lesson: "ready 뒤 head 를 얼린다 — 움직인 head 는 새 줄"
+source:
+  date: "2026-11-20"
+  refs: ["landing-20/2026-11-20-train-preflight-hotloop-stale-head.md"]
+  absorbed: "landing-20 카드 · FEATURE-SHIP-ACCELERATION §7b «ready 요청 = head 동결»"

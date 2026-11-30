@@ -1,0 +1,55 @@
+import { test, expect } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MsgStore } from '../msg/msg-store.js';
+import { proxyLessonReport, rescanProxyLessons } from '../msg/op-proxy-lesson.js';
+import { retroDraft, unfilledRetroSections } from './trigger-nodes.js';
+
+test('synthetic Claude OP proxy incident to next retro and KPI', () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-proxy-universe-'));
+  const path = join(root, 'messages.db');
+  const store = new MsgStore(path);
+  const db = new Database(path);
+  try {
+    const before = proxyLessonReport(db);
+    const blocker = store.post({ from: 'TC', to: 'OP', body: '대기열이 멈춤' }, { dedupe: false });
+    const incident = store.post({ from: 'CLAUDE-OP', to: 'OP', body: `[Claude OP 대행] msg:${blocker.id} 복구\n놓친 이유: 대기열 경보 누락\n다음 감지 신호: synthetic-queue-recovered\n행동: 대기열 점검\n이전 행동: 대기열 재시작\n이전 결과: 실패` }, { dedupe: false });
+    const signal = store.post({ from: 'TC', to: 'OP', body: 'synthetic-queue-recovered' }, { dedupe: false });
+    rescanProxyLessons(db); rescanProxyLessons(db);
+    const now = new Date(Date.now() + 1000);
+    const after = proxyLessonReport(db, now);
+    const count = (db.query('SELECT count(*) AS n FROM op_proxy_lesson_drafts WHERE message_id=?').get(incident.id) as { n: number }).n;
+    expect(before[0]).toContain('누적 0건');
+    expect(after[0]).toContain('누적 1건');
+    expect(count).toBe(1);
+    expect(after[1]).toContain(`msg:${incident.id}`);
+    expect(after[1]).toContain(`관측 msg:${signal.id}`);
+    expect(after[1]).toContain('이전 행동 대기열 재시작 · 이전 결과 실패');
+    const state = join(root, 'state'); const seat = join(root, 'seat');
+    mkdirSync(join(seat, 'OP', 'retro'), { recursive: true });
+    const file = join(seat, 'OP', 'retro', 'synthetic.md');
+    const out = retroDraft({ graphId: 'op-retro', runId: 'synthetic', input: { stage: 'shadow', window: now.toISOString(), attempt: 1, shadowDir: join(root, 'shadow'), vars: { stateRoot: state, seatState: seat } }, nodeInput: { seat: 'OP', file, measures: [{ label: '6능력·바탕(op-eval)', cmd: ['synthetic'] }] } }, { now: () => now, run: () => ({ status: 0, stdout: 'op-eval 합성 첫 줄\n제외할 둘째 줄', stderr: '' }), proxyReport: () => after });
+    expect(out.outcome).toBe('ok');
+    const text = readFileSync(file, 'utf8');
+    expect(text).toContain('op-eval 합성 첫 줄');
+    expect(text).not.toContain('제외할 둘째 줄');
+    expect(text).toContain(`관측 msg:${signal.id}`);
+    expect(text.match(/^- 대행 교훈 msg:/gm)).toHaveLength(1);
+    let completed = text.replace('- 원인 가설: ', '- 원인 가설: 경보 누락').replace('- 다음 손잡이: ', '- 다음 손잡이: 점검').replace('- 저해 근거 ID: ', `- 저해 근거 ID: msg:${blocker.id}`).replace('- 구조 가설: ', '- 구조 가설: 큐 알림 결손').replace('- 이전 행동 결과: ', '- 이전 행동 결과: 실패');
+    expect(unfilledRetroSections(completed)).toHaveLength(1);
+    const sensor = join(root, 'queue-monitor.txt');
+    writeFileSync(sensor, `watch msg:${blocker.id}\n`);
+    expect(existsSync(sensor)).toBe(true);
+    expect(readFileSync(sensor, 'utf8')).toBe(`watch msg:${blocker.id}\n`);
+    completed = completed.replace('- 이번 실행 행동: ', `- 이번 실행 행동: 격리 큐 감시 파일 ${sensor} 기록`);
+    expect(unfilledRetroSections(completed)).toHaveLength(0);
+    const failedFile = join(seat, 'OP', 'retro', 'readback-failure.md');
+    retroDraft({ graphId: 'op-retro', runId: 'readback-failure', input: { stage: 'shadow', window: now.toISOString(), attempt: 1, shadowDir: join(root, 'shadow'), vars: { stateRoot: state, seatState: seat } }, nodeInput: { seat: 'OP', file: failedFile, measures: [] } }, { now: () => now, proxyReport: () => { throw new Error('injected readback failure'); } });
+    const failed = readFileSync(failedFile, 'utf8').replace('- 원인 가설: ', '- 원인 가설: 경보 누락').replace('- 다음 손잡이: ', '- 다음 손잡이: 점검').replace('- 저해 근거 ID: ', `- 저해 근거 ID: msg:${blocker.id}`).replace('- 구조 가설: ', '- 구조 가설: 큐 알림 결손').replace('- 이전 행동 결과: ', '- 이전 행동 결과: 실패').replace('- 이번 실행 행동: ', '- 이번 실행 행동: 격리 점검 완료');
+    expect(failed).toContain('- 대행 교훈 측정 실패: injected readback failure');
+    expect(unfilledRetroSections(failed)).toHaveLength(1);
+    console.log(`SYNTHETIC ROOT ${root}\nBLOCKER msg:${blocker.id}\nINCIDENT msg:${incident.id}\nSIGNAL msg:${signal.id}\nCARDS ${count} DUPLICATES ${count - 1}\nBEFORE ${before[0]}\nAFTER ${after[0]}\nACTIONLESS UNFILLED 1; ACTION FILLED 0\nRETRO RAW\n${completed}\nEND RETRO RAW\nREADBACK FAILURE RETRO RAW\n${failed}\nEND READBACK FAILURE RETRO RAW`);
+  } finally { db.close(); store.close(); }
+});

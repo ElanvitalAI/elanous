@@ -784,6 +784,20 @@ export function touchLivePtyManifest(liveIds: Set<string>, now: number): void {
   } catch { /* fail-soft */ }
 }
 
+/**
+ * SEAT-IDENTITY-WITHOUT-SEAT-STATE — register the seat of a live TUI row that booted without one (a build that gated identity on
+ * the seat-state folder · 11-30 HAND-03·04·11·13·16). Fills an EMPTY seat only (compare-and-set: a named row never changes) ·
+ * the caller names the seat through the identity door from the row's own folder. true = this call wrote it.
+ */
+export function stampPtyManifestSeat(id: string, seat: string): boolean {
+  if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat)) return false;
+  try {
+    const d = db(); if (!d) return false;
+    const r = d.run(`UPDATE pty_manifest SET seat=? WHERE id=? AND kind='tui' AND alive=1 AND (seat IS NULL OR seat='')`, [seat, id]);
+    return (r as { changes?: number }).changes === 1;
+  } catch { return false; }
+}
+
 export const PTY_MANIFEST_STALE_MS = 60_000;
 
 export function reapStalePtyManifest(now: number, staleMs: number = PTY_MANIFEST_STALE_MS): number {

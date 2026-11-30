@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { contractCardRows, generalName, nextGeneralHandName, seatContract, type ContractLadder } from './contract.js';
+import { contractCardRows, generalName, nextGeneralHandName, renameTargetName, seatContract, type ContractLadder } from './contract.js';
 import { loadSeatRoles, parseSeatRoles, seatTakesCell } from './index.js';
 import { aliasMapOf, readSeatRegistry, reconcileElsBindings, type SeatRegistryEntry } from '../../loops/seat-registry.js';
 import { renameSeatRegistryRow } from '../../loops/msg-wake.js';
@@ -22,6 +22,12 @@ describe('general names (seat-roles.yaml naming)', () => {
     expect(generalName('hand-12', policy)).toEqual({ ok: true, kind: 'hand', n: 12 });
     expect(generalName('JUD-3', policy)).toEqual({ ok: true, kind: 'judge', n: 3 });
     for (const bad of ['TC-H-01', 'HAND-GROK-1', 'HAND-ELN-ELS', 'HAND-1', 'HAND-001', 'HAND-00', 'JUD-B', 'MVP-B', 'UX-H-12']) expect([bad, generalName(bad, policy).ok]).toEqual([bad, false]);
+  });
+  test('rename target: a general name, or a seat declared by its exact key (BRD · ADMIN) — never a glob row or an undeclared word', () => {
+    expect(renameTargetName('HAND-03', policy)).toEqual({ ok: true, kind: 'hand', n: 3 });
+    expect(renameTargetName('brd', policy)).toEqual({ ok: true, kind: 'declared' });
+    expect(renameTargetName('ADMIN', policy)).toEqual({ ok: true, kind: 'declared' });
+    for (const bad of ['BOARD', 'HAND-*', 'TC-H-07', 'ZZ-NEW']) expect([bad, renameTargetName(bad, policy).ok]).toEqual([bad, false]);
   });
   test('the next free name skips taken names and aliases; no naming rule = no name', () => {
     expect(nextGeneralHandName(new Set(['HAND-01', 'HAND-02', 'HAND-04']), policy)).toBe('HAND-03');

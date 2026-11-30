@@ -1,0 +1,10 @@
+# REVIEW-EXEMPT (OP 11-30 06:2x · RELEASE-CUT-TRIGGER-OWNER) — 기계 PR 의 리뷰 면제 줄. `eln pr land` 의 겹침 증거 문
+# (src/cli/pr-cli.ts verifyPinnedOverlapDecision) 이 same-head 리뷰를 요구하기 전에 이 표를 본다: PR 의 diff(main…head)가
+# 아래 꼴에만 맞으면 리뷰 없이 통과(사유 줄 «version-bump-only»). 0.3.40 dev-bump PR 이 «ancestor-auto: review-missing» 으로
+# 막혀 main 이 옛 판에 남았다 — 버전 줄만 바뀐 PR 은 검토할 의미가 없다.
+version_bump_only:
+  # 이 파일들에서는 바뀐 줄이 전부 버전 줄이어야 한다 · package.json 은 반드시 포함
+  version_files: [package.json, server.json, integrations/acp-registry/elanous/agent.json]
+  version_line: '^\s*"version"\s*:\s*"[0-9A-Za-z.+-]+"\s*,?\s*$'
+  # 이 파일들에서는 지우기만 허용(dev-bump 가 나간 줄을 비운다)
+  removal_only_files: [release/next.md]

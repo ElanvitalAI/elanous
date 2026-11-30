@@ -60,6 +60,8 @@ export interface NeedsHumanPush {
   /** Mail arrivals of this seat: a structured reply to this block's mail resumes the seat. Returns true when it did. */
   noteArrivals(arrivals: readonly NeedsHumanArrival[] | undefined): boolean;
   activeBlockId(): string | null;
+  /** HAND-RAISE-SEMANTICS ② — the ✋ mail ids of the active block (the minute tick reads the ledger for their answer). */
+  activeMailIds(): number[];
   /** Resolves when the first-rung mail of the latest block was routed (immediate unless the classifier was asked). */
   routing(): Promise<void>;
 }
@@ -252,6 +254,7 @@ export function createNeedsHumanPush(deps: NeedsHumanDeps): NeedsHumanPush {
       return true;
     },
     activeBlockId: () => active?.blockId ?? null,
+    activeMailIds: () => (active ? [...active.mailIds] : []),
     routing: () => routingDone,
   };
 }

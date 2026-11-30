@@ -36,7 +36,7 @@ import { NO_VERDICT_LINE_REASON, budgetReviewerContext, isNoneSentinelFinding, r
 import type { ReferencedFileReader } from '../self-implement/goal-file-reader.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { LLMProviderName, ReviewerMixSpec, RoleLlmSpec, SubscriptionReviewerSpec } from '../user-config/types.js';
-import { loadLlmPolicy } from '../policy/llm-policy.js';
+import type { ReviewDecision, Reviewer as MixPolicyReviewer } from '../kit/review-mix/index.js';
 import { listRunLedgers, lookupPrGoalAcceptance, lookupRunLedger, type PrGoalAcceptanceLookup, type RunLedgerEntry, type RunLedgerLookup } from '../self-implement/run-ledger.js';
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT, REVIEW_CAP_RELEASE_PATHS, reviewCapIncidentId } from './review-cap-policy.js';
 import { NEEDS_CLEAN_BRANCH_DELTA_REFUSALS } from './review-runner-guard.js';
@@ -49,17 +49,31 @@ import { remoteUrlVia } from '../git-fs/origin-url.js';
 export const ROLE_REVIEWER_FALLBACK_MODEL = 'openrouter/z-ai/glm-5.3';
 // GLM is prohibited for reviews; do not schedule it in the default mix.
 export const DEFAULT_REVIEWER_MIX: ReviewerMixSpec = { sol: 1, claude: 1, glm: 0 };
-type ReviewLane = keyof ReviewerMixSpec;
-const REVIEW_LANES: readonly ReviewLane[] = ['sol', 'claude', 'glm'];
+/** Legacy lanes (an explicit `reviewerMix` object · tests) ⊕ the review-mix policy reviewers (graphs/policies/review-mix.yaml). */
+type ReviewLane = keyof ReviewerMixSpec | MixPolicyReviewer;
+const REVIEW_LANES: readonly (keyof ReviewerMixSpec)[] = ['sol', 'claude', 'glm'];
+
+/** The API model of a review-mix reviewer (graphs/policies/review-mix.yaml `reviewers.<r>.args` · never spelled here). */
+function mixModelOf(reviewer: 'terra' | 'grok'): string {
+  const { loadReviewMixPolicy, reviewerModel } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  return reviewerModel(reviewer, loadReviewMixPolicy());
+}
+
+/** The ACP backend and its explicit model tier of a review-mix ACP reviewer (`claude-acp`). */
+function mixAcpOf(reviewer: 'claude-acp'): { acpBackend: string; acpModel: string } {
+  const { loadReviewMixPolicy, reviewerModel } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  const policy = loadReviewMixPolicy();
+  return { acpBackend: policy.reviewers[reviewer].acpBackend ?? 'claude', acpModel: reviewerModel(reviewer, policy) };
+}
 
 /** A PR keeps the same primary lane through every review round, regardless of head SHA. */
-export function reviewLaneOrder(pr: string, mix: ReviewerMixSpec): ReviewLane[] {
+export function reviewLaneOrder(pr: string, mix: ReviewerMixSpec): (keyof ReviewerMixSpec)[] {
   if (!/^\d+$/.test(pr)) return [];
   const total = REVIEW_LANES.reduce((sum, lane) => sum + mix[lane], 0);
   if (!Number.isSafeInteger(total) || total <= 0) return [];
   const slot = Number(BigInt(pr) % BigInt(total));
   let offset = 0;
-  let primary: ReviewLane | undefined;
+  let primary: keyof ReviewerMixSpec | undefined;
   for (const lane of REVIEW_LANES) {
     offset += mix[lane];
     if (slot < offset) { primary = lane; break; }
@@ -179,6 +193,12 @@ export interface SelfReviewCliDeps {
    * lane is unavailable or fails. Absent seam or empty answer = the codex-ladder default as before.
    */
   roleFallbackModel?(): string | undefined;
+  /**
+   * REVIEW-MIX-CLAUDE-ACP-HALF — the ONE reviewer decision (src/kit/review-mix · graphs/policies/review-mix.yaml) for a review
+   * without reviewer flags. Absent = the live decision (codex level ⊕ Claude pool samples ⊕ grok usage). null = no decision
+   * (the single-review path as before).
+   */
+  decideReviewer?(pr: number): ReviewDecision | null;
   /** 관측 sink 등록 — ⭐ 이 호출이 분기 밖에 있는지가 이 트랙의 계약이다. */
   registerSink(surface: string): Promise<void>;
   /** `data` 는 payload 객체 — 순수 헬퍼가 만든 관측 타입도 그대로 받는다(인덱스 시그니처 강요 금지). */
@@ -2199,19 +2219,39 @@ export async function runSelfReviewCliCommand(
 ): Promise<SelfReviewCliOutcome> {
   const pins: ReviewWorktree[] = [];
   try {
-    // Resolve inside the leaf CLI seam so src/index.ts needs no mix-specific registration.
-    const reviewerMix = opts.reviewerMix === undefined
-      ? loadLlmPolicy().policy.roles.reviewerMix ?? getUserConfig().roleLlm?.reviewerMix ?? DEFAULT_REVIEWER_MIX
-      : opts.reviewerMix;
+    // REVIEW-MIX-CLAUDE-ACP-HALF (대표 11-30): no explicit mix → the ONE policy (graphs/policies/review-mix.yaml) decides the
+    // reviewer per PR. An explicit `reviewerMix` object keeps the legacy sol/claude/glm lanes (tests); null disables the mix.
+    // The legacy config keys (llm-policy roles.reviewerMix · roleLlm.reviewerMix) are no longer a second source.
+    const policyMix = opts.reviewerMix === undefined;
+    const reviewerMix = opts.reviewerMix;
+    const decide = (pr: string): ReviewDecision | null => {
+      try {
+        if (deps.decideReviewer) return deps.decideReviewer(Number(pr));
+        const { liveReviewDecision } = require('../kit/review-mix/live.js') as typeof import('../kit/review-mix/live.js');
+        return liveReviewDecision(Number(pr), { stateRoot: effectiveInstanceRoot() });
+      } catch (error) {
+        deps.log('review.mix-decision-error', { pr, error: safeLogText(error instanceof Error ? error.message : String(error), 300) }, { level: 'warn' });
+        return null;
+      }
+    };
     // The route is chosen outside the existing single-review pipeline so explicit CLI flags retain
     // their exact behavior. A failed reviewer is retried on the same pinned PR diff by the next lane.
-    if (!opts.sinceReview && !opts.full && reviewerMix && (opts.save === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(opts.save)) &&
+    if (!opts.sinceReview && !opts.full && (policyMix || reviewerMix) && (opts.save === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(opts.save)) &&
         !opts.model?.trim() && !opts.acp && !opts.acpBackend && !opts.acpModel && !deps.envModel()) {
       const results: Array<Record<string, unknown>> = [];
       let failed = 0;
       for (const arg of prArgs) {
         const pr = normalizeReviewPrArg(arg, deps);
-        const lanes = pr ? reviewLaneOrder(pr, reviewerMix) : [];
+        const decision = pr && policyMix ? decide(pr) : null;
+        if (decision) deps.log('review.mix-decision', { pr, line: decision.line, reviewer: decision.reviewer, primary: decision.primary,
+          order: decision.order, blocked: decision.blocked, claudeAccount: decision.claudeAccount, fingerprint: decision.fingerprint });
+        if (decision && !decision.reviewer) {
+          results.push({ pr, reviewed: false, refusal: 'reviewer-mix-none', failureReason: decision.line,
+            reviewer: 'none', reviewerFingerprint: decision.fingerprint });
+          failed += 1;
+          continue;
+        }
+        const lanes: ReviewLane[] = !pr ? [] : decision ? [...decision.order] : reviewerMix ? reviewLaneOrder(pr, reviewerMix) : [];
         if (!pr || lanes.length === 0) {
           const outcome = await runSelfReviewCliCommandPinned([arg], { ...opts, reviewerMix: undefined }, deps, pins);
           results.push(...outcome.results);
@@ -2259,6 +2299,8 @@ export async function runSelfReviewCliCommand(
             reviewerMixExpectedHead: pinnedHead, reviewerMixCapClaimed: capClaimed,
             disableClaudeGlmFallback: true, json: true,
             ...(lane === 'claude' ? { acp: true, acpBackend: 'claude', model: undefined } :
+              lane === 'claude-acp' ? { acp: true, ...mixAcpOf(lane), model: undefined } :
+              lane === 'terra' || lane === 'grok' ? { acp: false, acpBackend: undefined, model: mixModelOf(lane) } :
               { acp: false, acpBackend: undefined, model: lane === 'sol' ? 'gpt-6-sol' : ROLE_REVIEWER_FALLBACK_MODEL }),
           };
           let reviewerStarted = false;
@@ -2269,12 +2311,18 @@ export async function runSelfReviewCliCommand(
               deps.observeDoctorReview?.(event, data, options);
             },
           };
+          // A non-default Claude account home rides the ACP child's env for this lane only (sequential lanes · restored after).
+          const laneEnv = lane === 'claude-acp' && decision ? decision.env : {};
+          const savedEnv = Object.fromEntries(Object.keys(laneEnv).map(k => [k, process.env[k]]));
+          Object.assign(process.env, laneEnv);
           try {
             const outcome = await runSelfReviewCliCommandPinned([arg], laneOpts, laneDeps, pins);
             last = outcome.results[0];
             completedWithError = last?.reviewed === true && outcome.failed > 0;
           } catch (error) {
             last = { pr, reviewed: false, failureReason: safeLogText(error instanceof Error ? error.message : String(error), 400) };
+          } finally {
+            for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
           }
           if (last?.refusal === 'reviewer-mix-head-changed' || last?.refusal === 'cap-refused' || last?.stale === true) break;
           if (reviewerStarted) {
@@ -2303,7 +2351,10 @@ export async function runSelfReviewCliCommand(
         if (result) {
           const selectedLane = completedLane ?? attemptedLane;
           const enriched: Record<string, unknown> = { ...result, reviewerMixPrimaryLane: lanes[0],
-            ...(selectedLane ? { reviewerMixSelectedLane: selectedLane } : {}) };
+            ...(selectedLane ? { reviewerMixSelectedLane: selectedLane } : {}),
+            // REVIEW-MIX-CLAUDE-ACP-HALF ②: who reviewed, with the decision's fingerprint (the lane that actually ran).
+            ...(decision ? { reviewer: selectedLane ?? 'none',
+              reviewerFingerprint: decision.fingerprint.replace(/^reviewer=\S+/u, `reviewer=${selectedLane ?? 'none'}`) } : {}) };
           results.push(enriched);
           if (completed && completed.reviewed === true) {
             try {
@@ -3626,6 +3677,45 @@ async function runSelfReviewCliCommandPinned(
         await persistReviewedResult({ enriched: resultOutput, pinnedHead: diffRead.headCommit, pr,
           canonicalResultPath: path, normalized,
           ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
+        // REVIEW-STAGE-ONE-LEDGER: direct `eln self review` also writes its completed result into the ONE review stage ledger
+        // (and acquires/releases a ReviewSlotLedger slot when ELANOUS_REVIEW_SLOT_ROOT is set without a parent slot token).
+        try {
+          const { liveReviewIo, liveReviewSlotPort } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
+          const { recordReviewResult, requestReview, assignReview, startReviewRun } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
+          const rio = liveReviewIo(effectiveInstanceRoot());
+          const prNum = Number(pr);
+          if (rio && Number.isInteger(prNum) && prNum > 0) {
+            const actor = (process.env.ELANOUS_TRACK ?? process.env.ELANOUS_ACTOR ?? 'SELF-REVIEW').trim().toUpperCase();
+            const existingToken = process.env.ELANOUS_REVIEW_SLOT_TOKEN?.trim() || null;
+            let directToken: string | null = null;
+            if (!existingToken && process.env.ELANOUS_REVIEW_SLOT_ROOT) {
+              const acq = liveReviewSlotPort().acquire({ pr: String(prNum), head: diffRead.headCommit, seat: actor, engine: selectedModel });
+              if (acq.status === 'acquired' && acq.token) directToken = acq.token;
+            }
+            try {
+              const now = new Date();
+              const slotToken = existingToken ?? directToken;
+              if (!existingToken) {
+                requestReview(rio, { pr: prNum, head: diffRead.headCommit, actor, via: 'self-review', reason: 'direct self review' }, now);
+                assignReview(rio, { pr: prNum, head: diffRead.headCommit, actor, via: 'self-review', reviewer: selectedModel, engine: selectedModel, slotToken }, now);
+                startReviewRun(rio, { pr: prNum, head: diffRead.headCommit, actor, via: 'self-review', reviewer: selectedModel, engine: selectedModel, slotToken, pid: process.pid }, now);
+              }
+              const normRes = normalized.result as { securityFindings?: unknown[]; mustFix?: unknown[]; shouldFix?: unknown[] };
+              const secList = Array.isArray(normRes.securityFindings) ? normRes.securityFindings.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
+              const mustList = Array.isArray(normRes.mustFix) ? normRes.mustFix.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
+              const edgeList = Array.isArray(normRes.shouldFix) ? normRes.shouldFix.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
+              const responded = (resultOutput as Record<string, unknown>).respondedModel;
+              recordReviewResult(rio, {
+                pr: prNum, head: diffRead.headCommit, actor, via: existingToken ? 'review-loop' : 'self-review',
+                reviewer: selectedModel, model: String(responded ?? selectedModel),
+                reviewed: true, verdict: review.verdict ?? null,
+                securityFindings: secList, must: mustList, edge: edgeList,
+              }, now);
+            } finally {
+              if (directToken) { try { liveReviewSlotPort().release(directToken, { by: actor, pr: prNum, head: diffRead.headCommit }); } catch { /* best effort */ } }
+            }
+          }
+        } catch { /* stage ledger write never breaks canonical CLI save */ }
         const classificationStatus = requestSavedClassification({ path, pr, head: diffRead.headCommit,
           result: normalized.result, from: opts.classificationFrom, to: opts.classificationTo, request: deps.requestClassification,
           currentHead: () => { const current = prHeadCommit(pr, deps); return current.state === 'known' ? current.value : undefined; } });

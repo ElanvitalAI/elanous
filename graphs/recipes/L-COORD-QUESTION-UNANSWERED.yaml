@@ -1,0 +1,23 @@
+# L-COORD-QUESTION-UNANSWERED — 조율자 질문이 OP 에게서 21분 미답
+schema: recipe/1
+id: L-COORD-QUESTION-UNANSWERED
+title: "조율자 질문이 OP 에게서 21분 미답"
+signals:
+  - { source: mail, match: "OP 가 아직 못 봄" }
+  - { source: top-blocker, match: "hand-unanswered" }
+  - { source: top-blocker, match: "commitments-overdue" }
+words: ["조율자 질문", "미답", "SLA", "queue"]
+check:
+  - "eln msg list --to OP"
+  - "eln pulse next"
+device:
+  state: present
+  name: "조율자 질문 차선 — 사람 바로 뒤 순위 · 10분 미답이면 묻는 쪽에 한 번 답 (COORD-QUESTION-LANE)"
+  evidence: "graphs/policies/coord-question-lane.yaml"
+manual:
+  - "OP 받은편지함에서 조율자 질문을 메일보다 먼저 답한다 — 결정이 OP 몫이 아니면 주인에게 돌린다"
+owner: "OP"
+lesson: "조율자 질문은 사람 바로 다음 — 기다린 분이 곧 연방 전체의 정지 시간"
+source:
+  date: "2026-11-30"
+  refs: ["#40984", "COS #232684 21분 대기"]

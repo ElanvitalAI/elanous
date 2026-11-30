@@ -12,10 +12,12 @@ import { listChecklist } from '../release-loop/checklist.js';
 import { workingBoardVersion } from '../release-loop/working-version.js';
 import { workNext, type WorkNextDeps, type WorkNextResult } from '../steward/space/work-next.js';
 import { liveWorkNext } from '../kit/work-pull/board-walk-live.js';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { wireWorkPullKnock, type PullGateVerdict } from './work-pull-knock.js';
+import { hqWorkCellsSync, remoteHandHqEln } from '../kit/remote-hand/hq-ledger.js';
 
 /** 판 칸의 얇은 모양 — goal-drive(handCellState)·ledgerFingerprint 가 읽는다. */
 export interface WorkCell { id: string; title: string; status: string; owner: string | null; priority: string }
@@ -36,6 +38,10 @@ export interface SeatWorkPullDeps {
   workNextDeps?: (seat: string) => WorkNextDeps;
   /** WIP-CONTINUE 15 분 기록(시험 주입) — 없으면 상태 루트 파일. */
   wipStore?: WipKnockStore;
+  /** REMOTE-HAND-KNOCK-HQ — a remote hand's HQ wrapper (`.hq-bin/eln`) · absent = env ELANOUS_HQ_ELN · neither = this host's board. */
+  hqEln?: string;
+  /** Run the HQ wrapper (시험 주입) — absent = spawnSync. */
+  runHq?: HqRun;
   now?: () => number;
   /** 큐 노티스 삽입 — entry.ts 의 queue.enqueueNotice. */
   enqueueNotice: (text: string, source: 'work-pull') => unknown;
@@ -45,8 +51,33 @@ export interface SeatWorkPullDeps {
   queueWake: unknown;
 }
 
-/** 일하는 판(WORK-NEXT-AFTER-CUT · 컷 끝난 판이면 다음 예정 판) → WorkCell 매핑(owner 없음=null · priority 없음=P2 · 판 읽기 실패 시 빈 배열). */
+/** REMOTE-HAND-HQ-STATE — a remote hand's HQ board read, at most once a minute (goal-drive · hand-block-pull · fingerprint).
+ *  `next` = the earliest time HQ is asked again: 60 s after a read · after a failure 60 s doubling to 5 min (an HQ outage never
+ *  holds the TUI on a 20 s ssh wait call after call). */
+let hqCellsCache: { hq: string; cells: WorkCell[]; next: number; failures: number } | null = null;
+
+/** A remote hand's working-board cells from HQ (cached · HQ silent → the last HQ read, else [] · retries back off). Test seam: run. */
+export function hqChecklistCells(hqEln: string, now = Date.now(), run?: Parameters<typeof hqWorkCellsSync>[1]): WorkCell[] {
+  const held = hqCellsCache?.hq === hqEln ? hqCellsCache : null;
+  if (held && now < held.next) return held.cells;
+  const rows = hqWorkCellsSync(hqEln, run);
+  if (rows === null) {
+    const failures = (held?.failures ?? 0) + 1;
+    // Source: goal-drive's 60 s cell window, doubled per failure up to 5 min — an outage costs one 20 s wait per window, not per call.
+    hqCellsCache = { hq: hqEln, cells: held?.cells ?? [], failures, next: now + Math.min(60_000 * 2 ** (failures - 1), 300_000) };
+    return hqCellsCache.cells;
+  }
+  const cells = rows.filter((c): c is WorkCell => typeof (c as WorkCell | null)?.id === 'string' && typeof (c as WorkCell).status === 'string');
+  // Source: goal-drive already re-reads cells every 60 s (entry.ts handPull) — the same window keeps one HQ read per minute.
+  hqCellsCache = { hq: hqEln, cells, failures: 0, next: now + 60_000 };
+  return cells;
+}
+
+/** 일하는 판(WORK-NEXT-AFTER-CUT · 컷 끝난 판이면 다음 예정 판) → WorkCell 매핑(owner 없음=null · priority 없음=P2 · 판 읽기 실패 시 빈 배열).
+ *  REMOTE-HAND-HQ-STATE — a remote hand reads HQ's working board (its own host's board is not the federation's). */
 export function checklistCells(): WorkCell[] {
+  const hq = remoteHandHqEln();
+  if (hq) return hqChecklistCells(hq);
   try {
     return listChecklist(workingBoardVersion()).items.map((item) => ({
       id: item.id,
@@ -106,13 +137,43 @@ export function knockResultOf(r: WorkNextResult & { readonly version?: string; r
   return { kind: 'no-work', evidence: r.breakdown ? `${r.line} — ${r.breakdown}` : r.line };
 }
 
+/** Run argv → {status, stdout, stderr} (the remote hand's HQ wrapper). */
+export type HqRun = (argv: readonly string[]) => { status: number | null; stdout: string; stderr: string };
+
+const liveHqRun: HqRun = (argv) => {
+  // Source: one `eln work next` on HQ (board walk ⊕ two child reads under their own #40619 deadlines) ⊕ the ssh hop (ConnectTimeout 8) —
+  // 90 s bounds both with room; past it this knock reads «일감 조회 실패» and the next idle knocks again.
+  const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', timeout: 90_000 });
+  return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+};
+
+/**
+ * REMOTE-HAND-KNOCK-HQ (대표 11-30 05:3x «손 스케일링 동작하는지») — a remote hand's idle knock pulls from HQ, not from this
+ * host. Live 11-29: 82 hands opened on minim5 knocked `liveWorkNext` in process → that host's empty board («board 0») every
+ * minute → no turn, no HQ work-next row → the first-turn readback (HQ ledger) closed and quarantined all 82. The tab's shell
+ * calls went through the `.hq-bin` wrapper; the in-process knock did not. Here the knock runs the same wrapper
+ * (`<hq-bin>/eln work next --json --seat <seat>`) so the claim, its fed-state rows and the readback all live on HQ.
+ * Exit 0 · 3 · 4 with the JSON line = the work-next result · anything else throws (the knock reads «일감 조회 실패»).
+ */
+export function hqWorkNext(seat: string, hqEln: string, run: HqRun = liveHqRun): WorkNextResult {
+  const r = run([hqEln, 'work', 'next', '--json', '--seat', seat]);
+  const last = r.stdout.trim().split('\n').pop() ?? '';
+  let parsed: unknown;
+  try { parsed = JSON.parse(last); } catch { parsed = undefined; }
+  const code = (parsed as { code?: unknown } | undefined)?.code;
+  if ((r.status === 0 || r.status === 3 || r.status === 4) && (code === 0 || code === 3 || code === 4)) return parsed as WorkNextResult;
+  throw new Error(`HQ work next exit ${r.status}: ${(r.stderr || r.stdout).trim().slice(0, 120)}`);
+}
+
 /**
  * 배선 팩토리 — 반환된 함수를 자리 idle 감시 지점에서 부른다.
  * busy → null(당기지 않음). claimed → 칸 본문 노티스 + queueWake inject 1회. no-work → 근거 줄.
  */
 export function createSeatWorkPull(deps: SeatWorkPullDeps): () => { claimed: string; wip?: true } | { noWork: string } | null {
   // WORK-NEXT-CURRENT-BOARD-FIRST — live = the same board walk as `eln work next` (an injected deps = that one board).
-  const pull = deps.pull ?? ((seat: string) => knockResultOf(deps.workNextDeps ? workNext(seat, deps.workNextDeps(seat)) : liveWorkNext(seat), seat,
+  // REMOTE-HAND-KNOCK-HQ — a remote hand (its HQ wrapper named) pulls from HQ; every other seat walks this host's boards.
+  const hqEln = deps.hqEln ?? (process.env.ELANOUS_HQ_ELN?.trim() || undefined);
+  const pull = deps.pull ?? ((seat: string) => knockResultOf(deps.workNextDeps ? workNext(seat, deps.workNextDeps(seat)) : hqEln ? hqWorkNext(seat, hqEln, deps.runHq) : liveWorkNext(seat), seat,
     { store: deps.wipStore ?? fileWipKnockStore(), now: (deps.now ?? Date.now)() }));
   return () => {
     if (deps.busy()) return null;

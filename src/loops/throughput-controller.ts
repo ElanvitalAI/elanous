@@ -24,6 +24,8 @@
 //   수복과 인계 = machine levers run at once (deduped per PR head · 6 h). OP levers lead the OP turn with the command
 //          and done-when. An unmeasured probe is «?». It is never read as zero and never counted as on target.
 import { filterInWindow, median, MINUTE_MS } from '../kit/kpi/index.js';
+import { recipeHintLine } from '../kit/recipe-book/index.js';
+import { isVerifiedSignable, type GreenTriageReadiness, type GreenTriageReadinessCounts } from '../release-loop/green-triage.js';
 
 export type ConstraintKind =
   | 'green-judge' | 'green-linkage'
@@ -49,8 +51,8 @@ export interface ThroughputSnapshot {
   /** The land graph's own lands in the last hour (ledger `landed`). */
   readonly graphLandsLastHour: number | null;
   readonly greensLastHour: number | null;
-  /** green-triage bucket (a): merged PR ⊕ same-head receipt, still yellow — JUD can sign now. */
-  readonly judgeReady: readonly { readonly cell: string; readonly prs: readonly number[] }[] | null;
+  /** green-triage bucket (a) candidates — when `readiness` is populated, only `verified-pass` / `preexisting-only` are signable. */
+  readonly judgeReady: readonly { readonly cell: string; readonly prs: readonly number[]; readonly readiness?: GreenTriageReadiness; readonly readinessDetail?: string }[] | null;
   /** PRs that landed in the last hour and no cell of the version cites. */
   readonly landsWithoutCell: number | null;
   readonly land: { readonly readyToLand: number | null; readonly slots: number | null; readonly mode: string | null; readonly lastTickAgeMin: number | null; readonly avgTickMin: number | null } | null;
@@ -113,12 +115,13 @@ export interface ThroughputVerdict {
   readonly throughputCards?: number | null;
   readonly hotFiles: readonly { readonly file: string; readonly prs: readonly number[] }[];
   readonly unmeasured: readonly string[];
+  /** GREEN-TRIAGE-READY-SEMANTICS: separated judge candidates vs verified-signable / unverified / blocked counts when readiness is present. */
+  readonly judgeReadiness?: GreenTriageReadinessCounts;
 }
 
 // ── thresholds (each names its source) ──────────────────────────────────────────────────────────────────────────
-// 출처: CEO 11-26 23:4x «시간당 랜딩 10, 초록 10».
-export const TARGET_LANDS_PER_H = 10;
-export const TARGET_GREENS_PER_H = 10;
+// The hourly targets live in ONE place: graphs/policies/throughput-targets.yaml (STAGE-SLOTS-AUTO · CEO 11-30 «시간당 목표수만 정하면») —
+// the live snapshot reads them (kit/stage-slots liveThroughputTargets) and the slot allocator follows the same numbers.
 /** green-triage (a) rows worth one JUD batch card (a batch below this is OP's signature window, not a constraint). */
 export const JUDGE_READY_MIN = 3;
 /** Churn: any PR refused this often in 2 h, or a file shared by this many refused PRs, is a hot lane (11-26: #40285 ×5). */
@@ -145,13 +148,13 @@ export const CHURN_CLASSES = ['stale-base-revert', 'merge-conflict', 'main-moved
 export const LEVERS: Readonly<Record<ConstraintKind, { readonly id: string; readonly actor: LeverActor; readonly owner: string; readonly mechanism: string }>> = {
   'green-judge': { id: 'L-GREEN-BATCH', actor: 'machine', owner: 'JUD', mechanism: 'one card to JUD listing the green-triage (a) cells — same-head receipt ⊕ focused 0 ⊕ merged = sign green now' },
   'green-linkage': { id: 'L-CELL-LINK', actor: 'op', owner: 'OP → authors', mechanism: 'landed PRs that cite no cell: add the PR to its cell (evidence add) · PR body «칸 닫음: <ID>»' },
-  'land-dead': { id: 'L-LAND-TICK', actor: 'machine', owner: 'next-action (d) · RES', mechanism: 'one land-graph tick + outcome alarm (planner rule (d)); one refusal class on every PR = a tool fault, not the PRs' },
+  'land-dead': { id: 'L-LAND-TICK', actor: 'machine', owner: 'next-action (d) · TRAIN-MANAGER', mechanism: 'one land-graph tick + outcome alarm (planner rule (d)); one refusal class on every PR = a tool fault, not the PRs' },
   'hot-file-churn': { id: 'L-HOT-LANE', actor: 'machine', owner: 'authors · land graph', mechanism: 'merge-main request to every open PR in the hot lane now · land order = churn victims first (land-graph landOrder)' },
   'land-slots': { id: 'L-SLOTS', actor: 'op', owner: 'OP', mechanism: 'consider increasing land.graph.slots (the overlap guard still serializes same-file PRs)' },
-  'pregate-blind': { id: 'L-TSC-BLIND', actor: 'machine', owner: 'author · RES', mechanism: 'card: re-run pregate on another host — a tsc exit outside 0/1/2 or an empty tsc output is a failure, never «clean»' },
-  'pregate-wait': { id: 'L-PREGATE-ROUTE', actor: 'machine', owner: 'authors · RES', mechanism: 'card each waiting author the least-used local host: pregate.py <PR> --light --host <h>' },
+  'pregate-blind': { id: 'L-TSC-BLIND', actor: 'machine', owner: 'author · GUARDIAN', mechanism: 'card: re-run pregate on another host — a tsc exit outside 0/1/2 or an empty tsc output is a failure, never «clean»' },
+  'pregate-wait': { id: 'L-PREGATE-ROUTE', actor: 'machine', owner: 'authors · GUARDIAN', mechanism: 'card each waiting author the least-used local host: pregate.py <PR> --light --host <h>' },
   'hands-frozen': { id: 'L-UNFREEZE', actor: 'op', owner: 'OP · coordinator', mechanism: 'answer the ✋ / turn a blanket ban into named cells + expiry' },
-  'ready-drought': { id: 'L-SUPPLY', actor: 'op', owner: 'OP · leaders', mechanism: 'harvest drafts with a PASS receipt to ready · split the top P0 into ≤45-min cells (planner (b)/(c) assigns)' },
+  'ready-drought': { id: 'L-SUPPLY', actor: 'op', owner: 'BRD', mechanism: 'harvest drafts with a PASS receipt to ready · split the top P0 into ≤45-min cells (planner (b)/(c) assigns)' },
   'on-target': { id: 'L-NONE', actor: 'machine', owner: '-', mechanism: 'both targets met — heartbeat line only' },
 };
 
@@ -180,11 +183,31 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
   const active: Constraint[] = [];
   const add = (kind: ConstraintKind, signal: string) => active.push({ kind, signal });
 
-  // green chain
-  const judgeReady = s.judgeReady ?? [];
+  // green chain (GREEN-TRIAGE-READY-SEMANTICS: distinguish candidates vs verified-signable / unverified / blocked)
+  const judgeCandidates = s.judgeReady ?? [];
   if (s.judgeReady === null) unmeasured.push('judge-ready');
-  if (s.greensLastHour !== null && s.greensLastHour < T.greensPerH && judgeReady.length >= JUDGE_READY_MIN)
-    add('green-judge', `greens ${s.greensLastHour}/${T.greensPerH} · ${judgeReady.length} cells merged ⊕ same-head receipt, unsigned (${judgeReady.slice(0, 4).map(j => j.cell).join(' · ')}${judgeReady.length > 4 ? ' …' : ''})`);
+  const hasReadiness = judgeCandidates.some(j => j.readiness !== undefined);
+  const judgeReady = hasReadiness
+    ? judgeCandidates.filter(j => j.readiness !== undefined && isVerifiedSignable(j.readiness))
+    : judgeCandidates;
+  const judgeReadiness: GreenTriageReadinessCounts | undefined = hasReadiness
+    ? {
+        candidates: judgeCandidates.length,
+        verifiedSignable: judgeReady.length,
+        verifiedPass: judgeCandidates.filter(j => j.readiness === 'verified-pass').length,
+        preexistingOnly: judgeCandidates.filter(j => j.readiness === 'preexisting-only').length,
+        unverified: judgeCandidates.filter(j => j.readiness === 'unverified' || j.readiness === undefined).length,
+        headMismatch: judgeCandidates.filter(j => j.readiness === 'head-mismatch').length,
+        independentFail: judgeCandidates.filter(j => j.readiness === 'independent-fail').length,
+      }
+    : undefined;
+  if (judgeReadiness && judgeReadiness.unverified > 0) unmeasured.push(`judge-unverified(${judgeReadiness.unverified})`);
+  if (s.greensLastHour !== null && s.greensLastHour < T.greensPerH && judgeReady.length >= JUDGE_READY_MIN) {
+    const breakdown = judgeReadiness
+      ? `candidates ${judgeReadiness.candidates} · verified-signable ${judgeReadiness.verifiedSignable}${judgeReadiness.preexistingOnly ? ` (preexisting-only ${judgeReadiness.preexistingOnly})` : ''} · unverified ${judgeReadiness.unverified} · blocked ${judgeReadiness.headMismatch + judgeReadiness.independentFail}`
+      : `${judgeReady.length} cells merged ⊕ same-head receipt, unsigned`;
+    add('green-judge', `greens ${s.greensLastHour}/${T.greensPerH} · ${breakdown} (${judgeReady.slice(0, 4).map(j => j.cell).join(' · ')}${judgeReady.length > 4 ? ' …' : ''})`);
+  }
   if (s.greensLastHour !== null && s.greensLastHour < T.greensPerH && s.landsLastHour !== null && s.landsWithoutCell !== null
       && s.landsLastHour >= T.landsPerH / 2 && s.landsWithoutCell * 2 >= s.landsLastHour)
     add('green-linkage', `${s.landsWithoutCell} of ${s.landsLastHour} lands in the last hour cite no ${s.version ?? ''} cell — they can never turn a cell green`);
@@ -241,25 +264,28 @@ export function decideThroughput(s: ThroughputSnapshot): ThroughputVerdict {
     return { key: `tsc-rerun:${r.pr}:${r.head.slice(0, 12)}`, do: 'tsc-rerun', to: [...new Set([r.author ?? 'OP', 'OP'])],   // KPI-OWNERS 11-29: RES has no reader (ABSORBED_SEATS) — OP reads the re-run card with the author
       body: `[처리량 · tsc-blind] #${r.pr} @${r.head.slice(0, 12)} receipt on ${r.host}: tsc exit ${r.tscExit ?? 'none'} — no type verdict (OOM/kill). Re-run: pregate.py ${r.pr} --light --host ${other} (tsc heap 14GB). An empty tsc output or an exit outside 0/1/2 is a failure, never «clean».` };
   });
-  const lever = leverFor(binding, s, { hot, waiting, judgeReady, nowMs, ceiling });
-  return { at: s.now, measured: { lands: s.landsLastHour, greens: s.greensLastHour, targets: T, ceilingLandsPerH: ceiling, pipeline, ...(s.staleExcluded ? { staleExcluded: s.staleExcluded.length } : {}) }, chain, active, binding, lever, safety, throughputCards: s.throughputCards, hotFiles: hot, unmeasured: [...new Set(unmeasured)] };
+  const lever = leverFor(binding, s, { hot, waiting, judgeReady, judgeReadiness, nowMs, ceiling });
+  return { at: s.now, measured: { lands: s.landsLastHour, greens: s.greensLastHour, targets: T, ceilingLandsPerH: ceiling, pipeline, ...(s.staleExcluded ? { staleExcluded: s.staleExcluded.length } : {}) }, chain, active, binding, lever, safety, throughputCards: s.throughputCards, hotFiles: hot, unmeasured: [...new Set(unmeasured)], ...(judgeReadiness ? { judgeReadiness } : {}) };
 }
 
-function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string; prs: number[] }[]; waiting: readonly { pr: number; sinceMin: number }[]; judgeReady: readonly { cell: string; prs: readonly number[] }[]; nowMs: number; ceiling: number | null }): Lever {
+function leverFor(b: Constraint, s: ThroughputSnapshot, x: { hot: { file: string; prs: number[] }[]; waiting: readonly { pr: number; sinceMin: number }[]; judgeReady: readonly { cell: string; prs: readonly number[]; readiness?: GreenTriageReadiness }[]; judgeReadiness?: GreenTriageReadinessCounts; nowMs: number; ceiling: number | null }): Lever {
   const row = LEVERS[b.kind]; const v = s.version ?? '<version>';
   const base = { id: row.id, actor: row.actor, owner: row.owner };
   switch (b.kind) {
     case 'green-judge': {
       const list = x.judgeReady.slice(0, 10);
       const ask = list.length > 0 && (s.judgesIdle?.length ?? 0) > 0;
-      return { ...base, what: `JUD signs ${list.length} green-triage (a) cells now`, commands: [`eln release checklist green-triage --version ${v}`, ...list.slice(0, 3).map(j => `eln release checklist evidence ${j.cell} --version ${v}   # then sign green (JUD)`)],
+      const scopeNote = x.judgeReadiness
+        ? `${list.length} verified-signable of ${x.judgeReadiness.candidates} candidates (unverified ${x.judgeReadiness.unverified} · blocked ${x.judgeReadiness.headMismatch + x.judgeReadiness.independentFail} excluded)`
+        : `${list.length} cells are merged with a same-head receipt (green-triage a)`;
+      return { ...base, what: x.judgeReadiness ? `JUD reviews ${list.length} verified-signable cells (${x.judgeReadiness.candidates} candidates)` : `JUD signs ${list.length} green-triage (a) cells now`, commands: [`eln release checklist green-triage --version ${v}`, ...list.slice(0, 3).map(j => `eln release checklist evidence ${j.cell} --version ${v}   # then sign green (JUD)`)],
         doneWhen: `greens next hour ≥ ${Math.min(s.targets.greensPerH, list.length)}`,
         // IDLE-WITH-WORK-WAKE-ELS (11-29 07:3x): an info batch never opens a turn — with judges idle and cells waiting it is a
         // request (one turn now); a busy judiciary keeps the info batch for its next digest.
         // The key carries `:request`, so a batch already sent as info is asked once more when the judges sit idle on it.
         actions: [{ key: `jud-green-batch:${list.map(j => j.cell).join(',')}${ask ? ':request' : ''}`, do: 'jud-green-batch', to: ['JUD'],
           ...(ask ? { kind: 'request' as const } : {}),
-          body: `[처리량 · 초록 묶음] ${v}: ${list.length} cells are merged with a same-head receipt (green-triage a) — sign them green now (same-head receipt ⊕ focused exit 0 ⊕ sim/test-universe evidence = green; veto only with a file:line): ${list.map(j => `${j.cell}(${j.prs.map(p => `#${p}`).join(',')})`).join(' · ')}` }] };
+          body: `[처리량 · 초록 묶음] ${v}: ${scopeNote} — sign them green now (same-head receipt ⊕ focused exit 0 or approved preexisting-only baseline exception ⊕ sim/test-universe evidence = green; veto only with a file:line): ${list.map(j => `${j.cell}(${j.prs.map(p => `#${p}`).join(',')})`).join(' · ')}` }] };
     }
     case 'green-linkage':
       return { ...base, what: 'link the landed PRs to their cells (evidence add) and require «칸 닫음: <ID>» in PR bodies', commands: [`eln release checklist landed-but-yellow --version ${v}`, `eln release checklist evidence add <ID> 'PR #<N>' --version ${v}`],
@@ -359,6 +385,9 @@ export function renderThroughputBlock(v: ThroughputVerdict, did: readonly Throug
   if (v.binding.kind !== 'on-target') {
     lines.push(`${v.lever.actor === 'op' ? 'OP NEXT ACTION' : '기계 지렛대'} ${v.lever.id} (${v.lever.owner}): ${v.lever.what}`, ...v.lever.commands.map(c => `  $ ${c}`), `  done when: ${v.lever.doneWhen}`);
   }
+  // RECIPE-BOOK — the lever id is the recipe id (graphs/recipes): the block names the recipe for the binding constraint.
+  const recipe = recipeHintLine([{ source: 'pulse', value: v.binding.kind }, { source: 'pulse', value: v.lever.id }]);
+  if (recipe) lines.push(recipe);
   for (const d of did) lines.push(`${d.status} ${d.key} (${d.evidence})`);
   if (v.hotFiles.length) lines.push(`핫 파일: ${v.hotFiles.slice(0, 5).map(h => `${h.file} ${h.prs.map(p => `#${p}`).join(',')}`).join(' · ')}`);
   if (v.unmeasured.length) lines.push(`unmeasured: ${v.unmeasured.join(', ')}`);

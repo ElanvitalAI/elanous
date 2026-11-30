@@ -154,7 +154,7 @@ export function buildChatlog(sessions: readonly SeatSession[], mails: readonly M
 
 const firstLine = (body: string): string => body.split('\n').map(l => l.trim()).find(Boolean) ?? '';
 
-const OUTCOME_MARK: Record<TurnOutcome, string> = { did: '✔', reply: '·', 'no-op': '⚠', failed: '✘', unknown: '?', running: '…' };
+const OUTCOME_MARK: Record<TurnOutcome, string> = { did: '✔', reply: '·', 'no-op': '⚠', failed: '✘', unknown: '?', running: '…', tick: '↻' };
 
 /** Human lines: one ✉ line per mail; per turn a head line (seat · id · input), the reply, the tool line, the outcome. */
 export function formatChatlog(entries: readonly ChatEntry[], opts: { tz?: 'local' } = {}): string[] {

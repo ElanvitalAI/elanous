@@ -198,7 +198,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (a.duplicateOwnerKpis.length) return fail('two-owners', JSON.stringify(a.duplicateOwnerKpis));
         if (a.unownedDetectors.length) return fail('unowned-detectors', JSON.stringify(a.detectors.filter(d => !d.ok)));
         if (twice.length) return fail('supervised-twice', JSON.stringify(twice));
-        if (JSON.stringify(a.top) !== '["guardian","hand-steward","judge-butler","release-rocket","run-doctor","train-manager"]') return fail('top-six', JSON.stringify(a.top));
+        if (JSON.stringify(a.top) !== '["admin","guardian","hand-steward","judge-butler","release-rocket","review-loop","run-doctor","steward-mail","train-manager"]') return fail('top-nine', JSON.stringify(a.top));
         if (existsSync(join(REPO, 'graphs', 'ops', `${gone}.yaml`))) return fail('deleted', `${gone}.yaml still ships`);
         const subBlock = guardian.slice(guardian.indexOf(`id: ${sub}`));
         if (guardian.indexOf(`id: ${sub}`) < 0 || !/absorbs: \[[^\]]*\]/u.exec(subBlock)?.[0].includes(gone)) return fail('absorbed-by', `${gone} not in guardian/${sub} absorbs`);

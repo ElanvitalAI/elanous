@@ -187,7 +187,7 @@ function ensureChecklistCell(input: { version: string; id: string; title: string
   if (checklistHistory(input.id).length) return false;
   if (listChecklist(input.version).items.some((item) => item.id === input.id)) return false;
   try {
-    addItem(input.version, { id: input.id, title: input.title, owner: input.owner, priority: 'P1', dispatchKind: 'code' });
+    addItem(input.version, { id: input.id, title: input.title, owner: input.owner, priority: 'P1', dispatchKind: 'code', origin: { by: 'generator', generator: 'gate-timeout', purpose: 'work' } });
     return true;
   } catch (error) {
     // A concurrent gate may have created this deterministic id after the read above.

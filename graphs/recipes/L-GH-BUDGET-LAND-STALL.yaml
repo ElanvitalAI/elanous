@@ -1,0 +1,26 @@
+# L-GH-BUDGET-LAND-STALL — GitHub 조회 예산 소진으로 착지 30분 멈춤
+schema: recipe/1
+id: L-GH-BUDGET-LAND-STALL
+title: "GitHub 조회 예산 소진으로 착지 30분 멈춤"
+signals:
+  - { source: log, match: "gh-governor" }
+  - { source: log, match: "rate limit" }
+  - { source: log, match: "secondary rate" }
+  - { source: top-blocker, match: "land-dead" }
+words: ["GitHub", "예산", "rate limit", "GraphQL", "gh"]
+check:
+  - "eln logs --grep gh-governor --since 1h"
+  - "eln land graph status"
+device:
+  state: present
+  name: "gh-governor — 행위자별 예산 ⊕ 착지 그래프 예약 차선 600/h (GH-BUDGET-PER-ACTOR)"
+  evidence: "graphs/policies/gh-governor.yaml"
+manual:
+  - "대기·감시는 git log 로 착지를 감지 — gh pr view 폴링 금지"
+  - "폭주 행위자를 찾아 멈추고 차선 밖 호출이면 ELANOUS_ACTOR 를 단다"
+owner: "GUARDIAN"
+lesson: "공유 GraphQL 예산은 착지 차선을 따로 둔다 — 감시 폴링이 착지를 굶긴다"
+source:
+  date: "2026-11-30"
+  refs: ["11-28 GraphQL 5000/h 소진 사고", "graphs/policies/gh-governor.yaml"]
+related: [L-LAND-TICK]

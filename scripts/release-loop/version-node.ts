@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { emitNodeResult } from './node-verdict.js';
 import { debug } from '../../src/debug/log.js';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../../src/instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot } from '../../src/instance/resolve.js';
+import { readSchedules } from '../../src/release-loop/feature-store.js';
 import { landingFreezeMessage, readLandingFreeze, type LandingFreeze } from '../../src/release-loop/landing-freeze.js';
 import { baseVersion, isReleaseVersion, isStableVersion, prereleaseKind } from './release-version.js';
 import { cutReleaseBranch } from './cut-branch.js';
@@ -26,6 +27,29 @@ type Output = { outcome: 'ok' | 'error'; kind: Kind | null; version: string | nu
   artifactOwner?: { runId: string; attempt: number }; gateImagePrebuild?: CutGateImagePrebuildOutcome;
   /** RELEASE-TRAFFIC-PREP-T1H: the exhausted cut-entry hold (code TRAFFIC_NOT_PREPPED + detail reason). */
   hold?: TrafficPrepHold };
+
+/**
+ * RELEASE-CUT-TRIGGER-OWNER (11-30): the dev bump after <v>'s cut goes to the next SCHEDULED release's -dev.0
+ * (0.3.40 → 0.4.1-dev.0 on the 0.4 line) — +1 (0.3.41-dev.0) only when no later release is scheduled. `scheduled` = the
+ * release schedule versions (any order).
+ */
+export function devBumpTarget(version: string, scheduled: readonly string[]): string {
+  const base = baseVersion(version);
+  const parts = (v: string) => v.split('.').map(BigInt);
+  const cmp = (a: string, b: string) => { const x = parts(a); const y = parts(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1; return 0; };
+  const later = scheduled.filter((v) => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) && cmp(v, base) > 0).sort(cmp);
+  return later[0] ? `${later[0]}-dev.0` : nextDevVersion(version);
+}
+
+/** The live release schedule versions (release ledger root) — [] when unreadable or in the script's test harness. */
+function liveScheduledVersions(): string[] {
+  if (process.env.VERSION_NODE_TEST_ROOT) return []; // the harness's fake repo has no schedule: +1, as before
+  try {
+    const root = releaseLedgerRoot();
+    if (!existsSync(join(root, 'release', 'features.sqlite'))) return [];
+    return readSchedules(root).map((r) => r.version);
+  } catch { return []; }
+}
 
 export function nextDevVersion(version: string): string {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(isReleaseVersion(version) ? baseVersion(version) : version);
@@ -642,14 +666,16 @@ export function main(args: string[] = process.argv.slice(2), repo = process.cwd(
         ...(gateImagePrebuild ? { gateImagePrebuild } : { skipped: 'prebuild-not-applicable' }) };
     }
     if (kind === 'dev-bump' && cutCommit !== undefined) throw new Error('--cut-commit is only valid for release');
-    const output = landing(resolve(repo), kind, version, cut, cutCommit, forceFreeze, branchCut, undefined, runId, branchCutBaseCommit);
+    const devTarget = kind === 'dev-bump' && isStableVersion(version) ? devBumpTarget(version, liveScheduledVersions()) : undefined;
+    if (devTarget) debug.log('release-loop.version-dev-bump', 'target', { version, devTarget });
+    const output = landing(resolve(repo), kind, version, cut, cutCommit, forceFreeze, branchCut, devTarget, runId, branchCutBaseCommit);
     const gateImagePrebuild = kind === 'release' && (branchCut || cutCommit !== undefined) ? prebuildGateImage(output.commit) : undefined;
     return gateImagePrebuild ? { ...output, gateImagePrebuild } : output;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const worktree = /\[worktree: ([^\]]+)\]$/.exec(message)?.[1];
     const outputVersion = kind === 'dev-bump' && version && isStableVersion(version)
-      ? nextDevVersion(version) : version;
+      ? devBumpTarget(version, liveScheduledVersions()) : version;
     return { outcome: 'error', kind, version: outputVersion,
       commit: null, pr: null, ...(worktree ? { worktree } : {}), ...(error instanceof PrebuildError ? { gateImagePrebuild: error.failure } : {}),
       ...(error instanceof TrafficPrepHoldError ? { hold: error.hold } : {}), error: message };

@@ -10,6 +10,19 @@ import {
 
 export const INPLACE_POLL_MS = 30_000;
 
+/** A seat mail with its ledger id — the ledger, not the carry file, is its record across a switch. */
+const isLedgerMail = (item: { readonly kind: string; readonly source?: string; readonly msgId?: number }): boolean =>
+  item.kind !== 'user' && item.source === 'seat-mail' && typeof item.msgId === 'number';
+
+/** The notices an in-place switch carries: held notices ⊕ queued non-person items that are not ledger seat mail. Pure. */
+export function carryNoticesOf(
+  items: readonly { readonly kind: string; readonly text: string; readonly source?: string; readonly msgId?: number }[],
+  held: readonly { readonly text: string; readonly source?: string }[],
+): { text: string; source: string }[] {
+  return [...held.map((n) => ({ text: n.text, source: n.source ?? 'held' })),
+    ...items.filter((item) => item.kind !== 'user' && !isLedgerMail(item)).map((item) => ({ text: item.text, source: item.source ?? 'carry' }))];
+}
+
 export interface SeatInPlacePorts {
   readonly seat: string | null;
   readonly sessionId: () => string | null;
@@ -22,7 +35,7 @@ export interface SeatInPlacePorts {
   readonly draft: () => string;
   readonly setDraft: (text: string) => void;
   readonly lastHumanKeyAt: () => number;
-  readonly queueItems: () => readonly { readonly kind: string; readonly text: string; readonly source?: string }[];
+  readonly queueItems: () => readonly { readonly kind: string; readonly text: string; readonly source?: string; readonly msgId?: number }[];
   readonly enqueuePerson: (text: string) => void;
   readonly enqueueNotice: (text: string, source: string) => void;
   readonly provider: (sessionId: string) => { provider: string; model?: string } | undefined;
@@ -74,14 +87,17 @@ export function seatInPlaceTick(ports: SeatInPlacePorts, memo: { failed: Set<str
       ...(provider ? { provider } : {}),
       draft: ports.draft(),
       queuedPersonLines: items.filter((item) => item.kind === 'user').map((item) => item.text),
-      notices: [...(ports.heldNotices?.() ?? []).map((n) => ({ text: n.text, source: n.source ?? 'held' })),
-        ...items.filter((item) => item.kind !== 'user').map((item) => ({ text: item.text, source: item.source ?? 'carry' }))],
+      // SEAT-QUEUE-PRIORITY-LANES ⑥ (11-30: «notices 51» carried across every in-place switch, already-acked mail included,
+      // as plain text with no msgId) — a ledger seat mail is NOT carried: the new build's arrival watcher re-offers every
+      // still-unacked mail from the ledger with its msgId chain, and an acked one stays acked. Other notices carry as before.
+      notices: carryNoticesOf(items, ports.heldNotices?.() ?? []),
       ...(ports.caps ? { caps: ports.caps() } : {}),
       durable: snapshotDurable(files), durableFiles: files,
     };
     try {
       const path = writeCarry(ports.carryRoot, carry);
-      log('carry-written', { path, draftChars: carry.draft.length, personLines: carry.queuedPersonLines.length, notices: carry.notices.length });
+      log('carry-written', { path, draftChars: carry.draft.length, personLines: carry.queuedPersonLines.length, notices: carry.notices.length,
+        ledgerMailLeftToLedger: items.filter(isLedgerMail).length });
     } catch (error) {
       memo.failed.add(decision.toCommit);
       ports.card(inPlaceCardBody(ports.seat, 'carry-write-failed', String(error).slice(0, 160)));
