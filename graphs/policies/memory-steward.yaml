@@ -1,0 +1,13 @@
+# 메모리 집사 어휘 팩 (MEMORY-STEWARD-LOOP · 0.4.2 P0) — read by src/kit/memory-steward parseMemoryStewardPack
+# for every agent.yaml on the shared kind memory-steward.observe whose `memory_steward.pack` names this file.
+# Numbers live only in the instance agent.yaml `policies:` block (POLICY-CONSTANTS-RATCHET).
+version: 1
+seats:
+  - OP
+  - BRD
+  - TC
+  - JUD
+card_kind: status
+archive_dir: _steward_archive
+lock_file: .steward.lock
+state_file: memory-steward.json

@@ -14,7 +14,7 @@
 // Engines: legacy = the detectors call the kit directly and a minute timer ticks the ladder · graph = the detectors are
 // the shipped units whose ticks raise, read back and climb through the runtime's `incidents` port: the demoted graph bodies
 // watchers-check-agent · silence-watch-agent (graphs/triggers/<id>.yaml · readGraphBody card through the demoted tick graph,
-// LOOP-AGENT-DEMOTE #40808) and the loop agent hand-steward (agent.yaml through supervisorTick). Literal expectations (OPS-RULES 11) · LLM 0 · no mail out.
+// LOOP-AGENT-DEMOTE #40808) and the loop agent dsp (agent.yaml through supervisorTick). Literal expectations (OPS-RULES 11) · LLM 0 · no mail out.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkReadbacks, incidentStats, loadIncidentPolicy, raise, readback, readIncidents, readReadbacks, resolve, tick, type IncidentIo, type IncidentNotice, type IncidentPolicy } from '../../../kit/incident/index.js';
@@ -147,7 +147,7 @@ async function readbackScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
     }
   } else {
     let minute = 0;
-    const a = agent('hand-steward', w.stateRoot, w.io, (mm) => {
+    const a = agent('dsp', w.stateRoot, w.io, (mm) => {
       const body: AgentBody = {
         observe: () => { minute = mm(); w.set(minute); if (minute === claimAt) claims.set('CELL-A', minute); return quiet(); },
         plan: () => plan.filter(p => p.m === minute).map(p => ({ action: 'assign', target: `${p.cell}@${p.seat}`, why: 'sim: idle hand · ready cell' })),

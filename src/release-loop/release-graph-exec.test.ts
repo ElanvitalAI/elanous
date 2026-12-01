@@ -153,6 +153,12 @@ test('retry recovers the creation record after interruption following state publ
 });
 
 describe('plan', () => {
+  test('release pregate waits for the pushed cut and runs a focused light gate with --release-ref', () => {
+    const gate = releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, OPTS).find(s => s.id === 'pregate')!;
+    expect(gate.needs).toEqual(['cut-push']);
+    expect(gate.cmd).toContain('--light --focused test/rules-contract.test.ts');
+    expect(gate.cmd).toContain('refs/heads/release/0.3.36');
+  });
   test('quick path = the 21 golden steps + the board flip; the full path adds the hard rehearsal and telemetry', () => {
     expect(stepsFor(loadRun(root, V)!, OPTS).map(s => s.id)).toEqual(['cli-fresh', 'notes', 'roster', 'schedule', 'cut', 'cut-push', 'pregate', 'prebuild',
       'prepare', 'rehearsal', 'go', 'notes-public', 'publish', 'board-flip', 'npm', 'verify', 'docs', 'rail', 'els-restart', 'update-all', 'dev-bump', 'traffic-restore']);
@@ -408,6 +414,8 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
     expect(steps.map(s => s.id)).toEqual(['cli-fresh', 'notes', 'roster', 'schedule', 'cut', 'cut-push', 'pregate', 'prebuild', 'prepare', 'rehearsal', 'notes-public']);
     expect(steps.filter(s => s.hard)).toEqual([]);
     const byId = new Map(steps.map(s => [s.id, s.cmd!]));
+    expect(byId.get('pregate')).toContain('refs/heads/rehearsal/0.3.36-');
+    expect(byId.get('pregate')).not.toContain('refs/heads/release/0.3.36');
     expect(byId.get('cut-push')).toContain('git push -q origin HEAD:refs/heads/rehearsal/0.3.36-$(cut -c1-12 ');
     expect(byId.get('cut')!.startsWith('(git -C /r worktree remove --force /r/.claude/wt/release-0.3.36-rehearsal 2>/dev/null; true) && cd /r && git fetch -q origin main && git worktree add --detach /r/.claude/wt/release-0.3.36-rehearsal origin/main')).toBe(true);
     expect(byId.get('prepare')).toContain('--dry-run');

@@ -1,0 +1,43 @@
+# GUARDIAN-CAPACITY-DOOR (board 0.4.3 · owner TC) — 수호자 = 머신 현황 즉답 · 요구 던지면 증설(자원 요청 문의 주인).
+# Read by src/kit/capacity-door/index.ts. The door runs in GUARDIAN's own-inbox pass (src/guardian-agent/guardian-cli.ts
+# guardianOwnInbox) BEFORE the voice: a mail whose whole body is one of the phrasings below (or that carries the structured
+# ref) is answered deterministically (LLM 0) — every other mail goes to the voice as before.
+#   증설  = authorised sender only → host with headroom (RES slot-capacity ceiling − gate-pool count) → guardian host lease
+#           (existing lease ledger) → pool admission (pool-declared CAS on the gate pool) → one res-decision receipt row
+#   현황  = anyone → the resource ledger (gate pool per host · active leases) ⊕ the last pulse world → one res-decision row
+#   거절  = not authorised · over the step · no headroom · lease denied · admission failed — one row, the reason in the reply
+version: 1
+# The answer deadline (the done-when «5분 안 답»): the reply carries elapsed seconds; past it the receipt rule says `late`.
+answer_sla_min: 5
+# Who may ask for more capacity (status is open to every seat).
+requesters: [OP]
+request:
+  kind: gate-slot
+  # The ONE resource ledger pool purpose a gate slot joins (src/resource-ledger/machine-pool-inventory.ts MACHINE_POOL_PURPOSES).
+  pool_purpose: gate
+  # One request adds at most this many slots (more = refused · ask twice or ask RES).
+  max_step: 4
+  # The guardian host lease taken for an increase lives this long from the mail's time (idempotent: same mail → same lease).
+  lease_ttl_min: 240
+  # Whole-body phrasings after normalisation (trim · single spaces · trailing . ! ~ dropped). {n} = a positive integer.
+  phrasings:
+    - '게이트 슬롯 {n} 늘려'
+    - '게이트 슬롯 {n}개 늘려'
+    - '게이트 슬롯 {n} 늘려줘'
+    - '게이트 슬롯 {n}개 늘려줘'
+    - '게이트 슬롯 {n}개 늘려 주세요'
+    - '게이트 슬롯 +{n}'
+    - 'gate slot +{n}'
+    - 'gate slots +{n}'
+  # Structured form: a mail ref `capacity:gate-slot:+<n>` asks the same regardless of the body.
+  ref_prefix: 'capacity:gate-slot:+'
+  # Optional idempotency key: a ref `capacity-key:<k>` makes two mails with the same key one request (default key = the mail id).
+  key_ref_prefix: 'capacity-key:'
+status:
+  phrasings:
+    - '현황'
+    - '머신 현황'
+    - '자원 현황'
+    - '게이트 슬롯 현황'
+    - 'status'
+  ref: 'capacity:status'

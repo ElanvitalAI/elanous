@@ -266,13 +266,14 @@ async function waitParkReactivate(ctx: SimWorldScenarioContext): Promise<SimWorl
     // far wake: HAND-F checks again in 170 min and asked TC (#21) — park on TC with #21 as evidence
     w.held.set('HAND-F', ['CELL-F']); w.wakeAt('HAND-F', 186);
     w.mails.push({ id: 21, sender: 'HAND-F', recipient: 'TC', kind: 'request', createdAt: iso(sent), replyTo: null });
-    // silent steward: HAND-H's conflict mail #11 unanswered ≥ 15 min — park on HAND-STEWARD with #11
+    // silent steward: HAND-H's conflict mail #11 to the OLD address HAND-STEWARD (the mail-door alias of DSP) unanswered ≥ 15 min —
+    // it counts as an ask to DSP and the park names DSP (DSP-RENAME: no new row carries the old name)
     w.held.set('HAND-H', ['CELL-H']);
     w.mails.push({ id: 11, sender: 'HAND-H', recipient: 'HAND-STEWARD', kind: 'coord', createdAt: iso(sent), replyTo: null });
     // answered steward: the same mail with a reply → no escalation (plain wake)
     w.held.set('HAND-I', ['CELL-I']);
     w.mails.push({ id: 12, sender: 'HAND-I', recipient: 'HAND-STEWARD', kind: 'coord', createdAt: iso(sent), replyTo: null });
-    w.mails.push({ id: 13, sender: 'HAND-STEWARD', recipient: 'HAND-I', kind: 'reply', createdAt: iso(8), replyTo: 12 });
+    w.mails.push({ id: 13, sender: 'DSP', recipient: 'HAND-I', kind: 'reply', createdAt: iso(8), replyTo: 12 });
     // park cap: HAND-J already has 2 open parks beside its active cell (max_parked 2) → refused, plain wake
     w.held.set('HAND-J', ['CELL-J1', 'CELL-J2', 'CELL-J3']); w.wakeAt('HAND-J', 186);
     for (const c of ['CELL-J1', 'CELL-J2']) w.nodeDeps.escalate.park('HAND-J', c, 'TC', 31, 'earlier park', t0);
@@ -288,14 +289,14 @@ async function waitParkReactivate(ctx: SimWorldScenarioContext): Promise<SimWorl
     ];
     if (JSON.stringify(got) !== JSON.stringify(want)) return fail('wait-park', got);
     const newParks = w.parks.slice(2).map(p => `${p.by}:${p.cell}:${p.on}:${p.mailId ?? '-'}:${p.park}`);
-    if (JSON.stringify(newParks) !== '["HAND-F:CELL-F:TC:21:true","HAND-H:CELL-H:HAND-STEWARD:11:true"]') return fail('parks', newParks);
-    if (!w.posted[1]!.body.includes(`mail #11 to HAND-STEWARD unanswered ${16 - sent} min (≥ 15) · CELL-H 는 네 칸 그대로 waiting-on:HAND-STEWARD (#11)`)) return fail('park-why', w.posted[1]!.body);
+    if (JSON.stringify(newParks) !== '["HAND-F:CELL-F:TC:21:true","HAND-H:CELL-H:DSP:11:true"]') return fail('parks', newParks);
+    if (!w.posted[1]!.body.includes(`mail #11 to DSP unanswered ${16 - sent} min (≥ 15) · CELL-H 는 네 칸 그대로 waiting-on:DSP (#11)`)) return fail('park-why', w.posted[1]!.body);
     // the parked cell stays the hand's (no pool · no ritual); the new cell is its one active cell
     if (JSON.stringify(w.held.get('HAND-H')) !== '["CELL-H","READY-4"]' || JSON.stringify(w.activeOf('HAND-H')) !== '["READY-4"]') return fail('kept', { held: w.held.get('HAND-H'), active: w.activeOf('HAND-H') });
     if (w.returned.length !== 0) return fail('no-return', w.returned); // a park keeps the cell (and IdleEscalateDeps has no ritual door)
     if (JSON.stringify(w.activeOf('HAND-J')) !== '["CELL-J3"]' || w.readyCells.join() !== 'READY-5') return fail('cap', { active: w.activeOf('HAND-J'), ready: w.readyCells });
     // the steward answers #11 → the park closes → CELL-H is active again (beside READY-4)
-    w.at(answer); w.mails.push({ id: 41, sender: 'HAND-STEWARD', recipient: 'HAND-H', kind: 'reply', createdAt: iso(answer), replyTo: 11 });
+    w.at(answer); w.mails.push({ id: 41, sender: 'DSP', recipient: 'HAND-H', kind: 'reply', createdAt: iso(answer), replyTo: 11 });
     if (JSON.stringify(w.activeOf('HAND-H')) !== '["CELL-H","READY-4"]') return fail('reactivate', w.activeOf('HAND-H'));
     // HAND-F's party has not answered: still parked
     if (JSON.stringify(w.activeOf('HAND-F')) !== '["READY-3"]') return fail('still-parked', w.activeOf('HAND-F'));

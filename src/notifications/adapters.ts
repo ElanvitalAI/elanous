@@ -64,3 +64,15 @@ export function oscToNotification(sessionId: string, ev: OscNotifyEvent): Notifi
     meta: { code: ev.code },
   };
 }
+
+// NOTIFY-INTO-NOTIFICATIONS: unified LLM budget alert adapter surface (absorbed from former src/notify/).
+export {
+  buildLlmBudgetAlert,
+  llmBudgetAlertToNotification,
+  llmBudgetSnapshotToNotification,
+  loadLlmBudgetAlertPolicy,
+  type LlmBudgetAccount,
+  type LlmBudgetAlert,
+  type LlmBudgetAlertPolicy,
+  type LlmBudgetSnapshot,
+} from './llm-budget-alert.js';

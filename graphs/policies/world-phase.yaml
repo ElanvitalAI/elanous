@@ -1,0 +1,50 @@
+# WORLD-PHASE-FACT (0.4.7 P1 · TC):
+# Single source of truth for federation world phase rules (replaces legacy phase.py / PHASE.json).
+# Writers publish `type: phase, kind: world.phase, state: <phase>` facts into fed-state/facts.jsonl.
+# Readers evaluate rules from this YAML; missing/unreadable source maps to `unknown` (fail-open for
+# scheduled graphs with an operator warning + logs.db row, fail-closed `rail: false` for host catch-up).
+version: 1
+
+phases:
+  land-flood:
+    rail: true
+    pin: false
+    gc: true
+    vm_auto: true
+    new_alloc: true
+    cloud_pool: true
+  dev-normal:
+    rail: true
+    pin: false
+    gc: true
+    vm_auto: true
+    new_alloc: true
+    cloud_pool: true
+  hard-rehearsal:
+    rail: false
+    pin: true
+    gc: false
+    vm_auto: false
+    new_alloc: false
+    cloud_pool: false
+  gate-window:
+    rail: false
+    pin: true
+    gc: false
+    vm_auto: false
+    new_alloc: false
+    cloud_pool: false
+  publish:
+    rail: false
+    pin: true
+    gc: true
+    vm_auto: false
+    new_alloc: false
+    cloud_pool: false
+  unknown:
+    rail: false
+    pin: false
+    gc: true
+    vm_auto: false
+    new_alloc: false
+    cloud_pool: false

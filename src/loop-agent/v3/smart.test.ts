@@ -79,12 +79,12 @@ test('session: real store round-trip · knowhow promoted once with a marker · v
   expect(readFileSync(join(home, 'v3', 'actions.jsonl'), 'utf8').trim().split('\n').length).toBe(6);
 });
 
-test('lint: repo land-steward and judge-butler agent.yaml carry the hooks · judge-butler KPI targets equal goal.yaml', () => {
-  const ls = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'land-steward'), { triggersDir: TRIGGERS });
+test('lint: repo land body card (absorbed land-steward) and judge-butler agent.yaml carry the hooks · judge-butler KPI targets equal goal.yaml', () => {
+  const ls = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'train-manager', 'land-graph'), { triggersDir: TRIGGERS });
   const jb = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'judge-butler'), { triggersDir: TRIGGERS });
   expect([ls.ok, ls.errors, ls.warnings, jb.ok, jb.errors, jb.warnings]).toEqual([true, [], [], true, [], []]);
   expect(smartConfig(ls.compiled!)!.actions.map(a => [a.id, a.isDefault])).toEqual([['breach-line', true], ['l0-card', false], ['quiet', false]]);
-  expect(smartConfig(jb.compiled!)!.actions.map(a => a.id)).toEqual(['mail', 'escalate-l0', 'fold-digest']);
+  expect(smartConfig(jb.compiled!)!.actions.map(a => a.id)).toEqual(['mail', 'escalate-l0', 'fold-digest', 'accept-handoff', 'take-cell', 'cell-note', 'hold-add', 'hold-lift', 'request-review', 'return-rework', 'dispose']);
   expect(smartConfig(ls.compiled!)!.llmPerHour).toBe(0); // budget.llm_turns_per_hour 0 wins over plan_llm_per_hour
   const goal = parse(readFileSync(join(REPO, 'graphs', 'loop-agents', 'judge-butler', 'goal.yaml'), 'utf8')) as { kpi: Record<string, number> };
   expect(jb.compiled!.kpis.map(k => k.target)).toEqual([goal.kpi.greens_per_hour_min, goal.kpi.judge_queue_median_wait_max_min, goal.kpi.frozen_hands_max, goal.kpi.hand_answer_sla_min, goal.kpi.live_wait_cells_max]);

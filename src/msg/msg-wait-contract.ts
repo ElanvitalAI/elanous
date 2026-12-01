@@ -47,6 +47,7 @@ export const MSG_WAIT_LOG_CATEGORY = 'msg.wait';
 export const MSG_WAIT_EVENTS = {
   matchedBySender: 'matched-by-sender',
   retry: 'retry',
+  retrySuppressed: 'retry-suppressed',
   cancelled: 'cancelled',
   coordinatorNotified: 'coordinator-notified',
   autoReplyTo: 'auto-reply-to',
@@ -204,6 +205,15 @@ export const waitCoordinatorLine = (p: WaitPair, waitedMs: number): string =>
 /** The one reminder to the counterpart (provenance `msg-wait-retry:<id>`). `fresh` = this call wrote it. */
 export function postWaitRetry(store: MsgStore, pair: WaitPair, waitedMs: number, log?: WaitLog): { mail: Message; fresh: boolean } {
   const p = { ...pair, asker: canon(pair.asker), counterpart: canon(pair.counterpart) };
+  // MAIL-INFO-AUTO-CONSUME ④ — the counterpart already took the original (acked · done · consumed): no reminder (12-01 hands
+  // held 5 «⏳ reminder» rows each for originals they had seen). The wait still runs to its cancel.
+  const original = store.getMessage(p.messageId);
+  let taken = false;
+  try { const status = store.messageStatus(p.counterpart, p.messageId); taken = status === 'acked' || status === 'done'; } catch { taken = false; }
+  if (taken && original !== null) {
+    safe(log, MSG_WAIT_EVENTS.retrySuppressed, { question: p.messageId, asker: p.asker, counterpart: p.counterpart, waitedMin: minutes(waitedMs) });
+    return { mail: original, fresh: false };
+  }
   const written = appendOnce(store, `msg-wait-retry:${p.messageId}`, () => ({
     from: p.asker, to: p.counterpart, kind: WAIT_REMINDER_KIND, intent: 'request',
     refs: [`wait-retry-of:${p.messageId}`], body: waitReminderLine(p, waitedMs),

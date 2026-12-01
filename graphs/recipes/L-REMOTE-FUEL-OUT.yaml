@@ -1,0 +1,25 @@
+# L-REMOTE-FUEL-OUT — 원격 호스트 codex 전 계정 소진 — 손이 조용히 멈춤
+schema: recipe/1
+id: L-REMOTE-FUEL-OUT
+title: "원격 호스트 codex 전 계정 소진 — 손이 조용히 멈춤"
+signals:
+  - { source: log, match: "usage limit" }
+  - { source: log, match: "rate_limit_exceeded" }
+  - { source: mail, match: "연료" }
+words: ["연료", "fuel", "소진", "codex", "계정", "usage"]
+check:
+  - "eln usage"
+  - "eln loop guardian world"
+device:
+  state: present
+  name: "수호자 연료 감시 — 계정별 90% 카드 · 사용량 스냅샷 신선도 SLA"
+  evidence: "graphs/loop-agents/guardian/agent.yaml"
+  cell: "REMOTE-HAND-FUEL-REROUTE"
+manual:
+  - "그 호스트 손을 남은 연료가 있는 공급자·호스트로 옮긴다(난이도별 손 모델 표)"
+owner: "GUARDIAN (수호자)"
+lesson: "연료 0 인 손은 일감 0 과 같아 보인다 — 호스트별 연료를 배정 전에 본다"
+source:
+  date: "2026-12-01"
+  refs: ["12-01 원격 호스트 codex 계정 전부 소진"]
+related: [L-SUPPLY]

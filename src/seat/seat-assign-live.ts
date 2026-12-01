@@ -216,11 +216,16 @@ export function liveSeatAssignDeps(): SeatAssignDeps {
     heldCells: () => listChecklist(currentChecklistVersion()).items,
     wip1Policy: () => loadSeatAssignPolicy().wip1,
     cellActivity: (seat, cellId, sinceMs) => liveCellActivity(seat, cellId, sinceMs),
-    // ELN-OP-CROWN-MEMORY — active CEO directive cards (kit/crown-directive · policy graphs/policies/crown-directives.yaml).
+    // ELN-OP-CROWN-MEMORY · MEMORY-DIRECTIVE-LATEST-WINS — active CEO directive cards (kit/crown-directive · latest wins + conflict notice).
     directiveRefusal: (q) => {
       const { liveDirectiveRefusal } = require('../kit/crown-directive/index.js') as typeof import('../kit/crown-directive/index.js');
       const { elanousStateRoot } = require('../autopilot/state-paths.js') as typeof import('../autopilot/state-paths.js');
-      return liveDirectiveRefusal(q, { stateRoot: elanousStateRoot(), seatState: resolveSeatStateRoot() });
+      return liveDirectiveRefusal(q, { stateRoot: elanousStateRoot(), seatState: resolveSeatStateRoot(), ...(q.now ? { now: q.now } : {}) });
+    },
+    directiveCheck: (q) => {
+      const { liveDirectiveCheck } = require('../kit/crown-directive/index.js') as typeof import('../kit/crown-directive/index.js');
+      const { elanousStateRoot } = require('../autopilot/state-paths.js') as typeof import('../autopilot/state-paths.js');
+      return liveDirectiveCheck(q, { stateRoot: elanousStateRoot(), seatState: resolveSeatStateRoot(), ...(q.now ? { now: q.now } : {}) });
     },
     returnToBoard: (cellId, reason) => {
       const r = seatVeto({ cellId, actor: loadFederationLadder().hq || 'OP', reason }, liveSeatVetoDeps());

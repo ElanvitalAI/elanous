@@ -13,7 +13,8 @@ const { getUserConfig, reloadUserConfig } = await import('../user-config.js');
 const cfg = getUserConfig();
 // The parent only launches this child from Next. Provider-ready sessions may
 // chat while optional web/Telegram onboarding remains unfinished.
-if ((await import('../onboarding.js')).needsOnboarding(cfg) && cfg.onboarding.ready !== true) {
+if ((await import('../onboarding.js')).needsOnboarding(cfg) && cfg.onboarding.ready !== true
+    && !await (await import('../onboarding/first-run.js')).configuredFirstRunProvider(cfg)) {
   process.stderr.write('No config yet — run `elanous` once interactively before using the Next TUI REPL.\n');
   process.exit(2);
 }

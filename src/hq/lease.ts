@@ -116,6 +116,8 @@ export function decideFence(input: {
   if (record !== 'unreachable') {
     if (!record) return { run: false, reason: input.seenGeneration !== undefined ? 'no-lease-after-seen' : 'no-lease', ...(input.seenGeneration !== undefined ? { generation: input.seenGeneration } : {}) };
     if (record.holder !== me) return { run: false, reason: 'not-holder', holder: record.holder, generation: record.generation };
+    // A released lease (renewedAt 0) names its last holder but grants nothing: the handback's return sync relies on it.
+    if (record.renewedAt === 0) return { run: false, reason: 'not-holder', holder: record.holder, generation: record.generation };
     if (local.generation !== undefined && local.generation > record.generation) return { run: false, reason: 'stale-generation', holder: record.holder, generation: record.generation };
     return { run: true, reason: 'holder', generation: record.generation, holder: me };
   }

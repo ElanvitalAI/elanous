@@ -1,0 +1,12 @@
+schema: 1
+policyId: git-no-force-push-guard
+cellId: GIT-NO-FORCE-PUSH-GUARD
+forbiddenPushFlags:
+  - "-f"
+  - "--force"
+  - "--force-with-lease"
+  - "--force-if-includes"
+forbidForcedRefspecPrefix: true
+forbidNonFastForwardPush: true
+guidanceCommand: "git merge origin/main"
+recordIncidents: true

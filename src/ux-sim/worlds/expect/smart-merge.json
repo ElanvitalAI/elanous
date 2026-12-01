@@ -2,6 +2,11 @@
   "schema": 1,
   "entries": {
     "smart-merge/SM-STALE-PR-REAP": { "expect": "green", "greenSince": "2026-11-27 STALE-PR-REAP-E4", "reason": "one owner card, one unanswered 24h escalation, no normal PR cards" },
+    "smart-merge/SM-BEACON-RELEVANCE": {
+      "expect": "green",
+      "greenSince": "2026-11-27 BEACON-RELEVANCE-RELINEAR-1926-E4",
+      "reason": "related PR accepted; unrelated PR and unknown relevance safely blocked"
+    },
     "smart-merge/SM-STACK-4DEEP": {
       "expect": "green",
       "greenSince": "2026-11-27 smart-merge sim (this PR)",
@@ -172,10 +177,18 @@
       "greenSince": "2026-11-30 LATEST-LOCAL-GIT-SOURCE",
       "reason": "fetch failure and stale local-git or open-PR snapshot fail closed (never false latest), record durable failure reason, and record recovery on next good refresh"
     },
+    "smart-merge/SM-LATEST-LOCAL-GIT-REFRESH-DEADLOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LOCAL-GIT-LATEST-REFRESH-DEADLOCK",
+      "reason": "a one-PR forced refresh after a land keeps the other PR heads; a stale local-git latest fails closed and is refreshed at tick start on its cadence (no permanent pr re-read failed); the next PRs land in consecutive ticks with 0 re-read failures"
+    },
     "smart-merge/SM-GH-GLOBAL-GRAPHQL-CAP": {
       "expect": "green",
       "greenSince": "2026-11-30 LATEST-LOCAL-GIT-SOURCE",
       "reason": "global GraphQL sum cap across seats and reserved lanes refuses reads once reached while writes and REST still pass"
-    }
+    },
+    "smart-merge/LBT-FOUR-READY": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "four disjoint ready PRs ride one batch, one gate on the merged result, landed in input order" },
+    "smart-merge/LBT-BISECT": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "a failing merged gate bisects to the culprit; the other three land in order, the culprit does not" },
+    "smart-merge/LBT-EXCLUDE": { "expect": "green", "greenSince": "LAND-BATCH-TRAIN", "reason": "review-pending and HOLD PRs ride neither lane, a serial pin lands alone first, an overlapping PR is deferred" }
   }
 }

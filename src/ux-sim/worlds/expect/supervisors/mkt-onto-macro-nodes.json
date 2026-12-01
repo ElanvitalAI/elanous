@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-ONTO-MACRO-NODES": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-ONTO-MACRO-NODES",
+      "reason": "Macro ontology country/currency/commodity nodes, half_life_days decay, hypothesis promotion, and deterministic kg.propagate@1 FOMC->KRW->foreign->largecap chain across 5 seeds"
+    }
+  }
+}

@@ -32,6 +32,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createProject, listProjects } from "../../project/project-store.js";
 import { handleOutputsGet, type OutputsDeps } from "./outputs-route.js";
+import type { OrgMarketApi } from "../members/org-market-api.js";
 import {
   createGridDataSource,
   type GridDataSource,
@@ -46,6 +47,11 @@ import {
   handleDecisions,
   type DecisionsRouteDeps,
 } from "./decisions-route.js";
+import {
+  handleAgentVoice,
+  isAgentVoicePath,
+  type AgentVoiceRouteDeps,
+} from "./agent-voice-api.js";
 import {
   OPS_BOARD_PATH,
   handleOpsBoard,
@@ -1907,6 +1913,8 @@ export interface NexusHttpServerOpts {
   /** DRAFT-METRIC cached source seam; omitted in production for the process-wide TTL cache. */
   draftMetrics?: DraftMetricsSource;
   decisions?: Pick<DecisionsRouteDeps, "ledger">;
+  /** LOOP-AGENT-VOICE-API: single Nexus voice/proposal route deps (isolated seam for tests & sims). */
+  agentVoice?: Omit<AgentVoiceRouteDeps, "authorize">;
   opsBoard?: Pick<OpsBoardDeps, "openStore">;
   /** `GET /api/task-agent/board` 의 원장 경로 — 생략하면 인스턴스의 task-agent-actions.json. */
   taskAgentStatePath?: string;
@@ -1951,6 +1959,8 @@ export interface NexusHttpServerOpts {
   metaApi?: MetaApiOpts;
   /** Public member signup API is self-authenticated by OAuth state and member session. */
   membersApi?: MembersApi;
+  /** ENT-MARKET-SERVE: per-org signed marketplace index API (self-authenticated by member session + org membership). */
+  orgMarketApi?: OrgMarketApi;
   /** Explicit TLS terminator proof for loopback HTTP forwarded by a trusted local edge. */
   trustedTlsEdge?: TrustedTlsEdge;
   /** Server-side fake upstream and ledger sink for route-level proxy simulations. */
@@ -3721,11 +3731,18 @@ retry.addEventListener('click',async()=>{
     pathname,
     opts.workflowDaemon,
   );
+  const orgMarketRoute =
+    !!opts.orgMarketApi &&
+    (pathname === "/v1/members/me/markets" ||
+      /^\/v1\/orgs\/[a-zA-Z0-9_-]{1,64}\/market\/(index\.json|marketplace\.json|index\.sig)$/.test(
+        pathname,
+      ));
   if (
     method !== "OPTIONS" &&
     pathname.startsWith("/v1/") &&
     !isPublicRoute(method, pathname, { setupMode: false }) &&
     !graphWebhookSelfVerified &&
+    !orgMarketRoute &&
     !(
       pathname === "/v1/events" &&
       (() => {
@@ -3795,6 +3812,10 @@ retry.addEventListener('click',async()=>{
       }
       debug.log("nexus.auth", "ingest-token", { name, pathname });
     }
+  }
+  if (orgMarketRoute && opts.orgMarketApi) {
+    const response = await opts.orgMarketApi.handle(req);
+    if (response) return response;
   }
   if (
     pathname.startsWith("/v1/members") ||
@@ -4720,6 +4741,13 @@ retry.addEventListener('click',async()=>{
       authorize: (request) =>
         !!opts.metaApi && checkAuth(request, opts.metaApi),
       ...opts.decisions,
+    });
+  }
+  if (isAgentVoicePath(pathname)) {
+    return handleAgentVoice(req, {
+      authorize: (request) =>
+        !!opts.metaApi && checkAuth(request, opts.metaApi),
+      ...opts.agentVoice,
     });
   }
 

@@ -48,9 +48,15 @@ function git(repo: string, args: string[]): string {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) {
     // --write-tree uses status 1 for conflicts; stderr alone cannot distinguish a
-    // conflict from a process failure. Preserve status, refs and bounded output.
+    // conflict from a process failure. Preserve status, refs, conflict paths and bounded output.
     if (args[0] === 'merge-tree' && args[1] === '--write-tree') {
-      throw new Error(`git ${args.join(' ')} failed: exit=${r.status ?? 'null'} signal=${r.signal ?? 'none'} stdout=${JSON.stringify((r.stdout || '').slice(0, 512))} stderr=${JSON.stringify((r.stderr || '').slice(0, 512))}`);
+      const conflictPaths = [...new Set(
+        (r.stdout || '').split('\n')
+          .map((line) => /^CONFLICT \([^)]+\): .* in (.+)$/.exec(line)?.[1]?.trim())
+          .filter((p): p is string => !!p),
+      )];
+      const conflictsTag = conflictPaths.length ? ` conflicts=${conflictPaths.slice(0, 5).join(',')}` : '';
+      throw new Error(`git ${args.join(' ')} failed: exit=${r.status ?? 'null'} signal=${r.signal ?? 'none'}${conflictsTag} stdout=${JSON.stringify((r.stdout || '').slice(0, 512))} stderr=${JSON.stringify((r.stderr || '').slice(0, 512))}`);
     }
     throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim()}`);
   }

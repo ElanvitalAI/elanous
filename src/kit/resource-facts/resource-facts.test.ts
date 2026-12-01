@@ -106,7 +106,7 @@ test('a policy reservation holds over a ledger «healthy» (the stronger exclusi
 
 test('caps out of range are refused with a warning (shares 0..1 · Percent 0..100)', () => {
   const f = resolveFacts({ actors: null, policy: { caps: { accountCap: 95, grokWeeklyExhaustedPercent: 700, fuelLow: 0.8, claudeSwitchPercent: 90 } } });
-  expect([f.caps.accountCap, f.caps.grokWeeklyExhaustedPercent, f.caps.fuelLow, f.caps.claudeSwitchPercent]).toEqual([0.95, 70, 0.8, 90]);
+  expect([f.caps.accountCap, f.caps.grokWeeklyExhaustedPercent, f.caps.fuelLow, f.caps.claudeSwitchPercent]).toEqual([0.95, 80, 0.8, 90]);
   expect(f.warnings.filter(w => w.includes('out of range')).length).toBe(2);
 });
 

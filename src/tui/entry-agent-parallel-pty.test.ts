@@ -33,6 +33,7 @@ test('a batch of Agent calls shows every child running at once and then the pare
       },
       ready: { label: 'boot', until: (screen) => /Ctrl\+Q (종료|quit)/.test(screen) },
       steps: [
+        { label: 'expand', keys: '\x0f', until: (screen) => /Ctrl\+Q (종료|quit)/.test(screen) },
         { label: 'all children in flight', text: 'DELEGATE please', until: (screen) => {
           const running = screen.split('\n').filter((line) => /⏺ 🤖 probe /u.test(line)).length;
           if (running === CHILDREN.length && /Running Agent/.test(screen)) seen.together = screen;
@@ -85,6 +86,7 @@ test('Agent rows show the label and a one-line result, and the child\'s tool out
       },
       ready: { label: 'boot', until: (screen) => /Ctrl\+Q (종료|quit)/.test(screen) },
       steps: [
+        { label: 'expand', keys: '\x0f', until: (screen) => /Ctrl\+Q (종료|quit)/.test(screen) },
         { label: 'parent answers', text: 'DELEGATE please', until: (screen) => { seen.done = screen; return screen.includes(PARENT_DONE); } },
       ],
     });

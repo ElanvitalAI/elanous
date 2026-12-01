@@ -1,0 +1,32 @@
+schema: 1
+policy_id: situation-graph-synthesis
+thresholds:
+  novelty_min: 0.75
+  relation_shock_min: 0.65
+lifecycle:
+  ttl_ms: 86400000
+  max_active_instances: 4
+  max_nodes: 8
+  max_llm_calls: 6
+  max_tool_calls: 12
+allowed_capability_nodes:
+  - { id: firecrawl, contract: "extract.firecrawl@1", read_only: true }
+  - { id: omni-crawl, contract: "search.omni-crawl@1", read_only: true }
+  - { id: social-pulse, contract: "social.pulse@1", read_only: true }
+  - { id: fc-dev, contract: "search.fc-dev@1", read_only: true }
+  - { id: aside-read, contract: "browser.aside-read@1", read_only: true }
+  - { id: omni-market, contract: "market.omni-market@1", read_only: true }
+  - { id: kr-flow, contract: "market.kr-flow@1", read_only: true }
+forbidden_capabilities:
+  - aside-write
+  - order:submit
+  - order:live
+  - payment:execute
+output_policy:
+  ontology_initial_status: hypothesis
+  draft_playbook_status: pending_approval
+  live_execution_allowed: false
+graph_template:
+  synthesis_node_id: synthesize_hypothesis
+  synthesis_recipe: "market.hypothesis@1"
+  terminal_node_id: done

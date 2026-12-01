@@ -6,7 +6,7 @@
 # mail-queue-kind.ts) — no agent-specific TS. Its vocabulary (classes · fixed answers · Jev words · authority ceiling · brief ·
 # card · crown digest) is graphs/policies/steward-mail-queue.yaml (mail_queue.pack); the sorting table it keeps running is
 # src/kit/mail-route/steward-mail.yaml. Another seat's chief of staff is another agent.yaml ⊕ pack on the same kind.
-# Boundary: a hand's block family is DSP's (was HAND-STEWARD) (hand-routes.yaml); what lands in OP's queue is this agent's.
+# Boundary: a hand's block family is DSP's (hand-routes.yaml); what lands in OP's queue is this agent's.
 # Schema: src/loop-agent/v3/agent-yaml.ts · executor: src/loop-agent/v3/supervisor.ts · lint: eln loop agent lint steward-mail
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/steward-mail.yaml is
 # only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen steward-mail).
@@ -30,6 +30,10 @@ identity:
   voices: [STEWARD-MAIL] # the old address: its rows stay a declared system sender (src/kit/mail-route/system-senders.ts)
   rank: supervisor
   soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+rights: { profile: coordinator }
 supervisor:
   duty: escalation-parent
 # LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십»): the els space this agent is a member of — its `els ls` loop row and
@@ -123,7 +127,10 @@ soul:
 # supervises (LOOP-AGENT-DEMOTE · D18) — the graphs this supervisor owns (they name loop:steward-mail@2 back)
 # QA-LEDGER-3H-RETRO (대표 11-30 09:3x «질문은 체계 전체의 신호»): COS sees the most questions → it owns the question retro (4h · 21:00 daily)
 supervises:
-  - { graph: qa-retro, kpis: [questions_per_land] }   # 질문/착지 (kind qa-retro.observe · graphs/triggers/qa-retro.yaml · graphs/policies/qa-retro.yaml)
+  - { graph: qa-retro, kpis: [questions_per_land] }
+  # OP-PHASE-LEDGER (대표 12-01 21:2x «calibrator = COS» · 21:4x «v4»): the phase calibration draft — its own tick (not the mail tick) ·
+  # the sim-world dry-run is a job (submit → next tick collect) · OP decides (graphs/triggers/op-phase-calibrate.yaml)
+  - { graph: op-phase-calibrate, kpis: [] }   # 질문/착지 (kind qa-retro.observe · graphs/triggers/qa-retro.yaml · graphs/policies/qa-retro.yaml)
 wake:
   registered_as: steward-mail
   trigger:
@@ -170,6 +177,7 @@ voice:   # «OP 대기열 어때?» — one LLM turn when spoken to (role router
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
   per_hour_max: 6
+  model: luna-openrouter   # 대표 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서» — 상 등급 7 중 3 = luna · 4 = grok
 memory:
   knowhow: knowhow.md
 budget:

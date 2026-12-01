@@ -178,7 +178,7 @@ async function sceneAuthority(ctx: SimWorldScenarioContext): Promise<SimWorldSce
 }
 
 /** PLAN-LIMIT-NO-OP-MAIL through the writer-check door: one hand at the cap 3× in the hour with no commit → each ✋ parked
- *  (resolved with the park answer) ⊕ ONE card per ✋ to DSP (was HAND-STEWARD) · OP gets no brief for this family. */
+ *  (resolved with the park answer) ⊕ ONE card per ✋ to DSP · OP gets no brief for this family. */
 async function scenePlanLimit(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   for (const seed of seeds(ctx.seed)) {
     const seat = `HAND-${70 + seed}`;
@@ -206,15 +206,18 @@ async function sceneArrival(ctx: SimWorldScenarioContext): Promise<SimWorldScena
     const verdict = (refs: string[], extra: Record<string, unknown> = {}) => stewardRoute({ ...base, refs, ...extra }, policy)?.verdict ?? 'none';
     const fixed = verdict([`block:b${seed}`, 'reason:HUMAN_DECISION', 'cause:plan-limit']);
     const money = verdict([`block:b${seed}`, 'reason:HUMAN_DECISION', 'cause:plan-limit', 'category:money']);
-    const noCause = verdict([`block:b${seed}`, 'reason:OWNER_UNKNOWN']);
-    // COS 문: a ✋ whose REASON has a fixed answer in the pack (dependency-wait) rides record-only like a fixed cause
+    // A ✋ with no fixed cause/reason in steward-mail-queue.yaml still wakes OP; OWNER_UNKNOWN & DEPENDENCY_WAIT have fixed answers.
+    const noCause = verdict([`block:b${seed}`, 'reason:SCOPE_CONFLICT']);
+    // COS 문: a ✋ whose REASON has a fixed answer in the pack (dependency-wait · owner-unknown) rides record-only like a fixed cause
     const depWait = verdict([`block:b${seed}`, 'reason:DEPENDENCY_WAIT']);
+    const ownerUnknown = verdict([`block:b${seed}`, 'reason:OWNER_UNKNOWN']);
     const crown = verdict([], { crownDirective: 'CEO' });
-    ctx.recorder.event('sup:chief-arrival', { seed, fixed, money, noCause, crown });
+    ctx.recorder.event('sup:chief-arrival', { seed, fixed, money, noCause, depWait, ownerUnknown, crown });
     if (fixed !== 'record-only') return fail('fixed-cause-record', `seed ${seed}: ${fixed}`);
     if (money !== 'wake-now') return fail('money-wakes', `seed ${seed}: ${money}`);
     if (noCause !== 'wake-now') return fail('no-cause-wakes', `seed ${seed}: ${noCause}`);
     if (depWait !== 'record-only') return fail('fixed-reason-record', `seed ${seed}: ${depWait}`);
+    if (ownerUnknown !== 'record-only') return fail('owner-unknown-record', `seed ${seed}: ${ownerUnknown}`);
     if (crown !== 'wake-now') return fail('crown-wakes', `seed ${seed}: ${crown}`);
   }
   return { ok: true };

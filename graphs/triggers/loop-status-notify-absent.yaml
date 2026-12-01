@@ -1,0 +1,51 @@
+# PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — replaces the legacy `loop status --all --notify` cron (LOOP-CHECK1 5분 점검기 · 승인 대기·MK).
+# Condition `absent`: no fresh loop-status check artifact written within 5 min -> wakes OP once per absence episode.
+graph_id: loop-status-notify-absent
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: loop status notify — no fresh loop-check artifact in 5 min (absent · replaces loop status --notify cron)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: `{stateRoot}/logs/loop-check.json` has not updated within 5 min. Replaces the legacy
+    `eln loop status --all --notify --json` 5-minute cron (LOOP-CHECK1 · 승인 대기·MK) with a declarative trigger.
+    Live from the first tick; the cutover marker disables the legacy cron and writes a durable receipt.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: loop-status-notify
+        source: { file: '{stateRoot}/logs/loop-check.json' }
+        within_min: 5
+      cooldown_min: 10
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/loop-status-notify-absent'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-absent
+      to: OP
+      kind: alert
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '[부재 · loop status 점검 5분 미갱신] 승인 대기·MK 점검 산출(loop-check.json)이 갱신되지 않았다 — eln loop trigger list 와 승인 대기열 확인.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

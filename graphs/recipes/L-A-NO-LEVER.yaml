@@ -1,0 +1,22 @@
+# L-A-NO-LEVER — R&R A 가 «권한 밖» — 책임은 있는데 행동권이 없음
+schema: recipe/1
+id: L-A-NO-LEVER
+title: "R&R A 가 «권한 밖» — 책임은 있는데 행동권이 없음"
+signals:
+  - { source: mail, match: "권한 밖" }
+  - { source: log, match: "루프 권한 밖" }
+words: ["권한 밖", "행동권", "R&R", "책임", "A"]
+check:
+  - "eln rnr show"
+  - "eln msg list --to OP"
+device:
+  state: missing
+  name: "R&R lint — A 마다 그 영역의 행동권(명령·정책 손잡이) 하나 이상 · 없으면 lint 오류"
+  cell: "RNR-A-LEVER-LINT"
+manual:
+  - "A 에게 행동권(명령·정책 손잡이)을 정책 YAML 로 준다 — OP 가 대신 움직이지 않는다"
+owner: "OP"
+lesson: "행동권 없는 책임은 책임이 아니라 우편함 — A 를 정하면 손잡이도 함께 준다"
+source:
+  date: "2026-12-01"
+  refs: ["#41022 RNR-MAP-ONE-SOURCE", "src/loop-agent/own-inbox-pass.ts"]

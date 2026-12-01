@@ -25,6 +25,8 @@ import { findAgent, loopMembership, readAgents, type AgentDecl, type LoopMember 
 import { DEFAULT_ORG, type OrgMap } from '../../org/org-map.js';
 import { nextRuns } from '../../domains/schedule-state.js';
 import { canonicalMessageAddress, unreadArmsOn, type MsgStore } from '../../msg/msg-store.js';
+import type { SeatState } from '../../agent-events/protocol.js';
+import type { PaneSeatStatus } from '../../els/seat-status.js';
 
 // ── policy (graphs/policies/loop-view.yaml) ──────────────────────────────────────────────────────────────────────────
 
@@ -210,15 +212,28 @@ export function collectLoopView(i: CollectInput): LoopViewSnapshot {
 
 // ── els ls rows (kind=loop) ──────────────────────────────────────────────────────────────────────────────────────────
 
-/** One loop agent as an `els ls` row under its space: state · last tick age · unread · its view tab when one is open. */
+/** One loop agent as an `els ls` row under its space: seat-parity status (WORKING/IDLE/STALLED/EXITED) · lastTurn · unread · view tab. */
 export interface LoopElsRow {
-  readonly kind: 'loop'; readonly agent: string; readonly address: string; readonly title: string;
+  readonly kind: 'loop'; readonly agent: string; readonly seat: string; readonly address: string; readonly title: string;
   /** The space name (agent.yaml `space:` or the L0 seat's) · `workspaceId` when `els ls` has that space. */
   readonly workspace: string; readonly workspaceId: string | null; readonly spaceDeclared: boolean; readonly l0: string;
-  readonly level: string; readonly state: LoopLiveness; readonly lastTickAt: string | null; readonly lastTickAgeMin: number | null;
+  readonly level: string; readonly state: LoopLiveness;
+  /** SEAT-STATE-ENUM parity for `els ls` / `els status-board`: WORKING · IDLE · STALLED · EXITED. */
+  readonly status: PaneSeatStatus;
+  /** Last turn (tick) summary matching seat rows. */
+  readonly lastTurn: { readonly at: string | null; readonly outcome: 'tick' | null; readonly ageMin: number | null };
+  readonly lastTickAt: string | null; readonly lastTickAgeMin: number | null;
   readonly unread: number | null;
   /** The open view tab (els address) · null = none open (`els loop open <agent>` opens one). */
   readonly viewTab: string | null;
+}
+
+/** Map loop liveness + active tick / unread mail into seat-parity `els ls` state codes (WORKING · IDLE · STALLED · EXITED). */
+export function loopSeatState(liveness: LoopLiveness, running: boolean, unread: number | null): SeatState {
+  if (liveness === 'off') return 'EXITED';
+  if (liveness === 'stalled') return 'STALLED';
+  if (liveness === 'alive' && (running || (unread !== null && unread > 0))) return 'WORKING';
+  return 'IDLE';
 }
 
 export interface ElsListing { readonly workspaces?: ReadonlyArray<{ readonly id?: string; readonly name?: string }>; readonly panes?: ReadonlyArray<ElsPaneLike> }
@@ -260,9 +275,15 @@ export function loopElsRows(i: LoopElsInput): LoopElsRow[] {
     let cadence = i.policy.defaultCadenceMin;
     try { cadence = wakeCadenceMin(lintWake(join(i.cardsRoot, a.id, 'agent.yaml')), i.now, i.policy.defaultCadenceMin); } catch { /* default */ }
     const ws = (i.listing.workspaces ?? []).find(w => w.name === m.space) ?? (i.listing.workspaces ?? []).find(w => w.id === m.space);
-    return { kind: 'loop' as const, agent: a.id, address: a.address, title: a.address, workspace: ws?.name ?? m.space, workspaceId: ws?.id ?? null,
-      spaceDeclared: m.declared, l0: m.l0, level, state: loopLiveness(level, ageMin, cadence, i.policy.staleAfterCadences), lastTickAt, lastTickAgeMin: ageMin,
-      unread: i.unread ? i.unread([...new Set([a.address, ...(a.voices ?? [])])]) : null, viewTab: views.get(a.id) || null };
+    const liveness = loopLiveness(level, ageMin, cadence, i.policy.staleAfterCadences);
+    const unread = i.unread ? i.unread([...new Set([a.address, ...(a.voices ?? [])])]) : null;
+    const running = tick?.running === true;
+    const since = lastTickAt ? Date.parse(lastTickAt) : i.now.getTime();
+    const status: PaneSeatStatus = { state: loopSeatState(liveness, running, unread), since, source: 'derived' };
+    const lastTurn = { at: lastTickAt, outcome: lastTickAt ? 'tick' as const : null, ageMin };
+    return { kind: 'loop' as const, agent: a.id, seat: a.address, address: a.address, title: a.address, workspace: ws?.name ?? m.space, workspaceId: ws?.id ?? null,
+      spaceDeclared: m.declared, l0: m.l0, level, state: liveness, status, lastTurn, lastTickAt, lastTickAgeMin: ageMin,
+      unread, viewTab: views.get(a.id) || null };
   }).sort((x, y) => x.workspace.localeCompare(y.workspace) || x.address.localeCompare(y.address));
 }
 

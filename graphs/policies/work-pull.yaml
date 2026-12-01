@@ -19,6 +19,8 @@ coordinator_depths: [1, 2]
 order:
   priorities: [P0, P1, P2]
   # Evidence first-line prefixes (ROSTER-<v>.md rules 2 · 4). Reserve = offered only when no roster cell is claimable.
+  # CHECKLIST-RESERVE-MARKER: the native cell field `reserve: true` (`eln release checklist set <id> --reserve`) is the
+  # reserve mark now; these prefixes are the LEGACY fallback — drop them once the board is migrated to the field.
   reserve_markers: ['[예비 ']
   # Never offered to a hand (finish it through its open PR).
   never_markers: ['[WIP 잔류 ']
@@ -69,7 +71,7 @@ block:
   # blocked this cell before (a re-block): the answered cell goes to the pool, not back into the same loop.
   reoffer_after_reblock: false
 
-# ASSIGN-SINGLE-WRITER-AT-DOOR (0.3.40 P0 · 11-29) — every assign door (`eln work next` · the hand steward's claim-for ·
+# ASSIGN-SINGLE-WRITER-AT-DOOR (0.3.40 P0 · 11-29) — every assign door (`eln work next` · DSP's claim-for ·
 # the space steward R1 · `eln seat assign`) refuses a cell another seat already writes and takes the next READY cell
 # (src/kit/work-pull/index.ts writerHold): the writer event within writer.lease_min of its latest progress · an open
 # `work block` the awaited seat has not answered · an open PR (draft too) naming the cell from another seat, updated within

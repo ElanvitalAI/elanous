@@ -1,8 +1,12 @@
 // PCH-2b (0.2.10 · security D-20261002-08) — ACP turns ask the client before
 // write/shell tools run; «allow always» is remembered per session and tool.
 // Goal: 내부 문서 `ASK-pwa-chat-turns-run-write-and-shell-tools-without-approval-2026-10-02`
+// SCALE-S-APPROVAL — ACP tool approval decisions are recorded on the same
+// journey ledger as nexus workflow approvals, so an empty-seat-state (scale
+// S) world shows one approval journey shape in the PWA for both origins.
 import { debug } from '../debug/log.js';
 import type { AcpApprovalDecision, AcpTurnContext } from './server.js';
+import { recordAcpToolApproval } from '../nexus/api/approval-journey.js';
 
 /** PCH-2b — tools that write files or run shell commands. ACP turns (PWA·iOS·
  * remote TUI) ask the client before these run; everything else runs as before.
@@ -79,6 +83,7 @@ export function createAcpSessionApprovalPolicy(): {
         observe('decided', sessionId, request.toolName, 'error');
         return { allowed: false, reason: 'error' };
       }
+      recordAcpToolApproval(sessionId, request.toolName, decision);
       observe(decision === 'timeout' ? 'timeout' : 'decided', sessionId, request.toolName, decision);
       if (generation !== (sessionGenerations.get(sessionId) ?? 0)) return { allowed: false, reason: 'cancelled' };
       if (decision === 'allow-always') {

@@ -126,6 +126,8 @@ export function registerMsgHandCommands(msg: Command, deps: MsgHandCliDeps): voi
           if (opts.json) { out.log(JSON.stringify(opens)); return; }
           if (opens.length === 0) { out.log('No open ✋.'); return; }
           for (const h of opens) out.log(`#${h.id} ${h.sender} → ${h.receiver} · ${minutes(h.waitedMs)}m · ${h.reason} · ${h.body.replace(/\s+/g, ' ').slice(0, 120)}`);
+          // RECIPE-REACH — whoever answers the ✋ sees the recipe for the live signals ⊕ the hands' own reasons first.
+          try { out.log((await import('../kit/recipe-book/live.js')).liveRecipeReachLine({ text: opens.map((h) => `${h.reason} ${h.body}`).join(' '), door: true })); } catch { /* fail-open */ }
           return;
         }
         const msgId = Number(target);

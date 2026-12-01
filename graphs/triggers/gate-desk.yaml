@@ -1,0 +1,42 @@
+# GATE-DESK (게이트 접수처 · 수호자 산하 · LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`). One desk pass per wake: reap
+# lost runs → launch queued jobs inside the guardian's room (detached runners · never awaited) → gc. 2b wraps this in a v4 loop
+# agent (agent.yaml · the guardian scale contract); until then this trigger graph is the desk's body.
+graph_id: gate-desk
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, cleanup] }
+loop:
+  title: 수호자 · 게이트 접수처 — 의뢰(job) 줄을 수호자 room 안에서 원격 실행으로 디스패치
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Fires when the desk's events change (a submit · a finished run · a busy host) and at least every 2 min. LLM 0. Reaps running
+    jobs whose runner died or ran past timeout_min + lost_grace_min (→ lost · the requester re-submits once), launches queued
+    jobs by priority · min_share · age on hosts with room (kit/stage-slots liveLaneHosts ⊕ hostRoom · HQ never) as detached
+    `eln job run <key>` runners, removes collected jobs after keep_done_min, and writes {stateRoot}/gate-desk/last-dispatch.json.
+    Live from registration: the sim world scenes GATE-DESK-E1..E10 are the evidence before landing.
+  owner: OP # failure cards → OP; the desk's write owner is loop:guardian
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/gate-desk/events.jsonl' }] }
+      cooldown_min: 0
+      max_wait_min: 2
+      on_max_wait: fire
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/gate-desk/last-dispatch.json'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [30]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:gate-desk-dispatch'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

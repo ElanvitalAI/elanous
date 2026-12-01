@@ -77,6 +77,38 @@ export function registerButlerCommands(loop: Command): void {
       const report = readJudgeWeeklyComparison(o.stateDir ?? stateRoot(), nowMs !== undefined ? { now: nowMs } : {});
       out(report, !!o.json, formatJudgeWeeklyBoardLines(report).join('\n'));
     });
+  b.command('kingdom-day').description('JUD-LOOP-KINGDOM: run 1-day synthetic test-universe execution with JUD tabs = 0 (20 green · 3 security-4 · 5 E4 · 1 HOLD)')
+    .option('--universe <name>', 'execution universe (test only)', 'test')
+    .option('--days <n>', 'synthetic days', '1')
+    .option('--green <n>', 'green candidate count', '20')
+    .option('--security <n>', 'security-4 count', '3')
+    .option('--e4 <n>', 'E4 count', '5')
+    .option('--hold <n>', 'HOLD count', '1')
+    .option('--seed <n>', 'seed', '1')
+    .option('--engine <engine>', 'legacy | graph', 'legacy')
+    .option('--state-dir <dir>', 'test universe output directory')
+    .option('--json', 'machine-readable JSON')
+    .action(async (o: {
+      universe: string; days: string; green: string; security: string; e4: string; hold: string;
+      seed: string; engine: string; stateDir?: string; json?: boolean;
+    }) => {
+      if (o.universe !== 'test') { console.error('kingdom-day: only --universe test is permitted'); process.exitCode = 2; return; }
+      const { mkdtempSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { runJudKingdomDay } = await import('../kit/jud-kingdom-day/index.js');
+      const dir = o.stateDir ?? mkdtempSync(join(tmpdir(), 'jud-kingdom-day-'));
+      const receipt = await runJudKingdomDay({
+        stateRoot: dir,
+        seed: Number(o.seed),
+        engine: o.engine === 'graph' ? 'graph' : 'legacy',
+        days: Number(o.days),
+        greenCount: Number(o.green),
+        securityCount: Number(o.security),
+        e4Count: Number(o.e4),
+        holdCount: Number(o.hold),
+      });
+      out(receipt, !!o.json, `jud-kingdom-day (${receipt.engine} s${receipt.seed}): tabs=${receipt.judTabsActive} tabMail=${receipt.judTabMailCount} green=${receipt.counts.greenSigned}/${receipt.counts.greenTarget} sec=${receipt.counts.securityReviewed}/${receipt.counts.securityTarget} e4=${receipt.counts.e4Executed}/${receipt.counts.e4Target} hold=${receipt.counts.holdRespected}/${receipt.counts.holdTarget} shadow=${receipt.shadowAgreement.agreementPct}%`);
+    });
   loop.command('demote <id>').description(`Demote a loop agent: L1 = rules only (no voice) · shadow = plan, write nothing · off = kill switch`)
     .requiredOption('--to <level>', 'L1 | shadow | off').option('--by <seat>', 'JUD | OP | CLAUDE-OP | CEO (default ELANOUS_TRACK)').option('--reason <text>', 'why', 'demoted')
     .action((id: string, o: { to: string; by?: string; reason: string }) => {

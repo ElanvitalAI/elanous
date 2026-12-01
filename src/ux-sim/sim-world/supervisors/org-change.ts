@@ -176,7 +176,7 @@ async function layout(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   const gap = 10 + ctx.seed * 4; // seconds between moves: 14..30 → the last move at ≤ 2 min
   w.audit = seats.map((s, i) => ({ at: new Date(T0 + 30_000 + i * gap * 1000).toISOString(), op: 'move-tab', actor: 'OP', tab: `t-${s}`, ws: 'TC' }));
   const grown = `HAND-${String(4 + ctx.seed).padStart(2, '0')}`;
-  w.audit.push({ at: new Date(T0 + 60_000).toISOString(), op: 'new', actor: 'HAND-STEWARD', ws: 'HND', seat: 'HAND-02' }, { at: new Date(T0 + 70_000).toISOString(), op: 'new', actor: 'GUARDIAN', ws: 'HND', seat: grown });
+  w.audit.push({ at: new Date(T0 + 60_000).toISOString(), op: 'new', actor: 'DSP', ws: 'HND', seat: 'HAND-02' }, { at: new Date(T0 + 70_000).toISOString(), op: 'new', actor: 'GUARDIAN', ws: 'HND', seat: grown });
   w.journal = j({ ...Object.fromEntries(seats.map(s => [s, 'w-tc'])), ...Object.fromEntries([...hands, grown].map(h => [h, 'w-hnd'])) }, { 'HAND-02': '-r1' });
   await u.tick(3); // last move at ≤ 2:30 → OP not quiet for 3 min yet → no card
   if (size(w.mails) !== 0) return fail('card-while-moving', w.mails.map(m => m.key));

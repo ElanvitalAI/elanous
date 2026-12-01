@@ -4,12 +4,13 @@ import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { refuseProductionLedgerWriteInTest } from '../harness/ledger-write-guard.js';
 import { acquireLockSync } from '../storage/file-lock.js';
-import { evaluateHostLeasePolicy, HOST_LEASE_ALTERNATIVE_HOSTS } from '../guardian/host-lease-policy.js';
+import { evaluateHostLeasePolicy, HOST_LEASE_ALTERNATIVE_HOSTS } from '../kit/guard/host-lease-policy.js';
 import { debug } from '../debug/log.js';
 import { isRecord } from '../primitives/guards.js';
 import { validWorldLedgerEvent, WORLD_LEDGER_EVENT_TYPES, type WorldLedgerEvent } from './world-ledger-events.js';
 import { LLM_POLICY_EVENT_TYPES, OVERRIDE_RANK, validLlmPolicyEvent, type LlmPolicyLedgerEvent } from './llm-policy-events.js';
 import { ALLOC_LEDGER_EVENT_TYPES, validAllocLedgerEvent, type AllocLedgerEvent } from '../allocation/alloc-events.js';
+import { HAND_LEDGER_EVENT_TYPES, validHandLedgerEvent, type HandLedgerEvent } from '../kit/hand-ledger/events.js';
 
 export const RESOURCE_LANES = ['gate', 'train', 'ta', 'hand', 'warm', 'bench', 'unknown'] as const;
 export type ResourceLane = typeof RESOURCE_LANES[number];
@@ -221,7 +222,9 @@ export type ResourceLedgerEvent =
   | WorldLedgerEvent
   | LlmPolicyLedgerEvent
   // ALLOCATION-BUDGET — reserve→grant→release of LLM and host allocations ride the lease ledger (allocation/alloc-events.ts).
-  | AllocLedgerEvent;
+  | AllocLedgerEvent
+  // HAND-LEDGER — append-only hand execution events & post-commit effect outbox ride the world ledger (kit/hand-ledger/events.ts).
+  | HandLedgerEvent;
 
 export interface ResourceMeasurement {
   host: string;
@@ -358,6 +361,7 @@ const KNOWN_RESOURCE_LEDGER_EVENT_TYPES = new Set([
   ...WORLD_LEDGER_EVENT_TYPES,
   ...LLM_POLICY_EVENT_TYPES,
   ...ALLOC_LEDGER_EVENT_TYPES,
+  ...HAND_LEDGER_EVENT_TYPES,
 ]);
 
 export function parseResourceLedgerEvents(text: string): ResourceLedgerEvent[] {
@@ -559,6 +563,8 @@ function parseResourceLedgerEventsWithObservations(text: string): {
       throw new Error(`resource ledger invalid LLM policy event at line ${index + 1}`);
     if ((ALLOC_LEDGER_EVENT_TYPES as readonly string[]).includes(eventType) && !validAllocLedgerEvent(row))
       throw new Error(`resource ledger invalid alloc event at line ${index + 1}`);
+    if ((HAND_LEDGER_EVENT_TYPES as readonly string[]).includes(eventType) && !validHandLedgerEvent(row))
+      throw new Error(`resource ledger invalid hand event at line ${index + 1}`);
     if (eventType === 'guardian-cost-snapshot' && !validGuardianCostSnapshot(row.snapshot))
       throw new Error(`resource ledger invalid Guardian cost snapshot at line ${index + 1}`);
     events.push(value as ResourceLedgerEvent);
@@ -1070,6 +1076,14 @@ function appendEvent(event: ResourceLedgerEvent, path: string): void {
 
 /** WORLD-REGISTRY — append world events (validated first) under one ledger lock. */
 export function recordWorldEvents(events: readonly WorldLedgerEvent[], path = resourceLedgerPath()): void {
+  if (events.length === 0) return;
+  const lines = events.map(event => JSON.stringify(event)).join('\n') + '\n';
+  parseResourceLedgerEvents(lines);
+  withLedgerLock(path, () => appendFileSync(path, lines, { encoding: 'utf8', flag: 'a' }));
+}
+
+/** HAND-LEDGER — append validated hand execution / effect outbox rows to the world ledger under its lock. */
+export function recordHandLedgerEvents(events: readonly HandLedgerEvent[], path = resourceLedgerPath()): void {
   if (events.length === 0) return;
   const lines = events.map(event => JSON.stringify(event)).join('\n') + '\n';
   parseResourceLedgerEvents(lines);

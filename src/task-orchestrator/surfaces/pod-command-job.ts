@@ -20,6 +20,7 @@ import { POD_JOB_TTL_AFTER_FINISHED_SECONDS } from './pod-lease.js';
 import { invalidateGateExternalVolumeSnapshotMemo, podHostDirsCheckScript, podInstallSlotsVolume, prepareGateExternalVolumeSnapshotsOnce, prepareHostDirsOnce, type HostDirsPrepResult, podHostDirsScript } from './pod-install-slots.js';
 import { type PodPoolMember, PodPoolScheduler, defaultRemoteRun, resolvePodPoolSpec, parsePodPool, checkPodPool, syncPoolImages, registryImageRef, type PoolKubectl } from './pod-pool.js';
 import { podSkillsDigest, readSkillEnvFiles, resolvePodSkills } from './pod-skills.js';
+import { buildPodJobManifest } from './pod-job-spec.js';
 import { podSourceScript, type PodSource } from './pod-source-receive.js';
 import { podProvenanceMetadata, type PodProvenance } from './pod-provenance.js';
 import { seedMirrorOnce, type MirrorSeedResult } from './pod-mirror-seed.js';
@@ -702,64 +703,63 @@ export function podCommandJobManifest(o: PodCommandJobInput): Record<string, unk
     'exit $rc',
   ].join('\n');
   const secretKeys = grok || skillNames.length || o.clone === true;
-  return {
-    apiVersion: 'batch/v1',
-    kind: 'Job',
-    metadata: { name: o.name, namespace: o.namespace, labels: { 'elanous.substrate': 'pod', 'elanous.job': o.name, 'elanous.kind': 'command', ...(o.launch ? { 'elanous.launch': o.launch } : {}), ...provenance?.labels }, ...(provenance ? { annotations: provenance.annotations } : {}) },
-    spec: {
-      backoffLimit: 0,
-      ttlSecondsAfterFinished: POD_JOB_TTL_AFTER_FINISHED_SECONDS,
-      activeDeadlineSeconds: o.deadlineSeconds,
-      template: {
-        metadata: { labels: { 'elanous.job': o.name, 'elanous.kind': 'command', ...(o.launch ? { 'elanous.launch': o.launch } : {}), ...provenance?.labels }, ...(provenance ? { annotations: provenance.annotations } : {}) },
-        spec: {
-          restartPolicy: 'Never',
-          securityContext: { runAsUser: 1000, fsGroup: 1000 },
-          // Normal path: no init container. Fallback only when the node-side hand-over did not run (no member · prep failed).
-          ...(o.hostDirsInit && hostDirMounts.length ? { initContainers: [
-            { name: 'host-dirs', image: o.image, imagePullPolicy: o.imagePullPolicy ?? 'Never', securityContext: { runAsUser: 0 }, command: ['bash', '-c'], args: [podHostDirsScript(hostDirMounts)], volumeMounts: hostDirMounts.map((mount) => ({ ...mount })) },
-          ] } : {}),
-          containers: [{
-            name: 'child', image: o.image, imagePullPolicy: o.imagePullPolicy ?? 'Never',
-            resources: { requests: { ...POD_CHILD_REQUESTS, cpu: cpu.request, memory: memoryRequestWithin(o.memoryLimit) }, limits: { memory: o.memoryLimit ?? '16Gi', cpu: cpu.limit } },
-            command: ['bash', '-c'], args: [script],
-            env: [
-              ...(o.runId ? [{ name: 'ELANOUS_RUN_ID', value: o.runId }] : []),
-              ...(o.gateBaseImageDigest !== undefined ? [{ name: 'ELANOUS_GATE_BASE_IMAGE_DIGEST', value: o.gateBaseImageDigest ?? '' }] : []),
-              { name: 'ELANOUS_SUBSTRATE', value: 'pod' },
-              { name: 'ELANOUS_POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } },
-              ...(provenance?.env ?? []),
-              ...(tmpfs ? [{ name: 'TMPDIR', value: POD_TMPFS_MOUNT_PATH }] : []),
-            ],
-            ...(secretKeys || o.hostMirror || hostDirMounts.length || tmpfs || o.warmFiles?.length || externalVolumeRefs.length ? { volumeMounts: [
-              ...(o.warmFiles?.length ? [{ name: 'warm-source', mountPath: '/warm-source', readOnly: true }] : []),
-              ...(secretKeys ? [{ name: 'creds', mountPath: '/creds', readOnly: true }] : []),
-              ...(o.hostMirror ? [{ name: 'host-mirror', mountPath: '/host-mirror', readOnly: true }] : []),
-              ...externalVolumeRefs.filter((ref) => ref.kind !== 'git-mirror').map((ref) => ({
-                name: `gate-${ref.kind.replaceAll('_', '-')}`,
-                mountPath: GATE_VOLUME_REF_MOUNT_PATH[ref.kind],
-                readOnly: true,
-              })),
-              ...hostDirMounts,
-              ...tmpfsMounts,
-            ] } : {}),
-          }],
-          ...(secretKeys || o.hostMirror || hostDirMounts.length || tmpfs || o.warmFiles?.length || externalVolumeRefs.length ? { volumes: [
-            ...(o.warmFiles?.length ? [{ name: 'warm-source', configMap: { name: warmSourceName(o.name, o.launch ?? 'source') } }] : []),
-            ...(secretKeys ? [{ name: 'creds', secret: { secretName: `${o.name}-creds`, defaultMode: 0o400 } }] : []),
-            ...(o.hostMirror ? [{ name: 'host-mirror', hostPath: { path: o.hostMirror, type: 'Directory' } }] : []),
-            ...externalVolumeRefs.filter((ref) => ref.kind !== 'git-mirror').map((ref) => ({
-              name: `gate-${ref.kind.replaceAll('_', '-')}`,
-              hostPath: { path: ref.hostPath, type: 'Directory' },
-            })),
-            ...(bunCache ? [bunCache.volume] : []),
-            ...(installSlots ? [installSlots.volume] : []),
-            ...(tmpfs ? [{ name: 'tmp-mem', emptyDir: { medium: 'Memory', sizeLimit: tmpfs } }] : []),
-          ] } : {}),
-        },
-      },
-    },
-  };
+  const hasMounts = Boolean(secretKeys || o.hostMirror || hostDirMounts.length || tmpfs || o.warmFiles?.length || externalVolumeRefs.length);
+  const volumeMounts = hasMounts
+    ? [
+      ...(o.warmFiles?.length ? [{ name: 'warm-source', mountPath: '/warm-source', readOnly: true }] : []),
+      ...(secretKeys ? [{ name: 'creds', mountPath: '/creds', readOnly: true }] : []),
+      ...(o.hostMirror ? [{ name: 'host-mirror', mountPath: '/host-mirror', readOnly: true }] : []),
+      ...externalVolumeRefs.filter((ref) => ref.kind !== 'git-mirror').map((ref) => ({
+        name: `gate-${ref.kind.replaceAll('_', '-')}`,
+        mountPath: GATE_VOLUME_REF_MOUNT_PATH[ref.kind],
+        readOnly: true,
+      })),
+      ...hostDirMounts,
+      ...tmpfsMounts,
+    ]
+    : undefined;
+  const volumes = hasMounts
+    ? [
+      ...(o.warmFiles?.length ? [{ name: 'warm-source', configMap: { name: warmSourceName(o.name, o.launch ?? 'source') } }] : []),
+      ...(secretKeys ? [{ name: 'creds', secret: { secretName: `${o.name}-creds`, defaultMode: 0o400 } }] : []),
+      ...(o.hostMirror ? [{ name: 'host-mirror', hostPath: { path: o.hostMirror, type: 'Directory' } }] : []),
+      ...externalVolumeRefs.filter((ref) => ref.kind !== 'git-mirror').map((ref) => ({
+        name: `gate-${ref.kind.replaceAll('_', '-')}`,
+        hostPath: { path: ref.hostPath, type: 'Directory' },
+      })),
+      ...(bunCache ? [bunCache.volume] : []),
+      ...(installSlots ? [installSlots.volume] : []),
+      ...(tmpfs ? [{ name: 'tmp-mem', emptyDir: { medium: 'Memory', sizeLimit: tmpfs } }] : []),
+    ]
+    : undefined;
+  return buildPodJobManifest({
+    name: o.name,
+    namespace: o.namespace,
+    jobLabels: { 'elanous.kind': 'command', ...(o.launch ? { 'elanous.launch': o.launch } : {}), ...provenance?.labels },
+    ...(provenance ? { jobAnnotations: provenance.annotations } : {}),
+    ttlSecondsAfterFinished: POD_JOB_TTL_AFTER_FINISHED_SECONDS,
+    activeDeadlineSeconds: o.deadlineSeconds,
+    podLabels: { 'elanous.kind': 'command', ...(o.launch ? { 'elanous.launch': o.launch } : {}), ...provenance?.labels },
+    ...(provenance ? { podAnnotations: provenance.annotations } : {}),
+    // Normal path: no init container. Fallback only when the node-side hand-over did not run (no member · prep failed).
+    ...(o.hostDirsInit && hostDirMounts.length ? { initContainers: [
+      { name: 'host-dirs', image: o.image, imagePullPolicy: o.imagePullPolicy ?? 'Never', securityContext: { runAsUser: 0 }, command: ['bash', '-c'], args: [podHostDirsScript(hostDirMounts)], volumeMounts: hostDirMounts.map((mount) => ({ ...mount })) },
+    ] } : {}),
+    image: o.image,
+    imagePullPolicy: o.imagePullPolicy ?? 'Never',
+    resources: { requests: { ...POD_CHILD_REQUESTS, cpu: cpu.request, memory: memoryRequestWithin(o.memoryLimit) }, limits: { memory: o.memoryLimit ?? '16Gi', cpu: cpu.limit } },
+    script,
+    env: [
+      ...(o.runId ? [{ name: 'ELANOUS_RUN_ID', value: o.runId }] : []),
+      ...(o.gateBaseImageDigest !== undefined ? [{ name: 'ELANOUS_GATE_BASE_IMAGE_DIGEST', value: o.gateBaseImageDigest ?? '' }] : []),
+      { name: 'ELANOUS_SUBSTRATE', value: 'pod' },
+      { name: 'ELANOUS_POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } },
+      ...(provenance?.env ?? []),
+      ...(tmpfs ? [{ name: 'TMPDIR', value: POD_TMPFS_MOUNT_PATH }] : []),
+    ],
+    ...(volumeMounts ? { volumeMounts } : {}),
+    ...(volumes ? { volumes } : {}),
+  });
 }
 
 export function commandJobSecret(o: {

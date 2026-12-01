@@ -1,0 +1,4 @@
+schema: 1
+world: memory
+scenarios:
+  - { id: MX5-TURN-END-EXTRACT, module: src/ux-sim/sim-world/memory/mx5-turn-end-extract.ts }

@@ -31,7 +31,7 @@ const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: f
 // subject-lost card goes to the graph's escalation seat (loop.owner · macrophage RES → OP as its registry owner already was).
 const L0: Readonly<Record<string, string>> = {
   'run-supervisor': 'TC', 'run-doctor': 'TC', autopsy: 'OP', macrophage: 'OP', 'train-manager': 'TC',
-  'release-rocket': 'OP', 'silence-watch': 'OP', 'watchers-check': 'OP', 'hand-steward': 'OP',
+  'release-rocket': 'OP', 'silence-watch': 'OP', 'watchers-check': 'OP', 'dsp': 'OP',
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

@@ -1,0 +1,109 @@
+# BRD-LOOP-AGENT (대표 12-01 11:3x «BRD 도 루프 에이전트 전환을 하고 실행에 제약이 없도록») — 판·피처 서브 조율자 BRD 의 행동권 표.
+# S: BRD 는 eln 자리 탭이었다 — 판 장부(칸 등록·완료조건·근거·이월·당김·닫기)와 준비 칸 공급(ready_cells)을 손으로 했고, 탭이 쉬거나
+#    닫히면 BRD 앞 우편·✋ 와 «준비 칸 0» 이 아무에게도 안 갔다(12-01 #246003 ready 0→0 · LEDGER.md).
+# C: 대표 원칙(12-01) = 루프 에이전트 행동권은 조율자급으로 넓게 · 거부 목록 방식(OP/대표 카드는 돈·보안·비가역만) · YAML 정의 · 에이전트
+#    전용 TS 0. 같은 꼴 선례 = 판정 집사 judge-standards.yaml#rights(#41239) · 수호자 rights.yaml(#41228).
+# Q: BRD 탭이 하던 일을 TS 없이 루프가 그대로 하려면?
+# A: 이 표 — 읽는 곳 = src/kit/agent-rights(범용 포트 넷: record 사건 원장 · receipt 우편 영수 · mail 우편 · eln CLI argv · 셸 없음) ·
+#    실행 = 범용 kind rights-turn.observe(src/loop-agent/v3/rights-turn-kind.ts — 준비 칸 KPI 가 모자라면 한 LLM 턴이 이 표에서 고른다)
+#    ⊕ 루프 목소리(BRD 앞 우편·✋ — 같은 표에서 고른다). 새 행동 = 이 표에 한 줄(TS 0). rnr 공급 rights 가 이 키를 가리킨다.
+# 인자 꼴(kit 의 닫힌 꼴): 판·우선순위(P0|P1|P2)는 cell 꼴(«0.4.2» 도 맞는다) · 주인은 seat 꼴 · 자유 글은 text(600자 · 옵션 주입은 kit 가 막는다).
+# 세 얼굴: 관측 = BRD 사건 원장(<home>/cases.jsonl kind rights · 접수 id) ⊕ 각 단계 ref(msg:/eln:) · 판단 근거 = 이 표 ·
+#   수복과 인계 = 거부 목록 = L0(OP) 카드 1장 · 단계 실패 = 그 줄로 멈춤(앞 단계 ref 는 남는다) · 되돌리기 = 같은 표의 반대 행동(이월↔당김 · 우선순위 재설정).
+rights:
+  agent: BRD
+  deny:                               # 거부 목록 — 실행하지 않고 L0(OP) 카드 1장(돈·보안·비가역)
+    - { id: release-publish, why: "판 발행 = 비가역 바깥 행동 — 발행국(RELEASE-ROCKET)·OP 몫 · BRD 는 판 장부까지" }
+    - { id: cut-time-change, why: "컷·발행 시각 변경 = 전 연방 일정(비가역) — OP 결정(release schedule)" }
+    - { id: merge, why: "merge·착지 = 비가역 — 판정 집사 서명 → 기차 매니저 착지 그래프" }
+    - { id: force-push, why: "force push · 이력 파괴 = 비가역" }
+    - { id: cell-delete, why: "칸 삭제(rm) = 이력 소실 — 닫기는 cell-close(status done ⊕ 근거)" }
+    - { id: spend, why: "돈(VM·크레딧·공급자·예산 상한) = OP → 대표" }
+    - { id: secret, why: "비밀·자격 읽기·이동 = 보안 — OP" }
+    - { id: pkill, why: "프로세스 일괄 종료 = 정확 PID 만 · 수호자 몫" }
+    - { id: autopilot-on, why: "오토파일럿 켜기 = 대표 11-30 금지 — OP" }
+  actions:
+    - id: accept-request
+      describe: "요청 접수 — BRD 앞 요청 우편(msg)과 그 항목을 내 몫으로 받는다: 사건 원장 기록(=접수 id) ⊕ 그 우편 accepted 영수. 받은 뒤 항목마다 아래 행동으로 처분"
+      args: { msg: msg, items: text }
+      steps:
+        - { port: record, kind: rights, subject: "request msg:{msg}", why: "접수 — 담당 {agent} · 항목: {items}" }
+        - { port: receipt, msg: "{msg}", state: accepted }
+    - id: cell-add
+      describe: "칸 등록 — 판(version)에 새 칸(코어만 · 완료조건 = 합성 E4 우선 · 주인 = 실제 자리) · 겹침 먼저 본다(오컴: 삭제>병합>유지>신규)"
+      args: { version: cell, id: cell, title: text, owner: seat, priority: cell, done: text }
+      steps:
+        - { port: eln, argv: [release, checklist, add, "{id}", "{title}", --version, "{version}", --owner, "{owner}", --priority, "{priority}", --done, "{done}", --source, "BRD loop"] }
+        - { port: record, kind: rights, subject: "add cell:{id}@{version}", why: "{owner} {priority} — {title}" }
+    - id: cell-done
+      describe: "완료조건 고쳐 쓰기 — live 꼴 완료조건을 합성(시뮬 월드·시험 우주 이벤트 주입)으로 · 판정값 재조정"
+      args: { version: cell, cell: cell, done: text }
+      steps:
+        - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --done, "{done}"] }
+    - id: cell-body
+      describe: "칸 내용(무엇·왜 · «사용자에게 무엇» 한 줄) 고쳐 쓰기"
+      args: { version: cell, cell: cell, body: text }
+      steps:
+        - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --body, "{body}"] }
+    - id: cell-retitle
+      describe: "칸 제목 고치기(쪼갠 뒤 · 합친 뒤)"
+      args: { version: cell, cell: cell, title: text }
+      steps:
+        - { port: eln, argv: [release, checklist, retitle, "{cell}", "{title}", --version, "{version}"] }
+    - id: cell-priority
+      describe: "우선순위 정렬 — P0|P1|P2 (판 안 순서 · 핵심 앞배치)"
+      args: { version: cell, cell: cell, priority: cell }
+      steps:
+        - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --priority, "{priority}"] }
+    - id: cell-owner
+      describe: "칸 주인 정하기 — 실제 있는 자리·루프만(TC · UX · MK · JUD · HAND-nn · 루프 주소) · 배정(누가·언제)은 DSP 몫이니 손 이름은 DSP 가 정한다"
+      args: { version: cell, cell: cell, owner: seat }
+      steps:
+        - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --owner, "{owner}"] }
+    - id: cell-unblock
+      describe: "준비 칸 승격 — 진짜 의존이 아닌 선행 칸을 비운다(--no-predecessor) → 준비 칸이 된다 · 왜를 근거에 남긴다"
+      args: { version: cell, cell: cell, why: text }
+      steps:
+        - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --no-predecessor] }
+        - { port: eln, argv: [release, checklist, evidence, add, "{cell}", "BRD unblock: {why}", --version, "{version}"] }
+    - id: cell-note
+      describe: "칸 근거 한 줄 덧붙이기(덮어쓰기 아님 · evidence add)"
+      args: { version: cell, cell: cell, note: text }
+      steps:
+        - { port: eln, argv: [release, checklist, evidence, add, "{cell}", "BRD {note}", --version, "{version}"] }
+    - id: cell-move
+      describe: "이월·당김 — 칸을 다른 판으로(공급이 모자라면 다음 판의 준비된 칸을 지금 판으로 당긴다 · 되돌리기 = 반대 방향 move)"
+      args: { cell: cell, from: cell, to: cell, reason: text }
+      steps:
+        - { port: eln, argv: [release, checklist, move, "{cell}", --from, "{from}", --to, "{to}", --reason, "BRD {reason}"] }
+    - id: cell-close
+      describe: "칸 닫기 — 근거 한 줄 ⊕ status done(삭제 아님 · 중복·폐기·흡수)"
+      args: { version: cell, cell: cell, why: text }
+      steps:
+        - { port: eln, argv: [release, checklist, evidence, add, "{cell}", "BRD close: {why}", --version, "{version}"] }
+        - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --status, done] }
+    - id: ask-dsp
+      describe: "배정 요청 — 준비 칸을 놀고 있는 손에(DSP = 누가·언제의 단일 주인)"
+      args: { cell: cell, why: text }
+      steps:
+        - { port: mail, to: DSP, kind: request, body: "[BRD · 배정 요청] {cell} 준비됨 — {why}" }
+    - id: ask-tc
+      describe: "기술 질문 — 칸 범위·경계·겹침의 기술 판단(TC = 기술 1차 응답)"
+      args: { question: text }
+      steps:
+        - { port: mail, to: TC, kind: question, body: "[BRD · 기술 질문] {question}" }
+    - id: notify
+      describe: "한 자리에 알림·답 한 줄(칸 등록 결과 · 반송 · 판 위치) — 받는 이는 실제 자리·루프 주소"
+      args: { to: seat, text: text }
+      steps:
+        - { port: mail, to: "{to}", kind: info, body: "[BRD] {text}" }
+    - id: bus-status
+      describe: "진행·상태는 우편 대신 맥락 버스(OP 공간 status 한 줄)"
+      args: { text: text }
+      steps:
+        - { port: eln, argv: [bus, post, --as, BRD, --type, status, --space, OP, "{text}"] }
+    - id: dispose
+      describe: "처분 기록 — 요청 항목·판 판단 하나를 어떻게 닫았나(등록·병합·유지·이월·닫음) 한 줄(옛 LEDGER.md 한 줄)"
+      args: { subject: text, verdict: text }
+      steps:
+        - { port: record, kind: rights, subject: "dispose {subject}", why: "{verdict}" }

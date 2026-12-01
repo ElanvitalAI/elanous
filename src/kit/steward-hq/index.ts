@@ -14,7 +14,7 @@
 //   판단 근거 = rules only (no LLM): free = idle ≥ idle_min ∧ no workable own yellow cell (WIP 1) ∧ not waiting on an open ✋ ·
 //          backlog = yellow cells of the shared priorities, not waiting: unowned (HQ) · coordinator-held (that scope) ·
 //          stalled hand cell (its scope) · best cell first · maker ≠ judge · caps per tick (graphs/policies/steward-hq.yaml).
-//   수복과 인계 = each pair calls the ONE claim-for door hand-steward calls (kit/work-pull/claim-for: the shared wake ledger,
+//   수복과 인계 = each pair calls the ONE claim-for door dsp calls (kit/work-pull/claim-for: the shared wake ledger,
 //          then `eln work next` — the door picks the cell and swaps it compare-and-set) · a refusal is capacity (defer) ·
 //          a throw is an exception row (X → the scope's coordinator through kit/incident).
 import { existsSync, readFileSync } from 'node:fs';
@@ -141,7 +141,7 @@ export function planHqPairs(snap: Snapshot, policy: HqPolicy, meta: { at: string
     const prs = snap.prs.filter((pr) => prNamesCell(pr, c.id)).map((pr) => Date.parse(pr.updatedAt)).filter((t) => Number.isFinite(t));
     return liveWriter(c, { nowMs: snap.nowMs, ...(activityMs !== undefined ? { activityMs } : {}), ...(prs.length ? { prUpdatedMs: Math.max(...prs) } : {}) }, pull.policy) !== undefined;
   };
-  const rosterOf = (c: CellView): boolean => (pull ? pullClass(c.evidenceHead, pull.policy) === 'roster' : isRosterCell(c, r1.notRosterMarkers));
+  const rosterOf = (c: CellView): boolean => (pull ? pullClass(c, pull.policy) === 'roster' : isRosterCell(c, r1.notRosterMarkers));
 
   const known = knownSeatsOf(snap);
   const cellScope: Record<string, string> = {};
@@ -150,7 +150,7 @@ export function planHqPairs(snap: Snapshot, policy: HqPolicy, meta: { at: string
   for (const c of snap.cells) {
     if (!workable(c) || !isAssignableCell(c) || !priorities.includes(c.priority ?? '')) continue;
     // A cell a hand is live-writing is that hand's · «[WIP 잔류 …]» is never paired.
-    if (pull && (pullClass(c.evidenceHead, pull.policy) === 'never' || writing(c) || recentDeclaredPr(c.id, snap.prs, snap.nowMs, pull.policy))) continue;
+    if (pull && (pullClass(c, pull.policy) === 'never' || writing(c) || recentDeclaredPr(c.id, snap.prs, snap.nowMs, pull.policy))) continue;
     // ASSIGN-SINGLE-WRITER-AT-DOOR — the same door rule as live R1 (an open block · an open PR from another seat · the writer).
     if (snapshotWriterHold(snap, c, '', { authorOf: (branch) => authorOfBranch(branch, known) }, pull?.policy ?? legacyPullPolicy())) continue;
     let scope: string | null = null;

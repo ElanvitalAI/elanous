@@ -226,7 +226,7 @@ export async function handleSessionsStoreFork(
   );
 }
 
-/** PATCH /v1/sessions/store/:id — only project membership; leave transcript and other meta untouched. */
+/** PATCH /v1/sessions/store/:id — project membership and/or session title; leave transcript and other meta untouched. */
 export async function handleSessionsStorePatch(req: Request, id: string, opts: MetaApiOpts): Promise<Response> {
   const scope = sessionWriteScope(req, opts);
   if (!scope) return jsonResponse({ error: 'unauthorized' }, 401);
@@ -258,29 +258,59 @@ export async function handleSessionsStorePatch(req: Request, id: string, opts: M
     const meta = renameMemberSession(id, scope.memberId, title);
     return meta ? jsonResponse({ ok: true, meta }, 200) : jsonResponse({ ok: false, error: 'not_found' }, 404);
   }
-  if (!body || typeof body !== 'object' || Array.isArray(body)
-    || !Object.hasOwn(body, 'projectId')
-    || Object.keys(body).some((key) => key !== 'projectId')) {
-    return jsonResponse({ ok: false, error: 'invalid_project_id' }, 400);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse({ ok: false, error: 'invalid_patch_body' }, 400);
   }
-  const projectId = (body as { projectId: unknown }).projectId;
-  if (projectId !== null && typeof projectId !== 'string') {
-    return jsonResponse({ ok: false, error: 'invalid_project_id' }, 400);
+  const keys = Object.keys(body);
+  if (keys.length === 0 || keys.some((key) => key !== 'projectId' && key !== 'title')) {
+    return jsonResponse({ ok: false, error: 'invalid_patch_field' }, 400);
   }
-  // 모양은 맞는데 없는 프로젝트 = 찾을 수 없음(404) — 요청 형식 오류(400)와 가른다(IA1b).
-  if (projectId !== null && !getProject(projectId)) {
-    return jsonResponse({ ok: false, error: 'project-not-found' }, 404);
+  const hasProjectId = Object.hasOwn(body, 'projectId');
+  const hasTitle = Object.hasOwn(body, 'title');
+
+  let projectId: string | null | undefined;
+  if (hasProjectId) {
+    const rawProjectId = (body as { projectId: unknown }).projectId;
+    if (rawProjectId !== null && typeof rawProjectId !== 'string') {
+      return jsonResponse({ ok: false, error: 'invalid_project_id' }, 400);
+    }
+    // 모양은 맞는데 없는 프로젝트 = 찾을 수 없음(404) — 요청 형식 오류(400)와 가른다(IA1b).
+    if (rawProjectId !== null && !getProject(rawProjectId)) {
+      return jsonResponse({ ok: false, error: 'project-not-found' }, 404);
+    }
+    projectId = rawProjectId;
   }
 
-  let previous: string | null = null;
-  // 잠금 안에서 최신 목록 위에 고친다 — 동시 appendMessage 가 이 projectId 를 덮지 않는다.
+  let nextTitle: string | undefined;
+  if (hasTitle) {
+    const rawTitle = (body as { title: unknown }).title;
+    if (typeof rawTitle !== 'string') {
+      return jsonResponse({ ok: false, error: 'invalid_title' }, 400);
+    }
+    const trimmed = rawTitle.trim();
+    if (!trimmed || trimmed.length > 120 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+      return jsonResponse({ ok: false, error: 'invalid_title' }, 400);
+    }
+    nextTitle = trimmed;
+  }
+
+  let previousProject: string | null = null;
+  let previousTitle: string | undefined;
+  // 잠금 안에서 최신 목록 위에 고친다 — 동시 appendMessage 가 이 projectId·title 을 덮지 않는다.
   const meta = updateSessionMeta(id, (m) => {
-    previous = m.projectId ?? null;
-    if (projectId === null) delete m.projectId;
-    else m.projectId = projectId;
+    if (hasProjectId) {
+      previousProject = m.projectId ?? null;
+      if (projectId === null) delete m.projectId;
+      else if (projectId !== undefined) m.projectId = projectId;
+    }
+    if (hasTitle && nextTitle !== undefined) {
+      previousTitle = m.title;
+      m.title = nextTitle;
+    }
   }, sessionRoot());
   if (!meta) return jsonResponse({ ok: false, error: 'not_found' }, 404);
-  debug.log('project', 'assign', { sessionId: id, projectId, previous });
+  if (hasProjectId) debug.log('project', 'assign', { sessionId: id, projectId, previous: previousProject });
+  if (hasTitle) debug.log('session', 'rename', { sessionId: id, title: nextTitle, previous: previousTitle ?? null });
   return jsonResponse({ ok: true, meta }, 200);
 }
 

@@ -22,6 +22,7 @@ import type { AgentBody, Observation, Subject } from '../runtime.js';
 import { pn } from '../policy-context.js';
 import type { Beat, SourceHead, WatcherVerdict } from '../../kit/heartbeat/index.js';
 import { judgeWatchers } from '../../kit/heartbeat/index.js';
+import { lagText, type TriggerLagRow } from '../../loops/trigger-launch.js';
 
 export const SELF_BEAT = 'loop:watchers-check';
 /** Graph watchers that beat today and must keep beating (census 11-27 §2a). */
@@ -37,6 +38,8 @@ export interface WatchersCheckDeps {
   triggerIds(): Set<string> | null;
   /** Retired trigger ids — their old beat is history, not a watcher (an absorbed job never beats again). */
   retiredIds?(): ReadonlySet<string> | null;
+  /** TRIGGER-TICK-NONBLOCKING: per-trigger lag from the launch ledger — in-flight age vs timeout ⊕ launch delay (null = unreadable). */
+  triggerLags?(now: Date): TriggerLagRow[] | null;
 }
 
 export type WatchStatus = WatcherVerdict['status'] | 'MISSING';
@@ -83,14 +86,20 @@ export function createBody(_env: BodyEnv, deps: WatchersCheckDeps = liveDeps(_en
       summary: `${r.status} · ${r.reason}${r.expected ? '' : ' · (카드 밖 · 24h 안에 살아 있었음)'} · ${ownerOf(r.name, r.status, cards, triggers)}`,
       ...(r.ageMin !== null ? { ageMin: r.ageMin } : {}) }));
     const count = (s: WatchStatus) => bad.filter(r => r.status === s).length;
+    // TRIGGER-TICK-NONBLOCKING: every trigger's lag is a fact line; a late one (past its timeout · launched > lag_warn_sec after
+    // its window) is a subject too — the registry stops it at its timeout, the subject says which trigger made the tick late.
+    const lags = deps.triggerLags?.(ctx.now) ?? null;
+    for (const lag of (lags ?? []).filter(r => r.late)) subjects.push({ id: `trigger:${lag.graphId}`, kind: 'trigger-lag', summary: `지연 · ${lagText(lag)} · 레지스트리가 타임아웃에 멈추고 주인 카드` });
     const facts = [
       `감시 대상 ${rows.length}(카드 ${ids.length} · 핵심 ${CORE_WATCHERS.length}) · 정상 ${rows.length - bad.length}`,
       `결손 ${bad.length}: MISSING ${count('MISSING')} · DEAD ${count('DEAD')} · BROKEN ${count('BROKEN')} · BLIND ${count('BLIND')}`,
       ...(triggers === null ? ['트리거 레지스트리 읽기 실패 → 주인 ?'] : []),
+      ...(lags === null ? (deps.triggerLags ? ['트리거 지연 원장 읽기 실패 → 모름'] : [])
+        : [`트리거 지연 ${lags.filter(r => r.late).length}/${lags.length}: ${lags.map(lagText).join(' · ') || '발사 기록 없음'}`]),
     ];
     const patterns = bad.filter(r => r.status === 'DEAD').map(r => ({ key: `dead:${r.name}`,
       lesson: `${r.name} 가 일주일에 3번 DEAD 가 됐다 — 레지스트리가 다시 쏴도 멈춘다. 그 루프의 트리거(조건·cron)나 몸의 예외를 주인이 먼저 본다.` }));
-    return { kpi: bad.length, subjects, facts, patterns };
+    return { kpi: bad.length + (lags ?? []).filter(r => r.late).length, subjects, facts, patterns };
   };
   // the roll-up acts on nothing: the registry refires, the outside clock wakes the registry tick, the runtime ladder cards OP
   const plan: AgentBody['plan'] = () => [];
@@ -126,6 +135,14 @@ export function liveDeps(stateRoot: string): WatchersCheckDeps {
         const reg = require('../../loops/trigger-registry.js') as typeof import('../../loops/trigger-registry.js');
         const db = reg.openTriggerRegistry(stateRoot);
         try { return new Set(reg.listLiveTriggers(db).map(r => r.graphId)); } finally { db.close(); }
+      } catch { return null; }
+    },
+    triggerLags: (now) => {
+      try {
+        const reg = require('../../loops/trigger-registry.js') as typeof import('../../loops/trigger-registry.js');
+        const tl = require('../../loops/trigger-launch.js') as typeof import('../../loops/trigger-launch.js');
+        const db = reg.openTriggerRegistry(stateRoot);
+        try { return tl.triggerLagRows(db, now, tl.loadRunTimeoutPolicy()); } finally { db.close(); }
       } catch { return null; }
     },
     retiredIds: () => {

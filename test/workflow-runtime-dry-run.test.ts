@@ -4,7 +4,7 @@
 // through without waiting for daemon trigger subscriptions to fire.
 
 import { describe, expect, it } from 'bun:test';
-import { runWorkflow } from '../src/workflow-runtime/executor';
+import { runWorkflowViaGraph as runWorkflow } from '../src/graph-unify/wf-graph-native';
 import type { WorkflowDefinition, WorkflowDeps, WorkflowEvent } from '../src/workflow-runtime/types';
 
 function collectEvents(workflow: WorkflowDefinition, deps: WorkflowDeps, dryRun: boolean): Promise<WorkflowEvent[]> {

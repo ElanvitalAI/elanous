@@ -1189,9 +1189,13 @@ export function runGate(io: Partial<GateIo> = {}): void {
     return;
   }
   const pwaChanged = new Set([...changed].filter((file) => file.startsWith('apps/pwa/')));
-  const rootChanged = new Set([...changed].filter((file) => !pwaChanged.has(file)));
-  // 앱 파일은 앱 설정만 소유한다. 전체 승격은 root 설정만 저장소 전체로 올리고,
+  const desktopChanged = new Set([...changed].filter((file) => file.startsWith('apps/desktop/')));
+  const rootChanged = new Set([...changed].filter((file) => !pwaChanged.has(file) && !desktopChanged.has(file)));
+  // 앱 파일은 각 앱 설정만 소유한다. 전체 승격은 root 설정만 저장소 전체로 올리고,
   // PWA 설정은 언제나 자기 소유 범위만 판정해 진단이 중복 귀속되지 않게 한다.
+  // apps/desktop/** 은 별도 Electron 패키지(apps/desktop/package.json)이므로 root·pwa-env 범위에서 제외한다.
+  const rootExcludes = ['apps/pwa/**', 'apps/desktop/**'];
+  const rootExcludedPrefixes = ['apps/pwa/', 'apps/desktop/'];
   const rootScope = wholeRepository ? new Set(['**']) : rootChanged;
   const pwaScope = wholeRepository ? new Set(['apps/pwa/**']) : pwaChanged;
   const nonTestRootChanged = new Set([...rootChanged].filter((file) => !isTestTypeScriptFile(file)));
@@ -1203,9 +1207,9 @@ export function runGate(io: Partial<GateIo> = {}): void {
   if (!wholeRepository) log(`[tsc-gate] 변경 .ts ${changed.size}개 검사 (touch-clean 정책).`);
   const runsPwa = wholeRepository || pwaChanged.size > 0;
   const observedScopes = [
-    { config: TYPECHECK_GATE_CONFIG, checkedFiles: [...rootScope], excludes: ['apps/pwa/**'] },
+    { config: TYPECHECK_GATE_CONFIG, checkedFiles: [...rootScope], excludes: rootExcludes },
     ...(runsPwa ? [{ config: 'apps/pwa/tsconfig.json', checkedFiles: [...pwaScope], excludes: [] as string[] }] : []),
-    ...(runsPwaEnv ? [{ config: 'tsconfig.pwa-env.json', checkedFiles: [...pwaEnvScope], excludes: ['apps/pwa/**', 'docs/**', '**/*.test.ts', 'test/**'] }] : []),
+    ...(runsPwaEnv ? [{ config: 'tsconfig.pwa-env.json', checkedFiles: [...pwaEnvScope], excludes: ['apps/pwa/**', 'apps/desktop/**', 'docs/**', '**/*.test.ts', 'test/**'] }] : []),
   ];
   const promotionTriggers = [
     ...(requiredFields.length > 0 ? ['required-export-field'] : []),
@@ -1220,7 +1224,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
     removedExportedSymbolCount: removedSymbols.length,
     addedFunctionParameterCount: parameterIncreases.length,
   }, { level: 'info' });
-  log(`[tsc-gate] root 설정 범위 ${rootScope.size}개 관측 (apps/pwa/** 제외).`);
+  log(`[tsc-gate] root 설정 범위 ${rootScope.size}개 관측 (apps/pwa/**, apps/desktop/** 제외).`);
   if (runsPwa) log(`[tsc-gate] PWA 설정 범위 ${pwaScope.size}개 관측.`);
   // K-OP-039: partial installations without PWA dependencies produce fake type errors.
   // A checkout with no root node_modules can instead be measured by the installed compiler;
@@ -1300,10 +1304,10 @@ export function runGate(io: Partial<GateIo> = {}): void {
   }
   let rootTsc: TscRun;
   try { rootTsc = checkedTsc(rootsConfig ? `${tscBin} --noEmit -p ${rootsConfig}` : rootCommand,
-    rootsConfig ?? TYPECHECK_GATE_CONFIG, rootScope, ['apps/pwa/'], [], rootPromotionBaseline); }
+    rootsConfig ?? TYPECHECK_GATE_CONFIG, rootScope, rootExcludedPrefixes, [], rootPromotionBaseline); }
   finally { if (rootsConfig) rmSync(join(cwd, rootsConfig), { force: true }); }
   let unmeasured = !rootTsc.ran;
-  let passed = inspectTscResult(rootTsc, rootScope, baseline, error, warn, wholeRepository, ['apps/pwa/'], [], rootPromotionBaseline, false, installedCompilerCanMeasure);
+  let passed = inspectTscResult(rootTsc, rootScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], rootPromotionBaseline, false, installedCompilerCanMeasure);
   if (runsPwa) {
     log(`[tsc-gate] PWA 변경 ${pwaChanged.size}개 관측 — apps/pwa/tsconfig.json 검사.`);
     const pwaTsc = checkedTsc(pwaCommand, 'apps/pwa/tsconfig.json', pwaScope, [], ['apps/pwa/'], pwaPromotionBaseline);
@@ -1312,9 +1316,9 @@ export function runGate(io: Partial<GateIo> = {}): void {
   }
   if (runsPwaEnv) {
     log(`[tsc-gate] PWA env 패스 — 루트 비시험 ${nonTestRootChanged.size}개 (Next ProcessEnv 선언 포함).`);
-    const pwaEnvTsc = checkedTsc(pwaEnvCommand, 'tsconfig.pwa-env.json', pwaEnvScope, ['apps/pwa/'], [], pwaEnvPromotionBaseline, true);
+    const pwaEnvTsc = checkedTsc(pwaEnvCommand, 'tsconfig.pwa-env.json', pwaEnvScope, rootExcludedPrefixes, [], pwaEnvPromotionBaseline, true);
     unmeasured = unmeasured || !pwaEnvTsc.ran;
-    passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, error, warn, wholeRepository, ['apps/pwa/'], [], pwaEnvPromotionBaseline, true) && passed;
+    passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], pwaEnvPromotionBaseline, true) && passed;
   }
   if (passed && installedCompilerCanMeasure && missing.includes('apps/pwa/node_modules')) {
     const quotedCwd = `'${cwd.replaceAll("'", "'\\''")}'`;

@@ -30,9 +30,8 @@ test.skipIf(process.env.ELS_READ_OWNER_TTY === '1' || !!process.stdin.isTTY)('sa
     expect(send.queued).toBe(1);
     // The in-progress answer is untouched: nothing was typed into the busy pane.
     expect(writes).toEqual([]);
-    // grep is outside the local operator scope and keeps the old refusal.
-    expect(grep.exitCode).toBe(1);
-    expect(grep.message).toContain('신원 확인 불가');
+    // TRUST-RELAX (대표 12-01): grep reads the same screen as read — inside the local operator scope now.
+    expect(grep.exitCode).toBe(0);
     busy = false;
     await server.core.drain();
     expect(writes.join('')).toContain('next message');

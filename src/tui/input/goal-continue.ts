@@ -26,10 +26,19 @@ import { debug } from '../../debug/log.js';
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from './internal-turn.js';
 import { classifyReplyTail, replyTailFromLines, type GoalContinueVerdict } from '../../chat/goal-continue-verdict.js';
 import { CONTINUE_REASON } from '../chat/continue-banner.js';
+import {
+  createActiveBlockedBanner,
+  evaluateBlockedBannerTurn,
+  type ActiveBlockedBanner,
+  type BlockedBannerTurnVerdict,
+} from '../chat/blocked-banner.js';
 import { isReadOnlyCommand } from '../../loops/orchestrator/knowhow-pack.js';
 import { isHandCellWait } from '../../seat/hand-block-pull.js';
+import { isTurnProcessWait, type ProcessWaitState } from './process-wait-wire.js';
 export { classifyReplyTail, replyTailFromLines } from '../../chat/goal-continue-verdict.js';
 export type { GoalContinueVerdict } from '../../chat/goal-continue-verdict.js';
+export { createProcessWaitTracker, isTurnProcessWait, parseProcessWaitWire, PROCESS_WAIT_WIRE_SCHEMA } from './process-wait-wire.js';
+export type { ProcessWaitEvent, ProcessWaitExitOutcome, ProcessWaitPhase, ProcessWaitState, ProcessWaitTarget, ProcessWaitTracker } from './process-wait-wire.js';
 
 export const GOAL_CONTINUE_ENV = 'ELANOUS_TUI_GOAL_CONTINUE';
 export const DEFAULT_GOAL_CONTINUE_CAP = 3;
@@ -214,6 +223,13 @@ export function isGoalContinueEnabledByEnv(env: NodeJS.ProcessEnv = process.env)
 
 // ── 배선 컨트롤러 ────────────────────────────────────────────────────────────────────
 
+export interface GoalContinueUnblockedInfo {
+  readonly causeKey?: string;
+  readonly resolution?: string;
+  readonly resolvedTools?: readonly string[];
+  readonly bannerLine?: string;
+}
+
 export interface GoalContinueDeps {
   /** H2 문 — classic `internalTurnGate.startTurnIfIdle` · next `wakeup.gate.startTurnIfIdle`. */
   startTurnIfIdle: (input: string, opts: StartTurnIfIdleOptions) => StartTurnIfIdleResult;
@@ -238,10 +254,11 @@ export interface GoalContinueDeps {
    */
   onBlocked?: (reason: BlockReason, detail: string, text?: string, cause?: HandCause) => void;
   /**
-   * NEED-HUMAN chain (11-25 05:5x): a later turn of the seat's own (a coordinator's mail, a wake) ended with the plan moving again
-   * (continue · waiting · done) — the earlier block is over, so its ✋ mark and its escalation timer must end too.
+   * NEED-HUMAN chain (11-25 05:5x) & ELN-BLOCKED-BANNER-STALE: a later turn of the seat's own ended with the plan
+   * moving again (continue · waiting · done) or the blocked cause re-verified successfully — the earlier block is over,
+   * so its ✋ mark, escalation timer, and stale «⏸ Blocked … a person is needed» TUI banner must end too.
    */
-  onUnblocked?: () => void;
+  onUnblocked?: (info?: GoalContinueUnblockedInfo) => void;
   /**
    * GOAL-BLOCK-NOT-HUMAN (rail 31) — this session is a HAND seat: a plan that ends blocked on someone else / waiting is the
    * cell waiting, never «a person is needed». No ✋ (onBlocked) — `onHandCellWait` gets the stop instead (block + work next).
@@ -275,6 +292,11 @@ export interface GoalContinueTurnEnd {
   turnId?: string;
   /** This turn's session rows (rowsOfThisTurn) — progress is judged from their dispatch results while autopilot is AUTO. */
   rows?: ReadonlyArray<ProgressRow>;
+  /**
+   * AUTO-CONTINUE-SKIP-PROCESS-WAIT: structured external runtime process-wait state correlated to this turn.
+   * Only explicit `phase === 'waiting'` from the runtime skips `planConsecutive` increment; prose/plan text never qualifies.
+   */
+  processWait?: ProcessWaitState;
 }
 
 export interface GoalContinueController {
@@ -291,6 +313,10 @@ export interface GoalContinueController {
   isArmed(): boolean;
   /** 사람이 턴을 열었다 — 연속 카운터·지문을 비운다. */
   noteHumanTurn(): void;
+  /** ELN-BLOCKED-BANNER-STALE: reconcile an active «⏸ Blocked … a person is needed» banner against a finished turn. */
+  reconcileBlockedTurn?(end: GoalContinueTurnEnd & { readonly goalComplete?: boolean }): BlockedBannerTurnVerdict | null;
+  /** Currently latched blocked banner metadata, or null when unblocked. */
+  activeBlockedBanner?(): ActiveBlockedBanner | null;
   /** classic: H2 yield port 를 감싸 «입력칸 마운트 = 판정 시점»으로 잇는다(입력칸 무접촉). */
   wrapPort(port: TextInputInternalTurnYieldPort): TextInputInternalTurnYieldPort;
 }
@@ -317,14 +343,78 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
   const retryMs = deps.retryMs ?? (Number.isFinite(retryFromEnv) && retryFromEnv >= 0 ? retryFromEnv : 10_500);
   const log = deps.log ?? ((c, e, d) => debug.log(c, e, d));
   const blockedFor = (reason: BlockReason, detail: string, text?: string, cause?: HandCause): void => { try { deps.onBlocked?.(reason, detail, text, cause); } catch { /* reporting cannot break a turn end */ } };
-  const unblocked = (): void => { try { deps.onUnblocked?.(); } catch { /* reporting cannot break a turn end */ } };
+  const unblocked = (info?: GoalContinueUnblockedInfo): void => { try { deps.onUnblocked?.(info); } catch { /* reporting cannot break a turn end */ } };
+  let activeBlock: ActiveBlockedBanner | null = null;
+  const recordBlockedBanner = (reasonCode: BlockReason, detail: string, reasonText: string, bannerLine: string, cause?: HandCause): void => {
+    activeBlock = createActiveBlockedBanner({ reasonCode, detail, reasonText, bannerLine, ...(cause ? { cause } : {}) });
+    log('tui.blocked-banner', 'shown', {
+      causeKey: activeBlock.causeKey,
+      detail: activeBlock.detail,
+      reasonCode: activeBlock.reasonCode,
+      causeTools: activeBlock.causeTools,
+    });
+  };
+  const reconcileBlockedTurn = (end: GoalContinueTurnEnd & { readonly goalComplete?: boolean }): BlockedBannerTurnVerdict | null => {
+    if (!activeBlock) return null;
+    const tail = replyTailFromLines(end.lines);
+    const planOutcome = outcomeOfPlanWire(end.plan);
+    const verdict = evaluateBlockedBannerTurn({
+      active: activeBlock,
+      failed: end.failed === true,
+      planKind: planOutcome.kind,
+      goalComplete: end.goalComplete === true,
+      rows: end.rows,
+      toolSucceeded: toolResultSucceeded,
+      replyAsksHuman: Boolean(tail && HUMAN_ACTION.test(tail)),
+      madeProgress: turnMadeProgress(end.rows ?? []),
+    });
+    if (verdict.action === 'clear') {
+      const cleared = activeBlock;
+      activeBlock = null;
+      log('tui.blocked-banner', 'cleared', {
+        causeKey: cleared.causeKey,
+        detail: cleared.detail,
+        resolution: verdict.reason,
+        resolvedTools: verdict.resolvedTools,
+        turnSucceeded: true,
+        bannerRemoved: true,
+      });
+      unblocked({
+        causeKey: cleared.causeKey,
+        resolution: verdict.reason,
+        resolvedTools: verdict.resolvedTools,
+        bannerLine: cleared.bannerLine,
+      });
+      return verdict;
+    }
+    const event = (verdict.reason === 'turn-failed' || verdict.reason === 'cause-reverify-failed' || verdict.reason === 'tool-reverify-failed')
+      ? 'reverify-failed'
+      : 'kept';
+    log('tui.blocked-banner', event, {
+      causeKey: activeBlock.causeKey,
+      detail: activeBlock.detail,
+      reason: verdict.reason,
+      failedGroups: verdict.failedGroups,
+      turnSucceeded: false,
+      bannerKept: true,
+    });
+    return verdict;
+  };
 
   const seatCapLimit = (() => {
     const raw = Number((process.env[SEAT_CAP_CONTINUE_ENV] ?? '').trim());
     return Number.isInteger(raw) && raw >= 0 && (process.env[SEAT_CAP_CONTINUE_ENV] ?? '').trim() !== '' ? raw : (deps.seatCapContinueLimit ?? DEFAULT_SEAT_CAP_CONTINUE_LIMIT);
   })();
   let seatCapConsecutive = 0;
-  type Armed = { tail: string; phrase: string; fingerprint: string; mode: 'pledge' | 'remaining' | 'seat-cap' | 'plan' | 'plan-nudge' | 'delegation-failed' | 'file-write-failed' };
+  type Armed = {
+    tail: string;
+    phrase: string;
+    fingerprint: string;
+    mode: 'pledge' | 'remaining' | 'seat-cap' | 'plan' | 'plan-nudge' | 'delegation-failed' | 'file-write-failed';
+    /** AUTO-CONTINUE-SKIP-PROCESS-WAIT: true only when structured external process-wait matched this turn. */
+    skipPlanCount?: boolean;
+    waitId?: string;
+  };
   let armed: Armed | null = null;
   let planConsecutive = 0;
   // Progress is accumulated only within this cap window, not across human turns.
@@ -388,21 +478,25 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       return { opened: false, reason: 'no-progress' };
     }
     if (mode === 'plan' || mode === 'plan-nudge') {
-      if (!autopilot && mode === 'plan' && planConsecutive >= planLimit && planWindowProgress
+      const skipPlanCount = mode === 'plan' && armed.skipPlanCount === true;
+      const waitId = armed.waitId;
+      if (!autopilot && mode === 'plan' && !skipPlanCount && planConsecutive >= planLimit && planWindowProgress
         && process.env[PLAN_CAP_AUTO_RESUME_ENV] !== '0') {
         log('tui', 'turn.auto-continue', { reason: 'plan-cap-policy-resume', n: planConsecutive, limit: planLimit });
         planConsecutive = 0;
         planWindowProgress = false;
       }
-      if (!autopilot && mode === 'plan' && planConsecutive >= planLimit) {
+      if (!autopilot && mode === 'plan' && !skipPlanCount && planConsecutive >= planLimit) {
         armed = null;
         log('tui', 'turn.auto-continue', { rejected: true, reason: 'plan-limit', n: planConsecutive, limit: planLimit });
-        deps.notify?.(`⏸ Plan still has open steps after ${planConsecutive} automatic continues — a person is needed · any key resumes`);
+        const bannerLine = `⏸ Plan still has open steps after ${planConsecutive} automatic continues — a person is needed · any key resumes`;
+        deps.notify?.(bannerLine);
         // HAND-RAISE-DOMAIN-ROUTING (live 11-27 23:0x): structured cause `plan-limit` — the auto-continue cap, not an LLM quota.
         // The 행정관 resumes it (kit/mail-route/hand-routes.yaml autoContinueCap); the line names the open steps for the leader.
         const open = lastOpenSteps.slice(0, 4).map((step) => step.replace(/\s+/gu, ' ').slice(0, 60));
-        blockedFor('HUMAN_DECISION', 'plan-limit',
-          `plan-limit · auto-continue cap ${planConsecutive}/${planLimit} (not an LLM quota)${open.length ? ` · open steps: ${open.join(' | ')}${lastOpenSteps.length > 4 ? ` +${lastOpenSteps.length - 4}` : ''}` : ''}`, 'plan-limit');
+        const detailText = `plan-limit · auto-continue cap ${planConsecutive}/${planLimit} (not an LLM quota)${open.length ? ` · open steps: ${open.join(' | ')}${lastOpenSteps.length > 4 ? ` +${lastOpenSteps.length - 4}` : ''}` : ''}`;
+        recordBlockedBanner('HUMAN_DECISION', 'plan-limit', detailText, bannerLine, 'plan-limit');
+        blockedFor('HUMAN_DECISION', 'plan-limit', detailText, 'plan-limit');
         return { opened: false, reason: 'plan-limit' };
       }
       const planResult = deps.startTurnIfIdle(mode === 'plan' ? PLAN_CONTINUE_PROMPT : PLAN_NUDGE_PROMPT,
@@ -410,9 +504,14 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       if (planResult.opened) {
         armed = null;
         continuationOpen = true;
-        if (mode === 'plan') planConsecutive += 1; else planNudged = true;
-        log('tui', 'turn.auto-continue', { opened: true, reason: mode === 'plan' ? 'plan-open' : 'plan-nudge', n: planConsecutive, limit: planLimit, turnId: planResult.turnId });
-        return { opened: true, reason: mode === 'plan' ? 'plan-open' : 'plan-nudge' };
+        if (mode === 'plan') {
+          if (!skipPlanCount) planConsecutive += 1;
+        } else {
+          planNudged = true;
+        }
+        const openReason = mode === 'plan' ? (skipPlanCount ? 'plan-open-process-wait' : 'plan-open') : 'plan-nudge';
+        log('tui', 'turn.auto-continue', { opened: true, reason: openReason, n: planConsecutive, limit: planLimit, ...(waitId ? { waitId } : {}), turnId: planResult.turnId });
+        return { opened: true, reason: openReason };
       }
       handleRejected(planResult);
       return { opened: false, reason: planResult.reason };
@@ -422,7 +521,9 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       if (!autopilot && seatCapConsecutive >= seatCapLimit) {
         armed = null;
         log('tui', 'turn.auto-continue', { rejected: true, reason: 'seat-cap-limit', n: seatCapConsecutive, limit: seatCapLimit });
-        deps.notify?.(`⏸ Seat turn cap reached ${seatCapConsecutive} times in a row — a person is needed · any key resumes`);
+        const bannerLine = `⏸ Seat turn cap reached ${seatCapConsecutive} times in a row — a person is needed · any key resumes`;
+        deps.notify?.(bannerLine);
+        recordBlockedBanner('HUMAN_DECISION', 'seat-cap-limit', 'seat-cap-limit', bannerLine);
         blockedFor('HUMAN_DECISION', 'seat-cap-limit');
         return { opened: false, reason: 'seat-cap-limit' };
       }
@@ -549,6 +650,7 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
         && isSucceededStateChange(row))) planWindowProgress = true;
       continuationOpen = false;
       if (end.failed) {
+        reconcileBlockedTurn(end);
         log('tui.goal-continue', 'decided', { rejected: true, reason: 'turn-failed' });
         return;
       }
@@ -559,6 +661,7 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       // A completed plan cannot prove delivery when a file write is still unresolved or a declared artifact is absent.
       // Preserve explicit blocked/waiting decisions and continue open plans as usual.
       if (planOutcome.kind === 'done' && (unresolvedFileWrite || missingArtifacts.length > 0)) {
+        reconcileBlockedTurn({ ...end, failed: true });
         armed = {
           tail: tail ?? '',
           phrase: 'file write failed',
@@ -568,6 +671,7 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
         log('tui.goal-continue', 'armed', { reason: 'file-write-failed', by: 'rows', missingArtifacts, unresolvedFileWrite });
         return;
       }
+      const blockVerdict = reconcileBlockedTurn(end);
       if (planOutcome.kind !== 'gap') {
         // The plan state is the verdict — the wording of the reply is only compared against it (shadow).
         const legacy = classifyReplyTail(tail);
@@ -576,7 +680,7 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
           extractedPatterns: legacy.pledge || remainingWorkTail(tail) ? ['declared-next-step'] : [],
           plan: { items: (end.plan?.steps ?? []).map((step, index) => ({ id: `s${index}`, status: step.status === 'completed' ? 'done' as const : step.status })) },
         }, { emit: log });
-        if (planOutcome.kind !== 'blocked') unblocked();
+        if (planOutcome.kind !== 'blocked' && blockVerdict === null) unblocked();
         if (planOutcome.kind === 'continue') {
           const steps = end.plan!.steps;
           lastOpenSteps = steps.filter((step) => step.status !== 'completed').map((step) => step.step);
@@ -598,7 +702,14 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
               planWindowProgress = false;
             }
           }
-          armed = { tail: tail ?? '', phrase: 'plan open', fingerprint: goalContinueFingerprint(planOutcome.step), mode: 'plan' };
+          const processWaitMatched = end.stopReason !== 'cancelled' && isTurnProcessWait(end.processWait, end.turnId);
+          armed = {
+            tail: tail ?? '',
+            phrase: 'plan open',
+            fingerprint: goalContinueFingerprint(planOutcome.step),
+            mode: 'plan',
+            ...(processWaitMatched ? { skipPlanCount: true, waitId: end.processWait!.waitId } : {}),
+          };
           return;
         }
         planConsecutive = 0;
@@ -612,8 +723,11 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
           log('tui.goal-continue', 'hand-cell-wait', { kind: planOutcome.kind, progressed, ...(planOutcome.kind === 'blocked' ? { code: planOutcome.code ?? null } : {}) });
           try { deps.onHandCellWait?.(planOutcome, progressed); } catch { /* the host's reaction cannot break a turn end */ }
         } else if (planOutcome.kind === 'blocked') {
-          deps.notify?.(`⏸ Blocked: ${planOutcome.reason || planOutcome.step} — a person is needed · any key resumes`);
-          blockedFor(planOutcome.code ?? 'HUMAN_DECISION', 'plan-blocked', planOutcome.reason || planOutcome.step, planOutcome.cause);
+          const reasonText = planOutcome.reason || planOutcome.step;
+          const bannerLine = `⏸ Blocked: ${reasonText} — a person is needed · any key resumes`;
+          deps.notify?.(bannerLine);
+          recordBlockedBanner(planOutcome.code ?? 'HUMAN_DECISION', 'plan-blocked', reasonText, bannerLine, planOutcome.cause);
+          blockedFor(planOutcome.code ?? 'HUMAN_DECISION', 'plan-blocked', reasonText, planOutcome.cause);
         }
         else if (planOutcome.kind === 'waiting') deps.notify?.(`⏳ Waiting for ${planOutcome.wake.kind} ${planOutcome.wake.target}`);
         try { if (end.plan) deps.onPlanOutcome?.(planOutcome, end.plan); } catch { /* the host's reaction cannot break a turn end */ }
@@ -653,7 +767,10 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
       planNudged = false;
       openedFingerprints.clear();
       capNotified = false;
+      activeBlock = null;
     },
+    reconcileBlockedTurn,
+    activeBlockedBanner() { return activeBlock; },
     wrapPort(port) {
       return {
         attach(requestYield) {

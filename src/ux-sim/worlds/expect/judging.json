@@ -50,6 +50,16 @@
       "expect": "green",
       "greenSince": "0.4.1 SIM-WORLD-JUDGING",
       "reason": "Mutating only hold.ttl_min in judging.yaml (0 TS changes) shifts HOLD expiration and active/expired state"
+    },
+    "judging/J-GOAL-SPEC-CORRECTION": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (GOAL-SPEC-CORRECTION)",
+      "reason": "DEV-REVIEW-COMMON post-impl producer enforces v1->v2 approval via server-bound explicit scope coordinator, refuses unapproved protected must weakening and second correction in a round, allows edge->FU freely, and preserves append-only history"
+    },
+    "judging/J-JUD-GREEN-CREDENTIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (JUD-GREEN-CREDENTIAL-E4)",
+      "reason": "Isolated --test universe proves ELANOUS_TRACK=JUD writes green, HOLD, and veto (rc=0 + by=JUD audit rows) while a non-JUD hand seat green write is refused (rc!=0)"
     }
   }
 }

@@ -63,6 +63,8 @@ export function steerFlowLines(text: string): string[] {
 export function steerJoinedFlowLines<R extends { readonly id: string }>(
   rows: readonly R[], offsets: ReadonlyMap<string, number>, text: string, marks: readonly SteerJoinMark[],
   renderPart: (rows: readonly R[], offsets: ReadonlyMap<string, number>, text: string) => string[],
+  // PERSON-UTTERANCE-FOLD/COLOR — how the joined person line draws (the screen passes the banded, folded rows).
+  personRows: (text: string) => string[] = steerFlowLines,
 ): string[] {
   if (marks.length === 0) return renderPart(rows, offsets, text);
   const lines: string[] = [];
@@ -73,7 +75,7 @@ export function steerJoinedFlowLines<R extends { readonly id: string }>(
       if (at !== undefined) shifted.set(row.id, Math.max(0, at - segment.textStart));
     }
     lines.push(...renderPart(segment.rows, shifted, segment.text));
-    if (segment.steer !== undefined) lines.push(...steerFlowLines(segment.steer));
+    if (segment.steer !== undefined) lines.push(...personRows(segment.steer));
   }
   return lines;
 }

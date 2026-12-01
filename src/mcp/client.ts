@@ -96,6 +96,17 @@ export interface McpCallMeta extends Record<string, unknown> {
   elanousRunId?: string;
 }
 
+/** A JSON-RPC notification emitted by a subscribed external MCP server (no `id` field). */
+export interface McpServerNotification {
+  readonly serverId: string;
+  readonly method: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly receivedAt: string;
+  readonly sequence: number;
+}
+
+export type McpNotificationHandler = (notification: McpServerNotification) => void | Promise<void>;
+
 /** The remote server answered with a JSON-RPC `error` envelope.
  *
  *  ⛔⭐ **「서버가 안 된다고 했다」와 「서버에 못 닿았다」는 다른 값이다.**
@@ -358,9 +369,28 @@ function ssePayloadMatchesId(payload: string, expectedId: number): boolean {
   }
 }
 
+function ssePayloadNotification(payload: string): { method: string; params?: unknown } | undefined {
+  try {
+    const msg = JSON.parse(payload) as { method?: unknown; params?: unknown; id?: unknown };
+    if (
+      msg &&
+      typeof msg === 'object' &&
+      !Array.isArray(msg) &&
+      typeof msg.method === 'string' &&
+      !Object.prototype.hasOwnProperty.call(msg, 'id')
+    ) {
+      return { method: msg.method, params: msg.params };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function takeMatchingSseEvent(
   buf: string,
   expectedId: number,
+  onNotification?: (method: string, params: unknown) => void,
 ): { payload?: string; rest: string } {
   let rest = buf;
   for (;;) {
@@ -368,8 +398,13 @@ function takeMatchingSseEvent(
     if (!next) return { rest };
     rest = next.rest;
     const payload = sseDataPayload(next.event);
-    if (payload && ssePayloadMatchesId(payload, expectedId)) {
+    if (!payload) continue;
+    if (ssePayloadMatchesId(payload, expectedId)) {
       return { payload, rest };
+    }
+    const notification = ssePayloadNotification(payload);
+    if (notification) {
+      onNotification?.(notification.method, notification.params);
     }
   }
 }
@@ -378,10 +413,11 @@ function extractSseJsonRpcById(
   body: string,
   expectedId: number,
   notMcp: (detail: string) => Error,
+  onNotification?: (method: string, params: unknown) => void,
 ): string {
   const padded =
     body.endsWith('\n\n') || body.endsWith('\r\n\r\n') ? body : `${body}\n\n`;
-  const taken = takeMatchingSseEvent(padded, expectedId);
+  const taken = takeMatchingSseEvent(padded, expectedId, onNotification);
   if (!taken.payload) {
     throw notMcp('SSE body had no matching JSON-RPC response');
   }
@@ -393,6 +429,7 @@ async function readSseJsonRpcFromStream(
   expectedId: number,
   signal: AbortSignal,
   notMcp: (detail: string) => Error,
+  onNotification?: (method: string, params: unknown) => void,
 ): Promise<string> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
@@ -412,7 +449,7 @@ async function readSseJsonRpcFromStream(
       if (value && value.byteLength > 0) {
         buf += decoder.decode(value, { stream: !done });
       }
-      const taken = takeMatchingSseEvent(buf, expectedId);
+      const taken = takeMatchingSseEvent(buf, expectedId, onNotification);
       buf = taken.rest;
       if (taken.payload) {
         cancelReader();
@@ -423,6 +460,7 @@ async function readSseJsonRpcFromStream(
         const last = takeMatchingSseEvent(
           buf.endsWith('\n\n') || buf.endsWith('\r\n\r\n') ? buf : `${buf}\n\n`,
           expectedId,
+          onNotification,
         );
         if (last.payload) return last.payload;
         throw notMcp('SSE stream ended without a matching JSON-RPC response');
@@ -530,6 +568,10 @@ export interface McpClientOpts {
   oauthTokenEndpoint?: string;
   /** Environment-variable name containing a static HTTP Bearer token fallback. */
   bearerTokenEnv?: string;
+  /** Initial notification subscriber for server-emitted JSON-RPC notifications (e.g. notifications/resources/updated). */
+  onNotification?: McpNotificationHandler;
+  /** Clock factory for notification timestamps (DI for tests). */
+  now?: () => number;
 }
 
 // ─── Internal shapes ─────────────────────────────────────────────
@@ -613,7 +655,10 @@ export class McpClient {
     oauthStorePath?: string;
     oauthRedirectUri?: string;
     bearerTokenEnv?: string;
+    now: () => number;
   };
+  private readonly notificationHandlers = new Set<McpNotificationHandler>();
+  private notificationSequence = 0;
   /** Issuer learned from RFC 9728 discovery — storage key for this connection. */
   private oauthIssuer: string | null = null;
   private oauthTokenEndpoint: string | null = null;
@@ -675,7 +720,11 @@ export class McpClient {
       oauthStorePath: opts.oauthStorePath,
       oauthRedirectUri: opts.oauthRedirectUri,
       bearerTokenEnv: opts.bearerTokenEnv?.trim() || undefined,
+      now: opts.now ?? Date.now,
     };
+    if (opts.onNotification) {
+      this.notificationHandlers.add(opts.onNotification);
+    }
     this.oauthIssuer = opts.oauthIssuer?.trim() || null;
     this.oauthTokenEndpoint = opts.oauthTokenEndpoint?.trim() || null;
   }
@@ -745,6 +794,26 @@ export class McpClient {
     return {
       ...result,
       contents: Array.isArray(result?.contents) ? result.contents : [],
+    };
+  }
+
+  /** Subscribe to `notifications/resources/updated` for a specific resource URI (MCP resources/subscribe). */
+  async subscribeResource(uri: string): Promise<void> {
+    this.requireReady('subscribeResource');
+    await this.send('resources/subscribe', { uri });
+  }
+
+  /** Unsubscribe from `notifications/resources/updated` for a specific resource URI (MCP resources/unsubscribe). */
+  async unsubscribeResource(uri: string): Promise<void> {
+    this.requireReady('unsubscribeResource');
+    await this.send('resources/unsubscribe', { uri });
+  }
+
+  /** Register a listener for server-emitted JSON-RPC notifications (stdio lines and HTTP SSE events). */
+  onNotification(handler: McpNotificationHandler): () => void {
+    this.notificationHandlers.add(handler);
+    return () => {
+      this.notificationHandlers.delete(handler);
     };
   }
 
@@ -1382,12 +1451,14 @@ export class McpClient {
             opts.expectedId,
             controller.signal,
             (detail) => this.notMcp(detail),
+            (method, params) => this.dispatchInboundNotification(method, params),
           );
         } else if (isSse && opts.expectResult && typeof opts.expectedId === 'number') {
           text = extractSseJsonRpcById(
             await raceAbort(res.text(), controller.signal),
             opts.expectedId,
             (detail) => this.notMcp(detail),
+            (method, params) => this.dispatchInboundNotification(method, params),
           );
         } else {
           text = await raceAbort(res.text(), controller.signal);
@@ -1465,10 +1536,7 @@ export class McpClient {
     const hasId = Object.prototype.hasOwnProperty.call(msg, 'id');
     if (hasMethod) {
       if (!hasId) {
-        this.opts.logger('mcp.client.notification-dropped', {
-          id: this.opts.id,
-          method: msg.method,
-        });
+        this.dispatchInboundNotification(msg.method!, msg.params);
         return;
       }
       // 서버가 «자기 쪽에서 시작한» 요청. ⚠️ params 를 통째로 싣지 않는다 —
@@ -1508,6 +1576,52 @@ export class McpClient {
       p.reject(new McpServerError(msg.error.code, msg.error.message));
     } else {
       p.resolve(msg.result);
+    }
+  }
+
+  private dispatchInboundNotification(method: string, params: unknown): void {
+    if (this.notificationHandlers.size === 0) {
+      this.opts.logger('mcp.client.notification-dropped', {
+        id: this.opts.id,
+        method,
+      });
+      return;
+    }
+    const sequence = ++this.notificationSequence;
+    const normalizedParams: Readonly<Record<string, unknown>> =
+      params && typeof params === 'object' && !Array.isArray(params)
+        ? (params as Record<string, unknown>)
+        : {};
+    const notification: McpServerNotification = {
+      serverId: this.opts.id,
+      method,
+      params: normalizedParams,
+      receivedAt: new Date(this.opts.now()).toISOString(),
+      sequence,
+    };
+    this.opts.logger('mcp.client.notification-received', {
+      id: this.opts.id,
+      method,
+      sequence,
+    });
+    for (const handler of [...this.notificationHandlers]) {
+      try {
+        void Promise.resolve(handler(notification)).catch((err) => {
+          this.opts.logger('mcp.client.notification-handler-error', {
+            id: this.opts.id,
+            method,
+            sequence,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        });
+      } catch (err) {
+        this.opts.logger('mcp.client.notification-handler-error', {
+          id: this.opts.id,
+          method,
+          sequence,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 

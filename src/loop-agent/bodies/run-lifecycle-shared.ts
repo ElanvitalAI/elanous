@@ -2,6 +2,7 @@
 // (<stateRoot>/run-ledger/*.jsonl) and one over the RES pregate evidence mirrors. Pure parsing lives here so the three
 // bodies classify the same facts the same way; every reader returns null («unknown») when its source cannot be read —
 // never an empty list that would read as «0».
+import { pregateEvidenceDir, pregateLaneDir, scanPregateLaneSummaries } from '../../kit/receipt/index.js';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -94,37 +95,13 @@ export interface PregateSummary {
   readonly stages: readonly string[];
 }
 
-const DIR_RE = /^(\d+|x)-([0-9a-f]{6,40})-([a-z0-9]+)(?:-(\d{6}))?$/u;
-
 /** One evidence lane (PREGATE-RED or PREGATE-GREEN) since `sinceMs`. null = the lane cannot be read. */
 export function scanPregateLane(laneDir: string, sinceMs: number): PregateSummary[] | null {
-  let names: string[];
-  try { names = readdirSync(laneDir); } catch { return null; }
-  const byId = new Map<string, PregateSummary>();
-  for (const name of names) {
-    const m = DIR_RE.exec(name);
-    if (!m) continue;
-    const dir = join(laneDir, name);
-    let at: number;
-    try { at = statSync(dir).mtimeMs; } catch { continue; }
-    if (at < sinceMs) continue;
-    const id = `${m[1]}-${m[2]}-${m[3]}`;
-    const prev = byId.get(id);
-    if (prev && prev.at >= at) continue;
-    let j: Record<string, unknown> = {};
-    try { j = JSON.parse(readFileSync(join(dir, 'SUMMARY.json'), 'utf8')) as Record<string, unknown>; } catch { /* a dir without SUMMARY still names pr/head/host */ }
-    byId.set(id, {
-      id, dir, pr: m[1] === 'x' ? null : Number(m[1]), head: typeof j.head === 'string' ? j.head : m[2]!, host: typeof j.host === 'string' ? j.host : m[3]!, at,
-      status: typeof j.status === 'string' ? j.status : '?', mode: typeof j.mode === 'string' ? j.mode : null,
-      minutes: typeof j.minutes === 'number' ? j.minutes : null,
-      stages: Array.isArray(j.stages) ? j.stages.filter((s): s is string => typeof s === 'string') : [],
-    });
-  }
-  return [...byId.values()].sort((a, b) => b.at - a.at);
+  return scanPregateLaneSummaries(laneDir, sinceMs);
 }
 
-export const pregateEvidenceRoot = (seatState = seatStateRoot()): string => join(seatState, 'RES', 'evidence');
-export const pregateLane = (lane: 'PREGATE-RED' | 'PREGATE-GREEN', seatState = seatStateRoot()): string => join(pregateEvidenceRoot(seatState), lane);
+export const pregateEvidenceRoot = (seatState = seatStateRoot()): string => pregateEvidenceDir(seatState);
+export const pregateLane = (lane: 'PREGATE-RED' | 'PREGATE-GREEN', seatState = seatStateRoot()): string => pregateLaneDir(lane, seatState);
 
 /** Admitted pregate hosts from RES/PREGATE-HOSTS.json (fallback = the hardcoded local lanes). */
 export function admittedPregateHosts(seatState = seatStateRoot(), nowMs = Date.now()): string[] {

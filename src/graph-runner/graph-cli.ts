@@ -713,7 +713,9 @@ export function registerGraphCommands(program: Command, runsDeps: {
           throw new Error('--file cannot change the graph path of a snapshot run (이 런은 시작 때 그래프 사본이 있다 — --file 대신 --use-current-graph)');
         }
         const from = opts.fromVisit ? undefined : opts.from ?? (saved.status === 'failed' ? [...saved.nodes].reverse().find((node) => !node.ok)?.nodeId : undefined);
-        // The generic resume has no owner window: a restart that would reach owner approval is refused.
+        // The generic resume binds no owner window: only restarts beginning AT the owner-approval
+        // node are refused up front. Earlier pre-approval failures (e.g. materialize) still execute
+        // via generic resume; if they later reach approval, runtime refuses with UNTRUSTED_RESUME.
         const trustedOnly = genericResumeApprovalRefusal(saved, opts.fromVisit
           ? saved.nodes.find(node => node.executionId === opts.fromVisit)?.nodeId : from);
         if (trustedOnly) throw new Error(trustedOnly);

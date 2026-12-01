@@ -53,6 +53,22 @@ export function applyIterationVars(body: string, item: unknown, index: number): 
     .replace(/\$item\b/g, itemStr);
 }
 
+/** The v1 failure text for item `index` — shared with the graph `map` lowering (GRAPH-MAP-GENERAL) so both
+ *  runtimes report the identical error: a thrown runner → `failed: <msg>`, a non-zero exit → `exit N[: stderr]`. */
+export function iterationFailureMessage(
+  index: number,
+  failure: { readonly thrown?: string; readonly exitCode?: number; readonly stderr?: string; readonly fallback?: string },
+): string {
+  if (failure.thrown !== undefined) return `iteration[${index}] failed: ${failure.thrown}`;
+  if (failure.exitCode !== undefined) {
+    return `iteration[${index}] exit ${failure.exitCode}${failure.stderr ? `: ${failure.stderr.slice(0, stderrExcerptChars)}` : ''}`;
+  }
+  return `iteration[${index}] failed: ${failure.fallback ?? 'no result recorded'}`;
+}
+
+// 출처: Node-catalog N1.3 (2026-05-11) v1 — 실패 메시지에 싣는 stderr 발췌 길이
+const stderrExcerptChars = 500;
+
 export async function executeIterationNode(
   node: IterationNode,
   ctx: NodeExecContext,
@@ -92,7 +108,7 @@ export async function executeIterationNode(
       return {
         ok: false,
         output: collected,
-        error: `iteration[${i}] failed: ${err instanceof Error ? err.message : String(err)}`,
+        error: iterationFailureMessage(i, { thrown: err instanceof Error ? err.message : String(err) }),
         durationMs: Date.now() - startedAt,
       };
     }
@@ -100,7 +116,7 @@ export async function executeIterationNode(
       return {
         ok: false,
         output: collected,
-        error: `iteration[${i}] exit ${r.exitCode}${r.stderr ? `: ${r.stderr.slice(0, 500)}` : ''}`,
+        error: iterationFailureMessage(i, { exitCode: r.exitCode, stderr: r.stderr }),
         durationMs: Date.now() - startedAt,
       };
     }

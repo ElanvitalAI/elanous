@@ -1,0 +1,127 @@
+# 메모리 집사 (memory-steward · 주소 MEMORY-STEWARD) — LOOP-AGENT v3 YAML definition (MEMORY-STEWARD-LOOP · 0.4.2 P0).
+# Out-of-turn sleep-time memory consolidation & canary recall verification across coordinator seats (OP · BRD · TC · JUD).
+# A PLUGIN (대표 11-28 08:4x): this file is an instance of the shared executor kind `memory-steward.observe`
+# (src/loop-agent/v3/memory-steward-kind.ts ⊕ src/kit/memory-steward) — no agent-specific TS. Its vocabulary (target seats ·
+# archive dir · lock file · card kind) lives in graphs/policies/memory-steward.yaml (`memory_steward.pack`).
+# Schema: src/loop-agent/v3/agent-yaml.ts · executor: src/loop-agent/v3/supervisor.ts · lint: eln loop agent lint memory-steward
+# The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/memory-steward-agent.yaml
+# is only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen memory-steward).
+apiVersion: elanous/loop-agent@3
+manifest:
+  name: memory-steward
+  version: 1.0.0
+  description: "조율자(OP·BRD·TC·JUD) 기억 저장소를 턴 밖에서 주기적으로 수면 정리한다 — 중복 카드 합치기(N→1)·대체/만료 카드 무효화·상한 내 MEMORY.md 재작성·카나리 회상 검증(≥0.95) · 읽기/쓰기 실패 시 원본 보존 롤백"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [memory-steward.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate]
+    facts: []
+  provides:
+    agent: memory-steward
+    kpis: [canary_recall_hit_rate, stale_cards]
+    nodes: []   # tier ② is the shared kind memory-steward.observe — nothing agent-specific
+identity:
+  id: memory-steward
+  address: MEMORY-STEWARD
+  rank: supervisor
+  soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+rights: { profile: coordinator }
+supervisor:
+  duty: escalation-parent
+# LOOP-AGENT-SPACE: a member of the SUP space (infra loop agent) · L0 = OP by duty
+space: SUP
+memory_steward:
+  pack: memory-steward   # graphs/policies/memory-steward.yaml — seats · archive dir · lock file · card kind
+# v2 card fields that live only here — graphs/loop-agents/memory-steward/goal.yaml is GENERATED from this file
+card:
+  name: 메모리 집사
+  role: &purpose 조율자 자리 기억 저장소를 턴 밖에서 수면 정리한다 — 중복 카드는 정보 손실 없이 하나로 합치고, 대체·만료된 지시는 무효화·격리하며, MEMORY.md 코어 블록을 줄·바이트 상한 안으로 유지하고, 카나리 회상 퀴즈로 0.95 이상 적중과 낡은 카드 노출 0을 확인한다
+  temperament: &voice 짧고 숫자로 말한다. 자리별 중복 합침 수 · 대체/만료 격리 수 · 카나리 적중률 · 낡은 노출 수 · 실패 원인을 한 줄로 보고한다
+  values: &values
+    - 유효한 정보를 한 줄도 잃지 않는다 — 중복 합침 시 고유 내용과 링크를 보존한다
+    - 실패하면 기존 카드를 그대로 둔다 — 읽기 실패는 중단, 쓰기 실패는 원자 롤백한다
+    - 턴 안에서 돌지 않는다 — 수면 정리는 턴 밖 루프에서만 실행한다
+    - 대체되거나 만료된 지시는 색인과 회상에 노출하지 않는다
+  subject: 조율자(OP · BRD · TC · JUD) 자리 기억 저장소(카드 파일 · MEMORY.md 코어 블록 · 카나리 회상 퀴즈)
+  actions:
+    - consolidate
+    - alert-card
+  wake_events:
+    - 주기 수면 정리 (max_wait 60분)
+    - 집사 상태 파일 변경
+  voice_role: coordinator
+  fallback_seat: OP
+goal: "카나리 회상 적중률 ≥ 0.95 · 낡은/대체/만료 카드 노출 0 · 모든 조율자 자리 MEMORY.md 코어 블록 상한 준수"
+policies:   # tier ① — the loop numbers (the kind reads them through pn() · the vocabulary lives in the pack)
+  canary_recall_hit_rate_min: 0.95   # KPI: post-consolidation canary recall hit rate floor
+  stale_cards_max: 0                 # KPI: superseded/expired/duplicate cards exposed after consolidation
+  core_block_max_lines: 200          # MEMORY.md line cap (same as SEAT_MEMORY_INDEX_MAX_LINES)
+  core_block_max_bytes: 25000        # MEMORY.md byte cap (same as SEAT_MEMORY_INDEX_MAX_BYTES)
+  lock_stale_sec: 120                # per-seat lock age after which a crashed run is recovered cleanly
+  max_card_bytes: 32768              # guard against oversized cards (preserved untouched with warning)
+  max_seats_per_tick: 8              # bounded seats consolidated per tick
+  dedup_similarity_floor: 0.85       # token Jaccard floor for merging near-identical duplicate cards of the same type
+  max_per_tick: 10                   # max actions per tick (up to max_seats_per_tick consolidations + alert)
+  cooldown_min: 5                    # minimum interval between consolidation runs on the same seat target
+  escalate_after_min: 60             # KPI breach lasting this long → one L0 card
+  heartbeat_every_min: 60            # hourly sleep-time consolidation cadence
+  subject_lost_ticks: 2              # pack unreadable this many ticks → L0 alert
+kpis:
+  - { name: canary_recall_hit_rate, at_least: $policies.canary_recall_hit_rate_min, unit: "비율", from: { file: memory-steward.json, path: kpi.canary_recall_hit_rate } }
+  - { name: stale_cards, at_most: $policies.stale_cards_max, unit: "장", from: { file: memory-steward.json, path: kpi.stale_cards } }
+done_when:
+  - "대상 자리마다 중복 카드 합치기(N→1) · 대체/만료 카드 격리 · 상한 내 MEMORY.md 재작성 완료"
+  - "카나리 회상 적중률 ≥ canary_recall_hit_rate_min 및 stale_cards ≤ stale_cards_max"
+never_auto: &never
+  - "유효한 최신 지시·사실 카드 삭제"
+  - "읽기·쓰기 실패 상태에서 기존 카드 덮어쓰기 또는 부분 기록 방치"
+  - "비밀 패턴(토큰·키·암호) 본문 기록"
+  - "대화 턴 안 직접 실행 (턴 밖 수면 루프 전용)"
+soul:
+  purpose: *purpose
+  values: *values
+  do_not: *never
+  voice: *voice
+  serves:
+    - "OP · BRD · TC · JUD — 조율자 자리 기억 위생과 코어 블록 상한"
+    - "OP (L0) — 카나리 적중률 미달·실패 경보"
+wake:
+  registered_as: memory-steward-agent
+  trigger:
+    condition:
+      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/loop-agents/memory-steward/wake.signal"}]}
+      cooldown_min: 5
+      max_wait_min: 60
+      on_max_wait: fire
+  failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [300] }
+body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)
+  entry_node: observe
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: observe, kind: memory-steward.observe, max_visits: 1 }
+    - { node_id: act, kind: loop-agent.act, max_visits: 1 }
+    - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
+    - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: observe, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
+    - { from: act, on: outcome, map: { ok: learn } }
+    - { from: learn, on: outcome, map: { ok: judge } }
+    - { from: judge, on: outcome, map: { ok: finish } }
+    - { from: finish, on: outcome, map: { ok: done } }
+voice:
+  channel: loop:memory-steward
+  speak_on: [kpi-breach, kpi-recovered, subject-lost]
+  mail: l0-only
+  per_hour_max: 2
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, L1, shadow, off]

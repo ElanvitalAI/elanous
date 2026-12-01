@@ -9,7 +9,11 @@ import { decideArbiterCheck, decideFence, fileLeaseStore, parseLease, probeReach
 let dir = '';
 let clock = 1_000_000;
 const opRequests: Array<{ key: string; text: string }> = [];
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'hq-lease-')); clock = 1_000_000; opRequests.length = 0; });
+// Emergency partial promotions run by a holder heartbeat (never the real runbook in tests).
+const promotions: Array<[string, boolean]> = [];
+const [OLD_HQ, STANDBY] = ['mbp', 'node-b'] as const;
+let promoteImpl: (host: string, apply: boolean) => { ok: boolean; apply: boolean; host: string; lines: Array<{ step: string; status: 'ready' | 'done' | 'failed'; measurement: string; command: string }> } = (host, apply) => ({ ok: true, apply, host, lines: [] });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'hq-lease-')); clock = 1_000_000; opRequests.length = 0; promotions.length = 0; promoteImpl = (host, apply) => ({ ok: true, apply, host, lines: [] }); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** In-memory arbiter store with a switch for «unreachable». */
@@ -38,7 +42,8 @@ const logs: Array<[string, string]> = [];
 const log = ((category: string, event: string) => { logs.push([category, event]); }) as never;
 function deps(me: string, store: LeaseStore, ssh: FakeSsh) {
   return { config: { hostName: me, arbiter: 'cloud-vm', standby: 'node-b', ttlSeconds: 1500 }, store, ssh, probe: fakeProbe(ssh.reachable), hostPath: join(dir, 'host'), localPath: join(dir, `${me}.json`), now: () => clock, log,
-    opRequest: (request: { key: string; text: string }) => { const created = !opRequests.some((row) => row.key === request.key); if (created) opRequests.push(request); return { key: request.key, created }; } };
+    opRequest: (request: { key: string; text: string }) => { const created = !opRequests.some((row) => row.key === request.key); if (created) opRequests.push(request); return { key: request.key, created }; },
+    promote: (host: string, apply: boolean) => { promotions.push([host, apply]); return promoteImpl(host, apply); }, promotionMarkerDir: join(dir, `${me}-markers`) };
 }
 
 describe('HQ host-local identity', () => {
@@ -362,12 +367,12 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
     }
   });
 
-  test('arbiter default files one OP seat request (not a CEO card) at streak 3 without changing the lease', () => {
+  test('autoPromote.enabled=false files one OP seat request (not a CEO card) at streak 3 without changing the lease', () => {
     const store = memStore();
     hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
     const base = deps('cloud-vm', store, fakeSsh(new Set()));
     const proposalLogs: Array<[string, string]> = [];
-    const arbiter = { ...base, promote: () => { throw new Error('default must not promote'); },
+    const arbiter = { ...base, config: { ...base.config, autoPromote: { enabled: false } }, promote: () => { throw new Error('opt-out must not promote'); },
       log: ((category: string, event: string) => { proposalLogs.push([category, event]); }) as typeof base.log };
     for (let i = 1; i <= 4; i++) {
       clock += 600;
@@ -380,40 +385,59 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
     expect(proposalLogs.filter(([category, event]) => category === 'hq.arbiter' && event === 'promote-proposed')).toHaveLength(2);
   });
 
-  test('arbiter opt-in calls promote on configured streak and retains the existing takeover behavior', () => {
+  test('default (CEO 12-01) moves the lease at streak 3 on dual detection; the arbiter never runs the runbook, the new holder heartbeat runs it once', () => {
     const store = memStore();
-    hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
-    const base = deps('cloud-vm', store, fakeSsh(new Set()));
-    const calls: Array<[string, boolean]> = [];
-    const arbiter = { ...base, config: { ...base.config, autoPromote: { enabled: true, streak: 4 } },
-      promote: (host: string, apply: boolean) => { calls.push([host, apply]); return { ok: true, apply, host, lines: [] }; } };
-    for (let i = 1; i <= 4; i++) {
+    hqLease('acquire', deps(OLD_HQ, store, fakeSsh(new Set())));
+    const arbiter = deps('cloud-vm', store, fakeSsh(new Set()));
+    for (let i = 1; i <= 3; i++) {
       clock += 600;
-      hqHeartbeat(deps('node-b', store, fakeSsh(new Set())));
-      expect(hqArbiterCheck(arbiter)).toMatchObject({ promoted: i === 4, streak: i });
-      expect(calls).toHaveLength(i === 4 ? 1 : 0);
+      hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())));
+      expect(hqArbiterCheck(arbiter)).toMatchObject({ promoted: i === 3, streak: i });
     }
-    expect(calls).toEqual([['node-b', true]]);
-    expect(parseLease(store.raw)).toMatchObject({ holder: 'node-b', generation: 2 });
+    expect(parseLease(store.raw)).toMatchObject({ holder: STANDBY, generation: 2, promotedFrom: OLD_HQ });
+    expect(promotions).toEqual([]);
+    expect(logs).toContainEqual(['hq.arbiter', 'lease-moved']);
+    clock += 120;
+    expect(hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())))).toMatchObject({ outcome: 'renewed', generation: 2, partialPromotion: { ok: true } });
+    expect(promotions).toEqual([[STANDBY, true]]);
+    clock += 120;
+    expect(hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())))).toMatchObject({ outcome: 'renewed', partialPromotion: { ok: true, skipped: 'already promoted for this generation' } });
+    expect(promotions).toHaveLength(1);
+    expect(opRequests).toEqual([]);
   });
 
-  test('a failed promotion runbook is never reported as promoted and files an OP request', () => {
-    for (const promote of [() => { throw new Error('runbook failed'); }, () => ({ ok: false, apply: true, host: 'node-b', lines: [{ step: '② stop', status: 'failed' as const, measurement: 'ssh refused', command: 'x' }] })]) {
+  test('a planned acquire (no promotedFrom) never triggers the emergency runbook', () => {
+    const store = memStore();
+    hqLease('acquire', deps(STANDBY, store, fakeSsh(new Set())));
+    clock += 120;
+    const beat = hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())));
+    expect(beat.outcome).toBe('renewed');
+    expect('partialPromotion' in beat).toBe(false);
+    expect(promotions).toEqual([]);
+  });
+
+  test('a failed emergency runbook is never reported as promoted, files one OP request, and is not retried over newer writes', () => {
+    for (const failure of [() => { throw new Error('runbook failed'); }, () => ({ ok: false, apply: true, host: STANDBY, lines: [{ step: '② mirror freshness', status: 'failed' as const, measurement: 'mirror missing', command: 'x' }] })]) {
+      promoteImpl = failure as typeof promoteImpl;
+      promotions.length = 0; opRequests.length = 0;
       const store = memStore();
-      hqLease('acquire', deps('mbp', store, fakeSsh(new Set())));
-      const base = deps('cloud-vm', store, fakeSsh(new Set()));
-      const arbiter = { ...base, config: { ...base.config, autoPromote: { enabled: true, streak: 1 } }, promote };
+      hqLease('acquire', deps(OLD_HQ, store, fakeSsh(new Set())));
+      const arbiter = { ...deps('cloud-vm', store, fakeSsh(new Set())), config: { hostName: 'cloud-vm', arbiter: 'cloud-vm', standby: STANDBY, ttlSeconds: 1500, autoPromote: { streak: 1 } } };
       clock += 600;
-      hqHeartbeat(deps('node-b', store, fakeSsh(new Set())));
-      logs.length = 0; opRequests.length = 0;
-      const outcome = hqArbiterCheck(arbiter);
-      expect(outcome).toMatchObject({ ok: true, promoted: false, streak: 1 });
-      expect(outcome.runbookFailed).toBeTruthy();
-      expect(parseLease(store.raw)).toMatchObject({ holder: 'node-b', generation: 2 });
+      hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())));
+      expect(hqArbiterCheck(arbiter)).toMatchObject({ ok: true, promoted: true, streak: 1 });
+      logs.length = 0;
+      clock += 120;
+      const beat = hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())));
+      expect(beat).toMatchObject({ outcome: 'renewed', partialPromotion: { ok: false } });
       expect(logs).toContainEqual(['hq.arbiter', 'promote-runbook-failed']);
       expect(logs).not.toContainEqual(['hq.lease', 'promoted']);
       expect(opRequests).toHaveLength(1);
-      expect(opRequests[0]!.key).toBe('hq:promote-failed:node-b:2');
+      expect(opRequests[0]!.key).toBe(`hq:promote-failed:${STANDBY}:2`);
+      clock += 120;
+      expect(hqHeartbeat(deps(STANDBY, store, fakeSsh(new Set())))).toMatchObject({ partialPromotion: { ok: false } });
+      expect(promotions).toHaveLength(1);
+      rmSync(join(dir, `${STANDBY}-markers`), { recursive: true, force: true });
     }
   });
 
@@ -451,8 +475,10 @@ describe('quorum (OP 08:40 rule ①②③)', () => {
 
   test('fence runs only for the holder; no lease → skip', () => {
     expect(decideFence({ me: 'mbp', now: 1, local: {}, record: null })).toMatchObject({ run: false, reason: 'no-lease' });
-    const record = { holder: 'mbp', generation: 3, acquiredAt: 0, renewedAt: 0, ttlSeconds: 1500 };
+    const record = { holder: 'mbp', generation: 3, acquiredAt: 0, renewedAt: 1, ttlSeconds: 1500 };
     expect(decideFence({ me: 'mbp', now: 1, local: {}, record })).toMatchObject({ run: true, generation: 3 });
+    // CEO 12-01 handback: a released lease (renewedAt 0) still names its last holder but no longer lets it write.
+    expect(decideFence({ me: 'mbp', now: 1, local: {}, record: { ...record, renewedAt: 0 } })).toMatchObject({ run: false, reason: 'not-holder', holder: 'mbp' });
     expect(decideFence({ me: 'node-b', now: 1, local: { holder: 'node-b', generation: 2 }, record })).toMatchObject({ run: false, reason: 'not-holder' });
   });
 

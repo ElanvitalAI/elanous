@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HANDS-ACTIVE-POOL-WIRE-ENFORCE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HANDS-ACTIVE-POOL-WIRE",
+      "reason": "DSP hand-steward enforces hands.yaml active_pool: 0 assignments to IDLE terra/codex hands, caps eln hand tabs to grok 2 + or-glm 2 with per-host spread, and keeps Claude Code / agy main hands unrestricted across seeds 1-5 on both engines"
+    }
+  }
+}

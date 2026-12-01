@@ -6,7 +6,7 @@
  * (no relaunch) — once per directive, and back when the next cell is easy.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getSessionProvider, setSessionProvider } from '../tui-client/session-provider.js';
@@ -16,6 +16,7 @@ import { seatAssign, type SeatAssignDeps } from './seat-assign.js';
 
 import { resetLlmAccountPackCache } from '../kit/resource-facts/llm-accounts.js';
 import { resetLlmDecisionCache } from '../kit/resource-facts/llm-decide.js';
+import { llmAccountsViewYaml } from '../kit/resource-facts/llm-pack.js';
 
 const root = mkdtempSync(join(tmpdir(), 'model-by-difficulty-'));
 // Hermetic pack: the repo pack, no live overlay, an empty ledger (the host's ~/.elanous never decides a test).
@@ -24,7 +25,7 @@ const savedEnv: Record<string, string | undefined> = {};
 beforeAll(() => {
   for (const k of PACK_ENV) savedEnv[k] = process.env[k];
   const dir = join(root, 'policy'); mkdirSync(dir, { recursive: true });
-  copyFileSync(join(import.meta.dir, '../../graphs/policies/llm-accounts.yaml'), join(dir, 'pack.yaml'));
+  writeFileSync(join(dir, 'pack.yaml'), llmAccountsViewYaml());
   process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'pack.yaml'); process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(dir, 'no-overlay.yaml');
   process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl'); process.env.ELANOUS_STATE_DIR = join(root, 'state');
   resetLlmAccountPackCache(); resetLlmDecisionCache();

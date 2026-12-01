@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TRIG-FORECAST-GH-BUDGET, module: src/ux-sim/sim-world/supervisors/trigger-pred-v2.ts }
+  - { id: TRIG-PRED-V2-DEFG, module: src/ux-sim/sim-world/supervisors/trigger-pred-v2.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-UI-COMPOSITE": {
+      "expect": "green",
+      "greenSince": "ELS-UI-COMPOSITE (this PR)",
+      "reason": "6 pure-YAML market composites (price-tile, chain-graph-view, event-ribbon, approval-card, screen-table, attractiveness-gauge) expand with prop defaults, slots, map, when, and fail-closed required prop checks across 5 seeds on legacy+graph engines"
+    }
+  }
+}

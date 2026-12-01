@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SEAT-DELIVER-CAPABILITY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SEAT-DELIVER-CAPABILITY (this PR)",
+      "reason": "seat.deliver@1 capability delivers and confirms input via the single els HTTP API adapter with durable delivery receipt and 0 legacy pane-say.sh/seat-send.py calls across 5 seeds on legacy+graph engines"
+    }
+  }
+}

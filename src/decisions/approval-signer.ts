@@ -1,3 +1,4 @@
+import { crownDigestCardRef } from '../op-context-bus/crown-digest-card.js';
 // RELEASE-HUMAN-PROOF-TRUST-ROOT (대표 11-28 13:3x YES · seat-state/OP/evidence/20261128/DESIGN-TRUST-ROOT.md).
 // S: critpath verifies an ed25519 proof over the approval binding, but nobody signed — every TG approval stayed «unverified».
 // C: a `decided human` row is writable by any same-UID seat, so the row alone must never open an irreversible publish.
@@ -39,6 +40,8 @@ export interface SignerOptions {
   now?: () => Date;
   /** OP alert (one line · no key material). Default: OP mail from RELEASE-PROOF, once per key. */
   notify?: (line: string, key: string) => void;
+  /** Test seam: override trust-root persistence to verify fail-closed revoke write ordering. */
+  writeTrustRoot?: (path: string, file: TrustRootFile) => void;
 }
 export type SignerState = 'ready' | 'generated' | 'signer-missing' | 'orphan-key' | 'unsafe-perms' | 'foreign-owner' | 'no-signer' | 'error';
 export interface SignerStatus { state: SignerState; keyId?: string; roots: number; ownerHost?: string; detail?: string }
@@ -209,7 +212,13 @@ export function ensureApprovalSigner(opts: SignerOptions = {}): SignerStatus {
 }
 
 /** Does this decision get a proof? A critpath card or a pre-authorization card, the approve choice — nothing else is signed. */
-export function proofWanted(entry: { refs?: readonly string[] }, choice: string): string | null {
+export function proofWanted(entry: { refs?: readonly string[]; pendingQuestion?: string }, choice: string): string | null {
+  // Crown digest approvals use a separate, content-addressed namespace and choice.
+  // Do not broaden the release/preauthorization signing rules.
+  if (choice === SIGNED_CHOICE) {
+    const crown = crownDigestCardRef(entry);
+    if (crown) return crown;
+  }
   if (choice !== SIGNED_CHOICE) return null;
   return entry.refs?.find(ref => ref.startsWith(SIGNED_REF_PREFIX)) ?? entry.refs?.find(ref => ref.startsWith(PREAUTH_SIGNED_REF_PREFIX)) ?? null;
 }
@@ -292,12 +301,25 @@ export function revokeApprovalSigner(keyId: string, opts: SignerOptions = {}): {
     const file = readTrustRootFile(paths.trustRoot);
     const hit = file.keys.find(k => k.keyId === keyId);
     if (!hit) return { revoked: false, deletedPrivateKey: false };
-    let deletedPrivateKey = false;
+    // TRUST-ROOT-REVOKE-ORDER (0.4.16 · Terra r3 #40665):
+    // Check whether the local private key matches BEFORE mutating anything, persist trust-root.json FIRST,
+    // and unlink the private key ONLY AFTER trust-root.json is durably updated. If writing trust-root.json
+    // fails, the private key remains intact so signing is never bricked with a dangling public key.
+    let matchesLocalPrivateKey = false;
     if (existsSync(paths.key)) {
-      try { if (samePem(publicPem(loadKey(paths)), hit.publicKey)) { unlinkSync(paths.key); deletedPrivateKey = true; } }
+      try { matchesLocalPrivateKey = samePem(publicPem(loadKey(paths)), hit.publicKey); }
       catch { /* an unreadable key is not this key's proof of identity — leave it */ }
     }
-    writeTrustRootFile(paths.trustRoot, { keys: file.keys.filter(k => k.keyId !== keyId), revoked: [...(file.revoked ?? []), { keyId, revokedAt: now().toISOString() }] });
+    const writeRoot = opts.writeTrustRoot ?? writeTrustRootFile;
+    writeRoot(paths.trustRoot, {
+      keys: file.keys.filter(k => k.keyId !== keyId),
+      revoked: [...(file.revoked ?? []), { keyId, revokedAt: now().toISOString() }],
+    });
+    let deletedPrivateKey = false;
+    if (matchesLocalPrivateKey && existsSync(paths.key)) {
+      unlinkSync(paths.key);
+      deletedPrivateKey = true;
+    }
     audit(stateDir, { event: 'revoked', keyId, deletedPrivateKey }, now);
     debug.log('release.proof', 'revoked', { keyId, deletedPrivateKey });
     return { revoked: true, deletedPrivateKey };

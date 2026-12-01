@@ -1,14 +1,14 @@
 import { describe, it, expect, spyOn } from 'bun:test';
 import { DEFAULT_REVIEW_BACKEND, defaultAcpReviewTimeoutSec, isReadOnlyReviewTool, makeAcpReviewLLM, makeLazyAcpReviewLLM } from './acp-reviewer.js';
 import { debug } from '../debug/log.js';
-import { AcpAgent, type AcpAgentOpts } from '../acp/client.js';
+import { AcpAgent, resolveAcpBinPath, type AcpAgentOpts } from '../acp/client.js';
 import { AcpAgentManager } from '../acp/agent-manager.js';
 import { CODEX_APP_SERVER_CAPS } from '../acp/codex-app-server-agent.js';
 import type { ReviewImage } from './pr-reviewer.js';
 import type { ElanousCapabilities } from '../acp/capabilities.js';
 import { resolveTeamclaudeReviewRoute, subscriptionReviewerSpawn } from '../self-dev/review-provider-fallback.js';
 import { withFakeBins } from '../ux-sim/fake-bin.js';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getAcpBackend } from '../acp/backend-registry.js';
@@ -651,5 +651,117 @@ describe('ACP reviewer reports the responding model', () => {
     await expect(makeAcpReviewLLM({ cwd: '.', backend: 'claude', ...turn, createAgent: () => refused, onResolved })('review'))
       .rejects.toThrow('ECONNREFUSED');
     expect(seen).toHaveLength(before);
+  });
+});
+
+describe('ACP-BIN-RESOLVE — installed node_modules/.bin resolution, PATH/configured regressions, and missing vs non-executable distinction', () => {
+  const claudeSpec = getAcpBackend('claude');
+
+  it('uses executable installed node_modules/.bin/claude-agent-acp even when absent from PATH', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-bin-nm-'));
+    try {
+      const nmBinDir = join(root, 'node_modules', '.bin');
+      mkdirSync(nmBinDir, { recursive: true });
+      const binPath = join(nmBinDir, claudeSpec.command);
+      writeFileSync(binPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const emptyPathDir = join(root, 'empty-path');
+      mkdirSync(emptyPathDir);
+
+      const resolved = resolveAcpBinPath(claudeSpec, {
+        configuredPath: null,
+        cwd: root,
+        installRoots: [root],
+        env: { PATH: emptyPathDir },
+      });
+      expect(resolved).toMatchObject({ ok: true, path: binPath, status: 'installed-node-modules', reason: 'default' });
+
+      // AcpAgent.start() uses that exact resolved installed node_modules/.bin path when spawning.
+      let spawnedCommand = '';
+      const agent = new AcpAgent({
+        backendId: 'claude',
+        cwd: root,
+        env: { PATH: emptyPathDir },
+        spawnChild: ((cmd: string) => {
+          spawnedCommand = cmd;
+          throw new Error('stop-after-spawn-capture');
+        }) as unknown as AcpAgentOpts['spawnChild'],
+      });
+      await expect(agent.start()).rejects.toThrow('stop-after-spawn-capture');
+      expect(spawnedCommand).toBe(binPath);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes missing vs non-executable binaries across installed node_modules/.bin, PATH, and explicit config', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-bin-blocked-'));
+    try {
+      const emptyDir = join(root, 'empty');
+      const pathDir = join(root, 'path-bin');
+      const nmDir = join(root, 'pkg', 'node_modules', '.bin');
+      mkdirSync(emptyDir, { recursive: true });
+      mkdirSync(pathDir, { recursive: true });
+      mkdirSync(nmDir, { recursive: true });
+
+      // 1. Missing everywhere -> binary-missing.
+      const missing = resolveAcpBinPath(claudeSpec, {
+        configuredPath: null,
+        installRoots: [join(root, 'pkg')],
+        env: { PATH: emptyDir },
+      });
+      expect(missing).toMatchObject({ ok: false, status: 'binary-missing', reason: 'default' });
+
+      // 2. Present in node_modules/.bin but mode 0o644 (not executable) -> binary-not-executable.
+      const nonExecPath = join(nmDir, claudeSpec.command);
+      writeFileSync(nonExecPath, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      chmodSync(nonExecPath, 0o644);
+      const nonExec = resolveAcpBinPath(claudeSpec, {
+        configuredPath: null,
+        installRoots: [join(root, 'pkg')],
+        env: { PATH: emptyDir },
+      });
+      expect(nonExec).toMatchObject({
+        ok: false,
+        status: 'binary-not-executable',
+        nonExecutableCandidates: [nonExecPath],
+      });
+
+      // 3. PATH fallback regression: executable in PATH succeeds when installed node_modules/.bin is not executable.
+      const pathBin = join(pathDir, claudeSpec.command);
+      writeFileSync(pathBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const fromPath = resolveAcpBinPath(claudeSpec, {
+        configuredPath: null,
+        installRoots: [join(root, 'pkg')],
+        env: { PATH: pathDir },
+      });
+      expect(fromPath).toMatchObject({ ok: true, path: pathBin, status: 'path', reason: 'default' });
+
+      // 4. Explicit configuredPath regressions: executable, missing, non-executable.
+      const customExec = join(root, 'custom-exec');
+      const customNonExec = join(root, 'custom-non-exec');
+      writeFileSync(customExec, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(customNonExec, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      chmodSync(customNonExec, 0o644);
+      expect(resolveAcpBinPath(claudeSpec, { configuredPath: customExec })).toMatchObject({
+        ok: true, path: customExec, status: 'configured', reason: 'configured',
+      });
+      expect(resolveAcpBinPath(claudeSpec, { configuredPath: join(root, 'does-not-exist') })).toMatchObject({
+        ok: false, status: 'configured-missing', reason: 'configured-missing',
+      });
+      expect(resolveAcpBinPath(claudeSpec, { configuredPath: customNonExec })).toMatchObject({
+        ok: false, status: 'configured-not-executable', reason: 'configured-missing',
+      });
+
+      // 5. Real AcpAgent.start() fails closed with explicit ACP_BIN_BLOCKED error without custom spawnChild.
+      const blockedAgent = new AcpAgent({
+        backendId: 'claude',
+        cwd: root,
+        backendSpec: { ...claudeSpec, command: customNonExec },
+        env: { PATH: emptyDir },
+      });
+      await expect(blockedAgent.start()).rejects.toThrow('ACP_BIN_BLOCKED(binary-not-executable)');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

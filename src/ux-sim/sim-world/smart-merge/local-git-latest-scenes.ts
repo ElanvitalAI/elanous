@@ -2,6 +2,8 @@
 // Real temp bare origin + author clone + land clone + real refs/pull/<N>/head + instrumented fake gh counter:
 //   1) SM-LATEST-LOCAL-GIT-SOURCE: main landing · open PR head update · changed files · file overlap · land tick with 0 gh pr view calls.
 //   2) SM-LATEST-LOCAL-GIT-FAIL-STALE: fetch failure & stale local-git/snapshot fail closed (never false latest) · durable reason & recovery.
+//   4) SM-LATEST-LOCAL-GIT-REFRESH-DEADLOCK: a one-PR refresh after a land keeps the other heads · a stale state is refreshed at
+//      tick start on its cadence (never a permanent «pr re-read failed») · the next PRs land in consecutive ticks.
 //   3) SM-GH-GLOBAL-GRAPHQL-CAP: global GraphQL sum cap across seats + reserved lanes blocks reads once reached · writes & REST still pass.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -15,7 +17,7 @@ import {
 } from '../../../kit/gh-governor/index.js';
 import {
   assessLocalGitLatest, detectLocalPrLanded, detectLocalPrOverlap, readLocalGitLatestState, readLocalPrChangedFiles,
-  readLocalPrHead, readOpenPrSnapshot, readPrFromLocalLatest, refreshLocalGitLatest,
+  readLocalPrHead, readOpenPrSnapshot, readPrFromLocalLatest, refreshLocalGitLatest, refreshLocalGitLatestAtTickStart,
   type LocalGitRunner, type OpenPrRecord, type SnapshotRun,
 } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { loadLivenessPolicy } from '../../../kit/pin-liveness/index.js';
@@ -333,6 +335,83 @@ export const localGitLatestScenarios: readonly SimWorldScenario[] = [
         staleGitStatus: assessStale.status,
         staleSnapStatus: readStaleSnap.status,
       });
+      return { ok: true };
+    }),
+  },
+  {
+    id: 'SM-LATEST-LOCAL-GIT-REFRESH-DEADLOCK',
+    title: 'one-PR refresh after a land keeps the other heads · stale local-git latest is refreshed at tick start on its cadence · following PRs land tick after tick',
+    devices: [GH_GOV_DEVICE],
+    run: (ctx) => withGov(ctx, async (d) => {
+      const root = d.tmp();
+      const policy = parseGhGovernorPolicy(policyText());
+      const tag = `s${ctx.seed}`;
+      const prs = [1, 2, 3].map(i => 53000 + ctx.seed * 10 + i);
+      const [prA, prB, prC] = prs as [number, number, number];
+      const u = makeGitUniverse(root, { 'src/core.ts': 'export const v = 0;\n' });
+      const heads = new Map<number, string>();
+      for (const n of prs) heads.set(n, u.pushPr(n, `feat/${n}-${tag}`, { [`src/f-${n}.ts`]: `export const f = ${n};\n` }, `feat ${n}`, 'main'));
+      const open = new Set(prs);
+      const rows = (): OpenPrRecord[] => prs.filter(n => open.has(n)).map(n => ({
+        number: n, headRefOid: heads.get(n)!, headRefName: `feat/${n}-${tag}`, baseRefName: 'main', isDraft: false, state: 'OPEN',
+        title: `PR ${n}`, author: { login: 'tc' }, files: [{ path: `src/f-${n}.ts` }],
+      }));
+      let now = T0;
+      const q = { stateRoot: u.stateRoot, repo: u.land, now: () => now, policy };
+      const prNow = (n: number) => resolveLandPrNow(n, { repo: { root: u.land, slug: TARGET.slug }, stateRoot: u.stateRoot, now: () => now, policy,
+        snapshot: { fetchedAt: now, prs: rows(), source: 'cache' } });
+
+      // 0) tick-start refresh of the whole open set → three heads
+      const r0 = refreshLocalGitLatestAtTickStart(TARGET, { ...q, prNumbers: prs });
+      if (!r0.ok || Object.keys(r0.state.prHeads).length !== 3) return fail('refresh-0', JSON.stringify(r0));
+
+      // ① land A by hand, then the land path's one-PR forced refresh → B and C heads are still there and still re-read
+      u.squashLandToMain(prA, `feat/${prA}-${tag}`, 'land A'); open.delete(prA);
+      now += 5_000;
+      const r1 = refreshLocalGitLatest(TARGET, { ...q, prNumbers: [prA], force: true });
+      if (!r1.ok) return fail('refresh-1', r1.reason);
+      const kept = [prB, prC].map(n => r1.state.prHeads[String(n)] === heads.get(n));
+      const reread1 = [prB, prC].map(n => prNow(n)?.head === heads.get(n));
+      if (kept.includes(false) || reread1.includes(false)) return fail('partial-refresh-wipe', JSON.stringify({ kept, reread1, prHeads: r1.state.prHeads }));
+
+      // ② nothing refreshes for longer than stale_max_sec → re-read fails closed (never a false latest) …
+      now += (policy.localGitLatest.staleMaxSec + 60) * 1000;
+      if (prNow(prB) !== null) return fail('stale-not-closed', 'prNow answered from a stale local-git latest');
+
+      // … and the land tick recovers on its own: listPrs refreshes at tick start (cadence) → B lands, then C lands the next tick
+      const refreshes: Array<'fetched' | 'fresh' | 'failed'> = [];
+      const reReadFailed: number[] = [];
+      const tick = (tickNo: number) => tickLand({
+        now: () => new Date(now), stateRoot: u.stateRoot, mode: 'live', slots: 1,
+        listPrs: async () => {
+          const r = refreshLocalGitLatestAtTickStart(TARGET, { ...q, prNumbers: rows().map(p => p.number) });
+          refreshes.push(!r.ok ? 'failed' : r.skipped ? 'fresh' : 'fetched');
+          return rows().map((p): PrInfo => ({ number: p.number, head: p.headRefOid, base: 'main', draft: false, state: 'OPEN', title: p.title ?? '', author: 'TC', files: p.files.map(f => f.path), body: '' }));
+        },
+        prNow: async (n) => prNow(n),
+        receipt: (n, h) => (heads.get(n) === h ? { dir: `/r/${n}`, head: h, host: 'sim', focused: ['t.test.ts'], rawDir: '', focusedExit: 0 } : null),
+        olderReceiptHead: () => null,
+        focused: () => ({ pass: 5, fail: 0 }),
+        security: () => [],
+        land: async (p) => {
+          u.squashLandToMain(p.number, `feat/${p.number}-${tag}`, `land ${p.number} (tick ${tickNo})`); open.delete(p.number);
+          refreshLocalGitLatest(TARGET, { ...q, prNumbers: [p.number], force: true });
+          return { rc: 0, text: 'MERGED' };
+        },
+        post: () => {}, record: () => {},
+      });
+      const landed: number[] = [];
+      for (const tickNo of [1, 2]) {
+        const t = await tick(tickNo);
+        if (t.error) return fail(`tick-${tickNo}-error`, t.error);
+        landed.push(...t.landed);
+        reReadFailed.push(...t.decisions.filter(x => x.why === 'pr re-read failed').map(x => x.pr));
+        now += 10_000; // the next tick is inside refresh_interval_sec: its start refresh is a cadence no-op
+      }
+      ctx.recorder.event('smart-merge:latest-local-git-refresh-deadlock', { seed: ctx.seed, kept, reread1, refreshes, landed, reReadFailed });
+      if (JSON.stringify(landed) !== JSON.stringify([prB, prC])) return fail('landed', JSON.stringify({ landed, refreshes, reReadFailed }));
+      if (reReadFailed.length !== 0) return fail('re-read-failed', JSON.stringify(reReadFailed));
+      if (JSON.stringify(refreshes) !== JSON.stringify(['fetched', 'fresh'])) return fail('cadence', JSON.stringify(refreshes));
       return { ok: true };
     }),
   },

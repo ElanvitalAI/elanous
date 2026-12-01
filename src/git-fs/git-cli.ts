@@ -3,6 +3,11 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSyn
 import { dirname, join, resolve } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
+import {
+  evaluatePushAttribution,
+  injectCommitTrailersIntoArgs,
+  resolveAuthorFingerprint,
+} from '../kit/land-attribution/index.js';
 import { hasCliStderrSink, writeCliStderr } from './cli-stderr.js';
 import { callingSeatFromEnv, decidePushSeatOwnership, delegatedSeatsOf, foreignPushRefusal, seatLabelOf } from './push-ownership.js';
 import { runGitWithRetry, type GitRunner } from './retry.js';
@@ -632,20 +637,43 @@ export function runGitCli(args: string[]): void {
       stderr: rawStderr.toString('utf8'),
     };
   };
-  const ownership = subcommand === 'push' ? guardPushOwnership(args) : { args };
-  const pushTarget = subcommand === 'push' && !ownership.blocked ? preparePushVerification(ownership.args) : undefined;
-  const sourcePin: { args: string[]; error?: string; hookState?: PrePushHookState } = subcommand === 'push' && !ownership.blocked
+  const attributedArgs = subcommand === 'commit'
+    ? injectCommitTrailersIntoArgs(args, resolveAuthorFingerprint({ cwd: process.cwd(), env: process.env }))
+    : args;
+  const ownership = subcommand === 'push' ? guardPushOwnership(attributedArgs) : { args: attributedArgs };
+  let pushAttributionBlocked = false;
+  let pushAttributionNotice: string | undefined;
+  if (subcommand === 'push' && !ownership.blocked && !args.some((a) => a === '--delete' || a === '-d' || a === '--dry-run' || a === '-n' || a === '--help' || a === '-h')) {
+    const headBody = runGitQuery(ownership.args, ['log', '-1', '--format=%B'], process.env);
+    if (headBody !== undefined && headBody.trim().length > 0) {
+      const decision = evaluatePushAttribution(headBody, Date.now());
+      if (!decision.allowed) {
+        pushAttributionBlocked = true;
+        pushAttributionNotice = decision.message ?? 'push refused: missing author attribution trailers';
+      } else if (decision.warn && decision.message) {
+        pushAttributionNotice = decision.message;
+      }
+    }
+  }
+  const pushTarget = subcommand === 'push' && !ownership.blocked && !pushAttributionBlocked ? preparePushVerification(ownership.args) : undefined;
+  const sourcePin: { args: string[]; error?: string; hookState?: PrePushHookState } = subcommand === 'push' && !ownership.blocked && !pushAttributionBlocked
     ? pinPushSource(ownership.args, pushTarget) : { args: ownership.args };
   pinnedHookState = sourcePin.hookState;
   pushHookCheckArgs = sourcePin.hookState ? ownership.args : undefined;
   const sourcePinError = sourcePin.error;
   const result = ownership.blocked
     ? { status: 1, stdout: '', stderr: ownership.notice ?? 'push refused by owner guard' }
-    : sourcePinError ? { status: 1, stdout: '', stderr: sourcePinError }
-      : runGitWithRetry(sourcePin.args, runner);
+    : pushAttributionBlocked
+      ? { status: 1, stdout: '', stderr: pushAttributionNotice ?? 'push refused by attribution guard' }
+      : sourcePinError ? { status: 1, stdout: '', stderr: sourcePinError }
+        : runGitWithRetry(sourcePin.args, runner);
   if (sourcePinError) rawStderr = Buffer.from(`${sourcePinError}\n`);
   else if (ownership.blocked && ownership.notice) rawStderr = Buffer.from(`${ownership.notice}\n`);
-  else if (ownership.notice) stderrChunks.push(Buffer.from(`${ownership.notice}\n`));
+  else if (pushAttributionBlocked && pushAttributionNotice) rawStderr = Buffer.from(`${pushAttributionNotice}\n`);
+  else {
+    if (ownership.notice) stderrChunks.push(Buffer.from(`${ownership.notice}\n`));
+    if (pushAttributionNotice) stderrChunks.push(Buffer.from(`[git] ${pushAttributionNotice}\n`));
+  }
 
   if (rawStdout.length) process.stdout.write(rawStdout);
   if (rawStderr.length) stderrChunks.push(rawStderr);
@@ -663,7 +691,7 @@ export function runGitCli(args: string[]): void {
   if (endsWithoutLf(rawStderr)) stderrChunks.push(Buffer.from('\n'));
 
   const initialExitCode = result.status ?? 1;
-  const pushVerification = subcommand === 'push' && initialExitCode !== 0 && !ownership.blocked && !sourcePinError
+  const pushVerification = subcommand === 'push' && initialExitCode !== 0 && !ownership.blocked && !pushAttributionBlocked && !sourcePinError
     ? verifyPushAfterFailure(pushTarget, args)
     : undefined;
   const exitCode = pushVerification?.primaryOutcome === 'CONFIRMED_APPLIED' ? 0 : initialExitCode;

@@ -10,6 +10,8 @@
 // notice sits below the newest person message.
 // Default behaviour, no switch.
 
+import { blockedNoticeCauseKey, isBlockedPersonNotice } from './blocked-banner.js';
+
 export type SuppressedNoticeKind =
   | 'auto-submitted' | 'resume-banner' | 'steer-applied' | 'wake-echo' | 'wake-defer' | 'time-wait' | 'results-ready' | 'restart-repeat' | 'duplicate';
 
@@ -33,13 +35,30 @@ export function restartBuildOf(line: string): string | null {
   return sha ? sha[1]! : 'unknown';
 }
 
-export type NoticeRowEvent = { kind: 'notice'; line: string } | { kind: 'person' };
+export type NoticeRowEvent =
+  | { kind: 'notice'; line: string }
+  | { kind: 'person' }
+  | { kind: 'unblocked'; causeKey?: string; bannerLine?: string };
 
-/** The notice rows drawn under the transcript: a notice is gated (null → unchanged), a person utterance clears them. */
-export function nextNoticeRows(rows: readonly string[], event: NoticeRowEvent, gate: NoticeGate, limit = 3): string[] {
+/** The notice rows drawn under the transcript: a notice is gated (null → unchanged), a person utterance clears them, and an unblocked event removes matching blocked banners. */
+export function nextNoticeRows(rows: readonly string[], event: NoticeRowEvent, gate: NoticeGate, limit = 3): string[] { // Source: src/tui/chat/notice-gate.ts
   if (event.kind === 'person') return [];
+  if (event.kind === 'unblocked') {
+    return rows.filter((row) => {
+      if (!isBlockedPersonNotice(row)) return true;
+      if (!event.causeKey && !event.bannerLine) return false;
+      if (event.bannerLine && row.trim() === event.bannerLine.trim()) return false;
+      if (event.causeKey && blockedNoticeCauseKey(row) === event.causeKey) return false;
+      return true;
+    });
+  }
   const shown = gate.admit(event.line, rows);
-  return shown === null ? [...rows] : [...rows, shown].slice(-limit);
+  if (shown === null) return [...rows];
+  const shownBlockedKey = blockedNoticeCauseKey(shown);
+  const base = shownBlockedKey
+    ? rows.filter((row) => blockedNoticeCauseKey(row) !== shownBlockedKey)
+    : rows;
+  return [...base, shown].slice(-limit);
 }
 
 export interface NoticeGate {

@@ -17,6 +17,8 @@ import { dirname, join, resolve } from 'node:path';
 import { parseDocument } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
+import { composeLlmAccounts, llmPackDir, llmPackMtime, llmPackViewSig, readLlmPackRaw } from './llm-pack.js';
+import { currentSubscriptionPhase } from './llm-roles.js';
 
 export const PACK_NAME = 'llm-accounts';
 export const LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
@@ -43,13 +45,22 @@ export const CREDIT_ORDERS = ['by_balance_desc', 'listed'] as const;
 export type CreditOrder = typeof CREDIT_ORDERS[number];
 
 /** What an account may serve. Absent = every use; `{ review: false }` = never for review (CEO: no GLM review). */
-export const LLM_USES = ['implementation', 'review', 'judge', 'chat'] as const;
+export const LLM_USES = ['implementation', 'review', 'judge', 'chat', 'authoring'] as const;
 export type LlmUse = typeof LLM_USES[number];
+/** AUTHORING-PAYS-CREDITS (대표 12-01 07:5x «저작에 쓰이는 codex 는 credit 을 쓰는 것으로») — how one use PAYS on this account.
+ *  `uses.<use>: credits_first` = that use may run here only on paid credits (this account's subscription window full, so the
+ *  server bills credits), never on its subscription window · the account's `credits` rule is for the other uses. Credit
+ *  safety (daily_credit_budget · credit_floor) and overrides still stop it. Absent = the account's ordinary rule. */
+export const USE_PAYMENTS = ['credits_first'] as const;
+export type UsePayment = typeof USE_PAYMENTS[number];
+export const ALL_LLM_USES: Readonly<Record<LlmUse, boolean>> = { implementation: true, review: true, judge: true, chat: true, authoring: true };
 
 export interface AccountPolicy {
   /** Rotate away at this used % of the subscription window; null = no subscription window (prepaid only, e.g. OpenRouter). */
   readonly capPercent: number | null;
   readonly uses: Readonly<Record<LlmUse, boolean>>;
+  /** Per use, how it pays here (`uses.<use>: credits_first`) — absent = the account's ordinary rule. */
+  readonly pay: Readonly<Partial<Record<LlmUse, UsePayment>>>;
   readonly credits: CreditsRule;
   readonly dailyCreditBudget: number | null;
   readonly creditFloor: number | null;
@@ -159,21 +170,25 @@ export function lintPack(raw: unknown): { pack: LlmAccountPack | null; errors: s
       unknownKeys(row, ['subscription_cap_percent', 'credits', 'daily_credit_budget', 'credit_floor', 'uses', 'homes'], ap, errors);
       if (row.homes !== undefined && !strList(row.homes)) errors.push(`${ap}.homes must be a list of directories (CODEX_HOME · ~ allowed)`);
       if (row.subscription_cap_percent !== undefined && row.subscription_cap_percent !== null && !pct(row.subscription_cap_percent)) errors.push(`${ap}.subscription_cap_percent must be 0..100 (or null = no subscription window)`);
-      const uses: Record<LlmUse, boolean> = { implementation: true, review: true, judge: true, chat: true };
+      const uses: Record<LlmUse, boolean> = { ...ALL_LLM_USES };
+      const pay: Partial<Record<LlmUse, UsePayment>> = {};
       if (row.uses !== undefined) {
-        if (!isObj(row.uses)) errors.push(`${ap}.uses must map ${LLM_USES.join('|')} → true|false`);
+        if (!isObj(row.uses)) errors.push(`${ap}.uses must map ${LLM_USES.join('|')} → true|false|${USE_PAYMENTS.join('|')}`);
         else for (const [u, v] of Object.entries(row.uses)) {
           if (!(LLM_USES as readonly string[]).includes(u)) errors.push(`unknown field ${ap}.uses.${u} (${LLM_USES.join('|')})`);
-          else if (typeof v !== 'boolean') errors.push(`${ap}.uses.${u} must be true|false`);
+          else if ((USE_PAYMENTS as readonly unknown[]).includes(v)) { uses[u as LlmUse] = true; pay[u as LlmUse] = v as UsePayment; }
+          else if (typeof v !== 'boolean') errors.push(`${ap}.uses.${u} must be true|false|${USE_PAYMENTS.join('|')}`);
           else uses[u as LlmUse] = v;
         }
       }
+      if (Object.keys(pay).length && (row.daily_credit_budget === undefined || row.daily_credit_budget === null)) warnings.push(`${ap} pays ${Object.keys(pay).join(',')} with credits but has no daily_credit_budget — no safety stop but the balance`);
       if (row.credits !== undefined && typeof row.credits !== 'boolean' && row.credits !== 'until_reset') errors.push(`${ap}.credits must be true|false|until_reset`);
       for (const k of ['daily_credit_budget', 'credit_floor'] as const) if (row[k] !== undefined && row[k] !== null && !nonNeg(row[k])) errors.push(`${ap}.${k} must be a number ≥ 0`);
       if ((row.credits === true || row.credits === 'until_reset') && (row.daily_credit_budget === undefined || row.daily_credit_budget === null)) warnings.push(`${ap} spends credits with no daily_credit_budget — no safety stop but the balance`);
       accounts[a] = {
         capPercent: row.subscription_cap_percent === null ? null : pct(row.subscription_cap_percent) ? row.subscription_cap_percent : 100,
         uses,
+        pay,
         credits: row.credits === 'until_reset' ? 'until_reset' : row.credits === true,
         dailyCreditBudget: nonNeg(row.daily_credit_budget) ? row.daily_credit_budget : null,
         creditFloor: nonNeg(row.credit_floor) ? row.credit_floor : null,
@@ -278,7 +293,7 @@ function lintHandModels(node: unknown, providers: Readonly<Record<string, Provid
     if (!str(row.provider) || !str(row.model)) { errors.push(`${at} needs provider and model`); continue; }
     const accounts = row.accounts === undefined ? row.provider : str(row.accounts) ? row.accounts : (errors.push(`${at}.accounts must be a pack provider name`), row.provider);
     if (!providers[accounts]) errors.push(`${at}.accounts ${accounts} has no providers.${accounts} section (who pays for it?)`);
-    const uses: Record<LlmUse, boolean> = { implementation: true, review: true, judge: true, chat: true };
+    const uses: Record<LlmUse, boolean> = { ...ALL_LLM_USES };
     if (row.uses !== undefined) {
       if (!isObj(row.uses)) errors.push(`${at}.uses must map ${LLM_USES.join('|')} → true|false`);
       else for (const [u, v] of Object.entries(row.uses)) {
@@ -333,9 +348,27 @@ export const packRevision = (raw: unknown): string => createHash('sha256').updat
 
 // ── files ──
 
-/** Repo pack (versioned). Env LLM_ACCOUNT_POLICY_PACK overrides the path (tests and sims point it at a temp file). */
+/** Repo pack (versioned) = the LLM routing policy pack directory graphs/policies/llm/ (LLM-ROUTING-POLICY-PACK 12-01 · its
+ *  llm-accounts view — kit/resource-facts/llm-pack.ts). Env LLM_ACCOUNT_POLICY_PACK overrides it with ONE file of the view's shape
+ *  (tests and sims point it at a temp file) · LLM_POLICY_PACK_DIR moves the directory. */
 export function packPath(): string {
-  return process.env.LLM_ACCOUNT_POLICY_PACK?.trim() || join(resolve(import.meta.dir, '../../..'), 'graphs', 'policies', 'llm-accounts.yaml');
+  return process.env.LLM_ACCOUNT_POLICY_PACK?.trim() || llmPackDir();
+}
+const isDir = (p: string): boolean => { try { return statSync(p).isDirectory(); } catch { return false; } };
+/** The repo pack's raw llm-accounts view: a directory = the composed pack · a file = as written (an `alias_of` file = the pack). */
+function readPackRaw(path: string): { present: boolean; raw: unknown; error: string | null } {
+  let dir: string | null = isDir(path) ? path : null;
+  if (!dir) {
+    const r = readYaml(path);
+    const alias = r.raw && typeof r.raw === 'object' ? (r.raw as Record<string, unknown>).alias_of : undefined;
+    if (typeof alias !== 'string') return r;
+    dir = resolve(dirname(path), alias, '..');
+  }
+  const p = readLlmPackRaw(dir);
+  if (!p.present) return { present: false, raw: undefined, error: null };
+  if (!p.raw) return { present: true, raw: undefined, error: p.errors.join(' · ') };
+  // LLM-POLICY-PHASE-HAND-ORDER: the hand tiers follow the live codex subscription phase (roles.yaml).
+  return { present: true, raw: composeLlmAccounts(p.raw, p.raw.roles ? currentSubscriptionPhase(p.raw).phase : undefined), error: null };
 }
 /** Live overlay under state — OP · RES · the guardian edit it (same shape, partial). */
 export function overlayPath(): string {
@@ -407,8 +440,8 @@ export function buildLoaded(input: { packRaw: { present: boolean; raw: unknown; 
   return { pack: lint.pack, revision: packRevision(merged), packPath: input.packPath, overlayPath: input.overlayPath, overlayApplied, leafSources, changedAtMs: input.changedAtMs, errors, warnings };
 }
 
-const sig = (p: string): string => { try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
-const mtime = (p: string): number => { try { return statSync(p).mtimeMs; } catch { return 0; } };
+const sig = (p: string): string => { if (isDir(p)) return llmPackViewSig(p); try { const s = statSync(p); return `${s.mtimeMs}:${s.size}:${s.ino}`; } catch { return '-'; } };
+const mtime = (p: string): number => { if (isDir(p)) return llmPackMtime(p); try { return statSync(p).mtimeMs; } catch { return 0; } };
 let cache: { key: string; loaded: LoadedPack } | null = null;
 
 /** The pack now. Cached by the files' stat signature — an edit is seen on the next read (no TTL wait, no restart). Never throws. */
@@ -428,7 +461,7 @@ export function loadLlmAccountPack(): LoadedPack {
   }
   let loaded: LoadedPack;
   try {
-    loaded = buildLoaded({ packRaw: readYaml(pp), overlayRaw: readYaml(op), packPath: pp, overlayPath: op, changedAtMs: Math.max(mtime(pp), mtime(op)) });
+    loaded = buildLoaded({ packRaw: readPackRaw(pp), overlayRaw: readYaml(op), packPath: pp, overlayPath: op, changedAtMs: Math.max(mtime(pp), mtime(op)) });
   } catch (e) {
     loaded = { pack: null, revision: null, packPath: pp, overlayPath: op, overlayApplied: false, leafSources: {}, changedAtMs: 0, errors: [`loader failed (${String(e).slice(0, 80)})`], warnings: [] };
   }
@@ -483,7 +516,7 @@ function noticeRevision(loaded: LoadedPack): void {
     const latest = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : '';
     if (latest === rev) { unannounced = null; return; } // announced between our read and our claim
     // Still the revision on disk? (a newer edit landed meanwhile → that one is announced by whoever reads it)
-    const onDisk = buildLoaded({ packRaw: readYaml(packPath()), overlayRaw: readYaml(overlayPath()), packPath: packPath(), overlayPath: overlayPath(), changedAtMs: 0 }).revision;
+    const onDisk = buildLoaded({ packRaw: readPackRaw(packPath()), overlayRaw: readYaml(overlayPath()), packPath: packPath(), overlayPath: overlayPath(), changedAtMs: 0 }).revision;
     if (onDisk !== rev) { unannounced = null; return; }
     if (latest) {
       const { busPost } = require('../../op-context-bus/bus.js') as typeof import('../../op-context-bus/bus.js');

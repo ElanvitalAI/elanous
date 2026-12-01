@@ -1,0 +1,24 @@
+# PREDICTIVE-PREFETCH (0.4.7 P1 · OP/claude):
+# Speculative branch-prediction & prefetch policy for hands, action recall, and land-graph pregate.
+# Mispredictions are cleanly discarded and bounded by rollback cost caps declared here.
+version: 1
+
+hit_rate_kpi_target: 0.6
+max_mispredict_cost_usd: 0.05
+max_mispredict_budget_window_usd: 0.25
+max_prefetch_per_hand: 2
+prefetch_ttl_ms: 600000
+
+stages:
+  next_cell_bundle:
+    enabled: true
+    estimated_cost_usd: 0.002
+    saved_start_latency_ms: 4500
+  next_action_recall:
+    enabled: true
+    estimated_cost_usd: 0.004
+    saved_start_latency_ms: 1800
+  speculative_pregate:
+    enabled: true
+    estimated_cost_usd: 0.015
+    saved_start_latency_ms: 25000

@@ -31,6 +31,7 @@ import { parse } from 'yaml';
 import { receiptNameBindsPrHead, receiptNameParts } from '../../land-graph/pr-binding.js';
 import { preexistingOnly } from '../../land-graph/receipt-rules.js';
 import type { SimWorldSummary } from '../../ux-sim/sim-world/types.js';
+import { principlesLiveMarkers, principlesSyntheticMarkers } from '../principles-lint/index.js';
 import type { BoardEvidence } from './index.js';
 
 export interface SimEvidencePolicy {
@@ -58,9 +59,13 @@ export interface SimEvidencePolicy {
    *  run id prefix of a main baseline run («main-{head12}» · same roots) — counts only on a main commit that does not carry the PR. */
   readonly mainRed: { readonly knownRedVerdicts: readonly string[]; readonly baselineRunId: string };
 }
+const defaultSyntheticMarkers = (): readonly string[] => {
+  const fromPrinciples = principlesSyntheticMarkers();
+  return fromPrinciples.length ? fromPrinciples : ['시뮬', '시험 우주', '합성 사건', '합성 이벤트', '합성 주입', 'sim world', 'synthetic event'];
+};
 export const DEFAULT_SIM_POLICY: SimEvidencePolicy = {
   roots: ['~/.elanous-test'], runIdBinding: '{pr}-{head12}', minSeeds: 5, engines: ['legacy', 'graph'], passVerdicts: ['pass', 'promoted'],
-  markers: ['시뮬', '시험 우주', '합성 사건', '합성 이벤트', '합성 주입', 'sim world', 'synthetic event'],
+  markers: defaultSyntheticMarkers(),
   request: { scene: 'eln --test sim world run {world} --seed {seed} --engine both --only {scene} --run-id {pr}-{head12}-s{seed}-{scene}', e4: 'eln release checklist evidence run {cell}' },
   publish: { root: null, host: null },
   scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'], diffScenesMax: 6,
@@ -98,7 +103,8 @@ export function loadSimEvidencePolicy(path: string = policyFile): SimEvidencePol
         const l = isRecord(s.synthetic_as_live) ? s.synthetic_as_live : {};
         const d = DEFAULT_SIM_POLICY.syntheticAsLive;
         const layers = strings(l.layers, d.layers).filter(x => /^[a-z][a-z-]*$/u.test(x));
-        return { layers: layers.length ? layers : d.layers, liveMarkers: Array.isArray(l.live_markers) ? strings(l.live_markers, d.liveMarkers) : d.liveMarkers, noPrCell: l.no_pr_cell === true };
+        const liveFallback = l.no_pr_cell === true ? principlesLiveMarkers() : d.liveMarkers;
+        return { layers: layers.length ? layers : d.layers, liveMarkers: Array.isArray(l.live_markers) ? strings(l.live_markers, liveFallback) : liveFallback, noPrCell: l.no_pr_cell === true };
       })(),
       mainRed: (() => {
         const m = isRecord(s.main_red) ? s.main_red : {};
@@ -156,20 +162,69 @@ export function scenesNamed(text: string, index: ReadonlyMap<string, string>): s
   return out.sort();
 }
 
+/** The sim world a repo-relative scene/pack/expect file belongs to (null = shared or non-world path). */
+function worldOfScenePath(path: string, worlds: ReadonlySet<string>): string | null {
+  const pack = /^src\/ux-sim\/worlds\/sim-world-([a-z0-9-]+)\.yaml$/u.exec(path)?.[1];
+  if (pack && worlds.has(pack)) return pack;
+  const shard = /^src\/ux-sim\/worlds\/packs\/([a-z0-9-]+)\//u.exec(path)?.[1];
+  if (shard && worlds.has(shard)) return shard;
+  const expectFile = /^src\/ux-sim\/worlds\/expect\/([a-z0-9-]+)(?:\.json|\/)/u.exec(path)?.[1];
+  if (expectFile && worlds.has(expectFile)) return expectFile;
+  const codeDir = /^src\/ux-sim\/sim-world\/([a-z0-9-]+)\//u.exec(path)?.[1];
+  if (codeDir && worlds.has(codeDir)) return codeDir;
+  return null;
+}
+
+/**
+ * World-scoped scene extraction over a PR's own unified diff (`ownChangeLines`).
+ * Files belonging to a specific sim world (`src/ux-sim/sim-world/<w>/...`, pack/expect for `<w>`) only match scenes
+ * registered in `<w>` so short identifiers in another world (e.g. `const C2` in `memory/recall-jev-live.ts` colliding
+ * with `capsule-events/C2`) never bind a foreign world's scene. When `policy` is given, only files under `policy.scenePaths`
+ * are scanned; without `policy`, headerless test snippets fall back to flat `scenesNamed`.
+ */
+export function scenesInOwnDiff(ownChange: string, index: ReadonlyMap<string, string>, policy?: Pick<SimEvidencePolicy, 'scenePaths'>): string[] {
+  if (!ownChange) return [];
+  const lines = ownChange.split('\n');
+  if (!lines.some(l => l.startsWith('diff --git '))) return policy ? [] : scenesNamed(ownChange, index);
+  const worlds = new Set(index.values());
+  const byWorld = new Map<string, Map<string, string>>();
+  for (const [id, world] of index) {
+    let sub = byWorld.get(world);
+    if (!sub) { sub = new Map(); byWorld.set(world, sub); }
+    sub.set(id, world);
+  }
+  const found = new Set<string>();
+  let on = false;
+  let activeIndex: ReadonlyMap<string, string> = index;
+  let bucket: string[] = [];
+  const flush = () => {
+    if (!bucket.length) return;
+    for (const id of scenesNamed(bucket.join('\n'), activeIndex)) found.add(id);
+    bucket = [];
+  };
+  for (const l of lines) {
+    if (l.startsWith('diff --git ')) {
+      flush();
+      const path = /^diff --git a\/(\S+) b\//u.exec(l)?.[1] ?? '';
+      on = !path.endsWith('.test.ts') && (policy ? policy.scenePaths.some(p => path.startsWith(p)) : true);
+      const w = worldOfScenePath(path, worlds);
+      activeIndex = w ? (byWorld.get(w) ?? new Map()) : index;
+      continue;
+    }
+    if (!on || l.startsWith('+++') || l.startsWith('---')) continue;
+    if (l.startsWith('+') || l.startsWith('-')) bucket.push(l.slice(1));
+  }
+  flush();
+  return [...found].sort();
+}
+
 /**
  * JUDGE-SCENE-FROM-PR-DIFF (11-30 01:4x · greens 1/h): the registered scene ids on the PR's OWN changed lines (`ownChange` =
  * src/kit/smart-merge/delta.ts ownChangeLines) inside the files under `policy.scenePaths` — a pack row `- id: X`, an expect key
  * `"<world>/X"`, the scene's own code. File headers and context are not read; a prose mention elsewhere never binds a scene.
  */
 export function diffScenesOf(ownChange: string, index: ReadonlyMap<string, string>, policy: Pick<SimEvidencePolicy, 'scenePaths'> = loadSimEvidencePolicy()): string[] {
-  if (!ownChange) return [];
-  const keep: string[] = []; let on = false;
-  for (const l of ownChange.split('\n')) {
-    if (l.startsWith('diff --git ')) { const path = /^diff --git a\/(\S+) b\//u.exec(l)?.[1] ?? ''; on = policy.scenePaths.some(p => path.startsWith(p)); continue; }
-    if (!on || l.startsWith('+++') || l.startsWith('---')) continue;
-    if (l.startsWith('+') || l.startsWith('-')) keep.push(l.slice(1));
-  }
-  return scenesNamed(keep.join('\n'), index);
+  return scenesInOwnDiff(ownChange, index, policy);
 }
 
 /** JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files that its receipt's focused stage ran — only when that stage passed
@@ -244,6 +299,8 @@ export interface SimPrIn { readonly pr: number; readonly head: string | null; /*
   /** JUDGE-SCENE-FROM-PR-DIFF: registered scene ids its own diff registers/changes (collector diffScenesOf) — read only when the
    *  criterion reads as a sim, names no scene and the cell has no E4 line (never makes a non-sim criterion stricter). */
   readonly diffScenes?: readonly string[];
+  /** JUDGE-SCENE-FAIL-CLOSED-FU: PR diff read failed (ownChange threw or returned null) — refused explicitly. */
+  readonly diffReadFailed?: boolean;
   /** JUDGE-SIM-TEST-IN-RECEIPT: its own sim test files the same-head receipt's focused stage ran and passed (collector) — read
    *  under the same condition as diffScenes, after them. */
   readonly simTests?: readonly string[] }
@@ -356,7 +413,12 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   }
   if (marker) {
     if (input.e4Line) return { need: 'met', rows: [{ id: 'E4-RUN', text: input.e4Line }], note: `E4 합성 사건 영수 (${/runId (\S+)/u.exec(input.e4Line)?.[1] ?? 'evidence-run'} rc 0)` };
-    const diffWhy = (diffOver ? ` · PR diff 장면 ${diffOver}개 > 상한 ${policy.diffScenesMax}` : ' · PR diff 에 등록 장면 없음') + ' · 같은 head 영수 focused 에 PR 의 시뮬 시험 파일 없음';
+    const diffReadFailed = input.prs.some(p => p.diffReadFailed === true);
+    const diffWhy = (diffReadFailed
+      ? ' · PR diff 읽기 실패'
+      : diffOver
+        ? ` · PR diff 장면 ${diffOver}개 > 상한 ${policy.diffScenesMax}`
+        : ' · PR diff 에 등록 장면 없음') + ' · 같은 head 영수 focused 에 PR 의 시뮬 시험 파일 없음';
     return { need: 'missing', why: `완료조건이 시뮬/합성 사건 꼴(«${marker}») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음${diffWhy}`, request: fill(policy.request.e4, '') };
   }
   return { need: 'none' };

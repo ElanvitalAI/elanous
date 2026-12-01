@@ -31,6 +31,37 @@ import type { SamePrFixClass } from '../requirement-judge/same-pr-fix.js';
 import { precheckGoalDocument } from '../../self-dev/goal-precheck.js';
 import { scoreGoalRubric } from '../../self-dev/goal-rubric.js';
 import type { InProcessHandler, InProcessHandlerRegistry } from '../../graph-runner/in-process-registry.js';
+import {
+  lintStage, loadPrinciplesPolicy, principlesCoreEdgeForm, principlesSyntheticMarkers,
+  type CellOrigin, type DoneProof, type PrincipleFinding, type PrinciplesPolicy,
+} from '../principles-lint/index.js';
+import {
+  type ExplicitScopeCoordinators,
+  type GoalSpecCorrectionProposal,
+  type GoalSpecCorrectionResult,
+  type GoalSpecLedger,
+} from './goal-spec-correction.js';
+export {
+  authorizeScopeCoordinatorApproval,
+  createGoalSpecLedger,
+  detectWeakenedProtectedCategories,
+  type ExplicitScopeCoordinators,
+  type GoalSpecCorrectionProposal,
+  type GoalSpecCorrectionRefusalCode,
+  type GoalSpecCorrectionResult,
+  type GoalSpecHistoryEntry,
+  type GoalSpecLedger,
+  type ProtectedMustCategory,
+  type ScopeCoordinatorApproval,
+  type ScopeCoordinatorPrincipal,
+} from './goal-spec-correction.js';
+
+const defaultJudgeUniverse = (): readonly string[] => {
+  const fromPolicy = principlesSyntheticMarkers();
+  return fromPolicy.length
+    ? [...new Set([...fromPolicy, '운영 읽기'])]
+    : ['시뮬', '시험 우주', '운영 읽기', '합성', 'sim world', 'synthetic', 'test universe', 'focused'];
+};
 
 // ── policy (graphs/policies/dev-review.yaml) ────────────────────────────────────────────────────────────────────────────
 export type SectionId = 'judge_line' | 'must_edge' | 'failure_paths';
@@ -45,7 +76,7 @@ export interface DevReviewPolicy {
 /** The pack's own values — used only when dev-review.yaml is unreadable (named in the ledger row as `policy: default`). */
 export const defaultDevReviewPolicy: DevReviewPolicy = {
   version: '1',
-  sections: { judgeLine: { labels: ['판정식', '판정선', 'PASS 조건', 'done-when'], universe: ['시뮬', '시험 우주', '운영 읽기', '합성', 'sim world', 'synthetic', 'test universe', 'focused'] },
+  sections: { judgeLine: { labels: ['판정식', '판정선', 'PASS 조건', 'done-when'], universe: defaultJudgeUniverse() },
     mustEdge: { labels: ['필수', '엣지', 'must', 'edge'] }, failurePaths: { labels: ['실패 경로', '실패 꼴', '거부', 'failure path'] } },
   cellReview: { maxBlockMs: 1500, writer: 'DEV-REVIEW', writeWhen: ['empty'], strengthenWhen: ['decomposition_uncertain', 'no_must', 'sections_missing'], appendOnly: true, maxChars: 900 },
   postImpl: { maxPrsPerTick: 3 },
@@ -116,14 +147,14 @@ export interface CellReviewDeps {
   readonly author?: (prompt: string) => Promise<string>;
   readonly policy?: DevReviewPolicy;
 }
-const SECTION_FORM: Record<SectionId, string> = {
-  judge_line: '판정식: <어느 우주(시뮬 월드 · 시험 우주 · 운영 읽기)> 에서 <무엇을 주입> → <무엇이 관측되면 PASS> (실행 명령 한 줄)',
-  must_edge: '필수: <데이터 손실·보안 4종·멈춤·대표 요구에 닿는 것> · 엣지: <독립해서 미룰 수 있는 것 — 칸을 만들지 않는다>',
-  failure_paths: '실패 경로: <읽기·쓰기 실패 · 동시 · 재기동 · 빈/큰 입력 중 닿는 것 → 각 줄 우주·주입·필수/엣지>',
-};
+function sectionForm(id: SectionId, principlesPolicy?: PrinciplesPolicy): string {
+  if (id === 'judge_line') return '판정식: <어느 우주(시뮬 월드 · 시험 우주 · 운영 읽기)> 에서 <무엇을 주입> → <무엇이 관측되면 PASS> (실행 명령 한 줄)';
+  if (id === 'must_edge') return principlesCoreEdgeForm(principlesPolicy).mustEdgePrompt;
+  return '실패 경로: <읽기·쓰기 실패 · 동시 · 재기동 · 빈/큰 입력 중 닿는 것 → 각 줄 우주·주입·필수/엣지>';
+}
 /** The author prompt. Title/body/criterion are data. Strengthen = the old text verbatim + only the missing sections. */
 export function authorPrompt(cell: ReviewCell, mode: 'write' | 'strengthen', missing: readonly SectionId[], policy: DevReviewPolicy): string {
-  const want = (mode === 'write' ? (['judge_line', 'must_edge', 'failure_paths'] as SectionId[]) : missing).map(id => SECTION_FORM[id]);
+  const want = (mode === 'write' ? (['judge_line', 'must_edge', 'failure_paths'] as SectionId[]) : missing).map(id => sectionForm(id));
   return [
     mode === 'write'
       ? 'Write the doneCriterion of this board cell. Return only JSON {"criterion":"..."}. One line, the sections below joined by " · ", Korean like the board.'
@@ -210,7 +241,18 @@ export function preImplSplit(input: { cell: string; requirements: readonly Board
 }
 
 // ── post-impl@1 — first pregate: the judge's sign decision on the PR's own facts, before the judge ──────────────────────────
-export interface PostImplInput { readonly cell: string; readonly criterion: string | undefined; readonly pr: number; readonly head: string; readonly facts: Readonly<Record<string, unknown>> }
+export interface PostImplInput {
+  readonly cell: string; readonly criterion: string | undefined; readonly pr: number; readonly head: string;
+  readonly facts: Readonly<Record<string, unknown>>;
+  readonly kind?: string; readonly dispatchKind?: string; readonly doneProof?: DoneProof;
+  readonly owner?: string; readonly origin?: CellOrigin;
+  /** GOAL-SPEC-CORRECTION: append-only criterion history ledger; judge reads ONLY latest approved criterion. */
+  readonly specLedger?: GoalSpecLedger;
+  /** GOAL-SPEC-CORRECTION: optional v1->v2 correction proposal evaluated before the first judgment round. */
+  readonly specCorrection?: GoalSpecCorrectionProposal;
+  /** OP msg:212046: explicit scope->coordinator mapping (no HQ fallback). */
+  readonly explicitScopeCoordinators?: ExplicitScopeCoordinators;
+}
 /** clean = sign predicted, nothing open · rejected = edges / a cited gap off the same-PR-fix classes → one PR comment, no cell ·
  *  fix = a cited gap on a security-4 / data-loss / money path → same-PR fix (PR comment ⊕ cell line) · untrusted = no judgment. */
 export type PostImplOutcome = 'clean' | 'rejected' | 'fix' | 'untrusted';
@@ -224,8 +266,19 @@ export interface PostImplResult {
   readonly classes?: readonly SamePrFixClass[];
   /** §3 골 대조표 — one line for the cell ledger (fix · untrusted only · no PR/receipt refs). */
   readonly line: string;
+  /** PRINCIPLES-LINT-ONE-MIGRATE ③: stage `post-impl` findings from the single `lintPrinciples` checker. */
+  readonly principlesFindings?: readonly PrincipleFinding[];
+  /** PRINCIPLES-LINT-ONE-MIGRATE ③: stage `post-impl` evidence lines (findings + policy read failures). */
+  readonly principlesLines?: readonly string[];
+  /** GOAL-SPEC-CORRECTION: result of applying `specCorrection` when provided, and the exact criterion read by the judge. */
+  readonly specCorrectionResult?: GoalSpecCorrectionResult;
+  readonly judgedCriterion?: string;
 }
-export interface PostImplDeps { readonly decompose?: (cellId: string, criterion: string) => Promise<CriterionDecomposition>; readonly judge?: AssessDeps['judge']; readonly signPolicy?: JudgingSignPolicy; readonly policy?: DevReviewPolicy }
+export interface PostImplDeps {
+  readonly decompose?: (cellId: string, criterion: string) => Promise<CriterionDecomposition>;
+  readonly judge?: AssessDeps['judge']; readonly signPolicy?: JudgingSignPolicy; readonly policy?: DevReviewPolicy;
+  readonly principlesPolicy?: PrinciplesPolicy; readonly now?: Date;
+}
 /** The PR's facts as the judge's evidence row (body.ts: «PR-<n>» = JSON of the PR facts). */
 export const prEvidence = (pr: number, facts: Readonly<Record<string, unknown>>): BoardEvidence[] => [{ id: `PR-${pr}`, text: JSON.stringify({ pr, ...facts }) }];
 
@@ -233,12 +286,42 @@ const clipText = (s: string, n: number): string => (s.length > n ? `${s.slice(0,
 export async function postImplCheck(input: PostImplInput, deps: PostImplDeps = {}): Promise<PostImplResult> {
   const head12 = input.head.slice(0, 12);
   const tag = `[post-impl@1 · PR ${input.pr}@${head12}]`;
+  const principles = lintStage('post-impl', {
+    subject: 'cell',
+    id: input.cell,
+    ...(input.kind ? { kind: input.kind } : {}),
+    ...(input.dispatchKind ? { dispatchKind: input.dispatchKind } : {}),
+    ...(input.doneProof ? { doneProof: input.doneProof } : {}),
+    ...(input.owner ? { owner: input.owner } : {}),
+    ...(input.origin ? { origin: input.origin } : {}),
+  }, deps.principlesPolicy ?? loadPrinciplesPolicy(), { now: deps.now ?? new Date() });
+  const principlesExtra = {
+    ...(principles.findings.length ? { principlesFindings: principles.findings } : {}),
+    ...(principles.lines.length ? { principlesLines: principles.lines } : {}),
+  };
+  let specCorrectionResult: GoalSpecCorrectionResult | undefined;
+  let effectiveCriterion = input.criterion;
+  if (input.specLedger) {
+    if (input.specCorrection) {
+      specCorrectionResult = input.specLedger.applyCorrection(input.specCorrection, {
+        explicitCoordinators: input.explicitScopeCoordinators ?? {},
+        now: () => (deps.now ?? new Date()).toISOString(),
+      });
+    }
+    // Judge ALWAYS reads ONLY the latest approved criterion from the append-only ledger.
+    const latest = input.specLedger.latestApprovedCriterion(input.cell);
+    if (latest !== undefined) effectiveCriterion = latest;
+  }
+  const specExtra = {
+    ...(specCorrectionResult ? { specCorrectionResult } : {}),
+    ...(effectiveCriterion !== undefined ? { judgedCriterion: effectiveCriterion } : {}),
+  };
   let decision: SignDecision;
   try {
-    decision = await assessCriterionForSign({ cellId: input.cell, criterion: input.criterion, evidence: prEvidence(input.pr, input.facts) },
+    decision = await assessCriterionForSign({ cellId: input.cell, criterion: effectiveCriterion, evidence: prEvidence(input.pr, input.facts) },
       { ...(deps.decompose ? { decompose: deps.decompose } : {}), ...(deps.judge ? { judge: deps.judge } : {}), policy: deps.signPolicy ?? loadJudgingSignPolicy() });
   } catch (e) { decision = { sign: false, why: `judge decision threw: ${e instanceof Error ? e.message.slice(0, 120) : String(e)}`, cited: [] }; }
-  const base = { cell: input.cell, pr: input.pr, head: input.head };
+  const base = { cell: input.cell, pr: input.pr, head: input.head, ...principlesExtra, ...specExtra };
   if (!decision.sign) {
     if (!decision.cited.length) return { ...base, outcome: 'untrusted', predicted: 'refuse', why: decision.why, comment: null, line: evidenceSafe(`${tag} 판정 예측 = 거절 — ${decision.why}`) };
     // the judge refuses a cited gap only on a security-4 / data-loss / money PR (same-pr-fix.ts) → fix it in this PR
@@ -274,7 +357,14 @@ export interface DevReviewPorts {
   /** false = shadow: judge and record, write nothing. */
   readonly write: boolean;
 }
-export interface DevReviewHandlerDeps extends CellReviewDeps, PostImplDeps { readonly ports: DevReviewPorts; readonly policy?: DevReviewPolicy }
+export interface DevReviewHandlerDeps extends CellReviewDeps, PostImplDeps {
+  readonly ports: DevReviewPorts;
+  readonly policy?: DevReviewPolicy;
+  /** GOAL-SPEC-CORRECTION: append-only criterion history ledger shared by the post-impl producer. */
+  readonly specLedger?: GoalSpecLedger;
+  /** OP msg:212046: explicit scope->coordinator mapping (no HQ fallback). */
+  readonly explicitScopeCoordinators?: ExplicitScopeCoordinators;
+}
 
 const asInput = (v: unknown): Record<string, unknown> => (isRecord(v) ? v : {});
 const cellOf = (v: unknown): ReviewCell | null => {
@@ -326,7 +416,15 @@ export function createDevReviewHandlers(deps: DevReviewHandlerDeps): InProcessHa
     const pr = typeof i.pr === 'number' ? i.pr : Number(i.pr);
     if (typeof i.cell !== 'string' || !Number.isSafeInteger(pr) || typeof i.head !== 'string')
       return { ok: true, outcome: 'untrusted', result: { outcome: 'untrusted', why: 'post-impl input needs cell · pr · head' } };
-    const r = await postImplCheck({ cell: i.cell, criterion: typeof i.criterion === 'string' ? i.criterion : undefined, pr, head: i.head, facts: asInput(i.facts) }, { ...deps, policy });
+    const r = await postImplCheck({
+      cell: i.cell, criterion: typeof i.criterion === 'string' ? i.criterion : undefined, pr, head: i.head, facts: asInput(i.facts),
+      ...(typeof i.kind === 'string' ? { kind: i.kind } : {}),
+      ...(typeof i.dispatchKind === 'string' ? { dispatchKind: i.dispatchKind } : {}),
+      ...(typeof i.owner === 'string' ? { owner: i.owner } : {}),
+      ...(deps.specLedger ? { specLedger: deps.specLedger } : {}),
+      ...(deps.explicitScopeCoordinators ? { explicitScopeCoordinators: deps.explicitScopeCoordinators } : {}),
+      ...(isRecord(i.specCorrection) ? { specCorrection: i.specCorrection as unknown as GoalSpecCorrectionProposal } : {}),
+    }, { ...deps, policy });
     return { ok: true, outcome: r.outcome, result: r };
   };
   const recordPost: InProcessHandler = (ctx) => {

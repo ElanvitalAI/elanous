@@ -13,10 +13,9 @@
 //
 // 세 얼굴: 관측 = plan rows (account · live → target · reason · fuel line) · 판단 근거 = fuel samples ⊕ cellDifficulty facts ⊕
 //          the YAML · 수복과 인계 = stop → 0 new Claude cells (open hands finish · the ritual closes them) · unknown → start.
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
+import { llmPackView, readPolicyDoc } from '../resource-facts/llm-pack.js';
 import { cellDifficulty, type DifficultyTier } from '../../seat/model-by-difficulty.js';
 import { globMatch } from '../seat-area/index.js';
 
@@ -95,9 +94,12 @@ export function parseClaudeHandsPolicy(doc: unknown): ClaudeHandsPolicy {
   return policy;
 }
 
-export const claudeHandsPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'claude-hands.yaml');
-export function loadClaudeHandsPolicy(path = claudeHandsPolicyPath()): ClaudeHandsPolicy {
-  return parseClaudeHandsPolicy(parse(readFileSync(path, 'utf8')));
+/** The Claude hand runtime of the LLM routing policy pack (graphs/policies/llm/hands.yaml claude_code ⊕ accounts.yaml claude ·
+ *  LLM-ROUTING-POLICY-PACK 12-01). claude-hands.yaml is a one-release alias of it. */
+export const claudeHandsPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'llm', 'hands.yaml');
+/** No path = the pack (kit/resource-facts/llm-pack claude-hands view) · a path = that file (an `alias_of` file = the pack). */
+export function loadClaudeHandsPolicy(path?: string): ClaudeHandsPolicy {
+  return parseClaudeHandsPolicy(path ? readPolicyDoc(path, 'claude-hands') : llmPackView('claude-hands'));
 }
 
 // ── ① account homes ⊕ the pane command ────────────────────────────────────────────────────────────────────────────

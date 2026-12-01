@@ -261,8 +261,8 @@ export async function healOomIncidents(ledgerRoot: string, channel: SchedulerCha
 }
 
 if (import.meta.main) {
-  // 원장 뿌리: ta-health-probe 와 같은 관례(ELANOUS_HOME ?? ~/.elanous).
-  const ledgerRoot = process.env['ELANOUS_HOME'] ?? join(process.env['HOME'] ?? '/', '.elanous');
+  // 원장 뿌리: 표준 상태 뿌리(ELANOUS_STATE_DIR / ELANOUS_CONFIG_DIR / ~/.elanous).
+  const ledgerRoot = process.env['ELANOUS_STATE_DIR']?.trim() || process.env['ELANOUS_CONFIG_DIR']?.trim() || join(process.env['HOME'] ?? '/', '.elanous');
   healOomIncidents(ledgerRoot)
     .then(lines => { for (const line of lines) console.log(formatRelocationLine(line)); })
     .catch(error => { console.error(String(error)); process.exitCode = 1; });

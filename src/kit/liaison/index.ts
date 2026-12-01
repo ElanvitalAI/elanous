@@ -1,7 +1,7 @@
 // kit/liaison — LIAISON-MAP · 연락 지도 (대표 11-30 11:3x «OP·조율자·감독의 유기적 관계 = 연락체계» · 19:3x «상황 진단 및 전파가 조율자와
 // 루프 에이전트 사이에 상호 소통이 잘 안 되는 구조» · 19:4x «KPI 정렬 · 조직 문제 진단이 OP 의 존재 이유»).
 //
-// S: 11-30 — 손·BRD 가 DSP(옛 HAND-STEWARD) 회신을 무한 대기(목소리 예산이 답을 접음) · OP·els·BRD·DSP·수호자가 같은 상황을 다섯 원천으로
+// S: 11-30 — 손·BRD 가 DSP 회신을 무한 대기(목소리 예산이 답을 접음) · OP·els·BRD·DSP·수호자가 같은 상황을 다섯 원천으로
 //    봐서 진단이 엇갈림 · 착지 40분 정지가 주인 한 곳에만 · 원격 원장 번호(#3440)를 HQ 에서 못 풂 · «준비 칸 수» 단계에 주인 KPI 없음.
 // C: 관계 · 구독 · 숫자 · 번호 · KPI 줄기가 코드 여러 곳과 우편 습관에 흩어져 있었다.
 // Q: 누구에게 묻고(답할 수 있나 · 몇 분) · 사건을 누가 같이 듣고 · 어떤 숫자를 같이 보고 · 어느 단계가 목표를 깎는지 한 곳에서 답하려면?
@@ -44,7 +44,11 @@ export interface LiaisonMap {
   readonly kpiTree: { readonly targets: string; readonly root: string; readonly stages: readonly KpiStage[] };
   /** R&R 지도 — the root the KPI stage owners and the incident subscribers derive from (src/kit/liaison/rnr.ts). */
   readonly rnr: Rnr;
+  /** SITUATION-AWARE — the ONE definition of the situation board rows (name · meaning · owner) · `situation_board` in the map. */
+  readonly board?: readonly BoardRow[];
 }
+/** One situation board row: the label the line prints · what it means · its owner (a kpi_tree stage's owner, or written). */
+export interface BoardRow { readonly key: string; readonly label: string; readonly means: string; readonly stage: string | null; readonly owner: string }
 
 const up = (s: unknown): string => (typeof s === 'string' ? s.trim().toUpperCase() : '');
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
@@ -97,7 +101,16 @@ export function parseLiaisonMap(text: string): { map: LiaisonMap | null; errors:
     const ownerDeclared = up(r.owner) || null;
     stages.push({ stage: String(r.stage), owner: ownerDeclared ?? accountableOf(rnr, String(r.stage)) ?? '', ownerDeclared, kpi: typeof r.kpi === 'string' ? r.kpi : '', sign, measure: typeof r.measure === 'string' ? r.measure : null, want });
   }
-  const map: LiaisonMap = { actors, events, rnr,
+  const board: BoardRow[] = [];
+  for (const b of Array.isArray(y.situation_board) ? y.situation_board : []) {
+    const r = obj(b);
+    if (typeof r.key !== 'string' || typeof r.label !== 'string' || typeof r.means !== 'string') { errors.push(`situation_board: key · label · means required (${JSON.stringify(r.key ?? '?')})`); continue; }
+    const stage = typeof r.stage === 'string' ? r.stage : null;
+    const owner = up(r.owner) || (stage ? stages.find(x => x.stage === stage)?.owner ?? accountableOf(rnr, stage) ?? '' : '');
+    if (stage && !stages.some(x => x.stage === stage)) errors.push(`situation_board.${r.key}: stage ${stage} is not a kpi_tree stage`);
+    board.push({ key: r.key, label: r.label, means: r.means, stage, owner });
+  }
+  const map: LiaisonMap = { actors, events, rnr, board,
     kpiTree: { targets: typeof kt.targets === 'string' ? kt.targets : '', root: typeof kt.root === 'string' ? kt.root : '', stages } };
   return { map: errors.length ? null : map, errors };
 }
@@ -111,7 +124,7 @@ export function loadLiaisonMap(path: string = LIAISON_MAP_PATH, nowMs = Date.now
   if (path === LIAISON_MAP_PATH) cache = { map, at: nowMs };
   return map;
 }
-export { accountableOf, decisionRoute, derivedSubscribers, lintRnr, rnrCard, type Rnr, type RnrDomain, type RnrFinding } from './rnr.js';
+export { accountableOf, decisionRoute, derivedSubscribers, EMPTY_ACTION_RIGHTS, formatActionRights, lintRnr, rnrCard, type Rnr, type RnrActionRights, type RnrDomain, type RnrFinding } from './rnr.js';
 export function resetLiaisonCacheForTest(): void { cache = null; }
 
 // ── addresses ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -201,12 +214,55 @@ export interface Situation {
   readonly lastInstall?: { readonly at: string; readonly host: string; readonly kind: string; readonly outcome: string; readonly actor: string | null; readonly target: string | null } | null;
   /** REVIEW-STAGE-ONE-LEDGER (SITUATION-REVIEW-QUEUE) — live queue summary from the ONE review stage ledger. */
   readonly reviewQueue?: { readonly waiting: number; readonly running: number; readonly done: number; readonly cleared: number; readonly blocked: number; readonly cap: number | null } | null;
+  /** WIP-GUARD-AUTOPARK «손 전환 지연» (kit/work-pull/hand-switch · 배정 A = DSP) — p50 minutes from a hand's hand-off (PR ready ⊕
+   *  green receipt · or block) to its next claim · absent / null = not read. */
+  readonly handSwitchP50?: number | null;
+  readonly handSwitch?: { readonly p50Min: number | null; readonly closed: number; readonly wantMin: number; readonly slowMin: number;
+    readonly slow: readonly { readonly seat: string; readonly minutes: number; readonly reason?: string; readonly ref: string; readonly why?: string }[];
+    readonly unread?: readonly string[] } | null;
+  /** GUARDIAN-CAPACITY-DOOR — the guardian's resource KPI numbers (liaison-map kpi_tree measure) · null = not read. */
+  readonly resLoadPerCpuMax?: number | null; readonly resSubsBreached?: number | null; readonly resBurstReady?: number | null;
+  /** REPAIR-LANE (landing-heal · R of the train manager) — <stateRoot>/land-graph/repair-lane.json · absent = not read. */
+  readonly repairLane?: { readonly at: string; readonly waiting: number; readonly repairedToday: number; readonly unrepairable: number; readonly rework: number } | null;
+  /** RES-MAINT-WINDOW-ON-BOARD — hosts out of the pool (guardian maintenance window · world row meta.maintenance), soonest
+   *  return first · absent/null = not read · empty hosts = every host in the pool. */
+  readonly maintenance?: { readonly hosts: ReadonlyArray<{ readonly host: string; readonly phase: 'draining' | 'maintenance'; readonly until: string | null }> } | null;
 }
 const n = (x: number | null | undefined): string => (x === null || x === undefined ? '?' : String(x));
+const localHhmm = (iso: string): string => { const d = new Date(iso); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
-export function situationLine(s: Situation): string {
-  const by = Object.entries(s.blockedBy).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join('·');
-  return `상황 ${s.at.slice(11, 16)}Z · 착지 ${n(s.landsPerH)}/${s.targets.lands_per_hour}h · 초록 ${n(s.greensPerH)}/${s.targets.greens_per_hour}h · 슬롯 ${n(s.slots)} · ready PR ${n(s.readyPrs)} · 리뷰 대기 ${n(s.reviewWaiting ?? null)} · 리뷰 슬롯 ${n(s.reviewSlots ?? null)} · 쉬는 손 ${n(s.idleHands)} · 막힌 손 ${n(s.blockedHands)}${by ? `(${by})` : ''} · 준비 칸 ${n(s.readyCells)} · 열린 사건 ${n(s.openIncidents)}`;
+/** «정비 N · 복귀 HH:MM» (local time of the soonest return · ? = unknown) · '' = no host out (or not read). */
+export function maintenanceText(m: Situation['maintenance']): string {
+  if (!m || m.hosts.length === 0) return '';
+  const until = m.hosts.find(h => h.until !== null && Number.isFinite(Date.parse(h.until)))?.until ?? null;
+  return `정비 ${m.hosts.length} · 복귀 ${until ? localHhmm(until) : '?'}`;
+}
+/** SITUATION-AWARE (cache) — a band so the line changes only when the number moves meaningfully: < 5 exact · else «10~14». */
+export const band = (x: number | null | undefined): string => {
+  if (x === null || x === undefined || !Number.isFinite(x)) return '?';
+  const v = Math.round(x);
+  if (v < 5) return String(v);
+  const lo = Math.floor(v / 5) * 5;
+  return `${lo}~${lo + 4}`;
+};
+/** SITUATION-AWARE (cache) — the time floored to a 10-minute bucket («07:40Z»). */
+export const tenMinBucket = (at: string): string => { const hm = at.slice(11, 16); return /^\d\d:\d\d$/u.test(hm) ? `${hm.slice(0, 4)}0` : hm; };
+
+/** `stable` = the byte-stable form a loop-agent turn carries (10-minute time · banded numbers · fixed order) — same state → same bytes. */
+export function situationLine(s: Situation, o: { stable?: boolean } = {}): string {
+  const n = o.stable ? band : (x: number | null | undefined): string => (x === null || x === undefined ? '?' : String(x));
+  // stable: sort by the BANDED value (then key) so two counts inside one band never swap order between turns
+  const rank = (v: number): number => (o.stable ? (v < 5 ? v : Math.floor(v / 5) * 5) : v);
+  const maint = maintenanceText(s.maintenance);
+  const by = Object.entries(s.blockedBy).sort((a, b) => rank(b[1]) - rank(a[1]) || a[0].localeCompare(b[0])).slice(0, 3).map(([k, v]) => `${k} ${n(v)}`).join('·');
+  if (o.stable) return `상황 ${tenMinBucket(s.at)}Z · 착지 ${n(s.landsPerH)}/${s.targets.lands_per_hour}h · 초록 ${n(s.greensPerH)}/${s.targets.greens_per_hour}h · 슬롯 ${n(s.slots)} · ready PR ${n(s.readyPrs)} · 리뷰 대기 ${n(s.reviewWaiting ?? null)} · 리뷰 슬롯 ${n(s.reviewSlots ?? null)} · 쉬는 손 ${n(s.idleHands)} · 막힌 손 ${n(s.blockedHands)}${by ? `(${by})` : ''} · 준비 칸 ${n(s.readyCells)} · 열린 사건 ${n(s.openIncidents)}${s.handSwitch !== undefined ? ` · 손 전환 p50 ${s.handSwitch ? band(s.handSwitch.p50Min) : '?'}m` : ''}${maint ? ` · ${maint}` : ''}`;
+  return `상황 ${s.at.slice(11, 16)}Z · 착지 ${n(s.landsPerH)}/${s.targets.lands_per_hour}h · 초록 ${n(s.greensPerH)}/${s.targets.greens_per_hour}h · 슬롯 ${n(s.slots)} · ready PR ${n(s.readyPrs)} · 리뷰 대기 ${n(s.reviewWaiting ?? null)} · 리뷰 슬롯 ${n(s.reviewSlots ?? null)} · 쉬는 손 ${n(s.idleHands)} · 막힌 손 ${n(s.blockedHands)}${by ? `(${by})` : ''} · 준비 칸 ${n(s.readyCells)} · 열린 사건 ${n(s.openIncidents)}${s.handSwitch !== undefined ? ` · ${handSwitchFragment(s.handSwitch)}` : ''}${maint ? ` · ${maint}` : ''}`;
+}
+/** «손 전환 p50 2.5m/≤3m · 10m+ 1(HAND-AGY-2 WIP 막힘 14m)» · unread = «손 전환 ?». */
+function handSwitchFragment(h: Situation['handSwitch']): string {
+  if (!h) return '손 전환 ?';
+  const slow = h.slow.slice(0, 3).map((e) => `${e.seat} ${e.reason ?? '?'} ${Math.round(e.minutes)}m`).join('·');
+  return `손 전환 p50 ${h.p50Min === null ? '?' : `${h.p50Min}m`}/≤${h.wantMin}m${h.slow.length ? ` · ${h.slowMin}m+ ${h.slow.length}(${slow})` : ''}${h.unread?.length ? ` · 미확인 ${h.unread.join('·')}` : ''}`;
 }
 
 const wantValue = (v: number | string, targets: Readonly<Record<string, number>>): number | null => {
@@ -228,10 +284,16 @@ export function weakestStage(map: LiaisonMap, s: Situation): { stage: KpiStage; 
   }
   return best;
 }
-export function gapLine(map: LiaisonMap, s: Situation): string {
+/** The weakest stage's name ⊕ owner (the review override included) · null = none. */
+export function weakestOwner(map: LiaisonMap, s: Situation): { stage: string; owner: string } | null {
   const w = weakestStage(map, s);
-  if (s.reviewWaiting != null && s.reviewSlots != null && s.reviewWaiting > s.reviewSlots && (!w || (s.reviewWaiting - s.reviewSlots) / s.reviewWaiting > w.gap)) return `가장 모자란 단계 = 리뷰 → 리뷰 루프 · 대기 ${s.reviewWaiting}`;
-  return w ? `가장 모자란 단계 = ${w.stage.stage} → 주인 ${w.stage.owner} · ${w.stage.kpi} ${w.value} (기준 ${w.want})` : '가장 모자란 단계 = 없음(전 단계 기준 충족)';
+  if (s.reviewWaiting != null && s.reviewSlots != null && s.reviewWaiting > s.reviewSlots && (!w || (s.reviewWaiting - s.reviewSlots) / s.reviewWaiting > w.gap)) return { stage: '리뷰', owner: 'REVIEW-LOOP' };
+  return w ? { stage: w.stage.stage, owner: w.stage.owner } : null;
+}
+export function gapLine(map: LiaisonMap, s: Situation, o: { stable?: boolean } = {}): string {
+  const w = weakestStage(map, s);
+  if (s.reviewWaiting != null && s.reviewSlots != null && s.reviewWaiting > s.reviewSlots && (!w || (s.reviewWaiting - s.reviewSlots) / s.reviewWaiting > w.gap)) return `가장 모자란 단계 = 리뷰 → 리뷰 루프 · 대기 ${o.stable ? band(s.reviewWaiting) : s.reviewWaiting}`;
+  return w ? `가장 모자란 단계 = ${w.stage.stage} → 주인 ${w.stage.owner} · ${w.stage.kpi} ${o.stable ? band(w.value) : w.value} (기준 ${w.want})` : '가장 모자란 단계 = 없음(전 단계 기준 충족)';
 }
 
 /** Build the situation from the throughput snapshot (the pulse's live reading) ⊕ the fed snapshot's open blocks ⊕ incidents. */
@@ -252,7 +314,7 @@ export function situationFrom(tp: {
 
 export const SITUATION_FILE = 'situation.json';
 /** The two lines every coordinator · loop · OP turn carries (read from `<snapshots>/situation.json`) · '' = unread (fail-open). */
-export function situationBlock(dir: string, map: LiaisonMap | null = loadLiaisonMap()): string {
+export function situationBlock(dir: string, map: LiaisonMap | null = loadLiaisonMap(), o: { recipe?: boolean } = {}): string {
   try {
     const s = JSON.parse(readFileSync(join(dir, SITUATION_FILE), 'utf8')) as Situation;
     if (!s || typeof s.at !== 'string' || !s.targets) return '';
@@ -260,7 +322,13 @@ export function situationBlock(dir: string, map: LiaisonMap | null = loadLiaison
     const install = lastInstallLine(s.lastInstall);
     const { reviewQueueLine } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
     const review = reviewQueueLine(s.reviewQueue);
-    return [situationLine(s), ...(map ? [gapLine(map, s)] : []), ...(install ? [install] : []), ...(review ? [review] : [])].join('\n');
+    // RECIPE-REACH — the recipes for the snapshot's live signals ride the shared situation (loop-agent voice · every reader) ·
+    // the OP WORLD block passes recipe:false (its own recipe lines carry them).
+    let recipe = '';
+    if (o.recipe !== false) try { recipe = (require('../recipe-book/live.js') as typeof import('../recipe-book/live.js')).liveRecipeReachLine({ dir }); } catch { recipe = ''; }
+    const { repairLaneLine } = require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js');
+    const repair = repairLaneLine(s.repairLane);
+    return [situationLine(s), ...(map ? [gapLine(map, s)] : []), ...(install ? [install] : []), ...(review ? [review] : []), ...(repair ? [repair] : []), ...(recipe ? [recipe] : [])].join('\n');
   } catch { return ''; }
 }
 
@@ -355,4 +423,15 @@ export function readLoopAgentFacts(repoRoot: string = REPO_ROOT, l0Of: (duty: st
     const l0 = typeof sup.seat === 'string' ? up(sup.seat) : typeof sup.duty === 'string' ? l0Of(sup.duty) : null;
     return [{ id: String(ident.id ?? id), address: up(ident.address) || up(id), voices: list(ident.voices), kpis, voicePerHour: typeof ph === 'number' ? ph : null, l0 }];
   });
+}
+
+/** GUARDIAN-CAPACITY-DOOR: the resource KPI numbers from the guardian's own snapshots — the pulse (<agentHome>/last-pulse.json:
+ *  world host rows' facts.ratio · sub kpi[] ok) and the burst-lease mark node (burst-ready.json ready). Pure · unreadable = null. */
+export function resourceMeasures(pulse: unknown, burst: unknown): { resLoadPerCpuMax: number | null; resSubsBreached: number | null; resBurstReady: number | null } {
+  const p = pulse && typeof pulse === 'object' ? pulse as { world?: unknown; kpi?: unknown } : null;
+  const ratios = Array.isArray(p?.world) ? (p!.world as Array<{ kind?: unknown; facts?: { ratio?: unknown } }>).filter(w => w?.kind === 'host' && typeof w.facts?.ratio === 'number').map(w => w.facts!.ratio as number) : [];
+  const kpi = Array.isArray(p?.kpi) ? p!.kpi as Array<{ ok?: unknown }> : null;
+  const b = burst && typeof burst === 'object' ? (burst as { ready?: unknown }).ready : null;
+  return { resLoadPerCpuMax: ratios.length ? Math.max(...ratios) : null, resSubsBreached: kpi ? kpi.filter(k => k?.ok === false).length : null,
+    resBurstReady: typeof b === 'number' ? b : null };
 }

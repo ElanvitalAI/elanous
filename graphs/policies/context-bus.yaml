@@ -7,3 +7,30 @@ digest:
   own_max_chars: 2400
   # Every further space block (HQ for coordinators · the OP space addressed-only for the rest) gets the smaller one.
   other_max_chars: 1600
+
+# BUS-QOS-LANES (AMBA CHI QoS · 3 lanes + interrupt + mask + coalescing):
+# Highest priority first; types are disjoint across lanes.
+# Interrupt (`✋` / `prio:P0` / `urgent`) bypasses masks and sorts ahead of normal lane traffic.
+qos:
+  lanes:
+    - id: high
+      priority: 0
+      max_items: 5
+      types: [ceo-request, decision]
+    - id: medium
+      priority: 1
+      max_items: 5
+      types: [commitment, handoff, consult]
+    - id: low
+      priority: 2
+      max_items: 3
+      types: [status, opinion, rollup]
+  interrupt:
+    markers: ["✋", "prio:P0", "urgent"]
+    bypass_mask: true
+  coalesce:
+    enabled: true
+    types: [status, opinion, rollup]
+  mask:
+    masked_lanes: []
+    masked_types: []

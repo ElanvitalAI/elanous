@@ -212,7 +212,8 @@ export async function defaultGoalAuthorSelfResolve(
   try {
     const result = await Promise.race([
       (deps.stream ?? (async (input, signal, reportUsage) => {
-        const { streamRoleLlm } = await import('../llm/role-stream.js');
+        // AUTHORING-LLM-ACP: codex (role path) first, then the ACP fallbacks of graphs/policies/authoring-llm.yaml.
+        const { streamAuthoringLlm: streamRoleLlm } = await import('../kit/authoring-llm/index.js');
         return streamRoleLlm('planning', [{ role: 'user', content: input }], () => {}, {
           reasoningEffort: 'high',
           signal,

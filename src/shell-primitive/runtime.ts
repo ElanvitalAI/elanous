@@ -29,6 +29,7 @@ import {
 } from './approval-cache.js';
 import { recordAudit, recordRelaxedAudit } from './audit-log.js';
 import { terminateTree } from './terminate-tree.js';
+import { registerOwnedChildPid } from '../tui/defunct-reaper.js';
 import { applySandbox, SandboxUnavailableError } from './sandbox.js';
 import { getSessionCwd } from '../session/working-dir.js';
 import { runtimeProcessIdentity } from '../els/seat-runtime.js';
@@ -400,6 +401,7 @@ function collectOutput(
   sandboxTool: ShellResult['sandboxTool'],
 ): Promise<ShellResult> {
   return new Promise<ShellResult>((resolve) => {
+    const releaseOwnedPid = registerOwnedChildPid(child.pid);
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
@@ -466,6 +468,7 @@ function collectOutput(
     const finish = (exitCode: number | null) => {
       if (settled) return;
       settled = true;
+      releaseOwnedPid();
       watchdog.stop();
       outerDisposer?.();
       resolve({

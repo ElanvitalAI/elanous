@@ -8,7 +8,9 @@
 // Idempotent: a live seat is never touched except a move to its declared space; exited rows are closed only when a live one replaces
 // them. A seat whose id is a loop's id or address is a loop (loop wins · its old tab rows are closed, never reopened).
 // Empty spaces that nothing declares are closed last (대표 16:1x «빈 공간 정리도 up 의 일»).
-import type { SeatConfig, WorkspaceConfig } from '../els/workspace-config.js';
+// FEDERATION-DYNAMIC-HANDS (대표 12-01 22:0x): `dynamic.hands` is the guardian's hand pool — up opens / closes none of it (a static
+// HAND-* seat under it is skipped too · lint warns), it only reports the live count · a `tab: false` seat is a role declaration (no tab).
+import { isDynamicHandId, type SeatConfig, type WorkspaceConfig } from '../els/workspace-config.js';
 
 export interface ObservedPane {
   readonly host: string; readonly workspace: string; readonly workspaceId?: string; readonly tab: string; readonly pane: string;
@@ -36,6 +38,10 @@ export interface Observed {
 export interface UpPolicy {
   /** els spaces up never closes even when empty (the overlay popup space …). */
   readonly keepSpaces: readonly string[];
+  /** HQ-SEAT-REOPEN-LAZY (0.4.3 P2): during full HQ promotion, open coordinators & loops immediately and defer hand tabs until assignment. */
+  readonly lazyHands?: boolean;
+  /** Hand seat IDs explicitly assigned work right now (opened eagerly even when `lazyHands` is true). */
+  readonly eagerSeats?: readonly string[];
 }
 
 export type UpStep =
@@ -44,7 +50,8 @@ export type UpStep =
   | { readonly kind: 'loop-body'; readonly agent: string; readonly action: 'ok' | 'register' | 'stalled' | 'off' | 'unknown'; readonly detail?: string }
   | { readonly kind: 'loop-view'; readonly agent: string; readonly space: string; readonly action: 'ok' | 'open' | 'move'; readonly tab?: string; readonly close: readonly string[] }
   | { readonly kind: 'seat'; readonly seat: string; readonly space: string; readonly host: string; readonly runtime: string; readonly command: readonly string[]; readonly cwd: string;
-      readonly action: 'ok' | 'open' | 'reopen' | 'move' | 'remote-misplaced' | 'duplicate'; readonly tab?: string; readonly close: readonly string[] }
+      readonly action: 'ok' | 'open' | 'reopen' | 'defer' | 'move' | 'remote-misplaced' | 'duplicate' | 'role-only' | 'dynamic'; readonly tab?: string; readonly close: readonly string[] }
+  | { readonly kind: 'dynamic-hands'; readonly owner: string; readonly source: string; readonly space?: string; readonly local: number; readonly remote: number; readonly exited: number }
   | { readonly kind: 'loop-shadow'; readonly seat: string; readonly agent: string; readonly close: readonly string[]; readonly live: readonly string[] }
   | { readonly kind: 'space'; readonly name: string; readonly id: string; readonly action: 'close-empty' };
 
@@ -72,6 +79,21 @@ export function seatOrder(config: WorkspaceConfig, hqSeat = 'OP'): string[] {
   const hq = config.hq?.coordinator ?? hqSeat;
   const rank = (id: string) => (id === hq ? 0 : coordinators.has(id) ? 1 : config.seats[id]!.host === 'local' ? 2 : 3);
   return Object.keys(config.seats).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+/** Identify hand-pool seats that can be deferred until assignment during HQ promotion (`lazyHands: true`). */
+export function isHandPoolSeat(config: WorkspaceConfig, seatId: string, space?: string): boolean {
+  const hq = up(config.hq?.coordinator ?? 'OP');
+  const idUp = up(seatId);
+  if (idUp === hq) return false;
+  const coordinators = new Set(Object.values(config.spaces).map((s) => up(s.coordinator)).filter(Boolean));
+  if (coordinators.has(idUp)) return false;
+  const seat = config.seats[seatId];
+  if (!seat) return false;
+  if (seat.role?.toLowerCase() === 'hand') return true;
+  if (/^HAND-/i.test(seatId)) return true;
+  if (space && up(space) === 'HND') return true;
+  return false;
 }
 
 export function planFederationUp(config: WorkspaceConfig, seen: Observed, policy: UpPolicy = { keepSpaces: [] }): UpStep[] {
@@ -112,6 +134,7 @@ export function planFederationUp(config: WorkspaceConfig, seen: Observed, policy
     steps.push({ kind: 'loop-shadow', seat: rows[0]!.seat!, agent, close, live: rows.filter(live).map(p => p.pane) });
     shadowed.add(agent);
   }
+  const hands = config.dynamic?.hands;
   for (const id of seatOrder(config)) {
     const seat = config.seats[id]!;
     const space = Object.entries(config.spaces).find(([, s]) => s.seats.includes(id))?.[0];
@@ -126,17 +149,36 @@ export function planFederationUp(config: WorkspaceConfig, seen: Observed, policy
     const mine = rows.filter(p => p.host === host);
     const alive = mine.filter(live);
     const base = { kind: 'seat' as const, seat: id, space, host: seat.host, runtime: seat.runtime, command: seatCommand(seat), cwd: seat.cwd };
+    if (seat.tab === false) { steps.push({ ...base, action: 'role-only', close: [] }); continue; }
+    if (hands && isDynamicHandId(id, hands.match)) { steps.push({ ...base, action: 'dynamic', close: [] }); continue; }
     if (alive.length > 1) { steps.push({ ...base, action: 'duplicate', close: [] }); alive.forEach(p => movedOut.add(p.pane)); continue; }
     const exited = mine.filter(p => !live(p)).map(p => p.pane);
     exited.forEach(p => closing.add(p));
     const one = alive[0];
-    if (!one) { steps.push({ ...base, action: exited.length ? 'reopen' : 'open', close: exited }); opening.add(space); continue; }
+    if (!one) {
+      const eagerSet = new Set((policy.eagerSeats ?? []).map(up));
+      const deferHand = policy.lazyHands === true && isHandPoolSeat(config, id, space) && !eagerSet.has(up(id));
+      if (deferHand) {
+        steps.push({ ...base, action: 'defer', close: exited });
+        continue;
+      }
+      steps.push({ ...base, action: exited.length ? 'reopen' : 'open', close: exited });
+      opening.add(space);
+      continue;
+    }
     if (spaceOf(one) === space) { steps.push({ ...base, action: 'ok', tab: one.tab, close: exited }); continue; }
     if (seat.host !== 'local') { steps.push({ ...base, action: 'remote-misplaced', tab: one.tab, close: exited }); continue; }
     steps.push({ ...base, action: 'move', tab: one.tab, close: exited }); movedOut.add(one.pane); opening.add(space);
   }
+  // ③b the hand pool (dynamic): observe only — the guardian's hand-pool graph opens and closes these tabs
+  if (hands) {
+    const rows = seen.panes.filter(p => p.seat && isDynamicHandId(p.seat, hands.match) && viewAgentOf(p.command) === undefined);
+    const alive = rows.filter(live);
+    steps.push({ kind: 'dynamic-hands', owner: hands.owner, source: hands.source, ...(hands.space ? { space: hands.space } : {}),
+      local: alive.filter(p => p.host === seen.localHost).length, remote: alive.filter(p => p.host !== seen.localHost).length, exited: rows.length - alive.length });
+  }
   // ④ empty spaces nothing declares (local only): every pane exited, closing or moving out
-  const declared = new Set([...Object.keys(config.spaces), ...Object.values(loops).map(l => l.space), ...policy.keepSpaces]);
+  const declared = new Set([...Object.keys(config.spaces), ...Object.values(loops).map(l => l.space), ...policy.keepSpaces, ...(hands?.space ? [hands.space] : [])]);
   for (const ws of seen.workspaces) {
     if ((ws.host && ws.host !== 'local' && ws.host !== seen.localHost) || declared.has(ws.name) || opening.has(ws.name)) continue;
     const staying = seen.panes.filter(p => p.host === seen.localHost && (p.workspaceId ? p.workspaceId === ws.id : p.workspace === ws.name) && live(p) && !movedOut.has(p.pane) && !closing.has(p.pane));
@@ -160,11 +202,15 @@ export function stepLine(s: UpStep): string {
       if (s.action === 'ok') return `= ok ${s.seat} in ${s.space}${closes(s.close)}`;
       if (s.action === 'open') return `+ open ${what} in ${s.space}`;
       if (s.action === 'reopen') return `+ reopen ${what} in ${s.space}${closes(s.close)}`;
+      if (s.action === 'defer') return `· defer ${what} in ${s.space} (open on assignment)${closes(s.close)}`;
       if (s.action === 'move') return `~ move ${s.seat} → ${s.space}${closes(s.close)}`;
+      if (s.action === 'role-only') return `= ${s.seat} role only (tab: false) — no tab opened or closed`;
+      if (s.action === 'dynamic') return `· ${s.seat} skipped — a hand is dynamic (dynamic.hands) · move it out of seats:`;
       if (s.action === 'duplicate') return `! ${s.seat} has more than one live tab — close one by hand`;
       return `! ${s.seat} on ${s.host} sits outside ${s.space} — remote tabs are not moved`;
     }
     case 'space': return `- close empty space ${s.name}`;
+    case 'dynamic-hands': return `· hands = ${s.owner}'s hand pool (${s.source}) — ${s.local + s.remote} live (local ${s.local} · remote ${s.remote}${s.exited ? ` · exited ${s.exited}` : ''})${s.space ? ` in ${s.space}` : ''} · up opens/closes none`;
   }
 }
 

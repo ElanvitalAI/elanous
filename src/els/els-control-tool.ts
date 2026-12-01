@@ -5,6 +5,7 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
+import { requestConfirmation, type ConfirmChannel } from '../hitl/confirm.js';
 import { requestEls } from './client.js';
 import { widgetLaunch } from './widget-registry.js';
 import { audit, createControl, type ControlAction, type ControlTarget, type IdResolver, type StructPayload } from './control.js';
@@ -253,13 +254,33 @@ export async function runElsControl(args: unknown, deps: ElsControlDeps): Promis
   }
   // ELS-OP-CLOSE-TAB (대표 11-24 «보안 기본 완화»): the OP coordinator closing a seat's tab is routine — no person is asked
   // and the whole tab closes (server `close-tab`: one `els.close` audit line with caller · label · pane count). The OP's
-  // own tab is the exception: refused here, and again at the server, unless a person confirms it there.
-  const coordinatorClose = action === 'close' && deps.seat?.name === 'OP' && !!resolved;
-  if (coordinatorClose && resolved!.listing.panes.some((pane) => pane.tab === resolved!.tabId && pane.seat === 'OP')) {
-    return refusal(action, 'op-tab', `tab ${resolved!.tabId} is the OP tab itself — closing it needs a person's confirmation`, deps.stateDir, paneId);
-  }
+  // own tab is the exception: refused here, and again at the server, unless a person confirms it through `deps.ask`.
+  const isOpTab = action === 'close' && !!resolved && resolved.listing.panes.some((pane) => pane.tab === resolved.tabId && pane.seat === 'OP');
+  const coordinatorClose = action === 'close' && deps.seat?.name === 'OP' && !!resolved && !isOpTab;
+  // ELS-CLOSE-CONFIRM-TOOL: a model-supplied `confirm: true` never bypasses the door on its own — only an explicit
+  // human approval from `deps.ask` sets `confirm = true`. An explicit `confirm: false` fails closed without prompting.
+  const confirmArg = typeof a.confirm === 'boolean' ? a.confirm : undefined;
   let confirm: boolean | undefined;
-  if ((action === 'close' || action === 'move') && deps.ask && !coordinatorClose) confirm = await deps.ask(`ElsControl ${action} ${target.pane} (workspace ${target.workspace}) — confirm closing?`);
+  if (isOpTab) {
+    if (confirmArg === false || !deps.ask) {
+      return refusal(action, 'op-tab', `tab ${resolved!.tabId} is the OP tab itself — closing it needs a person's confirmation`, deps.stateDir, paneId);
+    }
+    const approved = await deps.ask(`ElsControl ${action} ${target.pane} (OP tab ${resolved!.tabId}, workspace ${target.workspace}) — confirm closing?`);
+    if (!approved) {
+      return refusal(action, 'op-tab', `tab ${resolved!.tabId} is the OP tab itself — closing it needs a person's confirmation`, deps.stateDir, paneId);
+    }
+    confirm = true;
+  } else if ((action === 'close' || action === 'move') && !coordinatorClose) {
+    if (action === 'close' && confirmArg === false) {
+      confirm = false;
+    } else if (deps.ask) {
+      confirm = await deps.ask(`ElsControl ${action} ${target.pane} (workspace ${target.workspace}) — confirm closing?`);
+    }
+  }
+  const closeWholeTab = action === 'close' && !!resolved && (
+    (coordinatorClose && struct?.kind !== 'pane')
+    || (confirm === true && (isOpTab ? str(a.kind) !== 'pane' : str(a.kind) === 'tab'))
+  );
   let sent: ElsRequest | undefined;
   const control = createControl({
     stateDir: deps.stateDir,
@@ -267,7 +288,7 @@ export async function runElsControl(args: unknown, deps: ElsControlDeps): Promis
     execute: async (input) => {
       sent = action === 'stop' ? { op: 'interrupt', pane: input.target.pane }
         : action === 'send' ? { op: 'input-line', pane: input.target.pane, text: input.text ?? '', from: 'ElsControl' }
-        : coordinatorClose && struct?.kind !== 'pane' ? { op: 'close-tab', tab: resolved!.tabId }
+        : closeWholeTab ? { op: 'close-tab', tab: resolved!.tabId, ...(confirm === true ? { confirmed: true } : {}) }
         : wireRequest(input, title, resolved?.listing.panes.find((pane) => pane.pane === paneId)?.cwd);
       return requestEls(join(dirname(deps.socketPath), 'ctl.sock'), sent);
     },
@@ -433,8 +454,15 @@ function runChild(argv: readonly string[], env: Record<string, string | undefine
   });
 }
 
+export interface ElsControlDispatchOpts {
+  /** HITL confirmation channels for `close` when the caller explicitly passes `confirm: true`. Fails closed without approval. */
+  readonly confirmChannels?: ConfirmChannel[];
+  /** Explicit human confirmation seam (tests / custom interactive surfaces). */
+  readonly ask?: ElsControlDeps['ask'];
+}
+
 /** Daemon dispatch — gated on ELANOUS_ELS_SOCKET (no socket ⇒ the tool is not on the surface at all). */
-export async function dispatchElsControl(args: unknown): Promise<string> {
+export async function dispatchElsControl(args: unknown, opts?: ElsControlDispatchOpts): Promise<string> {
   const socketPath = elsControlSocketPath();
   if (!socketPath) {
     return JSON.stringify({
@@ -445,10 +473,35 @@ export async function dispatchElsControl(args: unknown): Promise<string> {
       message: 'ElsControl: ELANOUS_ELS_SOCKET is not set — the tool is not available.',
     });
   }
+  const record = argsRecord(args);
   const seat = elsControlSeat();
-  const acting = !isLook(argsRecord(args));
+  const acting = !isLook(record);
   if (acting) await ensureOpRuntimeRegistered();
-  const deps = { socketPath, stateDir: dirname(socketPath), ...(seat ? { seat } : {}) };
+  // ELS-CLOSE-CONFIRM-TOOL: wire the fail-closed HITL human confirmation channel when `close` explicitly requests
+  // `confirm: true`. Unconfirmed calls (`confirm` omitted or false) stay refused at the control door without prompting.
+  const ask: ElsControlDeps['ask'] = opts?.ask
+    ?? (str(record.action) === 'close' && record.confirm === true
+      ? async (question: string): Promise<boolean> => {
+        try {
+          const confirmed = await requestConfirmation({
+            header: 'ElsControl close confirmation',
+            prompt: question,
+            detail: 'Explicit human approval is required before closing this tab or pane.',
+            failOpen: false,
+            ...(opts?.confirmChannels ? { channels: opts.confirmChannels } : {}),
+          });
+          return confirmed.answer === true;
+        } catch {
+          return false;
+        }
+      }
+      : undefined);
+  const deps: ElsControlDeps = {
+    socketPath,
+    stateDir: dirname(socketPath),
+    ...(seat ? { seat } : {}),
+    ...(ask ? { ask } : {}),
+  };
   let result = await runElsControl(args, deps);
   // An els server restart forgets the registration this process made: register again once and retry the same call.
   if (acting && !result.ok && result.message.includes(UNVERIFIED_TOOL_SEAT)) {
@@ -477,7 +530,8 @@ export function buildElsControlTool(): LLMToolSpec {
         path: { type: 'string', description: 'overlay files: 시작 폴더(절대 경로) — 없으면 호출 pane 의 cwd' },
         level: { type: 'string', enum: ['info', 'success', 'warning', 'error'], description: 'overlay toast 수준' },
         text: { type: 'string', description: 'new: the command the new tab runs (e.g. "eln" for an agent tab) · do/send: the line to type into the pane' },
-        kind: { type: 'string', description: 'rename·move·close 구조 종류: workspace|tab' },
+        kind: { type: 'string', description: 'rename·move·close 구조 종류: workspace|tab|pane' },
+        confirm: { type: 'boolean', description: 'close: 사람 확인이 필요한 닫기에서 사람 확인(HITL) 승인을 요청하는 명시 표시(true). 인자만으로 확인 관문을 우회할 수 없으며 실제 사람 승인이 있어야 닫힙니다.' },
         id: { type: 'string', description: 'rename·move 구조 대상 id (pane 과 같은 workspace 안이어야 함) · channel ack: 글 id' },
         name: { type: 'string', description: 'rename: 새 이름' },
         before: { type: 'string', description: 'move: 이 항목 앞으로 이동 (형제 id)' },

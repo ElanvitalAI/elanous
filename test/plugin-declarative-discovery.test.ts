@@ -13,11 +13,12 @@ import {
 function scratch(): string { return mkdtempSync(join(tmpdir(), 'pd-disc-')); }
 
 describe('PX-7 P1 — resolveDeclarativeSources', () => {
-  test('env ELANOUS_HOME overrides default', () => {
+  test('env ELANOUS_STATE_DIR overrides default (ELANOUS_HOME is install root, never state root)', () => {
     const dir = scratch();
-    const custom = join(dir, 'custom-home');
+    const custom = join(dir, 'custom-state');
+    const installRoot = join(dir, 'install-root');
     const r = resolveDeclarativeSources({
-      env: { ELANOUS_HOME: custom },
+      env: { ELANOUS_STATE_DIR: custom, ELANOUS_HOME: installRoot },
       cwd: dir,
       home: dir,
     });
@@ -25,6 +26,12 @@ describe('PX-7 P1 — resolveDeclarativeSources', () => {
     for (const k of DECLARATIVE_KINDS) {
       expect(existsSync(join(custom, k))).toBe(true);
     }
+    const rInstallOnly = resolveDeclarativeSources({
+      env: { ELANOUS_HOME: installRoot },
+      cwd: dir,
+      home: dir,
+    });
+    expect(rInstallOnly.user).toBe(join(dir, '.elanous'));
   });
 
   test('project source appears when <cwd>/.elanous exists', () => {
@@ -44,7 +51,7 @@ describe('PX-7 P1 — resolveDeclarativeSources', () => {
 
   test('auto-creates 6 kind sub-directories under user root', () => {
     const dir = scratch();
-    const r = resolveDeclarativeSources({ env: { ELANOUS_HOME: join(dir, 'h') }, cwd: dir, home: dir });
+    const r = resolveDeclarativeSources({ env: { ELANOUS_STATE_DIR: join(dir, 'h') }, cwd: dir, home: dir });
     for (const k of DECLARATIVE_KINDS) {
       expect(existsSync(join(r.user, k))).toBe(true);
     }

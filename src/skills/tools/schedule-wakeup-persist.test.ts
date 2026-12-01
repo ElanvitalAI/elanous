@@ -491,7 +491,8 @@ describe('ScheduleWakeup 재기동 영속화(OP O2) — 파일 저장 → 시작
     const entry = read('../../tui/entry.ts');
     const reassign = "id = (?:targetId|next\\.id|createSession\\(\\{ source: 'tui' \\}\\)\\.id);";
     const changed = entry.match(new RegExp(`\\n\\s+${reassign}`, 'g')) ?? [];
-    const rebound = entry.match(new RegExp(`\\n\\s+${reassign}\\s*bindWakeupSession\\?\\.\\(id\\);`, 'g')) ?? [];
+    // #39436 publishes the foreground session id right after the switch; the rebind must still follow before anything else.
+    const rebound = entry.match(new RegExp(`\\n\\s+${reassign}\\s*(?:setTuiForegroundSessionId\\(id\\);\\s*)?bindWakeupSession\\?\\.\\(id\\);`, 'g')) ?? [];
     expect(changed).not.toEqual([]);
     expect(rebound.length).toBe(changed.length);
   });

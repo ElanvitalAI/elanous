@@ -195,6 +195,8 @@ export interface PaneRow {
   /** Authoritative role from the workspace listing (never inferred from the title). */
   readonly role?: 'coordinator';
   readonly spaceCoordinator?: boolean;
+  /** ELS-MASTER-TABS (대표 12-01): the server's verdict that this is a master tab (OP · CLAUDE-OP — graphs/policies/els-master-tabs.yaml). */
+  readonly master?: boolean;
   /** Seat reported by the local server, not inferred from a mutable tab title. */
   readonly seat?: string;
   /** ELS-SIDEBAR-HERDR-CLEAN: the pane's working folder (the selected space's path line). */
@@ -218,6 +220,35 @@ export interface PaneRow {
 
 /** Mark of a host the federated list reports down (design DESIGN-ELS-SIDETAB-SERVER §원격 «⇄aws1 ✕»; same «✕ ⇄host · 연결 끊김» as the sidetab rows). */
 export const UNREACHABLE_MARK = '✕';
+
+/** ELS-REMOTE-LS-TOLERANCE: one federated list's host verdicts, counted on from the failures before it — each host in list order,
+ *  the ones down `downAfter` times in a row (stale «✕»), the ones down fewer times (grace: last rows stay), and the status line.
+ *  Pure: `prior` is not changed; the next failure counts come back. A list that is not JSON gives undefined. */
+export interface HostReachVerdict {
+  readonly order: readonly string[];
+  readonly down: ReadonlySet<string>;
+  readonly grace: ReadonlySet<string>;
+  readonly failures: ReadonlyMap<string, number>;
+  readonly status: string;
+}
+export function hostReachVerdict(listJson: string, prior: ReadonlyMap<string, number>, downAfter: number): HostReachVerdict | undefined {
+  let parsed: { hosts?: unknown } | null;
+  try { parsed = JSON.parse(listJson) as { hosts?: unknown } | null; } catch { return undefined; }
+  const failures = new Map(prior);
+  const down = new Set<string>();
+  const grace = new Set<string>();
+  const order: string[] = [];
+  if (Array.isArray(parsed?.hosts)) for (const host of parsed.hosts as { name?: unknown; reach?: unknown }[]) {
+    if (!host || typeof host.name !== 'string') continue;
+    order.push(host.name);
+    if (host.reach !== 'down') { failures.delete(host.name); continue; }
+    const count = (failures.get(host.name) ?? 0) + 1;
+    failures.set(host.name, count);
+    (count >= downAfter ? down : grace).add(host.name);
+  }
+  const status = [...down].filter((name) => /^[a-zA-Z0-9._-]+$/.test(name)).map((name) => `⇄${name} ${UNREACHABLE_MARK}`).join(' · ');
+  return { order, down, grace, failures, status };
+}
 
 export function buildBadge(value: unknown, unknown = '[build unknown]'): string {
   const build = value && typeof value === 'object' ? value as { sha?: unknown; age?: unknown; version?: unknown; stamp?: unknown; channel?: unknown } : {};
@@ -287,7 +318,7 @@ export function parsePaneRows(listJson: string): PaneRow[] {
     const row = raw as Record<string, unknown>;
     if (typeof row.pane !== 'string' || typeof row.address !== 'string') continue;
     const wsId = row.address.split('/')[0] ?? '';
-    rows.push({ pane: row.pane, ...(typeof row.tab === 'string' ? { tabId: row.tab } : {}), wsId, ...(coordinators.has(wsId) ? { role: 'coordinator' as const } : {}), ...(row.spaceCoordinator === true ? { spaceCoordinator: true } : {}), ...(typeof row.seat === 'string' && row.seat ? { seat: row.seat } : {}), workspace: String(row.workspace ?? ''), title: `${String(tabs.find(tab => tab.id === row.tab)?.label ?? row.title ?? row.pane)} ${buildBadge(row.build)}`, state: rowState(row), ...markFields(row), ...(typeof row.cwd === 'string' && row.cwd ? { cwd: row.cwd } : {}),
+    rows.push({ pane: row.pane, ...(typeof row.tab === 'string' ? { tabId: row.tab } : {}), wsId, ...(coordinators.has(wsId) ? { role: 'coordinator' as const } : {}), ...(row.spaceCoordinator === true ? { spaceCoordinator: true } : {}), ...(row.master === true ? { master: true } : {}), ...(typeof row.seat === 'string' && row.seat ? { seat: row.seat } : {}), workspace: String(row.workspace ?? ''), title: `${String(tabs.find(tab => tab.id === row.tab)?.label ?? row.title ?? row.pane)} ${buildBadge(row.build)}`, state: rowState(row), ...markFields(row), ...(typeof row.cwd === 'string' && row.cwd ? { cwd: row.cwd } : {}),
       ...(typeof row.parentPane === 'string' && row.parentPane ? { parentPane: row.parentPane, turnsDone: typeof row.turnsDone === 'number' && Number.isSafeInteger(row.turnsDone) && row.turnsDone > 0 ? row.turnsDone : 0 } : {}) });
   }
   return coordinatorFirst(rows);

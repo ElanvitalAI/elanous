@@ -5,7 +5,14 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Command } from 'commander';
 import { registerDecisionsCommands } from './decisions-cli.js';
-import { holdMailArgs, holdRecordArgs, opDecisionArgs, parseRailAllowed, recordSeatSucceeded, runCatchUp, type CatchUpDeps } from './self-update-catch-up.js';
+import { planNotify } from './notify-cli.js';
+import {
+  holdMailArgs, holdOpBotArgs, holdOpBotText, holdRecordArgs,
+  opApprovedBotArgs, opApprovedBotText, opDecisionArgs,
+  parseRailAllowed, recordSeatSucceeded, runCatchUp, type CatchUpDeps,
+} from './self-update-catch-up.js';
+import { resolveReportTarget, sendTelegramReport } from '../telegram-report.js';
+import type { UserConfig } from '../user-config/types.js';
 import { updateAllElsTabs, type UpdateSeatRow } from '../els/update-all.js';
 import { runSeatControl } from './seat-control-cli.js';
 import { runUpdateForInstallation } from './self-update.js';
@@ -505,4 +512,197 @@ test('trigger hook: identical catch-up build never registers even after successf
     expect(result.exitCode).toBe(healthy ? 0 : 1);
     expect(events).toEqual(['health', 'restart', 'health']);
   }
+});
+
+describe('OP-SELF-UPDATE-NOTIFY-OP-BOT: OP self-update notices deliver to OP room bot while preserving decision ledger', () => {
+  const OP_BOT_TOKEN = '111000:op-room-bot-token-not-real';
+  const TRADING_BOT_TOKEN = '999000:trading-bot-token-not-real';
+  const OP_ROOM_CHAT_ID = 30303;
+  const TRADING_CHAT_ID = 70707;
+
+  const opRoomConfig = (): UserConfig => ({
+    telegram: {
+      enabled: true,
+      botToken: OP_BOT_TOKEN,
+      homeChannel: OP_ROOM_CHAT_ID,
+      allowedUsers: [OP_ROOM_CHAT_ID],
+      channels: [
+        { name: 'ops', enabled: true, botToken: OP_BOT_TOKEN, chatId: OP_ROOM_CHAT_ID, roles: ['system'] },
+        { name: 'trading', enabled: true, botToken: TRADING_BOT_TOKEN, chatId: TRADING_CHAT_ID, roles: ['report'] },
+      ],
+    },
+  }) as unknown as UserConfig;
+
+  function recordSeatInProcess(stateDir: string, args: string[]): boolean {
+    const program = new Command();
+    registerDecisionsCommands(
+      program,
+      { humanTerminal: () => true, stateDir, resolveVersion: () => ({ released: null, dev: null, codename: null }) },
+      { log: () => {} },
+    );
+    try {
+      program.parse([...args, '--json'], { from: 'user' });
+      return true;
+    } catch (error) {
+      return recordSeatSucceeded(1, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function readLedgerEvents(stateDir: string): Array<{ type: string; entry: { seat: string; title: string; decision: string; refs?: string[] } }> {
+    return readFileSync(join(stateDir, 'decisions', 'decisions.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { type: string; entry: { seat: string; title: string; decision: string; refs?: string[] } });
+  }
+
+  test('background OP hold delivers to OP room bot (ops-alert -> system channel) and preserves decision ledger row', async () => {
+    const r = rig();
+    const decisionDir = tmp('op-bot-hold-dec-');
+    const cfg = opRoomConfig();
+    expect(resolveReportTarget(cfg, 'ops-alert')).toEqual({ botToken: OP_BOT_TOKEN, chatId: OP_ROOM_CHAT_ID });
+
+    const sentRequests: Array<{ url: string; chatId: number; text: string }> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { chat_id?: number; text?: string };
+      sentRequests.push({ url, chatId: Number(body.chat_id), text: String(body.text ?? '') });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sentRequests.length, chat: { id: body.chat_id } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const deps: CatchUpDeps = {
+      ...r.deps,
+      raiseHitl: (text, seat) => recordSeatInProcess(decisionDir, holdRecordArgs(seat, text, 'host-a', NEW)),
+      notifyOpBot: (text, kind) => sendTelegramReport(cfg, text, { kind, markdown: false, fetchImpl }),
+    };
+
+    const first = await runCatchUp({ seat: 'OP', restart: true }, deps);
+    expect(first.exitCode).toBe(0);
+    expect(r.calls).toEqual([]);
+    expect(r.gate()).toBe('closed');
+
+    // Delivered strictly to OP room bot (never trading bot) with expected hold payload.
+    expect(sentRequests.length).toBe(1);
+    expect(sentRequests[0]?.url).toContain(`/bot${OP_BOT_TOKEN}/sendMessage`);
+    expect(sentRequests[0]?.url).not.toContain(TRADING_BOT_TOKEN);
+    expect(sentRequests[0]?.chatId).toBe(OP_ROOM_CHAT_ID);
+    expect(sentRequests[0]?.text).toContain('[self-update] OP seat update held');
+    expect(sentRequests[0]?.text).toContain(NEW12);
+
+    // Existing decision ledger record is preserved (seat-recorded, zero CEO card).
+    const events = readLedgerEvents(decisionDir);
+    expect(events.map((e) => e.type)).toEqual(['seat-recorded']);
+    expect(events.map((e) => [e.entry.seat, e.entry.title, e.entry.refs])).toEqual([
+      ['OP', 'OP seat self-update held', [`catch-up:host-a:${NEW12}`]],
+    ]);
+
+    // Repeat at the same desired sha is idempotent: zero duplicate OP bot messages or ledger rows.
+    const second = await runCatchUp({ seat: 'OP', restart: true }, deps);
+    expect(second.exitCode).toBe(0);
+    expect(sentRequests.length).toBe(1);
+    expect(readLedgerEvents(decisionDir).length).toBe(1);
+  });
+
+  test('interactive OP approval delivers to OP room bot (op-report) and preserves approved decision ledger row', async () => {
+    const r = rig();
+    const decisionDir = tmp('op-bot-approved-dec-');
+    const cfg = opRoomConfig();
+    const sentRequests: Array<{ url: string; chatId: number; text: string }> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { chat_id?: number; text?: string };
+      sentRequests.push({ url, chatId: Number(body.chat_id), text: String(body.text ?? '') });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: sentRequests.length, chat: { id: body.chat_id } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const res = await runCatchUp({ seat: 'OP', restart: false }, {
+      ...r.deps,
+      approveOp: () => true,
+      recordOpDecision: (text, seat) => recordSeatInProcess(decisionDir, opDecisionArgs(seat, text, 'host-a', NEW)),
+      notifyOpBot: (text, kind) => sendTelegramReport(cfg, text, { kind, markdown: false, fetchImpl }),
+    });
+    // Reached install path after approval (fake rig git fails install).
+    expect(res.exitCode).toBe(1);
+    expect(r.calls[0]).toBe('git diff --quiet HEAD --');
+
+    // OP room bot received the op-report approval notification.
+    expect(sentRequests.length).toBe(1);
+    expect(sentRequests[0]?.url).toContain(`/bot${OP_BOT_TOKEN}/sendMessage`);
+    expect(sentRequests[0]?.chatId).toBe(OP_ROOM_CHAT_ID);
+    expect(sentRequests[0]?.text).toContain('[self-update] OP seat update approved.');
+    expect(sentRequests[0]?.text).toContain(NEW12);
+
+    // Approved decision ledger row is preserved (seat-recorded, zero CEO card).
+    const events = readLedgerEvents(decisionDir);
+    expect(events.map((e) => e.type)).toEqual(['seat-recorded']);
+    expect(events.map((e) => [e.entry.seat, e.entry.title, e.entry.refs])).toEqual([
+      ['OP', 'OP seat self-update approved', [`catch-up-approved:host-a:${NEW12}`]],
+    ]);
+  });
+
+  test('OP bot delivery failure preserves decision ledger row and retries only the missing bot notice', async () => {
+    for (const failMode of ['false', 'throw'] as const) {
+      const r = rig();
+      const decisionDir = tmp(`op-bot-retry-${failMode}-`);
+      let botOk = false;
+      let botTries = 0;
+      const deps: CatchUpDeps = {
+        ...r.deps,
+        raiseHitl: (text, seat) => recordSeatInProcess(decisionDir, holdRecordArgs(seat, text, 'host-a', NEW)),
+        notifyOpBot: () => {
+          botTries += 1;
+          if (botOk) return true;
+          if (failMode === 'throw') throw new Error('op bot unreachable');
+          return false;
+        },
+      };
+
+      const failed = await runCatchUp({ seat: 'OP' }, deps);
+      expect(failed.exitCode).toBe(1);
+      expect(failed.reason).toContain('op bot notice');
+      expect(r.handoffs.length).toBe(1);
+      expect(readLedgerEvents(decisionDir).length).toBe(1);
+
+      botOk = true;
+      const recovered = await runCatchUp({ seat: 'OP' }, deps);
+      expect(recovered.exitCode).toBe(0);
+      expect([r.handoffs.length, readLedgerEvents(decisionDir).length, botTries]).toEqual([1, 1, 2]);
+    }
+  });
+
+  test('relapse after recovery notifies OP room bot again and CLI notify args pass planNotify operational guard', async () => {
+    const r = rig();
+    const botNotices: Array<{ text: string; kind: string; seat: string }> = [];
+    const deps: CatchUpDeps = {
+      ...r.deps,
+      notifyOpBot: (text, kind, seat) => { botNotices.push({ text, kind, seat }); return true; },
+    };
+
+    expect((await runCatchUp({ seat: 'OP' }, deps)).exitCode).toBe(0);
+    expect(botNotices.length).toBe(1);
+    expect(botNotices[0]?.kind).toBe('ops-alert');
+
+    // Recover -> marker cleared -> relapse triggers a fresh OP bot notice.
+    r.setRecord(NEW);
+    r.st.daemon = NEW;
+    expect((await runCatchUp({ seat: 'OP' }, deps)).exitCode).toBe(0);
+    r.setRecord(OLD);
+    r.st.daemon = OLD;
+    expect((await runCatchUp({ seat: 'OP' }, deps)).exitCode).toBe(0);
+    expect(botNotices.length).toBe(2);
+
+    expect(holdOpBotArgs('host-a behind')).toEqual([
+      'notify', '--kind', 'ops-alert', holdOpBotText('host-a behind'),
+    ]);
+    expect(opApprovedBotArgs('host-a approved')).toEqual([
+      'notify', '--kind', 'op-report', opApprovedBotText('host-a approved'),
+    ]);
+    expect(planNotify({ kind: 'ops-alert', text: holdOpBotText('host-a behind') })).toEqual({ ok: true, kind: 'ops-alert' });
+    expect(planNotify({ kind: 'op-report', text: opApprovedBotText('host-a approved') })).toEqual({ ok: true, kind: 'op-report' });
+  });
 });

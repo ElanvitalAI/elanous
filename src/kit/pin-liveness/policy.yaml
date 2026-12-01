@@ -24,3 +24,14 @@ kinds:
   worktree:              { grace_min: 1440, half_life_min: 1440, suspect_below: 0.25, unknown_weight: 1 }
   branch:                { grace_min: 4320, half_life_min: 2880, suspect_below: 0.25, unknown_weight: 1 }
   ref:                   { grace_min: 1440, half_life_min: 1440, suspect_below: 0.25, unknown_weight: 1 }
+  # PIN-LIVENESS-ONE — the other holders (src/kit/pin-liveness/kinds.ts). expire_min = a hard deadline (suspect at/after it,
+  # expire_strict: true = strictly after); the numbers mirror each holder's own rule so moving to the kit changes no boundary:
+  #   draft-pr     — evidence: PR update · head commit · claim owner activity · suspect at 360 + 2×540 = 1440 min
+  #                  (= STALLED_DRAFT_HOURS 24 · the first 360 = CLAIM_IDLE_HOURS 6) · dispose: draft triage door (approval)
+  #   work-block   — evidence: the block row · the blocked hand touching the cell · expire = work-pull block.clock.release_min
+  #   cell-lease   — evidence: claim · cell change · activity · PR update · expire = LEASE_MINUTES (steward/space/model.ts)
+  #   registry-row — evidence: last seen · expire = HAND_POOL_IDLE_CLOSE_HOURS 6 h strictly after (seat/hand-pool.ts)
+  draft-pr:              { grace_min: 360,  half_life_min: 540,  suspect_below: 0.25, unknown_weight: 1 }
+  work-block:            { grace_min: 45,   half_life_min: 45,   suspect_below: 0.25, unknown_weight: 1, expire_min: 90 }
+  cell-lease:            { grace_min: 45,   half_life_min: 45,   suspect_below: 0.25, unknown_weight: 1, expire_min: 45 }
+  registry-row:          { grace_min: 360,  half_life_min: 360,  suspect_below: 0.25, unknown_weight: 1, expire_min: 360, expire_strict: true }

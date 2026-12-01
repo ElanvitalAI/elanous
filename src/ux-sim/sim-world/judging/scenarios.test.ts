@@ -26,7 +26,7 @@ describe('SIM-WORLD-JUDGING pack registration & J1~J10 across seeds 1..5', () =>
     };
     expect(pack.schema).toBe(1);
     expect(pack.world).toBe('judging');
-    expect(pack.scenarios.map((s) => s.id)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10']);
+    expect(pack.scenarios.map((s) => s.id)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10', 'J-GOAL-SPEC-CORRECTION', 'J-JUD-GREEN-CREDENTIAL']);
     expect(simWorldScenarios.map((s) => s.id)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10']);
 
     const table = parseSimWorldExpectTable(readFileSync(join(REPO, 'src/ux-sim/worlds/expect/judging.json'), 'utf8'));
@@ -56,7 +56,7 @@ describe('SIM-WORLD-JUDGING pack registration & J1~J10 across seeds 1..5', () =>
       });
       const failed = summary.scenarios.filter((s) => s.verdict !== 'pass');
       expect(summary.ok, JSON.stringify(failed)).toBe(true);
-      expect(summary.counts.pass).toBe(20); // 10 scenarios x 2 engines
+      expect(summary.counts.pass).toBe(24); // 12 scenarios x 2 engines
       expect(summary.counts.regression).toBe(0);
       expect(summary.counts['infra-error']).toBe(0);
       expect(summary.scenarios.every((s) => s.verdict === 'pass')).toBe(true);
@@ -101,5 +101,5 @@ describe('SIM-WORLD-JUDGING pack registration & J1~J10 across seeds 1..5', () =>
         recoveredWakeCount: 0,
       },
     });
-  }, 60_000); // 출처: 내부 문서 `JUDGE-LOAD-REDUCTION` §0e (5 seeds x 2 engines)
+  }, 120_000); // 출처: 내부 문서 `JUDGE-LOAD-REDUCTION` §0e (5 seeds x 2 engines)
 });

@@ -22,22 +22,49 @@ export function handCellLookupsFrom(cells: () => readonly Row[]): HandCellLookup
 }
 
 const CACHE_MS = 60_000;
-let cached: { at: number; rows: readonly Row[] } | null = null;
+
+export interface WorkingBoardHandCellOptions {
+  readonly now?: () => number;
+  readonly cacheMs?: number;
+  readonly readVersion?: () => string;
+  readonly list?: (version: string) => readonly Row[];
+}
+
+/**
+ * WORK-NEXT-AFTER-CUT-READERS: lookups backed by the working-version resolver (`workingBoardVersion()` — after a cut,
+ * the next scheduled board). The per-minute cache is keyed by version so a cut transition invalidates immediately.
+ */
+export function workingBoardHandCellLookups(opts: WorkingBoardHandCellOptions = {}): HandCellLookups {
+  let cached: { at: number; version: string; rows: readonly Row[] } | null = null;
+  const now = opts.now ?? Date.now;
+  const cacheMs = opts.cacheMs ?? CACHE_MS;
+  const readVersion = opts.readVersion ?? (() => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const { workingBoardVersion } = require('../../release-loop/working-version.js') as typeof import('../../release-loop/working-version.js');
+    return workingBoardVersion();
+  });
+  const list = opts.list ?? ((version: string): readonly Row[] => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const { listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+    return listChecklist(version).items;
+  });
+  return handCellLookupsFrom(() => {
+    const version = readVersion();
+    const at = now();
+    if (cached && cached.version === version && at - cached.at < cacheMs) return cached.rows;
+    let rows: readonly Row[] = [];
+    try { rows = list(version); } catch { rows = []; }
+    cached = { at, version, rows };
+    return rows;
+  });
+}
+
+let liveLookupsSingleton: HandCellLookups | null = null;
 
 /** The live lookups (null under bun test). Read failures answer «unknown», never throw. */
 export function liveHandCellLookups(): HandCellLookups | null {
   if (process.env.BUN_TEST !== undefined || process.env.NODE_ENV === 'test') return null;
-  return handCellLookupsFrom(() => {
-    if (cached && Date.now() - cached.at < CACHE_MS) return cached.rows;
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    const { listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
-    const { activeBoardVersion } = require('../../ops-dashboard/current-version.js') as typeof import('../../ops-dashboard/current-version.js');
-    /* eslint-enable @typescript-eslint/no-require-imports */
-    let rows: readonly Row[] = [];
-    try { rows = listChecklist(activeBoardVersion()).items; } catch { rows = []; }
-    cached = { at: Date.now(), rows };
-    return rows;
-  });
+  return (liveLookupsSingleton ??= workingBoardHandCellLookups());
 }
 
 let ladderCached: { at: number; parentOf: (seat: string) => string } | null = null;

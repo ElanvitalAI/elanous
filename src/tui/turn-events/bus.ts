@@ -25,7 +25,8 @@ export function createTurnEventBus(options: TurnEventBusOptions = {}): TurnEvent
   const log = (event: string, row: Entry, extra: Record<string, unknown> = {}): void => {
     try { logger(event, { eventId: row.event.id, source: row.event.source, ...extra }); } catch { /* observation must not change delivery */ }
   };
-  const backoff = options.backoffMs ?? ((_source, failures) => Math.min(60_000, 1000 * 2 ** Math.min(failures - 1, 6)));
+  const defaultBackoff = (_source: TurnEventSource, failures: number): number => Math.min(60_000, 1000 * 2 ** Math.min(failures - 1, 6));
+  const backoff = options.backoffMs ?? defaultBackoff;
   const byId = new Map<string, Entry>();
   const keys = new Set<string>();
   const ready = (): Entry[] => {
@@ -64,7 +65,14 @@ export function createTurnEventBus(options: TurnEventBusOptions = {}): TurnEvent
         row.state = 'waiting';
         if (outcome === 'failed') {
           row.failures++;
-          const delay = backoff(row.event.source, row.failures);
+          let delay: number;
+          try {
+            delay = backoff(row.event.source, row.failures);
+          } catch {
+            // A broken policy must not strand the remaining batch or cause a hot retry loop.
+            delay = defaultBackoff(row.event.source, row.failures);
+            log('turn-life:event-backoff-error', row, { failures: row.failures, fallbackMs: delay });
+          }
           row.readyAt = now() + (Number.isFinite(delay) && delay > 0 ? delay : 0);
         } else row.readyAt = Number.NEGATIVE_INFINITY;
         log('turn-life:event-acked', row, { outcome, readyAt: Number.isFinite(row.readyAt) ? row.readyAt : null });

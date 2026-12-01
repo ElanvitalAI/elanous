@@ -1,0 +1,61 @@
+graph_id: hq-move
+loop:
+  title: HQ Move Graph
+  description: Planned HQ promotion (A0-A3) and handback (R) executed as graph runner nodes with per-node receipts, resume support, and automatic rollback on failure (HQ-MOVE-AS-GRAPH · HQ-STANDBY-SWITCH §3)
+  trigger:
+    events: [manual]
+version: 1
+entry_node: a0-preflight
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: a0-preflight
+    kind: gate
+    recipe: handler:hq-move-a0-preflight
+    max_visits: 1
+  - node_id: a1-final-sync
+    kind: gate
+    recipe: handler:hq-move-a1-final-sync
+    max_visits: 1
+  - node_id: a3-lease-switch
+    kind: gate
+    recipe: handler:hq-move-a3-lease-switch
+    max_visits: 1
+  - node_id: a3-promote-services
+    kind: gate
+    recipe: handler:hq-move-a3-promote-services
+    max_visits: 1
+  - node_id: a3-verify
+    kind: gate
+    recipe: handler:hq-move-a3-verify
+    max_visits: 1
+  - node_id: rollback
+    kind: gate
+    recipe: handler:hq-move-rollback
+    max_visits: 1
+  - node_id: done
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: failed
+    kind: gate
+    recipe: none
+    max_visits: 1
+edges:
+  - from: a0-preflight
+    on: outcome
+    map: { ok: a1-final-sync, fail: failed }
+  - from: a1-final-sync
+    on: outcome
+    map: { ok: a3-lease-switch, fail: failed }
+  - from: a3-lease-switch
+    on: outcome
+    map: { ok: a3-promote-services, fail: rollback }
+  - from: a3-promote-services
+    on: outcome
+    map: { ok: a3-verify, fail: rollback }
+  - from: a3-verify
+    on: outcome
+    map: { ok: done, fail: rollback }
+  - from: rollback
+    on: outcome
+    map: { ok: failed, fail: failed }

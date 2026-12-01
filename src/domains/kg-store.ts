@@ -16,11 +16,20 @@ import { knowledgeDbPath } from './knowledge.js';
 
 export type NodeKind =
   | 'company' | 'chain' | 'subchain' | 'sector' | 'group'
-  | 'event' | 'policy' | 'theme' | 'macro';
+  | 'event' | 'policy' | 'theme' | 'macro'
+  | 'country' | 'currency' | 'commodity';
 export type Market = 'KR' | 'US' | 'GLOBAL';
 export type EdgeRelation =
   | 'belongs_to' | 'supplies' | 'affects' | 'causes'
   | 'cross_market' | 'competes_with' | 'correlates' | 'hedges';
+export type EdgeHypothesisStatus = 'hypothesis' | 'confirmed' | 'refuted';
+
+export interface KgEdgeMeta extends Record<string, unknown> {
+  half_life_days?: number;
+  status?: EdgeHypothesisStatus;
+  confirmedAt?: string;
+  evidenceRef?: string;
+}
 
 export interface KgNode {
   id: string;                 // 'company:005930' · 'chain:반도체' · 'group:P7'
@@ -47,6 +56,7 @@ export interface KgEdge {
   invalidAt?: string;
   sourceRef?: string;         // 'seed:kr_chains' · 'corr:screener' · 'dig:12'
   extractedBy?: string;       // seed | correlation | deterministic | grok-fast | local
+  meta?: KgEdgeMeta;          // half_life_days · hypothesis/confirmed status · evidenceRef
 }
 
 /** 노드 id 규약 — kind:key (key 는 종목코드·정규화 slug). */
@@ -75,7 +85,11 @@ export function ensureKgTables(db: Database): void {
     id TEXT PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL, relation TEXT NOT NULL,
     weight REAL, lead_lag INTEGER DEFAULT 0, confidence REAL DEFAULT 0.5,
     regime_at TEXT, valid_at TEXT NOT NULL, invalid_at TEXT,
-    source_ref TEXT, extracted_by TEXT)`);
+    source_ref TEXT, extracted_by TEXT, meta TEXT)`);
+  const edgeCols = db.query(`PRAGMA table_info(kg_edges)`).all() as Array<{ name: string }>;
+  if (!edgeCols.some((c) => c.name === 'meta')) {
+    db.run(`ALTER TABLE kg_edges ADD COLUMN meta TEXT`);
+  }
   db.run(`CREATE INDEX IF NOT EXISTS idx_kg_edges_src ON kg_edges(src, invalid_at)`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_kg_edges_dst ON kg_edges(dst, invalid_at)`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_kg_nodes_kind ON kg_nodes(kind, market)`);
@@ -101,19 +115,46 @@ export function upsertNode(db: Database, node: KgNode): void {
 /** 엣지 append — 같은 관측(id) 이면 무시(멱등). append-only. */
 export function addEdge(db: Database, edge: KgEdge): string {
   const id = edge.id ?? edgeId(edge.src, edge.relation, edge.dst, edge.validAt);
+  const meta = edge.meta ? JSON.stringify(edge.meta) : null;
   db.run(
     `INSERT INTO kg_edges(id, src, dst, relation, weight, lead_lag, confidence,
-       regime_at, valid_at, invalid_at, source_ref, extracted_by)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+       regime_at, valid_at, invalid_at, source_ref, extracted_by, meta)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(id) DO UPDATE SET
        weight=excluded.weight, lead_lag=excluded.lead_lag, confidence=excluded.confidence,
        regime_at=excluded.regime_at, invalid_at=excluded.invalid_at,
-       source_ref=excluded.source_ref, extracted_by=excluded.extracted_by`,
+       source_ref=excluded.source_ref, extracted_by=excluded.extracted_by,
+       meta=COALESCE(excluded.meta, kg_edges.meta)`,
     [id, edge.src, edge.dst, edge.relation, edge.weight ?? null, edge.leadLag ?? 0,
       edge.confidence ?? 0.5, edge.regimeAt ?? null, edge.validAt, edge.invalidAt ?? null,
-      edge.sourceRef ?? null, edge.extractedBy ?? null],
+      edge.sourceRef ?? null, edge.extractedBy ?? null, meta],
   );
   return id;
+}
+
+/** Promote an edge hypothesis status (hypothesis -> confirmed | refuted) with audit timestamp. */
+export function updateEdgeHypothesisStatus(
+  db: Database,
+  id: string,
+  status: EdgeHypothesisStatus,
+  atIso: string,
+  evidenceRef?: string,
+): KgEdge | null {
+  const row = db.query(`SELECT * FROM kg_edges WHERE id=?`).get(id) as KgEdgeRow | null;
+  if (!row) return null;
+  const prevMeta = row.meta ? (JSON.parse(row.meta) as KgEdgeMeta) : {};
+  const nextMeta: KgEdgeMeta = {
+    ...prevMeta,
+    status,
+    confirmedAt: atIso,
+    ...(evidenceRef ? { evidenceRef } : {}),
+  };
+  db.run(`UPDATE kg_edges SET meta=? WHERE id=?`, [JSON.stringify(nextMeta), id]);
+  if (status === 'refuted') {
+    invalidateEdge(db, id, atIso);
+  }
+  const updated = db.query(`SELECT * FROM kg_edges WHERE id=?`).get(id) as KgEdgeRow | null;
+  return updated ? rowToEdge(updated) : null;
 }
 
 /** 엣지 무효화(R2·R7 반전) — 삭제 안 함·invalid_at 세팅(감사 추적). */
@@ -137,6 +178,7 @@ function rowToEdge(r: KgEdgeRow): KgEdge {
     confidence: r.confidence ?? undefined, regimeAt: r.regime_at ?? undefined,
     validAt: r.valid_at, invalidAt: r.invalid_at ?? undefined,
     sourceRef: r.source_ref ?? undefined, extractedBy: r.extracted_by ?? undefined,
+    meta: r.meta ? (JSON.parse(r.meta) as KgEdgeMeta) : undefined,
   };
 }
 
@@ -222,5 +264,5 @@ interface KgEdgeRow {
   id: string; src: string; dst: string; relation: string;
   weight: number | null; lead_lag: number | null; confidence: number | null;
   regime_at: string | null; valid_at: string; invalid_at: string | null;
-  source_ref: string | null; extracted_by: string | null;
+  source_ref: string | null; extracted_by: string | null; meta: string | null;
 }

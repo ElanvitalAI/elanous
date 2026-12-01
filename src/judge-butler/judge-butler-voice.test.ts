@@ -88,7 +88,7 @@ describe('judge-butler voice — one LLM turn per message, actions only through 
     expect(sign!.text).toContain('V-3 서명 거절 — security-4 → author review (judge-standards) — security-4: secret:src/secret/vault.ts');
     expect(w.cells.get('V-3')!.status).toBe('yellow');
     expect(lift!.text).toContain('권한 밖');
-    expect(w.posts.some(p => p.to === 'JUD' && p.body.includes('H-1 해제 요청'))).toBe(true);
+    expect(w.posts.some(p => p.to === 'OP' && p.body.includes('H-1 해제 요청'))).toBe(true);
     expect(shell!.text).toContain('권한 밖 명령');
     expect(demote!.text).toContain('수준 변경 거절 — POOL-2');
     expect(w.memory.level().level).toBe('live');
@@ -107,15 +107,15 @@ describe('judge-butler voice — one LLM turn per message, actions only through 
     const folded = w.replies[2]!.text;
     expect(folded).toStartWith('[판정 집사 · 목소리 접힘: 수준 L1]'); // demoted → voice off even before the budget
     expect(folded).toContain('V-1 [yellow · TC-H-1] missing:');
-    expect(w.posts.some(p => p.to === 'JUD' && p.key === 'voice-esc:mail:13:JUD')).toBe(true);
+    expect(w.posts.some(p => p.to === 'OP' && p.key === 'voice-esc:mail:13:OP')).toBe(true);
   });
 
-  test('budget fold at live level, and no LLM = fold (never silent)', async () => {
+  test('MAIL-CAPS-IMPORTANCE: no count (per_hour_max 1 · 3 different → 3 turns) · the same body = duplicate fold · no LLM = fold', async () => {
     const w = world(); const log: Array<{ system: string; user: string }> = [];
     const cards = loadCards(); cards.goal.voice.per_hour_max = 1;
-    await wakeButler({ view: w.view(), ports: w.ports, llm: fakeLlm(log), cards, inbox: w.inbox([m(21, 'OP', '왜 V-1?'), m(22, 'OP', '왜 V-1?')]) });
-    expect(log).toHaveLength(1);
-    expect(w.replies[1]!.text).toStartWith('[판정 집사 · 목소리 접힘: 예산 초과(1/h)]');
+    await wakeButler({ view: w.view(), ports: w.ports, llm: fakeLlm(log), cards, inbox: w.inbox([m(21, 'OP', '왜 V-1?'), m(22, 'OP', '왜 V-1?'), m(23, 'TC', 'V-2 는?'), m(24, 'BRD', 'V-3 는?')]) });
+    expect(log).toHaveLength(3);
+    expect(w.replies[1]!.text).toStartWith('[판정 집사 · 목소리 접힘: 중복(같은 내용 1시간 안)]');
     const w2 = world();
     await wakeButler({ view: w2.view(), ports: w2.ports, llm: null, cards, inbox: w2.inbox([m(31, 'CEO', '말할 수 있나?')]) });
     expect(w2.replies[0]!.text).toStartWith('[판정 집사 · 목소리 접힘: LLM 없음]');
@@ -390,7 +390,8 @@ describe('JUDGE-BUTLER-E4-RESIGN-SCOPE — a parent focused receipt never signs 
 
   test('JUD\'s latest write on a yellow cell is an independent verdict: no sign on that evidence; one lesson per write; new evidence lifts it', async () => {
     const w = world();
-    Object.assign(w.cells.get('V-2')!, { updatedBy: 'JUD', updatedAt: '2026-11-27T00:40:00.000Z' }); // signable, but JUD judged it yellow
+    // JUDGE-STANDARD-ONE-YAML: the refusal carries a standard policy key → it stands
+    Object.assign(w.cells.get('V-2')!, { updatedBy: 'JUD', updatedAt: '2026-11-27T00:40:00.000Z', evidence: `${w.cells.get('V-2')!.evidence}\nNOT_SIGNED 근거키: criterion-contradicted` }); // signable, but JUD judged it yellow
     for (let i = 0; i < 3; i++) expect((await wakeButler({ view: w.view(), ports: w.ports, cards: loadCards() })).tick.signed).toEqual([]);
     expect(w.memory.lessons().map(l => l.cell)).toEqual(['V-2']); // one lesson, not one per tick
     expect(w.memory.cases().filter(c => c.kind === 'sign')).toHaveLength(0);
@@ -401,6 +402,21 @@ describe('JUDGE-BUTLER-E4-RESIGN-SCOPE — a parent focused receipt never signs 
     const facts = w.view().prFacts as Map<number, PrFacts>; const h2 = 'e'.repeat(40);
     facts.set(40502, { ...facts.get(40502)!, landedHead: h2, receipt: { head: h2, dir: 'PREGATE-GREEN/40502-eeeeeeeeeeee-minim5', focusedFiles: 1, focused: { pass: 5, fail: 0 } } });
     expect((await wakeButler({ view: w.view(), ports: { ...w.ports, freshFacts: () => facts }, cards: loadCards() })).tick.signed).toEqual(['V-2']);
+  });
+
+  test('JUDGE-STANDARD-ONE-YAML: a JUD refusal without a policy key → ONE dispute (OP card ⊕ owner FU request) and the butler signs; JUD again on the same evidence = veto', async () => {
+    const w = world();
+    Object.assign(w.cells.get('V-2')!, { updatedBy: 'JUD', updatedAt: '2026-11-27T00:40:00.000Z', evidence: `${w.cells.get('V-2')!.evidence}\n같은 head LIGHT focused exit 0 이지만 파일별 원출력 미확보 · NOT_SIGNED` });
+    expect((await wakeButler({ view: w.view(), ports: w.ports, cards: loadCards() })).tick.signed).toEqual(['V-2']);
+    const disputes = w.memory.cases().filter(c => c.kind === 'standard-dispute');
+    expect(disputes.map(c => c.subject)).toEqual(['V-2']);
+    expect(disputes[0]!.why).toContain('no-key');
+    expect(w.memory.lessons()).toEqual([]);
+    // JUD sets it back on the same evidence → a veto now (no second dispute · no flapping)
+    Object.assign(w.cells.get('V-2')!, { status: 'yellow', updatedBy: 'JUD', updatedAt: '2026-11-27T00:50:00.000Z' });
+    for (let i = 0; i < 2; i++) expect((await wakeButler({ view: w.view(), ports: w.ports, cards: loadCards() })).tick.signed).toEqual([]);
+    expect(w.memory.cases().filter(c => c.kind === 'standard-dispute')).toHaveLength(1);
+    expect(w.memory.lessons().map(l => l.cell)).toEqual(['V-2']);
   });
 
   test('a JUD write the butler cannot sign anyway leaves no lesson; the butler\'s own write is never a verdict', async () => {
@@ -492,5 +508,43 @@ describe('automatic sign action door — stale plans', () => {
       expect(signs).toBe(0); expect(evidenceRuns).toBe(0);
       console.log(`auto-door synthetic: reason=${reason} requests=3 blocked=3 signRefused=0 signs=${signs} evidenceRuns=${evidenceRuns} why=${messages[0]}`);
     }
+  });
+});
+
+describe('JUDGE-TICK-BUDGET — the tick ends inside its budget; own runs never hold it; a killed run is not re-run next tick', () => {
+  const addSignable = (w: ReturnType<typeof world>, n: number) => {
+    const h = 'c'.repeat(40); const facts = w.view().prFacts as Map<number, PrFacts>;
+    for (let i = 0; i < n; i++) {
+      const id = `B-${i}`; const pr = 41000 + i;
+      w.cells.set(id, { id, title: `${id}\n- 완료 경계 증거 명령: bun test src/b-${i}.test.ts`, doneCriterion: 'Merged change with passing receipt', status: 'yellow', owner: 'TC-H-9', evidence: `#${pr} merged`, updatedAt: '2026-11-27T00:10:00.000Z', updatedBy: 'TC' });
+      facts.set(pr, { pr, merged: true, landedHead: h, receipt: { head: h, dir: `PREGATE-GREEN/${pr}-cccccccccccc-vm9`, focusedFiles: 1, focused: { pass: 2, fail: 0 } }, files: [`src/b-${i}.ts`], securityFindings: [], binding: own(id) });
+      (w.ports.merged as Set<number>).add(pr);
+    }
+  };
+  test('60 signable cells · E4 runs 3 min each · budget 240 s / floor 90 s → one run, 59 + V-2 signed, two runs deferred (no mark), tick ≤ budget', async () => {
+    const w = world(); addSignable(w, 60);
+    let t = 1_000_000; const runs: Array<{ cell: string; timeoutMs: number | undefined }> = [];
+    const ports: ButlerPorts = { ...w.ports, clockMs: () => t,
+      runEvidence: (cell, _v, timeoutMs) => { runs.push({ cell, timeoutMs }); t += 180_000; return { rc: 1, out: 'slow' }; } };
+    const r = await wakeButler({ view: w.view(), ports, cards: loadCards() });
+    expect(runs).toEqual([{ cell: 'B-0', timeoutMs: 240_000 }]); // capped at the room left, never the old flat 600 s
+    expect(r.tick.signed.length).toBe(61); // every signable cell signs — the runs never block a sign
+    expect(r.tick.budget).toEqual({ limitSec: 240, usedSec: 180, deferredRuns: 2 });
+    const sent = w.memory.readState().sent;
+    expect(Object.keys(sent).filter(k => k.startsWith('e4:')).length).toBe(1); // deferred cells carry no retry mark
+  });
+  test('a tick killed in the middle of a run (the recipe timeout) leaves the retry mark on disk — the next tick does not run that cell again', async () => {
+    const w = world(); addSignable(w, 2);
+    // what a SIGKILL during the first run leaves on disk = the state file as it is when that run starts
+    let onDisk: ReturnType<typeof w.memory.readState> | null = null;
+    const ports: ButlerPorts = { ...w.ports, runEvidence: () => { onDisk ??= w.memory.readState(); return { rc: 1, out: 'killed' }; } };
+    await wakeButler({ view: w.view(), ports, cards: loadCards() });
+    expect(Object.keys(onDisk!.sent).filter(k => k.startsWith('e4:'))).toEqual(['e4:B-0']);
+    w.memory.writeState(onDisk!); // the killed tick never reached its end-of-tick write
+    for (const id of ['B-0', 'B-1']) Object.assign(w.cells.get(id)!, { status: 'yellow' });
+    const runs: string[] = [];
+    const r2 = await wakeButler({ view: w.view(), ports: { ...w.ports, runEvidence: c => { runs.push(c); return { rc: 0, out: '' }; } }, cards: loadCards() });
+    expect(runs).toEqual(['B-1']); // B-0 sits in its retry window — no livelock on the same slow cell
+    expect(r2.tick.e4.cooldown).toBe(1);
   });
 });

@@ -1,0 +1,24 @@
+# L-AGY-PROMPT-STALL — agy·Claude Code 손이 승인·신뢰 화면에서 멈춤
+schema: recipe/1
+id: L-AGY-PROMPT-STALL
+title: "agy·Claude Code 손이 승인·신뢰 화면에서 멈춤"
+signals:
+  - { source: status-board, match: "trust this folder" }
+  - { source: status-board, match: "WAITING_APPROVAL" }
+  - { source: log, match: "Accessing workspace" }
+words: ["agy", "Claude Code", "신뢰", "승인", "trust", "approval", "멈춤"]
+check:
+  - "els status-board"
+  - "eln msg hand list"
+device:
+  state: present
+  name: "에이전트 미션 드라이버 — 신뢰 화면 기본값 No → Yes 로 옮겨 확인 (handleTrust) · 자리 손 기동은 자동 승인 모드로"
+  evidence: "src/agent-mission/driver.ts"
+  cell: "HAND-SEAT-AUTO-APPROVE"
+manual:
+  - "자리 손은 자동 승인 모드로 다시 띄운다(Claude Code 신뢰 화면은 기본값 No — 아래 화살표 뒤 Enter)"
+owner: "DSP"
+lesson: "사람 승인 화면에서 멈춘 손은 일을 안 하는 게 아니라 못 하는 것 — 기동 때 승인 모드를 정한다"
+source:
+  date: "2026-12-01"
+  refs: ["src/agent-mission/driver.ts claudeBackend.handleTrust", "#41035 AGY-ACP-HAND-ADAPTER"]

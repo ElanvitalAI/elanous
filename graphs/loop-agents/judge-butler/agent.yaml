@@ -15,7 +15,7 @@ manifest:
   requires:
     executor: loop-agent@3.1
     kits: [kpi]
-    node_kinds: [judge-butler.tick, gate, reflect, plan, learn-knowhow]
+    node_kinds: [judge-butler.tick, gate, reflect, plan, learn-knowhow, loop-scale-out.dispatch]
     facts: []
   provides:
     agent: judge-butler
@@ -25,8 +25,15 @@ identity:
   address: JUDGE-BUTLER
   rank: sub-coordinator
   soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+rights: { profile: coordinator, also: [graphs/policies/judge-standards.yaml#rights] }
 supervisor:
-  duty: veto                        # org duty «veto» → the judge seat (criteria · HOLD changes · security-4)
+  duty: escalation-parent           # FEDERATION-YAML-1201 (대표 12-01 «JUD 탭 0»): L0 = OP — was «veto» → the JUD tab (closed 12-01)
+# LOOP-AGENT-SPACE (대표 12-01 10:5x «JUD 스페이스 정리»): 판정국 탭 0 — the butler's loop row and view tab live in SUP (the guardian's
+# form) instead of the L0 seat's JUD space.
+space: SUP
 goal: Every yellow cell that meets done-when is green; no registered HOLD freezes hands without an owner deciding.
 policies:
   greens_per_hour_min: 10           # mirrors goal.yaml kpi (the body still reads goal.yaml)
@@ -47,8 +54,27 @@ policies:
   cost_mail: 0.05
   cost_escalate_l0: 0.15
   cost_fold_digest: 0
+  cost_rights_voice: 1              # JUDGE-BUTLER-RIGHTS: the declared rights are voice commands — never the plan's pick for a HOLD proposal
   e4_runs_per_tick: 3               # SUPERVISORS-EXECUTE-NOT-PROPOSE: the butler's own evidence runs per tick (E4 ⊕ named sim scenes · serial)
   e4_retry_min: 60                  # the same cell's own run at most once in this window
+  # JUDGE-TICK-BUDGET (대표 12-01 19:2x): the tick ends inside this wall clock (the recipe kills it at 600 s) — own runs start only with
+  # self_run_floor_sec left, each capped at the room left · the retry mark is written before the run (a killed tick never loops)
+  tick_budget_sec: 240
+  self_run_floor_sec: 90
+  # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): with the desk the butler runs nothing in its tick — E4 / scenes are SUBMITTED (idempotent ·
+  # collected next tick); this caps a tick's submits (a flood still drains: the rest next tick)
+  desk_submit_per_tick: 40
+  # LOOP-AGENT-SCALE-OUT: horizontal capsule scale-out for judging bursts (candidates · E4 · security reviews)
+  scale_queue_age_target_min: 10
+  scale_max_parallel: 8
+  scale_per_host: 4
+  scale_lease_ttl_min: 2
+scale:
+  queue_age_target_min: $policies.scale_queue_age_target_min
+  max_parallel: $policies.scale_max_parallel
+  per_host: $policies.scale_per_host
+  shard_by: cell+head
+  lease_ttl_min: $policies.scale_lease_ttl_min
 kpis:
   - { name: greens_per_hour, at_least: $policies.greens_per_hour_min, unit: /h, from: kpi.greensLastHour }
   - { name: judge_queue_median_wait, at_most: $policies.judge_queue_median_wait_max_min, unit: min }
@@ -80,7 +106,7 @@ supervises:
   - { graph: org-change-notify, kpis: [org_change_unseen] }   # ORG-CHANGE-ALWAYS-TO-OP · 보직·배치 변경 → OP (body speaks as AUD · the same owner as AUD's audit graph)
 wake:
   registered_as: judge-butler
-  owner: JUD                        # the trigger's exception-card owner = the L0 (duty veto) — its «↻ loops» row sits in JUD's space
+  owner: OP                         # the trigger's exception-card owner = the L0 (OP since the JUD tab closed 12-01)
   trigger:
     condition:
       predicate:
@@ -103,18 +129,34 @@ body:
     - { node_id: reflect, kind: reflect, optional: true }        # did the HOLD owner act on my last proposals?
     - { node_id: plan, kind: plan, optional: true }              # mail the owner · go to the L0 at once · fold into the digest
     - { node_id: learn, kind: learn-knowhow, optional: true }
+    # JUDGE-SCALE-OUT-WIRE (대표 12-01 17:3x): the scale-out dispatch runs after the tick on ok AND fail/error — a failed butler tick
+    # (retry-wait) no longer stops the scale-out with it (the shared door walks the body · kind-runners.ts runAgentBody; the door
+    # still exits non-zero when the tick failed). Numbers = scale: below · host room / budget / review cap = GUARDIAN.
+    - { node_id: scale, kind: loop-scale-out.dispatch, max_visits: 1 }
     - { node_id: done, kind: gate }
     - { node_id: failed, kind: gate }
   edges:
-    - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }
+    - { from: tick, on: outcome, map: { ok: scale, fail: scale, error: scale } }
+    - { from: scale, on: outcome, map: { ok: done, fail: failed, error: failed } }
 actions:                            # for one HOLD-narrowing proposal (security-4 · L0 escalations · ✋ answers are never planned)
   - { id: mail, channel: mail, target: receiver, serves: [frozen_hands], cost: $policies.cost_mail, default: true }
   - { id: escalate-l0, channel: mail, target: l0, serves: [frozen_hands], cost: $policies.cost_escalate_l0 }
   - { id: fold-digest, channel: none, target: none, serves: [], cost: $policies.cost_fold_digest }
+  # JUDGE-BUTLER-RIGHTS (대표 12-01 10:3x «빠르게 판정 집사에 행동권»): the voice's declared rights — the table (args · ports · deny list =
+  # L0 card) is graphs/policies/judge-standards.yaml#rights (rnr 판정 rights) · run by src/kit/agent-rights through four shared ports.
+  - { id: accept-handoff, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
+  - { id: take-cell, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
+  - { id: cell-note, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
+  - { id: hold-add, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
+  - { id: hold-lift, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
+  - { id: request-review, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
+  - { id: return-rework, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
+  - { id: dispose, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
 authority:                          # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — signs and runs evidence itself; JUD keeps security-4 · its own verdicts · HOLD-named cells
-  executes: [sign-green, run-evidence, run-sim]
-  undo: { sign-green: veto, run-evidence: observe-only, run-sim: observe-only }
-  limits: [e4_runs_per_tick, e4_retry_min]
+  executes: [sign-green, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
+  undo: { sign-green: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
+          hold-add: hold-lift, hold-lift: observe-only, request-review: observe-only, return-rework: observe-only, dispose: observe-only }
+  limits: [e4_runs_per_tick, e4_retry_min, tick_budget_sec, self_run_floor_sec, desk_submit_per_tick]
   respect_hold: true                # a registered HOLD naming the cell → not signed (JUD's)
 voice:
   channel: loop:judge-butler

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PREDICTIVE-PREFETCH, module: src/ux-sim/sim-world/supervisors/predictive-prefetch.ts }

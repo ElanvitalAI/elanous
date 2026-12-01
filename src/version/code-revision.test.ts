@@ -251,7 +251,7 @@ test.skip('bun pm pack and bash install.sh --source preserve commit for installe
   const daemon = spawn(join(prefix, 'bin', 'elanous'), [`--test=${registryDir}`, 'nexus', 'run',
     '--port', String(daemonPort), '--tool-cwd', checkout, '--no-auto-build', '--no-watch', '--no-mcp'], {
     cwd: dest, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOME: dest, ELANOUS_HOME: registryDir, ELANOUS_NEXUS_HTTP_HOST: '127.0.0.1',
+    env: { ...process.env, HOME: dest, ELANOUS_HOME: prefix, ELANOUS_NEXUS_HTTP_HOST: '127.0.0.1',
       XDG_CONFIG_HOME: join(dest, '.config'), ELANOUS_CONFIG_DIR: registryDir,
       ELANOUS_STATE_DIR: registryDir, ELANOUS_PWA_STATIC_DIR: pwaDir },
   });
@@ -272,7 +272,7 @@ test.skip('bun pm pack and bash install.sh --source preserve commit for installe
     const update = spawnSync(join(prefix, 'bin', 'elanous'), [`--test=${registryDir}`, 'self-update',
       '--from', checkout, '--json', '--keep', '0'], {
       cwd: checkout, encoding: 'utf8', timeout: 60_000,
-      env: { ...process.env, HOME: dest, ELANOUS_HOME: registryDir,
+      env: { ...process.env, HOME: dest, ELANOUS_HOME: prefix, ELANOUS_STATE_DIR: registryDir,
         BUN_INSTALL_CACHE_DIR: join(repo, 'node_modules', '.cache') },
     });
     expect(update.status, update.stderr).toBe(0);
@@ -302,7 +302,7 @@ test.skip('bun pm pack and bash install.sh --source preserve commit for installe
       startPort: 35000 + Math.floor(Math.random() * 20000), portRange: 10,
       portProbe: () => 'available' });
     const port = Number(new URL(server.url).port);
-    const registryDir = process.env.ELANOUS_HOME;
+    const registryDir = process.env.ELANOUS_STATE_DIR;
     mkdirSync(registryDir, { recursive: true });
     writeFileSync(join(registryDir, 'pwa-registry.json'), JSON.stringify({ version: 1, instances: [{
       pid: process.pid, ports: [port], mode: 'static', kind: 'test', cwd: checkout,
@@ -324,7 +324,7 @@ test.skip('bun pm pack and bash install.sh --source preserve commit for installe
         const liveHealth = await (await fetch(server.url + '/v1/health')).json();
         const child = Bun.spawn([${JSON.stringify(join(prefix, 'bin', 'elanous'))}, '--test=' + registryDir, 'self-update', '--from', checkout, '--json', '--keep', '0'], {
           cwd: process.cwd(),
-          env: { ...process.env, HOME: ${JSON.stringify(dest)}, ELANOUS_HOME: registryDir,
+          env: { ...process.env, HOME: ${JSON.stringify(dest)}, ELANOUS_HOME: ${JSON.stringify(prefix)}, ELANOUS_STATE_DIR: registryDir,
             BUN_INSTALL_CACHE_DIR: ${JSON.stringify(join(repo, 'node_modules', '.cache'))} },
           stdout: 'pipe', stderr: 'pipe',
         });
@@ -344,7 +344,7 @@ test.skip('bun pm pack and bash install.sh --source preserve commit for installe
       server.stop();
     }`], {
     cwd: installedRoot, encoding: 'utf8', timeout: 60_000,
-    env: { ...process.env, HOME: dest, ELANOUS_HOME: join(dest, 'registry'), ELANOUS_TEST: '1' },
+    env: { ...process.env, HOME: dest, ELANOUS_HOME: prefix, ELANOUS_STATE_DIR: join(dest, 'registry'), ELANOUS_TEST: '1' },
   });
   expect(healthProbe.status, healthProbe.stderr).toBe(0);
   const probe = JSON.parse(healthProbe.stdout) as {

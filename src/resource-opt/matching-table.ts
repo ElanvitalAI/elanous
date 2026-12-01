@@ -18,7 +18,7 @@ export const RESOURCE_OPT_JUDGE_AGE_MS = 30 * 60_000;
 export const RESOURCE_OPT_ROW_CAP = 20;
 
 export interface PaneIn { seat?: string; state: string; since?: number }
-export interface CellIn { id: string; title: string; status: string; owner?: string; priority?: string; updatedAt: string; evidence?: string; updatedBy?: string; writer?: { seat: string; at: string } }
+export interface CellIn { id: string; title: string; status: string; owner?: string; priority?: string; updatedAt: string; evidence?: string; reserve?: true; updatedBy?: string; writer?: { seat: string; at: string } }
 export interface PrIn { number: number; headSha: string; branch: string; title?: string; isDraft: boolean }
 export interface JudgeIn { id: string; owner?: string | null; sinceMs: number; pr?: number }
 
@@ -138,7 +138,7 @@ export function buildMatchingTable(input: MatchingInput): MatchingTable {
     return liveWriter(cell, { nowMs: input.now, ...(idlePane.has(w) ? {} : { activityMs: input.now }) }, pull.policy) !== undefined;
   };
   const open = input.cells.filter((cell) => cell.status === 'yellow' && !judgeIds.has(cell.id))
-    .filter((cell) => !pull || (pullClass(cell.evidence, pull.policy) !== 'never' && !writing(cell))).flatMap((cell) => {
+    .filter((cell) => !pull || (pullClass(cell, pull.policy) !== 'never' && !writing(cell))).flatMap((cell) => {
     const owner = ownerSeat(cell.owner);
     const updated = Date.parse(cell.updatedAt);
     const stalled = Number.isFinite(updated) && input.now - updated >= RESOURCE_OPT_STALL_MS;

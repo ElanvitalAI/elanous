@@ -8,7 +8,8 @@ import type { WorldEntry } from './world.js';
 import { okMark } from '../kit/kpi/index.js';
 import { gp, guardianSubs } from './def.js';
 
-export type SubAgentId = 'pulse' | 'lease' | 'fuel' | 'keys' | 'macrophage' | 'patrol' | 'post';
+// STATE-CONVERGE: a new sub is one agent.yaml entry — the id set is open (the known seven keep their literal types)
+export type SubAgentId = 'pulse' | 'lease' | 'fuel' | 'keys' | 'macrophage' | 'patrol' | 'post' | (string & {});
 export interface SubAgentSpec {
   readonly id: SubAgentId;
   readonly name: string;

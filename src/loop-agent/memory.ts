@@ -14,15 +14,67 @@
 //   policy.json      — the bounded policy overlay (card.ts POLICY_KEYS)
 //   threads/<key>.jsonl — multi-turn conversation per channel thread
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseKnowhowItems, selectTopK, splitKnowhow, type KnowhowItem } from '../seat-loop/seat-knowhow.js';
 import { emptyPolicy, type Policy } from './card.js';
+import { RENAMED_LOOP_AGENTS } from './seats.js';
 
 export const AGENT_LEVELS = ['live', 'L1', 'shadow', 'off'] as const;
 export type AgentLevel = typeof AGENT_LEVELS[number];
 
-export const agentHome = (stateRoot: string, id: string): string => join(stateRoot, 'loop-agents', id);
+/** Old ids of a renamed agent (src/loop-agent/seats.ts RENAMED_LOOP_AGENTS) — [] for every other agent. */
+export const oldAgentIds = (id: string): string[] => Object.entries(RENAMED_LOOP_AGENTS).filter(([, to]) => to === id).map(([from]) => from);
+
+/** The agent's state home. A renamed agent whose home has not moved yet (the move failed · nothing ran since the rename) keeps
+ *  reading and writing its OLD home — never an empty new one next to a full old one (DSP-RENAME). */
+export const agentHome = (stateRoot: string, id: string): string => {
+  const home = join(stateRoot, 'loop-agents', id);
+  if (!Object.hasOwn(RENAMED_LOOP_AGENTS, id) && oldAgentIds(id).length && !existsSync(home))
+    for (const old of oldAgentIds(id)) { const o = join(stateRoot, 'loop-agents', old); if (existsSync(o)) return o; }
+  return home;
+};
+
+export interface HomeMigration { readonly id: string; readonly from: string; readonly to: string; readonly outcome: 'moved' | 'both-kept' | 'failed'; readonly error?: string; readonly knowhowRewritten?: number }
+
+/**
+ * DSP-RENAME (대표 12-01 10:5x) — move a renamed agent's state home {stateRoot}/loop-agents/<old> → <new> ONCE (the first memory
+ * open after the rename · its first tick). One rename(2) on the same disk: the whole home moves or nothing does. Knowhow item ids
+ * K-<OLD>-nnn in knowhow/*.md become K-<NEW>-nnn (the pack parser reads only the agent's own prefix). Outcomes: moved · both-kept
+ * (a new home already exists — it wins · the old one stays as history, untouched) · failed (the old home keeps being read and written
+ * through agentHome — no data loss · retried next open). Never throws.
+ */
+export function migrateRenamedAgentHome(stateRoot: string, id: string, log: (event: string, data: Record<string, unknown>) => void = migrationLog): HomeMigration[] {
+  const out: HomeMigration[] = [];
+  const to = join(stateRoot, 'loop-agents', id);
+  for (const old of oldAgentIds(id)) {
+    const from = join(stateRoot, 'loop-agents', old);
+    if (!existsSync(from)) continue;
+    if (existsSync(to)) { const m: HomeMigration = { id, from, to, outcome: 'both-kept' }; if (!bothKeptLogged.has(from)) { bothKeptLogged.add(from); log('home-both-kept', { ...m }); } out.push(m); continue; }
+    try {
+      renameSync(from, to);
+    } catch (error) {
+      const m: HomeMigration = { id, from, to, outcome: 'failed', error: error instanceof Error ? error.message : String(error) };
+      log('home-move-failed', { ...m }); out.push(m); continue;
+    }
+    let rewritten = 0;
+    for (const f of ['knowhow/seed.md', 'knowhow/learned.md']) {
+      try {
+        const p = join(to, f); if (!existsSync(p)) continue;
+        const text = readFileSync(p, 'utf8'); const next = text.split(`K-${knowhowSeat(old)}-`).join(`K-${knowhowSeat(id)}-`);
+        if (next !== text) { atomicWrite(p, next); rewritten++; }
+      } catch { /* an unreadable pack keeps its old ids — the seed is rewritten from the repo on the next seedKnowhow */ }
+    }
+    const m: HomeMigration = { id, from, to, outcome: 'moved', knowhowRewritten: rewritten };
+    log('home-moved', { ...m }); out.push(m);
+  }
+  return out;
+}
+const bothKeptLogged = new Set<string>();
+const migrated = new Set<string>();
+function migrationLog(event: string, data: Record<string, unknown>): void {
+  try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('loop-agent.rename', event, data); } catch { /* fail-open */ }
+}
 /** Knowhow item prefix for an agent: `K-RUN-DOCTOR-001`. */
 export const knowhowSeat = (id: string): string => id.toUpperCase();
 
@@ -52,6 +104,87 @@ export interface Lesson {
   decidedAt?: string;
 }
 
+export interface VoiceDigestEntry {
+  readonly at: string;
+  readonly from: string;
+  readonly ref: string;
+  readonly body: string;
+}
+
+export interface VoiceDigestOverflow {
+  readonly ledger: string;
+  readonly count: number;
+  readonly refs: readonly string[];
+}
+
+/** MAIL-CAPS-BOUNDED-RECOVERY: state.json voiceDigest storage ceiling (100 items & 256 KiB UTF-8); excess spills durably. */
+export const voiceDigestBounds = {
+  items: 100,
+  utf8Bytes: 262_144,
+  overflowFile: 'voice-digest-overflow.jsonl',
+} as const;
+
+export type VoiceDigestBounds = { readonly items: number; readonly utf8Bytes: number; readonly overflowFile?: string };
+
+const voiceDigestKey = (e: VoiceDigestEntry): string => `${e.ref}\0${e.at}\0${e.from}`;
+
+/** Pure: split pending voiceDigest into oldest spilled prefix + bounded inline suffix (<= items & <= utf8Bytes), keeping order. */
+export function partitionVoiceDigest(
+  entries: readonly VoiceDigestEntry[],
+  bounds: VoiceDigestBounds = voiceDigestBounds,
+): { readonly kept: VoiceDigestEntry[]; readonly spilled: VoiceDigestEntry[] } {
+  const kept = entries.map(e => ({ at: e.at, from: e.from, ref: e.ref, body: e.body }));
+  const spilled: VoiceDigestEntry[] = [];
+  while (kept.length && (kept.length > bounds.items || Buffer.byteLength(JSON.stringify(kept), 'utf8') > bounds.utf8Bytes)) {
+    spilled.push(kept.shift()!);
+  }
+  return { kept, spilled };
+}
+
+/** Pure: combine durable overflow ledger + inline voiceDigest in original arrival order without duplicates. */
+export function mergeVoiceDigestOrder(overflow: readonly VoiceDigestEntry[], inline: readonly VoiceDigestEntry[]): VoiceDigestEntry[] {
+  const out: VoiceDigestEntry[] = [];
+  const seen = new Set<string>();
+  for (const e of [...overflow, ...inline]) {
+    const key = voiceDigestKey(e);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e);
+  }
+  return out;
+}
+
+/** Read all spilled voiceDigest entries from `<root>/voice-digest-overflow.jsonl` (torn lines skipped, no truncation cap). */
+export function readVoiceDigestOverflow(root: string, file = voiceDigestBounds.overflowFile): VoiceDigestEntry[] {
+  const full = join(root, file);
+  if (!existsSync(full)) return [];
+  return readFileSync(full, 'utf8').split('\n').filter(Boolean).flatMap(line => {
+    try {
+      const row = JSON.parse(line) as Partial<VoiceDigestEntry>;
+      if (typeof row.at === 'string' && typeof row.from === 'string' && typeof row.ref === 'string' && typeof row.body === 'string') {
+        return [{ at: row.at, from: row.from, ref: row.ref, body: row.body }];
+      }
+      return [];
+    } catch { return []; }
+  });
+}
+
+function writeVoiceDigestOverflowFile(root: string, entries: readonly VoiceDigestEntry[], file = voiceDigestBounds.overflowFile): void {
+  const full = join(root, file);
+  if (!entries.length) {
+    if (existsSync(full)) unlinkSync(full);
+    return;
+  }
+  const body = entries.map(e => JSON.stringify(e)).join('\n') + '\n';
+  atomicWrite(full, body);
+}
+
+/** Re-read all pending voiceDigest entries (durable overflow ledger + inline state.json) in exact arrival order. */
+export function readPendingVoiceDigest(mem: Pick<AgentMemory, 'root' | 'readState'>, state?: AgentState): VoiceDigestEntry[] {
+  const cur = state ?? mem.readState();
+  return mergeVoiceDigestOrder(readVoiceDigestOverflow(mem.root), cur.voiceDigest ?? []);
+}
+
 export interface AgentState {
   lastTickAt: string | null;
   ticks: number;
@@ -75,8 +208,14 @@ export interface AgentState {
   lostIncident?: string | null;
   /** SUPERVISOR-JOURNAL-DEFECTS: `${action}:${target}` → consecutive failures · since · parked at (no retry until the re-check). */
   failStreak?: Record<string, { n: number; since: string; parkedAt?: string; last?: string }>;
-  /** Body-owned «since when» marks (a condition's first tick · cleared when it ends) — e.g. hand-steward's idle-floor clock. */
+  /** Body-owned «since when» marks (a condition's first tick · cleared when it ends) — e.g. dsp's idle-floor clock. */
   marks?: Record<string, string>;
+  /** MAIL-CAPS-IMPORTANCE: voice dedupe keys inside the policy window (kit/mail-importance) — the only refusal. */
+  voiceSeen?: Array<{ at: number; hash: string }>;
+  /** MAIL-CAPS-IMPORTANCE: low-priority info bodies kept for the next immediate voice turn (bounded in state.json; overflow spilled durably). */
+  voiceDigest?: VoiceDigestEntry[];
+  /** MAIL-CAPS-BOUNDED-RECOVERY: durable ledger reference when voiceDigest exceeded 100 items or 256 KiB UTF-8. */
+  voiceDigestOverflow?: VoiceDigestOverflow;
 }
 export const emptyAgentState = (): AgentState => ({ lastTickAt: null, ticks: 0, lastKpi: null, kpiOk: null, breachSince: null, kpiHistory: [], acted: {}, sent: {}, voiceTurns: [], patterns: {} });
 
@@ -125,6 +264,9 @@ export interface AgentMemory {
 }
 
 export function fileAgentMemory(stateRoot: string, id: string, supervisor: string): AgentMemory {
+  // DSP-RENAME: a renamed agent's first memory open in this process moves its old home (once · failure = keep the old home)
+  const key = `${stateRoot}\0${id}`;
+  if (!migrated.has(key) && oldAgentIds(id).length) { const r = migrateRenamedAgentHome(stateRoot, id); if (!r.some(m => m.outcome === 'failed')) migrated.add(key); }
   const root = agentHome(stateRoot, id);
   const p = (f: string) => join(root, f);
   const ensure = (sub = '') => mkdirSync(sub ? p(sub) : root, { recursive: true });
@@ -134,7 +276,37 @@ export function fileAgentMemory(stateRoot: string, id: string, supervisor: strin
   const mem: AgentMemory = {
     id, root,
     readState() { try { return { ...emptyAgentState(), ...JSON.parse(readFileSync(p('state.json'), 'utf8')) as Partial<AgentState> }; } catch { return emptyAgentState(); } },
-    writeState(s) { ensure(); s.kpiHistory = s.kpiHistory.slice(-96); atomicWrite(p('state.json'), JSON.stringify(s, null, 1)); },
+    writeState(s) {
+      ensure();
+      s.kpiHistory = s.kpiHistory.slice(-96);
+      const hadOverflowFile = existsSync(p(voiceDigestBounds.overflowFile));
+      const existingOverflow = hadOverflowFile ? readVoiceDigestOverflow(root) : [];
+      const inlineInput = s.voiceDigest ?? [];
+      const { kept, spilled } = partitionVoiceDigest(inlineInput);
+      const clearingAll = s.voiceDigest !== undefined && !kept.length && !spilled.length && !s.voiceDigestOverflow;
+      const nextOverflow = clearingAll ? [] : (spilled.length ? mergeVoiceDigestOrder(existingOverflow, spilled) : existingOverflow);
+      const nextOverflowMeta: VoiceDigestOverflow | undefined = nextOverflow.length
+        ? { ledger: voiceDigestBounds.overflowFile, count: nextOverflow.length, refs: nextOverflow.map(e => e.ref) }
+        : undefined;
+      const toWrite: AgentState = {
+        ...s,
+        ...(s.voiceDigest !== undefined ? { voiceDigest: kept } : {}),
+        ...(nextOverflowMeta ? { voiceDigestOverflow: nextOverflowMeta } : {}),
+      };
+      if (!nextOverflowMeta) delete toWrite.voiceDigestOverflow;
+      if (spilled.length) writeVoiceDigestOverflowFile(root, nextOverflow);
+      try {
+        atomicWrite(p('state.json'), JSON.stringify(toWrite, null, 1));
+      } catch (err) {
+        if (spilled.length) {
+          try { writeVoiceDigestOverflowFile(root, existingOverflow); } catch { /* dedupe on read preserves order */ }
+        }
+        throw err;
+      }
+      if (clearingAll && hadOverflowFile) writeVoiceDigestOverflowFile(root, []);
+      if (s.voiceDigest !== undefined) s.voiceDigest = kept;
+      if (nextOverflowMeta) s.voiceDigestOverflow = nextOverflowMeta; else delete s.voiceDigestOverflow;
+    },
     appendCase(c) { ensure(); appendFileSync(p('cases.jsonl'), `${JSON.stringify(c)}\n`); },
     cases(limit = 200) { return readJsonl<AgentCase>(p('cases.jsonl'), limit); },
     lessons() {

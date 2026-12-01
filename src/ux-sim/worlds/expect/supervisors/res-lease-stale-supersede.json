@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RES-LEASE-STALE-SUPERSEDE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RES-LEASE-STALE-SUPERSEDE",
+      "reason": "Stale requested leases past TTL auto-expire, new start immediately supersedes stale/unactivated or expired active leases, stop on requested stops immediately, and status board shows 0 ghost leases (5 seeds · legacy+graph)"
+    }
+  }
+}

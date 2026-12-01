@@ -1,0 +1,12 @@
+schema: 1
+policyId: ta-preflight-prelaunch-deadline
+cellId: TA-PREFLIGHT-PRELAUNCH-DEADLINE
+defaultWallClockSec: 6900
+defaultJobDeadlineSec: 10800
+defaultUsdCap: 5
+maxWallClockSec: 6900
+maxJobDeadlineSec: 10800
+maxUsdCap: 25
+minJobGraceSec: 300
+rejectOnCapExceeded: true
+recordRefusalLedger: true

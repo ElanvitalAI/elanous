@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INDEX-RETIRE-NEEDS-ACT-COVER": {
+      "expect": "green",
+      "greenSince": "2026-12-01 INDEX-RETIRE-NEEDS-ACT-COVER (this PR)",
+      "reason": "Supervisor index action-edge coverage gate blocks C1/C5 false retirements, rejects target-only clustering, flags Day-without-Month recurring one-shot launchd plists, and evaluates daily loop-agent layer 3-checks across 5 seeds on legacy+graph engines"
+    }
+  }
+}

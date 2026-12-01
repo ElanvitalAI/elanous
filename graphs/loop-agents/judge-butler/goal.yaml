@@ -3,7 +3,7 @@
 id: judge-butler
 address: JUDGE-BUTLER          # mail seat id · alias loop:judge-butler
 rank: sub-coordinator          # OP 직속 · TC·JUD·UX·MK 와 동급
-supervisor: JUD                # L0: criteria · HOLD changes · security-4
+supervisor: OP                 # L0 = OP since the JUD tab closed 12-01 (FEDERATION-YAML-1201) · criteria · HOLD changes · security-4 escalate here
 kpi:
   greens_per_hour_min: 10      # 대표 시간당 초록 10
   judge_queue_median_wait_max_min: 15

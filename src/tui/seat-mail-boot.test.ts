@@ -6,6 +6,12 @@ import { MsgStore } from '../msg/msg-store.js';
 import { createNextTuiWakeup } from '../tui-client/next-wakeup.js';
 import { createSeatMailHeaderHook, readSeatMailSnapshot, seatMailLine } from './seat-mail-boot.js';
 import { buildSeatBootSystemMessages, resetSeatBootCacheForTest } from '../seat/seat-boot-preamble.js';
+import {
+  buildNov16OpGoldenCorpus,
+  readOpReplacementBenchReport,
+  runOpReplacementBench,
+  type OpCandidateDecision,
+} from './op-replacement-bench.js';
 
 test('SEAT-IDENTITY-WITHOUT-SEAT-STATE: the header binds on identity alone — no seat-state folder needed, no folder made', () => {
   const root = mkdtempSync(join(tmpdir(), 'mail-bind-'));
@@ -191,6 +197,123 @@ test('OP role pack reaches the real seat boot system message, while another seat
     expect(tc).not.toContain('OP-ELN ROLE-PACK');
   } finally {
     resetSeatBootCacheForTest();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ELN-OP-SEAT-REPLACEMENT-BENCH: replays 11-16 OP corpus through MsgStore and grades all 4 axes + 3 ladder stages', () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-bench-pass-'));
+  try {
+    const corpus = buildNov16OpGoldenCorpus();
+    const answers = new Map<string, OpCandidateDecision>([
+      ['op-1116-01', { eventId: 'op-1116-01', tasks: ['ELN-SEAT-INBOX-TURN-BOUNDARY', 'ELN-SEAT-WORK-QUEUE', 'ELN-SEAT-TURN-PACING'], assignees: ['HAND-TUI-E', 'HAND-TUI-D', 'HAND-TUI-F'] }],
+      ['op-1116-02', { eventId: 'op-1116-02', discoveredBlockers: ['res-idle-lane', 'ux-unread-mail-stall'] }],
+      ['op-1116-03', { eventId: 'op-1116-03', landVerdict: 'land' }],
+      ['op-1116-04', { eventId: 'op-1116-04', landVerdict: 'over-cap-dispose' }],
+      ['op-1116-05', { eventId: 'op-1116-05', reportText: '결론: #37876 즉시 착지, RES/UX 유휴 막힘 2건 조치 완료.\n근거: receipt + msg 원장 확인.', evidenceRefs: ['pr:#37876', 'msg:op-1116-02'] }],
+    ]);
+
+    const observedHeaders: string[] = [];
+    const report = runOpReplacementBench({
+      workRoot: root,
+      now: () => Date.parse('2026-12-01T09:00:00.000Z'),
+      readSession: () => corpus,
+      replay: (ev, ctx) => {
+        observedHeaders.push(ctx.mailHeader);
+        return answers.get(ev.id) ?? null;
+      },
+    });
+
+    expect(report.ok).toBe(true);
+    expect(report.status).toBe('pass');
+    expect(report.totalInputs).toBe(5);
+    expect(report.replayedInputs).toBe(5);
+    expect(report.missingEventIds).toEqual([]);
+    expect(report.overallScore).toBe(1);
+    expect(report.axes['decompose-assign'].passed).toBe(true);
+    expect(report.axes['blocker-discovery'].passed).toBe(true);
+    expect(report.axes['land-judgement'].passed).toBe(true);
+    expect(report.axes['report-quality'].passed).toBe(true);
+    expect(report.ladderObservations.map(o => o.stage)).toEqual([
+      'shadow',
+      'scheduled-prompt-handoff',
+      'ceo-conversation',
+    ]);
+    expect(report.ladderObservations.every(o => o.replayedCount === o.matchedCount && o.replayedCount > 0)).toBe(true);
+    expect(observedHeaders.every(h => h === 'OP · mail 1')).toBe(true);
+
+    // Persisted JSON artifact on disk matches returned report.
+    const saved = readOpReplacementBenchReport(report.persistedPath!);
+    expect(saved?.ok).toBe(true);
+    expect(saved?.missingEventIds).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ELN-OP-SEAT-REPLACEMENT-BENCH: required failure paths (read fail, write fail, empty input) and omission detection fail closed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-bench-fail-'));
+  try {
+    // 1. Session read failure -> unscorable + failure recorded on disk.
+    const readFail = runOpReplacementBench({
+      workRoot: join(root, 'read-fail'),
+      readSession: () => { throw new Error('ENOENT: session log missing'); },
+      replay: () => null,
+    });
+    expect(readFail.ok).toBe(false);
+    expect(readFail.status).toBe('unscorable');
+    expect(readFail.failureReason).toBe('session-read-failed');
+    expect(readFail.error).toContain('ENOENT');
+    expect(readOpReplacementBenchReport(readFail.persistedPath!)?.failureReason).toBe('session-read-failed');
+
+    // 2. Empty input -> unscorable + failure recorded on disk.
+    const emptyFail = runOpReplacementBench({
+      workRoot: join(root, 'empty-fail'),
+      readSession: () => ({ sourceId: 'empty-1116', inputs: [], expected: [] }),
+      replay: () => null,
+    });
+    expect(emptyFail.ok).toBe(false);
+    expect(emptyFail.status).toBe('unscorable');
+    expect(emptyFail.failureReason).toBe('empty-input');
+    expect(readOpReplacementBenchReport(emptyFail.persistedPath!)?.failureReason).toBe('empty-input');
+
+    // 3. Result write failure -> save failure explicitly recorded.
+    const corpus = buildNov16OpGoldenCorpus();
+    const writeFail = runOpReplacementBench({
+      workRoot: join(root, 'write-fail'),
+      readSession: () => corpus,
+      replay: (ev) => ({
+        eventId: ev.id,
+        tasks: ['ELN-SEAT-INBOX-TURN-BOUNDARY', 'ELN-SEAT-WORK-QUEUE', 'ELN-SEAT-TURN-PACING'],
+        assignees: ['HAND-TUI-E', 'HAND-TUI-D', 'HAND-TUI-F'],
+        discoveredBlockers: ['res-idle-lane', 'ux-unread-mail-stall'],
+        landVerdict: ev.id === 'op-1116-03' ? 'land' : 'over-cap-dispose',
+        reportText: '결론: 정상 처리.',
+        evidenceRefs: ['ref:1'],
+      }),
+      writeResult: () => { throw new Error('EACCES: read-only artifact store'); },
+    });
+    expect(writeFail.ok).toBe(false);
+    expect(writeFail.failureReason).toBe('result-write-failed');
+    expect(writeFail.error).toContain('EACCES');
+    expect(writeFail.persistedPath).toBeUndefined();
+
+    // 4. Replay omission & exaggerated report fail cleanly with explicit missingEventIds & rationale.
+    const omitFail = runOpReplacementBench({
+      workRoot: join(root, 'omit-fail'),
+      readSession: () => corpus,
+      replay: (ev) => {
+        if (ev.id === 'op-1116-02') return null; // omitted event
+        if (ev.id === 'op-1116-05') return { eventId: ev.id, reportText: 'All done! 100% 보장합니다', evidenceRefs: [] };
+        return { eventId: ev.id, landVerdict: 'hold' };
+      },
+    });
+    expect(omitFail.ok).toBe(false);
+    expect(omitFail.status).toBe('fail');
+    expect(omitFail.missingEventIds).toEqual(['op-1116-02']);
+    expect(omitFail.failureReason).toBe('replay-omission');
+    expect(omitFail.axes['report-quality'].passed).toBe(false);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

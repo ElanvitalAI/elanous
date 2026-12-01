@@ -1,0 +1,88 @@
+# 접근 미러 (OPS-SCRIPTS-TO-GRAPHS · 대표 12-01 12:5x) — codex-mirror-loop.sh 를 그래프로. 옛 셸은 호스트마다 «마지막 줄 1개» 만
+# codex-mirror-push.log 에 남겼다(실측 12-01: 1바이트 줄 · 실패 원인 없음). 이제 단계마다 전문 꼬리가 {stateRoot}/ops-graphs/codex-mirror.jsonl 에,
+# 전문은 그래프 런 상태에 남는다. 호스트 목록은 고정 배열이 아니라 자원 사실(`eln world facts get hosts` · HQ 제외)에서 읽는다.
+# 감독 = 수호자(호스트·자격 영역 A) — 꺼진 호스트·자격 만료로 흔들리면 재시도·우회 간선을 실행 중 붙인다(상한 L2).
+graph_id: codex-mirror
+version: 1
+ops:
+  owner: GUARDIAN
+  purpose: 30분마다 HQ 의 codex 자격(⊕ grok)을 원격 호스트로 미러 push · 프로필 수렴 · 실패 호스트는 사건 하나(수호자)
+  replaces:
+    - '{seatState}/OP/tools/codex-mirror-loop.sh'
+  effect: 원격 호스트 codex 자격 나이 ≤ 40분 비율(수호자 기준선 state-converge 의 자격 줄)
+  supervisor: GUARDIAN
+  arg:
+    cap: L2
+    nodes: { hosts: L1 }
+    frozen: []
+    on_fail: { hosts: retry-edge, push: retry-edge }
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
+loop:
+  title: Codex access mirror (30 min)
+  root: 자원국
+  description: >-
+    hosts (resource facts, HQ excluded, reachable within the probe timeout) → codex mirror push per host (full output kept) →
+    profile converge on the pushed hosts → grok mirror → done mark. A host that fails push or grok raises one incident to GUARDIAN
+    (replaces the old `eln notify op-report` line); unreachable hosts are skipped, never an alarm (OP 11-16).
+  owner: OP
+  trigger:
+    cron: '7,37 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/ops-graphs/codex-mirror.done'
+  failure:
+    goal_deadline_min: 25
+    max_attempts: 1
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/codex-mirror'
+entry_node: hosts
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: hosts
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 2
+    input:
+      run: 'mkdir -p "$OPS_STATE_ROOT/ops-graphs" && for h in $(eln world facts get hosts --json | jq -r ".[] | select(.hq | not) | .host"); do timeout 10 ssh -o ConnectTimeout=6 -o BatchMode=yes "$h" true >/dev/null 2>&1 && echo "$h" || echo "SKIP $h" >&2; done > "$OPS_STATE_ROOT/ops-graphs/codex-mirror.hosts"; cat "$OPS_STATE_ROOT/ops-graphs/codex-mirror.hosts"'
+      timeout_ms: 300000
+  - node_id: push
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 3
+    # rc 2 = some host failed (partial) · every host's whole output is printed (the ledger keeps the tail, the run state all of it)
+    input:
+      run: 'bad=0; : > "$OPS_STATE_ROOT/ops-graphs/codex-mirror.pushed"; while read -r h; do [ -n "$h" ] || continue; echo "== $h"; if timeout 120 eln codex mirror push "$h" < /dev/null 2>&1; then echo "$h" >> "$OPS_STATE_ROOT/ops-graphs/codex-mirror.pushed"; else echo "PUSH-FAIL $h rc=$?"; bad=1; fi; done < "$OPS_STATE_ROOT/ops-graphs/codex-mirror.hosts"; [ $bad = 0 ] || exit 2'
+      cwd: '{seatState}/../seats/OP'
+      timeout_ms: 1500000
+      partial_rc: [2]
+  - { node_id: push-incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: codex-mirror-push, owner: GUARDIAN, severity: P2, detail: 'codex mirror push failed on some host (see push output)' } }
+  # ssh -n / < /dev/null: inside `while read` a child that reads stdin eats the host list — only the first host would converge
+  # (review #41316 MF1 · the old shell looped over a fixed array, not stdin).
+  - node_id: profile
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 2
+    input:
+      run: 'rel=${OPS_SEAT_STATE#$HOME/}; while read -r h; do [ -n "$h" ] || continue; timeout 15 ssh -n -o BatchMode=yes "$h" "python3 ~/$rel/K-EAST/tools/profile-converge-1335.py --apply" >/dev/null 2>&1; echo "$h profile=$?"; done < "$OPS_STATE_ROOT/ops-graphs/codex-mirror.pushed"'
+      timeout_ms: 600000
+  - node_id: grok
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 2
+    input: { run: 'out=$(zsh "$OPS_SEAT_STATE/OP/tools/grok-mirror-once.sh" 2>&1); printf "%s\n" "$out"; printf "%s\n" "$out" | grep -q " FAIL$" && exit 2; exit 0', timeout_ms: 600000, partial_rc: [2] }
+  - { node_id: grok-incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: grok-mirror, owner: GUARDIAN, severity: P2, detail: 'grok access mirror failed on some host' } }
+  - { node_id: done-mark, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: done } }
+  - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: incident, key: codex-mirror-failed, owner: GUARDIAN, severity: P2, detail: 'codex mirror graph failed' } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 3 }
+edges:
+  - { from: hosts, on: outcome, map: { ok: push, fail: incident, error: incident, denied: incident } }
+  - { from: push, on: outcome, map: { ok: profile, partial: push-incident, fail: incident, error: incident, denied: incident } }
+  - { from: push-incident, on: outcome, map: { ok: profile, fail: profile, error: profile } }
+  - { from: profile, on: outcome, map: { ok: grok, fail: grok, error: grok, denied: grok } }
+  - { from: grok, on: outcome, map: { ok: done-mark, partial: grok-incident, fail: grok-incident, error: grok-incident, denied: grok-incident } }
+  - { from: grok-incident, on: outcome, map: { ok: done-mark, fail: done-mark, error: done-mark } }
+  - { from: done-mark, on: outcome, map: { ok: done, fail: done, error: done } }
+  - { from: incident, on: outcome, map: { ok: failed, fail: failed, error: failed } }

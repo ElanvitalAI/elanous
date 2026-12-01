@@ -1,0 +1,11 @@
+component: event-ribbon@1
+props:
+  feed: { type: string, default: "ledger:event@1" }
+  source: { type: string, default: market }
+body:
+  - box:
+      chrome: { family: card, title: "Event Ribbon" }
+      children:
+        - row:
+            - badge: { label: "{source}", tone: ok }
+            - log: { bind: "{feed}", flow: true }

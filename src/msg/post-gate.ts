@@ -137,7 +137,7 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
       log('msg.post.diverted', { from: env.from, to: env.to, ledger: dest });
       return { action: 'divert', ledger: dest, shape, urgent,
         line: dest === 'self-wake' ? `self-mail → scheduled wake for ${env.to} (not a mailbox row)`
-          : `coach injection → coach note for ${env.to} (one line per 30 min in its next turn · not mail)` };
+          : `coach injection → coach note for ${env.to} (coach-note 로 전달됨 · one line per 30 min in its next turn · not mail)` };
     } catch (error) { log('msg.post.divert-failed', { from: env.from, to: env.to, ledger: dest, error: String(error).slice(0, 160) }); }
   }
   // Preserve urgent and actionable messages; fold only passive chatter from a looping pair.

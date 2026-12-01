@@ -5,6 +5,9 @@
 // No secrets: commands are reduced to runtime ⊕ provider/model/profile (a `--resume <id>` and every other argument are dropped).
 import { stringify } from 'yaml';
 import { viewAgentOf } from './up-plan.js';
+import { DEFAULT_HAND_MATCH, isDynamicHandId } from '../els/workspace-config.js';
+// FEDERATION-DYNAMIC-HANDS (대표 12-01 22:0x «dynamic 한 손탭 내용은 별도로 표시»): hand tabs never enter the static seats / spaces —
+// the live hands go to dynamic.hands.snapshot (reference only · the guardian's hand pool owns the number · up never reopens them).
 
 type Row = Record<string, unknown>;
 const rec = (x: unknown): x is Row => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -23,6 +26,8 @@ export interface ExportInput {
   readonly home: string;
   /** RNR-MAP-ONE-SOURCE: org duty → the R&R A (liaison-map.yaml rnr) — fills a duty the declaration does not name (the declaration wins · lint flags a drift). */
   readonly rnrDuties?: Readonly<Record<string, string>>;
+  /** ISO time written into dynamic.hands.snapshot.at (the CLI passes now · tests a literal). */
+  readonly now?: string;
 }
 
 /** runtime ⊕ provider/model/profile of a launch command (null = not a seat runtime). */
@@ -78,8 +83,23 @@ export function buildFederationExport(i: ExportInput): Row {
     const prev = bySeat.get(p.seat);
     if (!prev || (prev.state === 'exited' && p.state !== 'exited')) bySeat.set(p.seat, p);
   }
-  const handRe = i.hands ? new RegExp(`^${i.hands.prefix}-\\d+$`) : null;
+  // the hand pool: matched by the declared globs, else the seat-roles prefix, else HAND-*
+  const baseDyn = rec(base.dynamic) ? base.dynamic : {};
+  const baseHands: Row = rec(baseDyn.hands) ? baseDyn.hands : {};
+  const match = Array.isArray(baseHands.match) && baseHands.match.every(x => typeof x === 'string') ? baseHands.match as string[] : i.hands ? [`${i.hands.prefix}-*`] : DEFAULT_HAND_MATCH;
+  const isHand = (id: string) => isDynamicHandId(id, match);
+  const handHome = typeof baseHands.space === 'string' ? baseHands.space : i.hands?.home;
+  for (const id of Object.keys(seats)) if (isHand(id)) delete seats[id];
+  for (const [name, sp] of Object.entries(spaces)) {
+    sp.seats = sp.seats.filter(x => !isHand(x));
+    if (!sp.seats.length && !sp.coordinator && name === handHome && !Object.keys(sp.rest).length) delete spaces[name];
+  }
+  const liveHands: Row[] = [];
   for (const [id, p] of [...bySeat].sort(([a], [b]) => a.localeCompare(b))) {
+    if (isHand(id)) {
+      if (p.state !== 'exited') liveHands.push({ id, ...(runtimeOf(p.command) ?? {}), host: p.host === localHost ? 'local' : p.host, state: p.state });
+      continue;
+    }
     if (!seats[id]) {
       const rt = runtimeOf(p.command);
       if (!rt) continue;
@@ -87,7 +107,7 @@ export function buildFederationExport(i: ExportInput): Row {
       seats[id] = { ...rt, ...(host ? { host, remote: { allowed: true, hosts: [host] } } : {}) };
     }
     if (placed.has(id)) continue;
-    const space = handRe?.test(id) ? i.hands!.home : p.workspace;
+    const space = p.workspace;
     spaces[space] ??= { seats: [], rest: {} };
     spaces[space]!.seats.push(id); placed.set(id, space);
   }
@@ -97,6 +117,12 @@ export function buildFederationExport(i: ExportInput): Row {
     return [name, { ...(coordinator ? { coordinator } : {}), seats: s.seats.filter(x => x !== coordinator).sort(), ...s.rest }];
   }));
   for (const k of ['hq', 'roles', 'grids', 'org']) if (base[k] !== undefined) out[k] = base[k];
+  const handsDecl: Row = { ...baseHands }; delete handsDecl.snapshot;
+  out.dynamic = { ...baseDyn, hands: {
+    owner: 'GUARDIAN', source: 'hand-pool', policy: 'graphs/policies/burst-actuators.yaml#hand_pool', models: 'graphs/policies/llm/hands.yaml',
+    ...(handHome ? { space: handHome } : {}), ...handsDecl,
+    snapshot: { ...(i.now ? { at: i.now } : {}), note: 'reference only — the hand pool opens/closes these; up never does', live: liveHands.length, hands: liveHands },
+  } };
   const fill = Object.entries(i.rnrDuties ?? {});
   if (fill.length) {
     const org: Row = rec(out.org) ? { ...out.org } : {};

@@ -1,0 +1,36 @@
+# 자원 계획관 (RES-PLANNER) — OP-PHASE-LEDGER C안 (대표 12-01 21:5x «보정 = 자원 쪽(수호자 산하 자원 계획관 · v4 서브 루프) + 통합(COS) +
+# 결정(OP)»). A guardian sub as a graph (no identity of its own · D18: owner = loop:guardian). Each tick: the resource actors' capacity
+# rows (moving average · graphs/policies/op-phase.yaml resource.avg_rows) ⊕ the human budget caps → one resource-plan row in
+# {stateRoot}/op-phase/ledger.jsonl (capacity · cost · per-phase resource knob caps · budget refusal reasons). GUARDIAN signs it on its
+# next pulse (kit/op-phase signResourcePlans · a refusal = one card → OP → 대표). COS plans resource knobs only up to the newest signed
+# plan. LLM 0 · no ssh · the forecast is a moving average + the budget ledger (정교화 = 후속).
+graph_id: res-planner
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: 수호자 · 자원 계획관 (RES-PLANNER) — capacity 이동평균 ⊕ 예산 → 서명 요청 행
+  root: 수호자
+  managed_by: trigger-registry
+  description: "30분마다 LLM 0: 자원 주체(op-phase.yaml resource.actors)의 capacity 행 이동평균 ⊕ 예산 상한(사람 YAML) → resource-plan 한 행 · 수호자가 다음 pulse 에 서명(예산 거부권) · COS 는 서명된 계획만 자원 손잡이 상한으로 쓴다"
+  owner: OP
+  trigger:
+    cron: '*/30 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/op-phase/ledger.jsonl'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:op-phase-res-plan-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -80,7 +80,7 @@ export function parseHandPoolScalePolicy(doc: unknown): HandPoolScalePolicy {
 
 // ── the pool's own rows on the fed-state ledger (type hand) ─────────────────────────────────────────────────────────
 
-/** hand rows this kit reads: opened / closed / first-turn-failed (the scale's door) · demand (the hand steward's signal) ·
+/** hand rows this kit reads: opened / closed / first-turn-failed (the scale's door) · demand (DSP's signal) ·
  *  released (the return ritual · kit/hand-release — read only) · incident (one anomaly mail sent). */
 export const POOL_ROW_STATES = ['opened', 'closed', 'first-turn-failed', 'demand', 'released', 'incident'] as const;
 export type PoolRowState = typeof POOL_ROW_STATES[number];
@@ -90,7 +90,7 @@ export interface DemandSample { readonly at: number; readonly ready: number; rea
 
 const tsOf = (f: Pick<Fact, 'ts'>): number => Date.parse(f.ts);
 
-/** The hand steward's demand rows (ready · idle · hands), oldest first. Rows without numbers are skipped. */
+/** DSP's demand rows (ready · idle · hands), oldest first. Rows without numbers are skipped. */
 export function demandSamples(facts: readonly Fact[]): DemandSample[] {
   return facts.filter((f) => f.type === 'hand' && f.state === 'demand' && typeof f.ready === 'number' && typeof f.idle === 'number')
     .map((f) => ({ at: tsOf(f), ready: f.ready!, idle: f.idle!, hands: typeof f.hands === 'number' ? f.hands : 0 }))
@@ -351,7 +351,7 @@ export function planPoolScale(input: {
   const firstTurnCheck = input.opened.filter((o) => o.closedAt === undefined && !o.firstTurnFailed && now - o.at >= p.readbackMin * MIN);
   const base = { close: [] as string[], awaitingRelease: [] as string[], firstTurnCheck, quarantined, spentTodayUsd: spent };
   const latest = input.samples.at(-1);
-  if (!latest || now - latest.at > p.sampleMaxAgeMin * MIN) return { ...base, up: 0, blocked: 'no-demand-signal', why: `수요 신호 없음(hand-steward demand ${latest ? `${Math.round((now - latest.at) / MIN)}분 전` : '없음'} > ${p.sampleMaxAgeMin}분)` };
+  if (!latest || now - latest.at > p.sampleMaxAgeMin * MIN) return { ...base, up: 0, blocked: 'no-demand-signal', why: `수요 신호 없음(dsp demand ${latest ? `${Math.round((now - latest.at) / MIN)}분 전` : '없음'} > ${p.sampleMaxAgeMin}분)` };
   const ratio = readyPerIdle(latest);
   // Sustained = the shared «every sample of the window over the target» fold (kit/stage-slots sustainedOver — a silent steward
   // breaks the run).

@@ -309,3 +309,127 @@ describe('forecast exhaustion', () => {
     expect(() => parsePredicate({ kind: 'forecast', series: { json: 'x', field: 'n' }, cap: Infinity, horizon_min: 15 })).toThrow();
   });
 });
+
+describe('TRIGGER-PREDICATES-V2 — aliases (expected-missing · disagree) & D/E/F/G predicates', () => {
+  test('expected-missing and disagree aliases parse to absent and mismatch', () => {
+    const a = parsePredicate({ kind: 'expected-missing', within_min: 15, source: { file: '/tmp/a' } }); // 출처: 내부 문서 `GRAPH-SCHEDULER`
+    const b = parsePredicate({ kind: 'disagree', a: { json: 'x', field: 'a' }, b: { json: 'x', field: 'b' }, tolerance: 2, for: 2 }); // 출처: 내부 문서 `GRAPH-SCHEDULER`
+    expect(a.kind).toBe('absent');
+    expect(b.kind).toBe('mismatch');
+  });
+
+  test('D idle-capacity: low load + deep queue for N consecutive evals fires once; unmeasured resets streak', async () => {
+    const p = parsePredicate({
+      kind: 'idle-capacity',
+      name: 'gate-pool',
+      load: { json: 'pool', field: 'load' },
+      max_load: 0.5, // 출처: 내부 문서 `GRAPH-SCHEDULER`
+      queue: { json: 'pool', field: 'queue' },
+      min_queue: 3, // 출처: 내부 문서 `GRAPH-SCHEDULER`
+      for: 2, // 출처: 내부 문서 `GRAPH-SCHEDULER`
+    });
+    const memo: Record<string, unknown> = {};
+    const step = async (time: string, load?: number, queue?: number) => {
+      at(`2026-11-29T${time}:00Z`);
+      json = { pool: { load, queue } };
+      return evaluatePredicate(p, probes, { expand: s => s, sinceIso: '', memo });
+    };
+    expect((await step('10:00', 0.3, 5)).met).toBe(false); // streak 1/2
+    const r2 = await step('10:02', 0.4, 6);
+    expect(r2.met).toBe(true);
+    expect(r2.key).toBe('idle-capacity:gate-pool@2026-11-29T10:00:00.000Z');
+    const r3 = await step('10:04', 0.2, 7);
+    expect(r3.met).toBe(true);
+    expect(r3.key).toBe(r2.key); // same episode dedupes
+    expect((await step('10:06', undefined, 7)).met).toBe(false); // unmeasured resets
+    expect((await step('10:08', 0.3, 5)).met).toBe(false); // streak 1/2 again
+    const r6 = await step('10:10', 0.3, 5);
+    expect(r6.met).toBe(true);
+    expect(r6.key).toBe('idle-capacity:gate-pool@2026-11-29T10:08:00.000Z');
+  });
+
+  test('E slope: fires on upward rate crossing threshold, ignores flat/downward, re-arms after recovery', async () => {
+    const p = parsePredicate({
+      kind: 'slope',
+      name: 'err-rate',
+      series: { json: 'metrics', field: 'errors' },
+      direction: 'up',
+      threshold: 2, // 출처: 내부 문서 `GRAPH-SCHEDULER`
+      max_gap_min: 15, // 출처: 내부 문서 `GRAPH-SCHEDULER`
+    });
+    const memo: Record<string, unknown> = {};
+    const step = async (time: string, errors?: number) => {
+      at(`2026-11-29T${time}:00Z`);
+      json = { metrics: { errors } };
+      return evaluatePredicate(p, probes, { expand: s => s, sinceIso: '', memo });
+    };
+    expect((await step('11:00', 10)).met).toBe(false); // baseline
+    expect((await step('11:05', 15)).met).toBe(false); // 1/min < 2
+    const spike = await step('11:10', 30); // 3/min >= 2
+    expect(spike.met).toBe(true);
+    expect(spike.key).toBe('slope:err-rate@2026-11-29T11:10:00.000Z');
+    const cont = await step('11:12', 36); // 3/min continues same episode
+    expect(cont.met).toBe(true);
+    expect(cont.key).toBe(spike.key);
+    expect((await step('11:14', 36)).met).toBe(false); // flat clears episode
+    const spike2 = await step('11:16', 44); // 4/min -> new episode
+    expect(spike2.met).toBe(true);
+    expect(spike2.key).toBe('slope:err-rate@2026-11-29T11:16:00.000Z');
+  });
+
+  test('F relate-changed: baseline silent, fires once per source digest change and names dependents', async () => {
+    const p = parsePredicate({
+      kind: 'relate-changed',
+      name: 'cadence-policy',
+      sources: [{ json: 'pol', field: 'version' }],
+      dependents: ['release-rocket', 'release-graph'],
+    });
+    const memo: Record<string, unknown> = {};
+    const step = async (time: string, version: string) => {
+      at(`2026-11-29T${time}:00Z`);
+      json = { pol: { version } };
+      return evaluatePredicate(p, probes, { expand: s => s, sinceIso: '', memo });
+    };
+    expect((await step('12:00', 'v1')).met).toBe(false); // baseline
+    expect((await step('12:02', 'v1')).met).toBe(false); // unchanged
+    const changed = await step('12:04', 'v2');
+    expect(changed.met).toBe(true);
+    expect(changed.evidence).toContain('release-rocket, release-graph');
+    expect((await step('12:06', 'v2')).met).toBe(false); // unchanged after change
+  });
+
+  test('G presence: classifies active vs sleeping vs away in KST and fails closed on unknown', async () => {
+    const p = parsePredicate({
+      kind: 'presence',
+      name: 'owner',
+      source: { json: 'owner', field: 'lastActiveAt' },
+      active_within_min: 30, // 출처: 내부 문서 `GRAPH-SCHEDULER`
+      sleep_hours_kst: [23, 7], // 출처: 내부 문서 `GRAPH-SCHEDULER`
+      expect: 'sleeping',
+    });
+    const memo: Record<string, unknown> = {};
+    // 2026-11-29T16:00Z = 2026-11-30 01:00 KST (inside sleep window [23, 7])
+    at('2026-11-29T16:00:00Z');
+    json = { owner: { lastActiveAt: '2026-11-29T15:50:00Z' } }; // active 10m ago
+    expect((await evaluatePredicate(p, probes, { expand: s => s, sinceIso: '', memo })).met).toBe(false);
+
+    at('2026-11-29T16:30:00Z'); // 40m since activity & 01:30 KST -> sleeping
+    const asleep = await evaluatePredicate(p, probes, { expand: s => s, sinceIso: '', memo });
+    expect(asleep.met).toBe(true);
+    expect(asleep.key).toBe('presence:owner:sleeping@2026-11-29T16:30:00.000Z');
+
+    // Zone-less timestamp -> unknown (fail-closed, never sleeping)
+    json = { owner: { lastActiveAt: '2026-11-29 15:50:00' } };
+    const unk = await evaluatePredicate(p, probes, { expand: s => s, sinceIso: '', memo });
+    expect(unk.met).toBe(false);
+    expect(unk.unknown).toBe(true);
+  });
+
+  test('rejects invalid D/E/F/G predicate declarations', () => {
+    expect(() => parsePredicate({ kind: 'idle-capacity', load: { json: 'a', field: 'l' }, max_load: -1, queue: { json: 'a', field: 'q' }, min_queue: 1 })).toThrow();
+    expect(() => parsePredicate({ kind: 'slope', series: { json: 'a', field: 'v' }, direction: 'sideways', threshold: 1 })).toThrow();
+    expect(() => parsePredicate({ kind: 'relate-changed', sources: [], dependents: ['a'] })).toThrow();
+    expect(() => parsePredicate({ kind: 'presence', source: { file: '/x' }, expect: 'unknown' })).toThrow();
+    expect(() => parsePredicate({ kind: 'presence', source: { file: '/x' }, sleep_hours_kst: [5, 5], expect: 'sleeping' })).toThrow();
+  });
+});

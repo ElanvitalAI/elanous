@@ -6,12 +6,23 @@
 // Event kinds match src/acp/codex-hand-event-adapter.ts so one sink serves both.
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { classifyDestructive } from '../ask-user-question/guardian.js';
+import { AcpProtocolVersionError } from './capabilities.js';
 
 export type HandEventSink = (kind: string, payload: unknown) => void;
 
 export type HandFailureClass = 'usage_limit' | 'auth' | 'protocol' | 'crash' | 'timeout' | 'policy';
 
 export interface HandFailure { class: HandFailureClass; message: string; resetAt?: string }
+
+/** A peer frame broke the ACP shape the hand reads (acp-hand-wire): a missing
+ *  required field, a response without id, a non-JSON line. Always class `protocol`. */
+export class AcpProtocolViolationError extends Error {
+  readonly code = -32600;
+  constructor(message: string) {
+    super(`ACP protocol violation: ${message}`);
+    this.name = 'AcpProtocolViolationError';
+  }
+}
 
 export interface HandPermissionRequest { title: string; kind?: string; rawInput?: unknown }
 
@@ -59,6 +70,7 @@ export function decideHandPermission(req: HandPermissionRequest): HandPermission
  *  unambiguous provider wording is classified; everything else is a crash. */
 export function classifyHandFailure(error: unknown, now: () => Date = () => new Date()): HandFailure {
   const message = errorText(error);
+  if (error instanceof AcpProtocolViolationError || error instanceof AcpProtocolVersionError) return { class: 'protocol', message };
   const code = isRecord(error) && typeof error.code === 'number' ? error.code : undefined;
   if (/RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|\b429\b|usage limit|too many requests/i.test(message)) {
     const resetAt = parseResetAt(message, now());
@@ -80,6 +92,17 @@ function parseResetAt(message: string, now: Date): string | undefined {
   return undefined;
 }
 
+/** ACP `Usage` token fields (v1 PromptResponse.usage · v2 idle state_update.usage). */
+const USAGE_KEYS = ['inputTokens', 'outputTokens', 'totalTokens', 'thoughtTokens', 'cachedReadTokens', 'cachedWriteTokens'] as const;
+
+/** Token usage with only the ACP-known numeric fields — unknown fields are ignored (spec strict). */
+export function pickHandUsage(usage: unknown): Record<string, number> | undefined {
+  if (!isRecord(usage)) return undefined;
+  const picked: Record<string, number> = {};
+  for (const key of USAGE_KEYS) if (typeof usage[key] === 'number') picked[key] = usage[key] as number;
+  return picked;
+}
+
 /** One instance per ACP hand turn. Collects the agent text and the last
  *  usage figures so the runner can write a receipt. */
 export class AcpHandEventAdapter {
@@ -87,6 +110,8 @@ export class AcpHandEventAdapter {
   private terminal = false;
   private contextUsage: { used: number; size: number } | undefined;
   private requestSeq = 0;
+  /** v2: message ids already streamed as chunks — a later whole `agent_message` must not repeat them. */
+  private readonly chunkedMessages = new Set<string>();
   constructor(private readonly emit: HandEventSink, private readonly ids: { hand: string; sessionId?: string; turnId?: string } = { hand: 'acp' }) {}
 
   get agentText(): string { return this.text; }
@@ -109,6 +134,7 @@ export class AcpHandEventAdapter {
       case 'agent_message_chunk': {
         const content = u.content;
         if (isRecord(content) && content.type === 'text' && typeof content.text === 'string' && content.text) {
+          if (typeof u.messageId === 'string') this.chunkedMessages.add(u.messageId);
           this.text += content.text;
           this.emit('message.delta', { ...base, delta: content.text });
         }
@@ -126,6 +152,18 @@ export class AcpHandEventAdapter {
         return;
       default:
         break;
+    }
+    const kind = u.sessionUpdate as string;
+    // ACP v2 (draft): a whole agent message (content block array) — text only when it was not streamed as chunks.
+    if (kind === 'agent_message' && Array.isArray(u.content) && !(typeof u.messageId === 'string' && this.chunkedMessages.has(u.messageId))) {
+      const text = u.content.map((b) => (isRecord(b) && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('');
+      if (text) { this.text += text; this.emit('message.delta', { ...base, delta: text }); }
+      return;
+    }
+    // ACP v2 (draft): `plan_update { plan: { type: 'items', entries } }` replaces v1 `plan`.
+    if (kind === 'plan_update' && isRecord(u.plan)) {
+      this.emit('plan.updated', { ...base, entries: Array.isArray(u.plan.entries) ? u.plan.entries.length : 0 });
+      return;
     }
     // ACP `usage_update` (context window) is newer than our SDK pin's union.
     if ((u.sessionUpdate as string) === 'usage_update' && typeof u.used === 'number' && typeof u.size === 'number') {
@@ -150,7 +188,8 @@ export class AcpHandEventAdapter {
   /** Prompt result → terminal. `usage` is the ACP PromptResponse.usage when the peer sends it. */
   completed(stopReason: string, usage?: unknown): void {
     if (this.terminal) return;
-    if (isRecord(usage)) this.emit('usage.updated', { hand: this.ids.hand, sessionId: this.ids.sessionId, turnId: this.ids.turnId, tokens: usage });
+    const tokens = pickHandUsage(usage);
+    if (tokens) this.emit('usage.updated', { hand: this.ids.hand, sessionId: this.ids.sessionId, turnId: this.ids.turnId, tokens });
     this.terminal = true;
     const base = { hand: this.ids.hand, sessionId: this.ids.sessionId, turnId: this.ids.turnId, stopReason };
     if (stopReason === 'cancelled') { this.emit('turn.terminal', { ...base, status: 'cancelled', disposition: 'reusable' }); return; }

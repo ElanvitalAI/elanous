@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELS-AGENT-WORK-KIND, module: src/ux-sim/sim-world/supervisors/els-agent-work-kind.ts }

@@ -472,7 +472,25 @@ function codexAccountAlertsEnabled(): boolean {
   }
 }
 
+/** SIM-RUN-NO-ACCOUNT-ROTATION: sim / fake-LLM universes must never touch real Codex account rotation,
+ *  host credential mirrors, reset-credit consumption, or outbound rotation alerts. */
+export function isSimUniverseAccountRotationBlocked(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.ELANOUS_LLM_MODE === 'real') return false;
+  return env.ELANOUS_SIM_UNIVERSE === '1'
+    || Boolean(env.ELANOUS_UX_SIM_RUN_ID?.trim())
+    || env.ELANOUS_LLM_MODE === 'fake'
+    || (env.ELANOUS_TEST_FAKE_LLM === '1' && env.ELANOUS_TEST_FAKE_LLM_AS_PROVIDER === '1');
+}
+
 function notifyCodexAccountEvent(event: 'rotation' | 'reset-credit-consumed' | 'credit-spend-start', details: Record<string, unknown>, text: string): boolean {
+  if (isSimUniverseAccountRotationBlocked(process.env)) {
+    debug.log('oauth.codex-account', 'outbound-suppressed', {
+      event,
+      reason: 'sim-universe-guard',
+      ...details,
+    });
+    return false;
+  }
   // ⛔ 끄더라도 «조용히» 사라지지 않는다 — 「왜 알림이 안 오나」를 나중에 로그로 답할 수 있어야 한다.
   if (!codexAccountAlertsEnabled()) {
     debug.log('oauth.codex-account', 'outbound-suppressed', {
@@ -791,6 +809,19 @@ export function resolveCodexAccountForRun(
   if (gateAccount !== undefined && !env.ELANOUS_CODEX_ACCOUNT?.trim()) env = { ...env, ELANOUS_CODEX_ACCOUNT: gateAccount };
   const current = resolveCodexAccount(env, { storedHome: (key) => loadTokens(key, storePathForHome)?.codexHome });
   const explicit = Boolean(env.ELANOUS_CODEX_ACCOUNT?.trim());
+  // SIM-RUN-NO-ACCOUNT-ROTATION: sim / fake-LLM runs must never enter real Codex account rotation,
+  // touch operational stores/mirrors, consume reset credits, or emit outbound rotation alerts.
+  if (isSimUniverseAccountRotationBlocked(env)) {
+    debug.log('oauth.codex-account', 'rotation-blocked-sim-universe', {
+      account: current.name,
+      simUniverse: env.ELANOUS_SIM_UNIVERSE === '1',
+      uxSimRunId: Boolean(env.ELANOUS_UX_SIM_RUN_ID?.trim()),
+      llmMode: env.ELANOUS_LLM_MODE ?? null,
+    });
+    observeRotation({ reason: 'disabled' }, current.name);
+    noteCodexBillingDecision(undefined);
+    return current;
+  }
   // ⛔⭐ 사람이 «명시»했으면 고정보다 «먼저» 이긴다(결정 ③) — 고정을 읽지도 쓰지도 않는다.
   //   고정이 앞서면, 앞선 호출이 만든 회전 결과가 「명시한 계정」을 덮는다.
   if (explicit) { observeRotation({ reason: 'explicit' }, current.name); noteCodexBillingDecision(undefined); return current; }
@@ -965,6 +996,7 @@ export async function autoConsumeCodexResetCredit(deps: CodexResetAutoConsumeDep
     debug.log('codex.rotation', 'reset-consume-skipped', { reason, ...extra });
     return { consumed: false, reason, ...(typeof extra.detail === 'string' ? { detail: extra.detail } : {}) };
   };
+  if (isSimUniverseAccountRotationBlocked(deps.env ?? process.env)) return skip('test-runtime-guard', { simUniverse: true });
   const readPath = deps.storePath ?? codexAccountReadStorePath(authStorePath());
   if (readPath === codexOwnerMirrorAuthPath() || listProviders(readPath).some((key) => isCodexStoreKey(key) && loadTokens(key, readPath)?.source === 'mirror')) return skip('mirror-read-only');
   const cap = resetAutoConsumePerDayFromConfig();

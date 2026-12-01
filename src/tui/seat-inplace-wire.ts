@@ -3,6 +3,7 @@
 // durable files did not change across the switch. Pure judgement lives in src/seat/inplace-update.ts.
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { emitTurnLife } from '../debug/turn-life.js';
 import {
   IN_PLACE_SEATS, decideInPlaceUpdate, inPlaceCardBody, planRestore, snapshotDurable, takeCarry, writeCarry,
   type SeatCarry,
@@ -114,7 +115,21 @@ export function restoreSeatCarry(ports: SeatInPlacePorts): { restored: boolean; 
   const log = ports.log ?? ((event, data) => debug.log('seat.inplace-update', event, data));
   if (!ports.seat || !IN_PLACE_SEATS.includes(ports.seat)) return { restored: false, lost: [] };
   const taken = takeCarry(ports.carryRoot, ports.seat, ports.sessionId(), (ports.now ?? Date.now)());
-  if (!taken.carry) { if (taken.dropped) log('carry-dropped', { reason: taken.dropped }); return { restored: false, lost: [] }; }
+  if (!taken.carry) {
+    if (taken.dropped) {
+      log('carry-dropped', { reason: taken.dropped });
+      emitTurnLife('turn-life:carry-restore', {
+        source: 'seat-inplace-carry',
+        origin: 'src/tui/seat-inplace-wire.ts:restoreSeatCarry',
+        seat: ports.seat,
+        restored: false,
+        dropped: taken.dropped,
+        personLines: 0,
+        notices: 0,
+      });
+    }
+    return { restored: false, lost: [] };
+  }
   const carry = taken.carry;
   const plan = planRestore(carry, ports.draft(), snapshotDurable(carry.durableFiles));
   if (plan.draft) ports.setDraft(plan.draft);
@@ -123,6 +138,15 @@ export function restoreSeatCarry(ports: SeatInPlacePorts): { restored: boolean; 
   if (carry.caps) ports.restoreCaps?.(carry.caps);
   log('carry-restored', { from: carry.fromCommit, to: carry.toCommit, running: ports.runningCommit, draftChars: plan.draft.length,
     personLines: plan.personLines.length, notices: plan.notices.length, lost: plan.lost });
+  emitTurnLife('turn-life:carry-restore', {
+    source: 'seat-inplace-carry',
+    origin: 'src/tui/seat-inplace-wire.ts:restoreSeatCarry',
+    seat: ports.seat,
+    eventId: carry.sessionId,
+    restored: true,
+    personLines: plan.personLines.length,
+    notices: plan.notices.length,
+  });
   if (plan.lost.length > 0) ports.card(inPlaceCardBody(carry.seat, 'durable-diff', `changed across the switch: ${plan.lost.join(', ')}`).replace('stayed on the old build', 'moved to the new build'));
   return { restored: true, lost: plan.lost };
 }

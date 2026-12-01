@@ -8,7 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
-import { carriedSignalOf, landSlotsFrom, parseStageSlotsPolicy, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, type LaneHost, type ReviewInput, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
+import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
+import { carriedSignalOf, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type LaneHost, type ReviewInput, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const stageSlotsPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'stage-slots.yaml');
@@ -18,6 +19,16 @@ export const stageSignalsPath = (stateRoot?: string): string => join(guardianDir
 
 export function liveStageSlotsPolicy(path = stageSlotsPolicyPath()): StageSlotsPolicy {
   return parseStageSlotsPolicy(parse(readFileSync(path, 'utf8')));
+}
+
+/** LAND-SLOTS-NO-FIXED-BOUNDS: the land lane's per-host room is measured under the guardian's scale_headroom
+ *  (graphs/loop-agents/guardian/agent.yaml) · unreadable → null (each measured-less host then gives one slot). */
+export function withGuardianHeadroom(policy: StageSlotsPolicy, headroom: () => number = () => (require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js')).gp('scale_headroom')): StageSlotsPolicy {
+  const land = policy.stages.land;
+  if (!land?.remoteLane || land.remoteLane.slotsPerHost !== null) return policy;
+  let h: number | null = null;
+  try { h = headroom(); } catch { h = null; }
+  return { ...policy, stages: { ...policy.stages, land: { ...land, remoteLane: { ...land.remoteLane, headroom: h } } } };
 }
 
 const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
@@ -43,8 +54,9 @@ export function recordStageSignal(row: Record<string, unknown>, opts: { path?: s
   } catch { return false; }
 }
 
-/** The lane hosts: every registry host with the route purpose's role, its eligibility and its RES host-slot numbers. */
-export function liveLaneHosts(purpose: string): LaneHost[] {
+/** The lane hosts: every registry host with the route purpose's role, its eligibility, its RES host-slot numbers and the
+ *  guardian's measured load (a load older than `loadMaxAgeMin` is unmeasured — the lane then gives that host one slot). */
+export function liveLaneHosts(purpose: string, now = Date.now(), loadMaxAgeMin = 15): LaneHost[] {
   if (!isRoutePurpose(purpose)) throw new Error(`stage-slots policy: remote_lane.route_purpose ${purpose} is not a route purpose`);
   const facts = resourceFacts();
   let capOf = (_h: string): number | null => null;
@@ -59,7 +71,11 @@ export function liveLaneHosts(purpose: string): LaneHost[] {
   } catch { /* no RES ledger: slots_per_host alone bounds each host */ }
   return facts.hosts.filter((f) => f.roles.includes(PURPOSE_ROLE[purpose])).map((f) => {
     const e = eligibility(f, purpose);
-    return { host: f.host, ok: e.ok, why: e.why, capacity: capOf(f.host), active: activeOf(f.host) };
+    const at = f.loadAt ? Date.parse(f.loadAt) : NaN;
+    const fresh = typeof f.load1 === 'number' && Number.isFinite(at) && now - at <= loadMaxAgeMin * 60_000;
+    // LAND-LANE-ROOM-BY-CAPACITY: the core count stays known when the load is stale (an unmeasured host then gives a share of its
+    // capacity · remote_lane.unmeasured_cpu_share) — only the load must be fresh.
+    return { host: f.host, ok: e.ok, why: e.why, capacity: capOf(f.host), active: activeOf(f.host), ...(f.ncpu ? { ncpu: f.ncpu } : {}), ...(fresh ? { load1: f.load1! } : {}) };
   });
 }
 
@@ -88,7 +104,25 @@ export function parseThroughputTargets(doc: unknown): ThroughputTargets {
   return { landsPerHour: n('lands_per_hour'), greensPerHour: n('greens_per_hour') };
 }
 export function liveThroughputTargets(path = throughputTargetsPath()): ThroughputTargets {
-  return parseThroughputTargets(parse(readFileSync(path, 'utf8')));
+  const standing = parseThroughputTargets(parse(readFileSync(path, 'utf8')));
+  // OP-PHASE-LEDGER: the shipped file's numbers are the standing targets — an open OP phase (`eln phase set ACCEL --land 20 …`) wins
+  if (path !== throughputTargetsPath() || process.env.ELANOUS_PHASE_OFF === '1') return standing;
+  try { return (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).liveTargetsInForce(standing); } catch { return standing; }
+}
+/** THROUGHPUT-FAST-MODE: the `fast` block of the same file. */
+export function liveFastPolicy(path = throughputTargetsPath()): FastPolicy {
+  return parseFastPolicy(parse(readFileSync(path, 'utf8')));
+}
+/** The open FAST window at `now` · null = none / unreadable policy (never blocks the normal rules). */
+export function liveFastWindow(stateRoot: string, now: number, headroom: (key: string) => number = (k) => (require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js')).gp(k)): FastWindow | null {
+  try {
+    const policy = liveFastPolicy();
+    // OP-PHASE-LEDGER: FAST is absorbed into the phase — a phase with `fast: true` (ACCEL · SURGE) opens the window for its whole
+    // life; the old window file (opened before this change) is still honoured until it ends.
+    const legacy = readFastState(stateRoot);
+    const fromPhase = process.env.ELANOUS_PHASE_OFF === '1' ? null : (() => { try { return (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).liveFastFromPhase(stateRoot, now); } catch { return null; } })();
+    return fastWindowOf(fromPhase ?? legacy, policy, headroom(policy.laneHeadroomPolicy), now) ?? fastWindowOf(legacy, policy, headroom(policy.laneHeadroomPolicy), now);
+  } catch { return null; }
 }
 
 /** Measured lands/h · greens/h: the pulse's newest verdict row (`eln pulse throughput` · {stateRoot}/loops/throughput-controller.jsonl)
@@ -157,7 +191,9 @@ export function liveReviewUnblocked(stateRoot = elanousStateRoot()): ReviewInput
   try {
     const m = require('../review-mix/live.js') as typeof import('../review-mix/live.js');
     const d = m.liveReviewDecision(1, { stateRoot });
-    return { unblocked: (['terra', 'claude-acp'] as const).filter((r) => !d.blocked[r]) };
+    const ix = require('../review-mix/index.js') as typeof import('../review-mix/index.js');
+    // The weighted reviewers this decision can run now (a weight-0 / fallback-only reviewer is not review room).
+    return { unblocked: ix.MIX_REVIEWERS.filter((r) => d.order.includes(r) && ix.loadReviewMixPolicy().mix[r] > 0) };
   } catch { return null; }
 }
 
@@ -193,7 +229,7 @@ export interface StageSlotsMeasure { readonly snapshot: StageSlotsSnapshot; read
 /** Measure (read only): the land cap ⊕ the remote lane ⊕ the KPI from the live ledgers. */
 export function measureStageSlots(opts: { now?: number; stateRoot?: string; review?: ReviewInput | null } = {}): StageSlotsMeasure {
   const now = opts.now ?? Date.now();
-  const policy = liveStageSlotsPolicy();
+  const policy = withGuardianHeadroom(liveStageSlotsPolicy());
   const land = policy.stages.land;
   const signalRows = readStageSignals(stageSignalsPath(opts.stateRoot));
   const throughput: Partial<Record<'lands_per_hour' | 'greens_per_hour', ThroughputGap>> = {};
@@ -203,10 +239,18 @@ export function measureStageSlots(opts: { now?: number; stateRoot?: string; revi
     if (m.lands !== null) throughput.lands_per_hour = { measured: m.lands, target: t.landsPerHour };
     if (m.greens !== null) throughput.greens_per_hour = { measured: m.greens, target: t.greensPerHour };
   } catch { /* no targets file → no target link (the pressure rules alone) */ }
+  const testP = policy.stages.test;
+  const implP = policy.stages.impl;
+  const landHosts = land?.remoteLane ? liveLaneHosts(land.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin) : [];
+  const testHosts = testP?.remoteLane ? liveLaneHosts(testP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin) : landHosts;
+  const implHosts = implP?.remoteLane ? (() => { try { return liveLaneHosts(implP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin); } catch { return undefined; } })() : undefined;
   const r = stageSlotsTick({ now, policy, signalRows, prev: readJson(stageSlotsSnapshotPath(opts.stateRoot)),
-    hosts: land?.remoteLane ? liveLaneHosts(land.remoteLane.routePurpose) : [], ghShareLeft: land ? liveLandGhShareLeft() : null, throughput,
-    review: policy.stages.review ? (opts.review === undefined ? liveReviewUnblocked(opts.stateRoot) : opts.review) : null });
-  return { snapshot: r.snapshot, dropped: r.lane?.dropped ?? [], open: (r.lane?.open ?? []).map((o) => o.host), policy };
+    hosts: landHosts, testHosts, ...(implHosts ? { implHosts } : {}), ghShareLeft: land || policy.stages.release ? liveLandGhShareLeft() : null, throughput,
+    review: policy.stages.review ? (opts.review === undefined ? liveReviewUnblocked(opts.stateRoot) : opts.review) : null,
+    fast: liveFastWindow(opts.stateRoot ?? elanousStateRoot(), now) });
+  const dropped = [...(r.lane?.dropped ?? []), ...(r.testLane?.dropped ?? []), ...(r.implLane?.dropped ?? [])];
+  const open = [...new Set([...(r.lane?.open ?? []), ...(r.testLane?.open ?? []), ...(r.implLane?.open ?? [])].map((o) => o.host))];
+  return { snapshot: r.snapshot, dropped, open, policy };
 }
 
 /** Atomic snapshot write; never throws. */
@@ -220,6 +264,8 @@ export function writeStageSlotsSnapshot(s: StageSlotsSnapshot & { stage?: string
 }
 
 export const laneIncidentKey = (host: string): string => `land-lane-host-dropped:${host}`;
+/** The eligibility why of a host the guardian took out for its maintenance window (maintStateEvent healthNote). */
+export const isMaintenanceDrop = (why: string): boolean => why === 'reserved (maintenance window)';
 
 /** One incident per dropped lane host (kit/incident · idempotent per key) · resolve the key of every host open again. */
 export function raiseLaneIncidents(m: Pick<StageSlotsMeasure, 'dropped' | 'open' | 'policy'>, opts: { now?: Date; stateRoot?: string } = {}): string[] {
@@ -232,6 +278,9 @@ export function raiseLaneIncidents(m: Pick<StageSlotsMeasure, 'dropped' | 'open'
     if (!io) return ['사건 정책 없음(kit/incident policy.yaml) — 레인 호스트 사건 미발행'];
     const severity = m.policy.stages.land?.remoteLane?.incidentSeverity;
     for (const d of m.dropped) {
+      // RES-MAINT-WINDOW-ON-BOARD: a planned guardian maintenance window is not an incident — the cap already shrank
+      // (hostRoom 0) and the board shows «정비 N · 복귀 HH:MM»; the host returns to the lane when its window ends.
+      if (isMaintenanceDrop(d.why)) { lines.push(`계획 정비 ${d.host} — 레인에서 닫음 · 사건 없음 (${d.why})`); continue; }
       const r = k.raise(io, { key: laneIncidentKey(d.host), owner: 'GUARDIAN', ...(severity ? { severity } : {}), by: 'GUARDIAN',
         detail: `원격 착지 레인 호스트 ${d.host} 빠짐 — ${d.why} · 레인에서 닫고 착지 슬롯을 남은 호스트 여유로 줄임 (eln res host · graphs/policies/stage-slots.yaml)` }, now);
       lines.push(`사건 ${laneIncidentKey(d.host)} ${r.outcome}${r.error ? ` (${r.error})` : ''}`);
@@ -281,5 +330,32 @@ export function liveLandSlots(opts: { now?: number; stateRoot?: string } = {}): 
     const policy = liveStageSlotsPolicy();
     if (!policy.stages.land) return null;
     return landSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
+  } catch { return null; }
+}
+
+/** Test stage (pregate) consumer read: cap & host order when fresh · null when stale/absent. */
+export function liveTestSlots(opts: { now?: number; stateRoot?: string } = {}): ReturnType<typeof testSlotsFrom> {
+  try {
+    const policy = liveStageSlotsPolicy();
+    if (!policy.stages.test) return null;
+    return testSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
+  } catch { return null; }
+}
+
+/** Impl stage (hand pool) consumer read: cap & host order when fresh · null when stale/absent. */
+export function liveImplSlots(opts: { now?: number; stateRoot?: string } = {}): ReturnType<typeof implSlotsFrom> {
+  try {
+    const policy = liveStageSlotsPolicy();
+    if (!policy.stages.impl) return null;
+    return implSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
+  } catch { return null; }
+}
+
+/** Release stage consumer read: cap when fresh · null when stale/absent. */
+export function liveReleaseSlots(opts: { now?: number; stateRoot?: string } = {}): ReturnType<typeof releaseSlotsFrom> {
+  try {
+    const policy = liveStageSlotsPolicy();
+    if (!policy.stages.release) return null;
+    return releaseSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin);
   } catch { return null; }
 }

@@ -11,7 +11,7 @@
 //   door      seatAssign → infra to MK refused `off-area` (no owner write, no mail) · docs to MK assigned, the mail carries
 //             «area match: cell DOCS-… ~ DOCS-*» · a human's --force passes and says so
 //   pull      workNext as MK → the docs cell, never an infra one · as a TC hand → an infra cell
-//   steward   the REAL hand-steward body under ctx.engine (legacy = agent.yaml v2 step order · graph = supervisorTick) →
+//   steward   the REAL dsp body under ctx.engine (legacy = agent.yaml v2 step order · graph = supervisorTick) →
 //             hints infra → TC · docs → MK · surface → UX
 //   control   the pre-policy board (legacySeatRoles) hands the top infra P0 to MK — the defect this guard removes.
 // Expected seats come from how the world was built (rule 11: independent literals), never from product code.
@@ -21,7 +21,7 @@ import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentBody, type AgentPorts, type TickReport } from '../../../loop-agent/runtime.js';
 import { cardFromCompiled, lintSupervisor, supervisorTick } from '../../../loop-agent/v3/supervisor.js';
-import { createBody as handBody, type Cell, type Hand, type HandStewardDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
+import { createBody as handBody, type Cell, type Hand, type DspDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
 import { planNextActions, type NaCell, type NaHand, type NextActionState } from '../../../loops/op-next-action.js';
 import type { ChecklistItem } from '../../../release-loop/checklist.js';
 import { buildMatchingTable } from '../../../resource-opt/matching-table.js';
@@ -108,12 +108,12 @@ function pull(w: World, seat: string, policy: SeatRolesPolicy): string | null {
   return r.code === 0 ? r.cell.id : null;
 }
 
-// ── hand-steward body under the engine ─────────────────────────────────────────────────────────────────────────────
+// ── dsp body under the engine ─────────────────────────────────────────────────────────────────────────────
 async function tick(engine: SimWorldEngine, body: AgentBody, p: AgentPorts, t: Date): Promise<TickReport> {
-  const card = loadCard('hand-steward');
+  const card = loadCard('dsp');
   if (engine === 'graph') return (await supervisorTick(card, body, p, t)).report;
-  const c = lintSupervisor('hand-steward').compiled;
-  if (!c) throw new Error('hand-steward agent.yaml refused');
+  const c = lintSupervisor('dsp').compiled;
+  if (!c) throw new Error('dsp agent.yaml refused');
   return tickAgent(cardFromCompiled(card, c), body, p, t, { policies: c.policies });
 }
 /** The three cells of the incident (agent.yaml max_per_tick 3 — one tick acts on all of them). */
@@ -121,13 +121,13 @@ async function steward(engine: SimWorldEngine, root: string, w: World, board: re
   const hands: Hand[] = w.seats.map((s) => ({ seat: s.seat, state: 'idle', since: T0 - s.idleMin * 60_000 }));
   const cells: Cell[] = board.map((c) => ({ id: c.id, title: c.title, status: 'yellow', priority: c.priority, paths: [] }));
   const hints: Record<string, Hint> = {};
-  const deps: HandStewardDeps = {
+  const deps: DspDeps = {
     readHands: () => hands, readCells: () => ({ version: '0.3.39', cells }), readHints: () => ({ ...hints }),
     hint: (cell, seat) => { hints[cell] = { seat, until: iso(T0 + 45 * 60_000) }; }, unhint: (cell) => { if (!hints[cell]) return false; delete hints[cell]; return true; },
     modelFor: () => ({ line: 'model: easy', tier: 'easy' }), post: (_k, _to, _b) => 900, wake: () => 'wake typed',
     seatFit: (seat, cell) => { const f = seatTakesCell(seat, cell, policy); return f.ok ? f : { ok: false, reason: f.reason }; },
   };
-  const p: AgentPorts = { memory: fileAgentMemory(root, 'hand-steward', 'sim'), post: () => 901, beat: () => undefined, llm: null };
+  const p: AgentPorts = { memory: fileAgentMemory(root, 'dsp', 'sim'), post: () => 901, beat: () => undefined, llm: null };
   await tick(engine, handBody({ stateRoot: root } as Parameters<typeof handBody>[0], deps), p, new Date(T0));
   return hints;
 }
@@ -177,7 +177,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     if (mkPull !== docs.id) return fail('pull-mk', `seed ${seed}: MK work next → ${mkPull}`);
     const tcPull = pull(w, w.tc[0]!, policy);
     if (!infra.some((c) => c.id === tcPull)) return fail('pull-tc', `seed ${seed}: ${w.tc[0]} work next → ${tcPull}`);
-    // the hand-steward body under the engine
+    // the dsp body under the engine
     const hints = await steward(ctx.engine, join(ctx.universeRoot, `s${seed}-${ctx.engine}`), w, [infra[0]!, docs, ux], policy);
     for (const [cell, h] of Object.entries(hints)) {
       const c = w.cells.find((x) => x.id === cell)!;
@@ -279,16 +279,16 @@ async function runAllPaths(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
       isCoordinator: (x) => x === 'OP', isJudge: () => false, seatFit: (x, c) => seatTakesCell(x, c, policy),
       swap: (id, input) => { const c = bcells.get(id); if (!c) return { outcome: 'missing' }; if ((c.owner ?? null) !== input.expectedOwner) return { outcome: 'lost' }; bcells.set(id, { ...c, owner: input.to } as BoardCell & { owner?: string }); return { outcome: 'swapped' }; } });
     if (wn.code !== 0 || wn.cell.id !== allDocs.id) return fail('pull-mk', `seed ${seed}: MK work next → ${wn.code === 0 ? wn.cell.id : `rc ${wn.code} ${wn.line.slice(0, 80)}`}`);
-    // hand steward under the engine — cells carry areaPaths the way readCells builds them; seatFit through areaCellOf (the live wrapper)
+    // DSP under the engine — cells carry areaPaths the way readCells builds them; seatFit through areaCellOf (the live wrapper)
     const shCells: Cell[] = w.cells.map((c) => ({ id: c.id, title: c.title, status: 'yellow', priority: c.priority, paths: [], areaPaths: cellAreaPaths(it(c)) }));
     const hints: Record<string, Hint> = {};
-    const shDeps: HandStewardDeps = {
+    const shDeps: DspDeps = {
       readHands: () => w.seats.map((x) => ({ seat: x.seat, state: 'idle', since: T0 - x.idleMin * 60_000 })), readCells: () => ({ version: '0.3.39', cells: shCells }),
       readHints: () => ({ ...hints }), hint: (cell, seat) => { hints[cell] = { seat, until: iso(T0 + 45 * 60_000) }; }, unhint: (cell) => { if (!hints[cell]) return false; delete hints[cell]; return true; },
       modelFor: () => ({ line: 'model: easy', tier: 'easy' }), post: () => 900, wake: () => 'wake typed',
       seatFit: (seat, cell) => { const f = seatTakesCell(seat, areaCellOf(cell), policy); return f.ok ? f : { ok: false, reason: f.reason }; },
     };
-    const p: AgentPorts = { memory: fileAgentMemory(join(ctx.universeRoot, `all-s${seed}-${ctx.engine}`), 'hand-steward', 'sim'), post: () => 901, beat: () => undefined, llm: null };
+    const p: AgentPorts = { memory: fileAgentMemory(join(ctx.universeRoot, `all-s${seed}-${ctx.engine}`), 'dsp', 'sim'), post: () => 901, beat: () => undefined, llm: null };
     await tick(ctx.engine, handBody({ stateRoot: join(ctx.universeRoot, `all-s${seed}-${ctx.engine}`) } as Parameters<typeof handBody>[0], shDeps), p, new Date(T0));
     for (const [cell, h] of Object.entries(hints)) { const c = w.cells.find((x) => x.id === cell)!; if (!fitsAll(c, h.seat)) return fail('steward-off-area', `seed ${seed} ${ctx.engine}: ${cell} hinted to ${h.seat}`); }
     if (Object.values(hints).filter((h) => h.seat === 'MK').length > 1) return fail('steward-mk-twice', `seed ${seed}: ${JSON.stringify(hints)}`);
@@ -300,10 +300,10 @@ async function runAllPaths(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SUP-SEAT-AREA-GUARD',
-  title: 'idle MK + infra P0 → a TC hand, never MK · docs P0 → MK · surface cell → UX — planner · matching table · seat assign door · work next · hand steward (seat-roles.yaml)',
+  title: 'idle MK + infra P0 → a TC hand, never MK · docs P0 → MK · surface cell → UX — planner · matching table · seat assign door · work next · DSP (seat-roles.yaml)',
   run,
 }, {
   id: 'SUP-SEAT-AREA-ALL-PATHS',
-  title: 'one docs path beside code paths is not MK\'s cell (RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337 shape) · an all-docs cell is — seat assign door · planner · matching table · work next · hand steward',
+  title: 'one docs path beside code paths is not MK\'s cell (RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337 shape) · an all-docs cell is — seat assign door · planner · matching table · work next · DSP',
   run: runAllPaths,
 }];

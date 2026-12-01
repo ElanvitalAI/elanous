@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-MSG-SENDER-SUBIDENTITY
+    module: src/ux-sim/sim-world/supervisors/msg-sender-subidentity.ts

@@ -6,7 +6,7 @@
 // policy, tool search, and parallel execution planning.
 
 import type { VerifierSpec } from './verifier/types.js';
-import type { GuardianSpec } from './guardian/types.js';
+import type { GuardianSpec } from './kit/guard/index.js';
 import { ptyAvailable } from './pty-shell/availability.js';
 import { krFlowAvailable } from './skills/tools/kr-flow.js';
 import { SELF_COGNITION_MCP_CATALOG_ENTRIES } from './tool-runtime/self-cognition-catalog.js';

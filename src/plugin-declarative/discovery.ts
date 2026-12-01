@@ -48,7 +48,7 @@ export interface DiscoverOpts {
 export function resolveDeclarativeSources(opts: DiscoverOpts = {}): DeclarativeSources {
   const env = opts.env ?? process.env;
   const home = opts.home ?? homedir();
-  const userRoot = env.ELANOUS_HOME?.trim() || join(home, '.elanous');
+  const userRoot = env.ELANOUS_STATE_DIR?.trim() || env.ELANOUS_CONFIG_DIR?.trim() || join(home, '.elanous');
   for (const kind of DECLARATIVE_KINDS) {
     const dir = join(userRoot, kind);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });

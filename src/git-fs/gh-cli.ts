@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { debug } from '../debug/log.js';
 import { GH_DOOR_ENV, governGhRun, governGhRunAsync, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
+import { injectPrCreateAttribution, resolveAuthorFingerprint } from '../kit/land-attribution/index.js';
 import { writeCliStderr } from './cli-stderr.js';
 
 const LF = 0x0a;
@@ -170,15 +171,23 @@ function doorEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
 /** Executes gh through the governed retry gateway and returns its raw stdout with outcome metadata. */
 export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhCliResult {
   const governor = liveGhGovernor();
+  const prAttribution = args[0] === 'pr' && args[1] === 'create'
+    ? injectPrCreateAttribution(args, resolveAuthorFingerprint({ cwd: opts.cwd ?? process.cwd(), env: opts.env ?? process.env }))
+    : { args, cleanup: () => {}, injected: false };
+  const effectiveArgs = prAttribution.args;
   let last: RawGhRun & { refused?: 'cooldown' | 'budget' } = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: null };
-  for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
-    last = governGhRun(governor, args, () => {
-      const result = spawnSync(opts.bin ?? 'gh', args, { maxBuffer: Infinity, ...(opts.cwd ? { cwd: opts.cwd } : {}), env: doorEnv(opts.env), ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}) });
-      return { stdout: asBuffer(result.stdout), stderr: Buffer.concat([asBuffer(result.stderr), result.error ? Buffer.from(String(result.error)) : Buffer.alloc(0)]), status: result.status };
-    });
-    if (!shouldRetry(args, attempt, last)) break;
+  try {
+    for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
+      last = governGhRun(governor, effectiveArgs, () => {
+        const result = spawnSync(opts.bin ?? 'gh', effectiveArgs, { maxBuffer: Infinity, ...(opts.cwd ? { cwd: opts.cwd } : {}), env: doorEnv(opts.env), ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}) });
+        return { stdout: asBuffer(result.stdout), stderr: Buffer.concat([asBuffer(result.stderr), result.error ? Buffer.from(String(result.error)) : Buffer.alloc(0)]), status: result.status };
+      });
+      if (!shouldRetry(effectiveArgs, attempt, last)) break;
+    }
+  } finally {
+    prAttribution.cleanup();
   }
-  return ghResult(args, last.stdout, last.stderr, last.status, last.refused);
+  return ghResult(effectiveArgs, last.stdout, last.stderr, last.status, last.refused);
 }
 
 function spawnGh(args: string[]): Promise<{ stdout: Buffer; stderr: Buffer; status: number | null }> {

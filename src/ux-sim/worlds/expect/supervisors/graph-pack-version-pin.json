@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-PACK-VERSION-PIN": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Graph knowhow pack resolution requires exact version pins with optional SHA-256 verification and refuses bare names, floating versions, or digest mismatches fail-closed"
+    }
+  }
+}

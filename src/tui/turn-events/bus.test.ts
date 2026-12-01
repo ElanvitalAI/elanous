@@ -37,6 +37,20 @@ describe('turn event bus', () => {
     clock = 1499; expect(bus.pending()).toEqual([]);
     clock = 1500; expect(bus.pending().map(e => e.id)).toEqual(['c']);
   });
+  test('a throwing backoff policy falls back without losing the remaining failed batch', () => {
+    let clock = 1000;
+    const logs: string[] = [];
+    const bus = createTurnEventBus({ now: () => clock, backoffMs: () => { throw new Error('policy'); }, log: name => { logs.push(name); } });
+    bus.publish(event('a', 'mail')); bus.publish(event('b', 'mail'));
+    bus.take(2);
+    expect(() => bus.ack(['a', 'b'], 'failed')).not.toThrow();
+    expect(bus.pending()).toEqual([]);
+    expect(logs.filter(name => name === 'turn-life:event-backoff-error')).toHaveLength(2);
+    clock = 1999; expect(bus.pending()).toEqual([]);
+    clock = 2000; expect(bus.take(2).map(e => e.id)).toEqual(['a', 'b']);
+    bus.ack(['a', 'b'], 'responded');
+    expect(bus.pending()).toEqual([]);
+  });
   test('turn-life observation has correlation ids and cannot disrupt delivery', () => {
     const seen: Array<{ name: string; data: Record<string, unknown> }> = [];
     const bus = createTurnEventBus({ log: (name, data) => { seen.push({ name, data }); throw new Error('sink'); } });

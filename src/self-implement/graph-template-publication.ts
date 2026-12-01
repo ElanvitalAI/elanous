@@ -1,13 +1,110 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { proposeGraphTemplatePromotion, rollbackGraphTemplatePromotion, type GraphTemplatePromotion } from './graph-template-promotion.js';
+import { graphRunCap, parseCapLevel, type CapLevel } from '../graph-runner/cap-inherit.js';
+import { parseGraphTemplateSource, proposeGraphTemplatePromotion, rollbackGraphTemplatePromotion, type GraphTemplatePromotion } from './graph-template-promotion.js';
+import type { GraphTemplateSpec } from './graph-yaml.js';
 
-/** Local, single-writer publication journal. Evidence is supplied by the caller; this module does not verify its provenance. */
-export type PromotionEvidence = { kpi: number; replay: boolean; backtest: boolean; runIds: string[] };
-type Intent = { id: string; phase: 'intent'; operation: 'promote' | 'rollback'; path: string; before: string; after: string; promotion: GraphTemplatePromotion; evidence: PromotionEvidence };
+/**
+ * Local, single-writer publication journal (simulation boundary: 내부 문서 `GRAPH-CAP-PROMOTION-SIM-BOUNDARY`).
+ * Nothing the caller asserts is trusted: the structural cap comes from the template's own declaration (min with the
+ * parent's, which can only lower it), the authority from a `scope: template` primary supervisor declared there, and the
+ * KPI/replay/backtest score from evidence records written once by `recordGraphPromotionEvidence` and bound to the
+ * candidate's graph hash.
+ */
+export interface GraphPromotionEvidenceInput {
+  readonly runId: string;
+  readonly graphId: string;
+  /** graphVersionHash of the candidate the run scored — evidence for one candidate never promotes another. */
+  readonly candidateGraphHash: string;
+  readonly kpi: number;
+  readonly baselineKpi: number;
+  readonly replay: { readonly passed: boolean; readonly runs: number };
+  readonly backtest: { readonly passed: boolean; readonly samples: number };
+  /** Who produced the score (a seat or graph id) — recorded, not used as authority. */
+  readonly producer: string;
+}
+export interface GraphPromotionEvidence extends GraphPromotionEvidenceInput { readonly producedAt: string }
+/** The acceptance policy is explicit per publication (YAML-first: no hardcoded freshness window here). */
+export interface GraphPromotionPolicy {
+  /** Oldest evidence accepted, in ms — required, positive. */
+  readonly maxAgeMs: number;
+  /** KPI must beat the baseline by at least this much (default: strictly greater). */
+  readonly minKpiGain?: number;
+}
+/** What the journal keeps for each evidence record a publication relied on. */
+export type PromotionEvidence = { runIds: string[]; records: { runId: string; sha256: string; kpi: number; baselineKpi: number; producedAt: string }[] };
+type Intent = { id: string; phase: 'intent'; operation: 'promote' | 'rollback'; path: string; before: string; after: string; promotion: GraphTemplatePromotion; evidence: PromotionEvidence; supervisorRef: string; effectiveCap: CapLevel };
 type RecordEntry = Intent | { id: string; phase: 'committed' | 'aborted' };
+
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+function evidencePath(root: string, runId: string): string {
+  if (!RUN_ID.test(runId)) throw new Error(`invalid evidence run id: ${JSON.stringify(runId)}`);
+  return join(root, 'graph-supervisors', 'evidence', `${runId}.json`);
+}
+
+/** The score producer's door: one immutable record per run (a second write for the same run id is refused). */
+export function recordGraphPromotionEvidence(root: string, input: GraphPromotionEvidenceInput, now: Date = new Date()): GraphPromotionEvidence {
+  const path = evidencePath(root, input.runId);
+  if (typeof input.graphId !== 'string' || !input.graphId || typeof input.candidateGraphHash !== 'string' || !/^[0-9a-f]{16,}$/.test(input.candidateGraphHash))
+    throw new Error('evidence must name its graph and candidate graph hash');
+  if (!Number.isFinite(input.kpi) || !Number.isFinite(input.baselineKpi)) throw new Error('evidence KPI and baseline must be finite');
+  if (typeof input.replay?.passed !== 'boolean' || !Number.isSafeInteger(input.replay.runs) || input.replay.runs < 1 ||
+      typeof input.backtest?.passed !== 'boolean' || !Number.isSafeInteger(input.backtest.samples) || input.backtest.samples < 1)
+    throw new Error('evidence needs replay runs and backtest samples');
+  if (typeof input.producer !== 'string' || !input.producer.trim()) throw new Error('evidence needs a producer');
+  const record: GraphPromotionEvidence = { ...input, producedAt: now.toISOString() };
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(record), { flag: 'wx' });
+  return record;
+}
+
+/** Load and check every evidence record against the promotion it is offered for. */
+function acceptedEvidence(root: string, promotion: GraphTemplatePromotion, policy: GraphPromotionPolicy, now: Date): PromotionEvidence {
+  const maxAge = policy?.maxAgeMs;
+  if (typeof maxAge !== 'number' || !Number.isFinite(maxAge) || maxAge <= 0) throw new Error('an explicit evidence freshness policy (maxAgeMs) is required');
+  const minGain = policy.minKpiGain ?? 0;
+  const records: PromotionEvidence['records'] = [];
+  for (const runId of promotion.evidenceRunIds) {
+    let text: string;
+    try { text = readFileSync(evidencePath(root, runId), 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`no recorded evidence for run ${runId}`);
+      throw error;
+    }
+    const ev = JSON.parse(text) as GraphPromotionEvidence;
+    if (ev.runId !== runId || ev.graphId !== promotion.graphId) throw new Error(`evidence ${runId} is for another graph or run`);
+    if (ev.candidateGraphHash !== promotion.promotedGraphHash) throw new Error(`evidence ${runId} scored a different candidate`);
+    const at = Date.parse(ev.producedAt);
+    if (!Number.isFinite(at) || at > now.getTime() || now.getTime() - at > maxAge) throw new Error(`evidence ${runId} is stale or undated`);
+    if (!Number.isFinite(ev.kpi) || !Number.isFinite(ev.baselineKpi) || (minGain > 0 ? ev.kpi - ev.baselineKpi < minGain : ev.kpi <= ev.baselineKpi))
+      throw new Error(`evidence ${runId} KPI does not beat its baseline`);
+    if (ev.replay?.passed !== true || ev.backtest?.passed !== true) throw new Error(`evidence ${runId} replay or backtest did not pass`);
+    records.push({ runId, sha256: createHash('sha256').update(text).digest('hex'), kpi: ev.kpi, baselineKpi: ev.baselineKpi, producedAt: ev.producedAt });
+  }
+  return { runIds: [...promotion.evidenceRunIds], records };
+}
+
+/**
+ * The cap a template publication runs under: the current template's declared structural cap, lowered by the parent's
+ * remaining cap. A template with no v2 cap declaration (or a v1 template) gets its layer default, never L3 — the caller
+ * cannot raise it. The supervisor must be the template's `primary` with `scope: template` (an ARG run-scope supervisor
+ * holds no template authority).
+ */
+function templateAuthority(current: GraphTemplateSpec, supervisorRef: string, inheritedCap: CapLevel | undefined): CapLevel {
+  const supervisor = current.supervisors?.find(item => item.ref === supervisorRef);
+  if (!supervisor || supervisor.role !== 'primary' || supervisor.scope !== 'template')
+    throw new Error(`template publication requires the template's primary scope:template supervisor (${supervisorRef} is not)`);
+  const cap = current.v2 ? graphRunCap(current, inheritedCap)?.effective : undefined;
+  return cap ?? 0;
+}
+
+function capOfSource(source: string, label: string): GraphTemplateSpec {
+  const parsed = parseGraphTemplateSource(source);
+  if (!parsed.template) throw new Error(`${label}: ${parsed.errors.join('; ')}`);
+  return parsed.template;
+}
 
 function ledger(root: string): string { return join(root, 'graph-supervisors', 'actions.jsonl'); }
 function append(root: string, entry: RecordEntry): void {
@@ -52,35 +149,86 @@ function reconcile(root: string): void {
     else throw new Error(`publication recovery conflict: ${item.id}`);
   }
 }
+/**
+ * A journal (graph-supervisors/actions.jsonl) write failed around a publication or rollback. The ledger is a
+ * write-ahead log, so the outcome is explicit rather than silent:
+ * - `published: false` — the intent row could not be written; the template file was not touched.
+ * - `published: true` — the template file now holds the new version but its `committed` row is missing; the intent
+ *   row is there, and the next publication/rollback or `recoverGraphPublications` (e.g. after a restart) appends it.
+ */
+export class GraphPublicationJournalError extends Error {
+  readonly operation: Intent['operation'];
+  readonly intentId: string;
+  readonly published: boolean;
+  constructor(intent: Intent, published: boolean, cause: unknown) {
+    const why = cause instanceof Error ? cause.message : String(cause);
+    super(published
+      ? `${intent.operation} published but its journal commit row was not written (recovery appends it): ${why}`
+      : `${intent.operation} not published: journal intent row could not be written: ${why}`, { cause });
+    this.name = 'GraphPublicationJournalError';
+    this.operation = intent.operation; this.intentId = intent.id; this.published = published;
+  }
+}
 function apply(root: string, intent: Intent, injectAfterPublication?: () => void): void {
-  append(root, intent);
+  try { append(root, intent); } catch (cause) { throw new GraphPublicationJournalError(intent, false, cause); }
   const tmp = join(dirname(intent.path), `.graph-promotion-${intent.id}.tmp`);
   writeFileSync(tmp, intent.after, { flag: 'wx' });
   renameSync(tmp, intent.path);
-  injectAfterPublication?.();
-  append(root, { id: intent.id, phase: 'committed' });
+  try {
+    injectAfterPublication?.();
+    append(root, { id: intent.id, phase: 'committed' });
+  } catch (cause) { throw new GraphPublicationJournalError(intent, true, cause); }
 }
 export function recoverGraphPublications(root: string): void { locked(root, () => reconcile(root)); }
-export function publishGraphTemplate(input: { root: string; path: string; candidateSource: string; reason: string; evidence: PromotionEvidence; effectiveCap: number; injectAfterPublication?: () => void }): GraphTemplatePromotion {
+
+export interface PublishGraphTemplateInput {
+  readonly root: string;
+  readonly path: string;
+  readonly candidateSource: string;
+  readonly reason: string;
+  /** Run ids whose recorded evidence scores this candidate (see recordGraphPromotionEvidence). */
+  readonly evidenceRunIds: readonly string[];
+  /** The declared `scope: template` primary supervisor acting. */
+  readonly supervisorRef: string;
+  /** The parent's remaining cap — can only lower the template's own. */
+  readonly inheritedCap?: CapLevel;
+  readonly policy: GraphPromotionPolicy;
+  readonly now?: Date;
+  readonly injectAfterPublication?: () => void;
+}
+
+export function publishGraphTemplate(input: PublishGraphTemplateInput): GraphTemplatePromotion {
   return locked(input.root, () => {
     reconcile(input.root);
-    if (input.effectiveCap !== 3) throw new Error('template publication requires L3');
-    const ev = input.evidence;
-    if (!ev || !Number.isFinite(ev.kpi) || ev.replay !== true || ev.backtest !== true) throw new Error('KPI, replay and backtest evidence required');
     const before = readFileSync(input.path, 'utf8');
-    const result = proposeGraphTemplatePromotion({ currentSource: before, candidateSource: input.candidateSource, reason: input.reason, evidenceRunIds: ev.runIds });
+    const effectiveCap = templateAuthority(capOfSource(before, 'current'), input.supervisorRef, input.inheritedCap);
+    if (effectiveCap !== 3) throw new Error(`template publication requires L3 (effective L${effectiveCap})`);
+    const result = proposeGraphTemplatePromotion({ currentSource: before, candidateSource: input.candidateSource, reason: input.reason, evidenceRunIds: [...input.evidenceRunIds] });
     if (!result.ok) throw new Error(result.errors.join('; '));
-    apply(input.root, { id: randomUUID(), phase: 'intent', operation: 'promote', path: input.path, before, after: input.candidateSource, promotion: result.promotion, evidence: ev }, input.injectAfterPublication);
+    // The candidate may not raise its own cap or hand template authority to someone else.
+    const candidate = capOfSource(input.candidateSource, 'candidate');
+    const candidateCap = candidate.v2?.cap === undefined ? undefined : parseCapLevel(candidate.v2.cap);
+    if (candidateCap === undefined || candidateCap > effectiveCap) throw new Error('candidate must declare a cap no higher than the effective cap');
+    templateAuthority(candidate, input.supervisorRef, input.inheritedCap);
+    const evidence = acceptedEvidence(input.root, result.promotion, input.policy, input.now ?? new Date());
+    apply(input.root, { id: randomUUID(), phase: 'intent', operation: 'promote', path: input.path, before, after: input.candidateSource,
+      promotion: result.promotion, evidence, supervisorRef: input.supervisorRef, effectiveCap }, input.injectAfterPublication);
     return result.promotion;
   });
 }
-export function rollbackPublishedGraphTemplate(input: { root: string; path: string; promotion: GraphTemplatePromotion; evidence: PromotionEvidence; effectiveCap: number; injectAfterPublication?: () => void }): void {
+
+export function rollbackPublishedGraphTemplate(input: { root: string; path: string; promotion: GraphTemplatePromotion; supervisorRef: string; inheritedCap?: CapLevel; injectAfterPublication?: () => void }): void {
   locked(input.root, () => {
     reconcile(input.root);
-    if (input.effectiveCap !== 3) throw new Error('template rollback requires L3');
     const before = readFileSync(input.path, 'utf8');
+    const effectiveCap = templateAuthority(capOfSource(before, 'current'), input.supervisorRef, input.inheritedCap);
+    if (effectiveCap !== 3) throw new Error(`template rollback requires L3 (effective L${effectiveCap})`);
     const result = rollbackGraphTemplatePromotion(before, input.promotion);
     if (!result.ok) throw new Error(result.errors.join('; '));
-    apply(input.root, { id: randomUUID(), phase: 'intent', operation: 'rollback', path: input.path, before, after: result.source, promotion: input.promotion, evidence: input.evidence }, input.injectAfterPublication);
+    // The journal ties the rollback to the evidence the promotion was published on (no new score is needed to undo).
+    const published = entries(input.root).find((e): e is Intent => e.phase === 'intent' && e.operation === 'promote' && e.promotion.promotedSourceHash === input.promotion.promotedSourceHash);
+    if (!published) throw new Error('no journaled publication for this promotion');
+    apply(input.root, { id: randomUUID(), phase: 'intent', operation: 'rollback', path: input.path, before, after: result.source,
+      promotion: input.promotion, evidence: published.evidence, supervisorRef: input.supervisorRef, effectiveCap }, input.injectAfterPublication);
   });
 }

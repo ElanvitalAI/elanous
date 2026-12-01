@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-PLAYBOOK-FED-KRW": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-PLAYBOOK-FED-KRW",
+      "reason": "Pure-YAML market-playbooks bundle (0 code files), 3 deterministic exits (confirming/diverging/inconclusive), card+paper outputs, and install-time order-capability refusal"
+    }
+  }
+}

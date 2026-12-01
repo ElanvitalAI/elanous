@@ -1,0 +1,34 @@
+# MAIL-STALE-EXPIRE (0.4.6 P1 · TC unacked 56 · max 31h · 11-27)
+# Coordinator inbox 12h+ stale hand-raise & steward-exception auto-triage policy.
+# - Moved cell -> 1-line current-status reply + per-id ack (done).
+# - Stalled cell -> 1 steward card + per-id ack (done) so coordinator 12h+ unacked drops to 0.
+# - Crown original text & crown-directive mail -> strictly excluded (never replied, carded, or acked).
+# - Zero message deletion (MsgStore append-only invariant).
+version: 1
+stale_hours: 12
+steward_seat: OP
+max_per_sweep: 200
+coordinators:
+  - TC
+  - OP
+  - UX
+  - MK
+  - RES
+  - REL
+  - JUD
+  - DSP
+  - BRD
+  - COS
+target_kinds:
+  - hand-raise
+  - steward-exception
+target_ref_prefixes:
+  - "hand:raise"
+  - "hand-raise"
+  - "steward-exception"
+crown_senders:
+  - CEO
+  - KING
+crown_ref_prefixes:
+  - "crown:"
+  - "crown-directive"

@@ -3,7 +3,7 @@
 // clears) so the liaison-map subscribers hear it. Fail-open everywhere: a broken read leaves the previous file / no incident.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { eventOf, loadLiaisonMap, situationFrom, SITUATION_FILE, type Situation } from './index.js';
+import { eventOf, loadLiaisonMap, REPO_ROOT, resourceMeasures, situationFrom, SITUATION_FILE, type Situation } from './index.js';
 
 type TpSnap = Parameters<typeof situationFrom>[0];
 
@@ -14,7 +14,7 @@ export function situationDir(): string {
 }
 
 /** Build ⊕ write `<snapshots>/situation.json` (atomic). Returns the situation (null = write failed). */
-export function writeSituation(stateRoot: string, tp: TpSnap, dir: string = situationDir(), options: { reviewCap?: () => number | null } = {}): Situation | null {
+export function writeSituation(stateRoot: string, tp: TpSnap, dir: string = situationDir(), options: { reviewCap?: () => number | null; handSwitch?: HandSwitchRead; resourceLedger?: string } = {}): Situation | null {
   try {
     let openBlocks: Record<string, number> | null = null; let judgeWaitMin: number | null = null;
     try {
@@ -58,12 +58,58 @@ export function writeSituation(stateRoot: string, tp: TpSnap, dir: string = situ
       const e = policy ? sl.lastInstall(policy, sl.projectRail(sl.readRailRows(stateRoot))) : null;
       if (e) lastInstall = { at: e.requestedAt, host: e.host, kind: e.kind, outcome: e.outcome, actor: e.actor, target: e.target };
     } catch { lastInstall = null; }
-    const s = { ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue };
+    // RES-MAINT-WINDOW-ON-BOARD: «정비 N · 복귀 HH:MM» from the world rows the guardian maintenance tick writes (fail-open: unread → no segment)
+    let maintenance: Situation['maintenance'] = null;
+    try {
+      const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
+      const { foldWorld } = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
+      const { maintStateOf } = require('../../guardian-agent/maintenance.js') as typeof import('../../guardian-agent/maintenance.js');
+      const events = options.resourceLedger ? rl.readResourceLedger(options.resourceLedger) : rl.readResourceLedger();
+      const out = foldWorld(events, new Date(tp.now)).actors.flatMap(a => {
+        if (a.kind !== 'host' || !a.host) return [];
+        const m = maintStateOf(a.meta);
+        return m.phase === 'pool' ? [] : [{ host: a.host, phase: m.phase, until: m.windowEnd ?? null }];
+      }).sort((x, y) => (x.until ?? '9').localeCompare(y.until ?? '9') || x.host.localeCompare(y.host));
+      maintenance = { hosts: out };
+    } catch { maintenance = null; }
+    // WIP-GUARD-AUTOPARK «손 전환 지연» (배정 A = DSP · numbers = dsp agent.yaml policies) — local files only.
+    let handSwitch: Situation['handSwitch'] = null;
+    try { handSwitch = readHandSwitch(stateRoot, dir, options.handSwitch); } catch { handSwitch = null; }
+    // REPAIR-LANE «수리 레인 대기 N · 오늘 수리 N · 수리 불가 N» (landing-heal's board · local file · unread → no line)
+    let repairLane: Situation['repairLane'] = null;
+    try { repairLane = (require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js')).readRepairBoard(stateRoot); } catch { repairLane = null; }
+    // GUARDIAN-CAPACITY-DOOR: resource KPI numbers (A = GUARDIAN) from the guardian's own snapshots — local files only
+    const readJ = (f: string): unknown => { try { return JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'guardian', f), 'utf8')); } catch { return null; } };
+    const res = resourceMeasures(readJ('last-pulse.json'), readJ('burst-ready.json'));
+    const s = { ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue,
+      handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, maintenance, ...res };
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `${SITUATION_FILE}.${process.pid}.tmp`);
     writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, join(dir, SITUATION_FILE));
     return s;
   } catch { return null; }
+}
+
+/** Test seam: the hand-switch sources ⊕ clock (absent = live). */
+export interface HandSwitchRead { readonly sources?: import('../work-pull/hand-switch-live.js').HandSwitchSources; readonly nowMs?: number; readonly wantMin?: number; readonly slowMin?: number; readonly windowH?: number }
+
+/** The DSP numbers (dsp agent.yaml policies · hand_switch_p50_max_min · hand_switch_incident_min · hand_switch_window_h)
+ *  · unreadable = 3 / 10 / 24. */
+export function handSwitchPolicy(repoRoot: string = REPO_ROOT): { wantMin: number; slowMin: number; windowH: number } {
+  try {
+    const { lintAgentDir } = require('../../loop-agent/v3/agent-yaml.js') as typeof import('../../loop-agent/v3/agent-yaml.js');
+    const p = lintAgentDir(join(repoRoot, 'graphs/loop-agents/dsp')).compiled?.policies ?? {};
+    return { wantMin: p.hand_switch_p50_max_min ?? 3, slowMin: p.hand_switch_incident_min ?? 10, windowH: p.hand_switch_window_h ?? 24 };
+  } catch { return { wantMin: 3, slowMin: 10, windowH: 24 }; }
+}
+
+/** The «손 전환 지연» reading the situation carries (null = unread). */
+export function readHandSwitch(stateRoot: string, snapshotDir: string, seam: HandSwitchRead = {}): NonNullable<Situation['handSwitch']> | null {
+  const hs = require('../work-pull/hand-switch-live.js') as typeof import('../work-pull/hand-switch-live.js');
+  const pol = seam.wantMin !== undefined && seam.slowMin !== undefined ? { wantMin: seam.wantMin, slowMin: seam.slowMin, windowH: seam.windowH ?? 24 } : handSwitchPolicy();
+  const h = hs.handSwitchFrom(seam.sources ?? hs.liveHandSwitchSources(stateRoot, { snapshotDir }), seam.nowMs ?? Date.now(), pol.slowMin, pol.windowH * 3_600_000);
+  return { p50Min: h.p50Min, closed: h.closed, wantMin: pol.wantMin, slowMin: pol.slowMin,
+    slow: h.slow.map((e) => ({ seat: e.seat, minutes: Math.round(e.minutes * 10) / 10, ...(e.reason ? { reason: e.reason } : {}), ref: e.ref, why: e.why })), ...(h.unread.length ? { unread: h.unread } : {}) };
 }
 
 export const LAND_STALL_KEY = 'land-stall';

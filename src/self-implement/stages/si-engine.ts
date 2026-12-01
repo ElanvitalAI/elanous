@@ -1,0 +1,245 @@
+/**
+ * TA-GRAPH-1124 PR-3 — self-implement engine selector & `runGraph(si-pipeline)` driver.
+ *
+ * Bridges the 8 in-place step closures of `runSelfImplementInner` (`implement`, `gate`, `review`, `rework`,
+ * `main-sync`, `regate`, `open-pr`, `merge`) to either:
+ *   - `'legacy'` — the existing two-phase switch driver (default until W5 cutover), or
+ *   - `'graph'`  — `runGraph('graphs/self-implement/si-pipeline.yaml')` with in-process handlers (`handler:si-*`),
+ *                  persisting a real `si-pipeline` run ledger (`graphRunId`) while keeping 14/14 parity with legacy.
+ */
+
+import { resolve } from 'node:path';
+import { runGraph } from '../../graph-runner/runner.js';
+import type { InProcessHandlerRegistry, InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import type { SelfImplementResult } from '../orchestrator.js';
+
+export type SelfImplementEngine = 'legacy' | 'graph';
+
+export const SI_PIPELINE_GRAPH_PATH = resolve(import.meta.dir, '../../../graphs/self-implement/si-pipeline.yaml');
+
+/** Select execution engine: explicit per-call option wins over user config, defaulting to `'legacy'`. */
+export function resolveSelfImplementEngine(
+  explicit?: SelfImplementEngine,
+  configured?: SelfImplementEngine,
+): SelfImplementEngine {
+  if (explicit === 'graph' || explicit === 'legacy') return explicit;
+  if (configured === 'graph' || configured === 'legacy') return configured;
+  return 'legacy';
+}
+
+export interface SiLandPhase {
+  readonly mainSyncStep: () => Promise<string>;
+  readonly regateStep: () => Promise<string>;
+  readonly openPrStep: () => Promise<string>;
+  readonly mergeStep: () => Promise<string>;
+  readonly getLandResult: () => Omit<SelfImplementResult, 'runId'> | undefined;
+}
+
+export interface SiPipelineDriverInput {
+  readonly engine: SelfImplementEngine;
+  readonly runId: string;
+  /** Optional state root for `runGraph` ledger persistence; defaults to `effectiveInstanceRoot()`. */
+  readonly graphStateRoot?: string;
+  /** Optional path override for `si-pipeline.yaml`; defaults to shipped `graphs/self-implement/si-pipeline.yaml`. */
+  readonly graphPath?: string;
+  /** True when the run has main-sync seams (`mergeMain && commitWork`). */
+  readonly hasMainSync: () => boolean;
+  readonly reworkStep: () => Promise<string>;
+  readonly implementStep: () => Promise<string>;
+  readonly gateStep: () => Promise<string>;
+  readonly reviewStep: () => Promise<string>;
+  /** Prepares landing state once after iteration finishes and returns the 4 landing step closures. */
+  readonly enterLandPhase: () => SiLandPhase;
+  readonly getIterationResult: () => Omit<SelfImplementResult, 'runId'> | undefined;
+  /** Called before `runGraph` begins so outer timeout/catch paths still record `graphRunId`. */
+  readonly onGraphRunId?: (graphRunId: string) => void;
+}
+
+function safeGraphRunId(runId: string): string {
+  const cleaned = runId.replace(/[^A-Za-z0-9._-]/g, '_');
+  return `si-${cleaned || 'run'}`;
+}
+
+async function runLegacyLandLoop(land: SiLandPhase): Promise<Omit<SelfImplementResult, 'runId'>> {
+  for (let landOutcome = await land.mainSyncStep(); ;) {
+    switch (landOutcome) {
+      case 'regate': landOutcome = await land.regateStep(); break;
+      case 'open-pr': landOutcome = await land.openPrStep(); break;
+      case 'merge': landOutcome = await land.mergeStep(); break;
+      default: {
+        const result = land.getLandResult();
+        if (result === undefined) {
+          throw new Error(`self-implement land step ended at '${landOutcome}' without a result`);
+        }
+        return result;
+      }
+    }
+  }
+}
+
+async function runLegacyDriver(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
+  iteration: for (let outcome = 'rework'; ;) {
+    switch (outcome) {
+      case 'rework': outcome = await input.reworkStep(); break;
+      case 'implement': outcome = await input.implementStep(); break;
+      case 'gate': outcome = await input.gateStep(); break;
+      case 'review': outcome = await input.reviewStep(); break;
+      case 'land': break iteration;
+      default: {
+        const result = input.getIterationResult();
+        if (result === undefined) {
+          throw new Error(`self-implement iteration ended at '${outcome}' without a result`);
+        }
+        return { ...result, engine: 'legacy' };
+      }
+    }
+  }
+  const land = input.enterLandPhase();
+  const landResult = await runLegacyLandLoop(land);
+  return { ...landResult, engine: 'legacy' };
+}
+
+async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
+  const graphRunId = safeGraphRunId(input.runId);
+  input.onGraphRunId?.(graphRunId);
+  const stateRoot = input.graphStateRoot ?? effectiveInstanceRoot();
+
+  let round0Prepared = false;
+  let landPhase: SiLandPhase | undefined;
+  let mainSyncRan = false;
+  let pendingLandFromRework = false;
+  let hasCaughtError = false;
+  let caughtError: unknown;
+
+  const ensureLand = (): SiLandPhase => {
+    if (!landPhase) landPhase = input.enterLandPhase();
+    return landPhase;
+  };
+
+  const guardStep = async (fn: () => Promise<InProcessHandlerResult>): Promise<InProcessHandlerResult> => {
+    try {
+      return await fn();
+    } catch (error) {
+      hasCaughtError = true;
+      caughtError = error;
+      return { ok: false, outcome: '__threw__', error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
+  const inProcessHandlers: InProcessHandlerRegistry = {
+    'si-implement': () => guardStep(async () => {
+      if (!round0Prepared) {
+        round0Prepared = true;
+        const prep = await input.reworkStep();
+        if (prep !== 'implement') {
+          if (prep === 'land') {
+            ensureLand();
+            pendingLandFromRework = true;
+            return { ok: false, outcome: '__land__' };
+          }
+          return { ok: false, outcome: prep };
+        }
+      }
+      const outcome = await input.implementStep();
+      if (outcome === 'gate') return { ok: true, outcome: 'continue' };
+      return { ok: false, outcome };
+    }),
+
+    'si-gate': () => guardStep(async () => {
+      const outcome = await input.gateStep();
+      if (outcome === 'review' || outcome === 'rework') return { ok: true, outcome };
+      if (outcome === 'land') {
+        ensureLand();
+        return { ok: true, outcome: input.hasMainSync() ? 'main-sync' : 'open-pr' };
+      }
+      return { ok: false, outcome };
+    }),
+
+    'si-review': () => guardStep(async () => {
+      const outcome = await input.reviewStep();
+      if (outcome === 'rework') return { ok: true, outcome: 'rework' };
+      if (outcome === 'land') {
+        ensureLand();
+        return { ok: true, outcome: input.hasMainSync() ? 'main-sync' : 'open-pr' };
+      }
+      return { ok: false, outcome };
+    }),
+
+    'si-rework': () => guardStep(async () => {
+      const outcome = await input.reworkStep();
+      if (outcome === 'implement') return { ok: true, outcome: 'continue' };
+      if (outcome === 'land') {
+        ensureLand();
+        pendingLandFromRework = true;
+        return { ok: false, outcome: '__land__' };
+      }
+      return { ok: false, outcome };
+    }),
+
+    'si-main-sync': () => guardStep(async () => {
+      const land = ensureLand();
+      mainSyncRan = true;
+      const outcome = await land.mainSyncStep();
+      if (outcome === 'regate' || outcome === 'open-pr') return { ok: true, outcome };
+      return { ok: false, outcome };
+    }),
+
+    'si-regate': () => guardStep(async () => {
+      const land = ensureLand();
+      const outcome = await land.regateStep();
+      if (outcome === 'open-pr') return { ok: true, outcome: 'continue' };
+      return { ok: false, outcome };
+    }),
+
+    'si-open-pr': () => guardStep(async () => {
+      const land = ensureLand();
+      if (!mainSyncRan) {
+        mainSyncRan = true;
+        const pre = await land.mainSyncStep();
+        if (pre !== 'open-pr') {
+          return { ok: pre === 'worktree-completed', outcome: pre };
+        }
+      }
+      const outcome = await land.openPrStep();
+      if (outcome === 'merge') return { ok: true, outcome: 'continue' };
+      return { ok: outcome === 'pr-opened' || outcome === 'worktree-completed', outcome };
+    }),
+
+    'si-merge': () => guardStep(async () => {
+      const land = ensureLand();
+      const outcome = await land.mergeStep();
+      return { ok: outcome === 'merged' || outcome === 'pr-opened' || outcome === 'merge-ready', outcome };
+    }),
+  };
+
+  const graphState = await runGraph(input.graphPath ?? SI_PIPELINE_GRAPH_PATH, {
+    runId: graphRunId,
+    quiet: true,
+    routeGraphEvents: false,
+    deps: {
+      root: stateRoot,
+      inProcessHandlers,
+    },
+  });
+
+  if (hasCaughtError) throw caughtError;
+
+  if (pendingLandFromRework && landPhase) {
+    const landResult = await runLegacyLandLoop(landPhase);
+    return { ...landResult, engine: 'graph', graphRunId: graphState.runId };
+  }
+
+  const finalResult = landPhase?.getLandResult() ?? input.getIterationResult();
+  if (finalResult === undefined) {
+    throw new Error(
+      `self-implement graph driver ended without a result (status=${graphState.status}, path=${graphState.path.join('->')})`,
+    );
+  }
+  return { ...finalResult, engine: 'graph', graphRunId: graphState.runId };
+}
+
+/** Drive the 8-node self-implement pipeline through either `legacy` or `runGraph(si-pipeline)`. */
+export async function driveSiPipeline(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
+  return input.engine === 'graph' ? runGraphDriver(input) : runLegacyDriver(input);
+}

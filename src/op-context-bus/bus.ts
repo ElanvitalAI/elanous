@@ -20,6 +20,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import {
+  loadBusQosPolicy,
+  planQosDigest,
+  tryLoadBusQosPolicy,
+  type BusQosMaskPolicy,
+  type BusQosPolicy,
+} from './qos.js';
+import { saveBusDecision } from './decision-memory.js';
 
 export const BUS_TYPES = ['ceo-request', 'decision', 'commitment', 'status', 'handoff', 'opinion', 'consult'] as const;
 export type BusType = typeof BUS_TYPES[number];
@@ -31,6 +39,17 @@ export const BUS_MAX_LINES = 1000;
 export const BUS_DEFAULT_SPACE = 'OP';
 /** The two readers whose acks bound the OP space's rollup (a row neither has seen is never folded) — other spaces: their ackers. */
 export const BUS_READERS: readonly string[] = ['OP', 'CLAUDE-OP'];
+
+/** Authenticated human provenance attached to a verified ceo-request bus entry (never granted by seat name or bus ID alone). */
+export interface BusCrownProvenance {
+  readonly verified: boolean;
+  readonly actorKind: 'human' | 'agent' | 'system' | 'unknown';
+  readonly surface: string;
+  readonly channel?: string;
+  readonly sessionId?: string;
+  readonly bodySha256: string;
+  readonly verifiedAt?: string;
+}
 
 export interface BusEntry {
   readonly id: string;
@@ -45,6 +64,8 @@ export interface BusEntry {
   readonly owner?: string;
   readonly due?: string;
   readonly doneWhen?: string;
+  /** CROWN-RELAY-VERIFIABLE — cryptographic & surface provenance for verified human ceo-request entries. */
+  readonly provenance?: BusCrownProvenance;
 }
 /** A second surface of an existing CEO line (not a new item). */
 export interface BusAlso { readonly also: string; readonly at: string; readonly source: string; readonly from: string }
@@ -62,6 +83,99 @@ export function busAckFile(stateRoot: string, space = BUS_DEFAULT_SPACE): string
 /** The normalized-body key of a CEO line (whitespace and case folded) — the same words from two surfaces collide. */
 export function ceoDedupeKey(text: string): string {
   return createHash('sha256').update(text.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase()).digest('hex').slice(0, 20);
+}
+
+/** Exact SHA-256 digest of a raw bus entry body for tamper detection. */
+export function busBodySha256(body: string): string {
+  return createHash('sha256').update(body, 'utf8').digest('hex');
+}
+
+const AUTHENTICATED_HUMAN_SURFACES = new Set(['telegram', 'tui', 'web', 'pwa', 'claude-code', 'codex', 'grok', 'elanous']);
+
+/** Bus entry ID format (`b-<base36 ms>-<hex>` or synthetic `b-...` identifiers). */
+export const BUS_ID_RE = /^b-[a-z0-9-]+$/i;
+export function isBusCrownId(raw: string): boolean {
+  return BUS_ID_RE.test(raw.trim());
+}
+
+/** Automated / non-human prompt prefixes (ACP PR review, merge judge, harness/subagent wrappers, system prompts). */
+const AUTOMATED_PROMPT_RE = /^(<task-notification\b|<system-reminder\b|This session is being continued from a previous conversation|<environment_context\b|You are the FINAL MERGE JUDGE\b|You are an AI assistant accessed via an API\b|You are reviewing (?:an opened PR|PR #|a pull request|this pull request)\b|Review (?:PR #|the following PR|this pull request|an opened PR)\b|\[ACP[- ]?REVIEW\b|\[SUBAGENT\b|\[HARNESS[- ]?CHILD\b|<command-(?:name|message|args)>|<local-command-(?:stdout|stderr|caveat)>|<bash-(?:input|stdout|stderr)>|<user-prompt-submit-hook>|\[Request interrupted by user)/i;
+
+export const AUTOMATED_ORIGINS: ReadonlySet<string> = new Set(['harness', 'acp', 'subagent', 'review', 'automated', 'system', 'cron', 'daemon']);
+export const AUTOMATED_CWD_RE = /(?:^|[\\/])(?:review-acp|acp-review|subagents|acp-slots)(?:[\\/]|$)/i;
+
+function stripDirectiveWrappers(text: string): string {
+  return text.replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, '')
+    .replace(/<pasted_content\b[^>]*>/gi, '').replace(/<\/pasted_content>/gi, '').trim();
+}
+
+/** True only when text looks like a direct human prompt (excludes ACP review, harness child, subagent & system wrappers). */
+export function isHumanDirectiveText(text: string): boolean {
+  const trimmed = text.trim();
+  return Boolean(trimmed) && !AUTOMATED_PROMPT_RE.test(trimmed);
+}
+
+/** Classify why a raw directive row or text is non-human / automated pollution; null means clean. */
+export function classifyPollutedDirective(row: {
+  readonly text: string;
+  readonly cwd?: string | null;
+  readonly source_file?: string | null;
+  readonly origin?: string | null;
+  readonly isSubagent?: boolean;
+  readonly agentId?: string | null;
+  readonly parentSessionId?: string | null;
+}): string | null {
+  const text = stripDirectiveWrappers(row.text ?? '');
+  if (!text) return 'empty-text';
+  if (/^You are reviewing (?:an opened PR|PR #|a pull request|this pull request)\b|^Review (?:PR #|the following PR|this pull request|an opened PR)\b|^\[ACP[- ]?REVIEW\b/i.test(text)) {
+    return 'acp-review-prompt';
+  }
+  if (/^\[SUBAGENT\b/i.test(text) || row.isSubagent || row.agentId || row.parentSessionId) {
+    return 'subagent-prompt';
+  }
+  if (/^\[HARNESS[- ]?CHILD\b/i.test(text)) {
+    return 'harness-child-prompt';
+  }
+  if (row.origin && AUTOMATED_ORIGINS.has(row.origin.trim().toLowerCase())) {
+    return `automated-origin:${row.origin.trim().toLowerCase()}`;
+  }
+  if (row.cwd && AUTOMATED_CWD_RE.test(row.cwd)) {
+    return 'automated-session-cwd';
+  }
+  if (row.source_file && AUTOMATED_CWD_RE.test(row.source_file)) {
+    return 'automated-source-path';
+  }
+  if (!isHumanDirectiveText(text)) {
+    return 'automated-system-prompt';
+  }
+  return null;
+}
+
+export type BusCrownVerifyResult =
+  | { readonly ok: true; readonly entry: BusItem; readonly bodySha256: string; readonly surface: string; readonly channel: string }
+  | { readonly ok: false; readonly code: 'not-ceo-request' | 'unverified-provenance' | 'unauthenticated-surface' | 'tampered'; readonly reason: string };
+
+/**
+ * CROWN-RELAY-VERIFIABLE: verify that a bus entry carries authenticated, untampered human crown provenance.
+ * A bus ID or seat name (`from: OP` / `CLAUDE-OP`) alone NEVER grants human crown authority.
+ */
+export function verifyBusCrownProvenance(entry: BusItem): BusCrownVerifyResult {
+  if (entry.type !== 'ceo-request') {
+    return { ok: false, code: 'not-ceo-request', reason: `bus entry ${entry.id} has type «${entry.type}», not ceo-request` };
+  }
+  const prov = entry.provenance;
+  if (!prov || prov.verified !== true || prov.actorKind !== 'human') {
+    return { ok: false, code: 'unverified-provenance', reason: `bus entry ${entry.id} lacks verified human provenance (bus ID or seat name alone is not human authority)` };
+  }
+  const surface = (prov.surface || entry.source || '').trim().toLowerCase();
+  if (!surface || !AUTHENTICATED_HUMAN_SURFACES.has(surface)) {
+    return { ok: false, code: 'unauthenticated-surface', reason: `bus entry ${entry.id} surface «${surface || 'empty'}» is not an authenticated human input surface` };
+  }
+  const actualSha = busBodySha256(entry.body);
+  if (prov.bodySha256 !== actualSha) {
+    return { ok: false, code: 'tampered', reason: `bus entry ${entry.id} body digest mismatch (expected ${prov.bodySha256.slice(0, 12)}, got ${actualSha.slice(0, 12)})` };
+  }
+  return { ok: true, entry, bodySha256: actualSha, surface, channel: prov.channel ?? surface };
 }
 
 /** Monotonic ids: `b-<ms base36 padded>-<rand>` sort lexically in time order; a same-ms id still sorts after its parent read. */
@@ -152,7 +266,7 @@ function breakStaleLock(lock: string): void {
 }
 
 /** Hold the space's write lock (O_EXCL file holding the writer pid) for `fn`. */
-function withBusLock<T>(file: string, fn: () => T): T {
+export function withBusLock<T>(file: string, fn: () => T): T {
   const lock = `${file}.lock`;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   for (let i = 0; i < LOCK_TRIES; i++) {
@@ -182,6 +296,8 @@ export interface BusPostInput {
   /** CONTEXT-BUS-FEDERATION — an idempotency key for a non-CEO item (a loop agent's notice key): the same key twice in the
    *  space is a `duplicate`, never a second row. Stored as the entry's `dedupeKey`. */
   readonly key?: string;
+  /** CROWN-RELAY-VERIFIABLE — authenticated human provenance for ceo-request entries (stamped with exact bodySha256). */
+  readonly humanProvenance?: { readonly verified: boolean; readonly actorKind?: 'human' | 'agent' | 'system' | 'unknown'; readonly surface?: string; readonly channel?: string; readonly sessionId?: string };
 }
 
 export type BusPostResult =
@@ -236,12 +352,30 @@ export function busPost(stateRoot: string, input: BusPostInput, opts: { space?: 
       const clash = [...items].reverse().find((i) => i.type === 'decision' && i.refs.some((r) => refs.includes(r)) && norm(i.body) !== norm(input.body));
       if (clash) conflictsWith = clash.id;
     }
+    const provenance: BusCrownProvenance | undefined = input.humanProvenance
+      ? {
+        verified: input.humanProvenance.verified === true,
+        actorKind: input.humanProvenance.actorKind ?? (input.humanProvenance.verified ? 'human' : 'unknown'),
+        surface: (input.humanProvenance.surface ?? input.source ?? '').trim(),
+        ...(input.humanProvenance.channel ? { channel: input.humanProvenance.channel } : {}),
+        ...(input.humanProvenance.sessionId ? { sessionId: input.humanProvenance.sessionId } : {}),
+        bodySha256: busBodySha256(input.body),
+        verifiedAt: at,
+      }
+      : undefined;
     const entry: BusEntry = {
       id: busId(now, items.at(-1)?.id), at, type: input.type, from: input.from.trim().toUpperCase(), body: input.body, refs,
       ...(input.source ? { source: input.source } : {}), ...(dedupeKey ? { dedupeKey } : {}), ...(conflictsWith ? { conflictsWith } : {}),
       ...(input.owner ? { owner: input.owner } : {}), ...(input.due ? { due: input.due } : {}), ...(input.doneWhen ? { doneWhen: input.doneWhen } : {}),
+      ...(provenance ? { provenance } : {}),
     };
-    appendLine(file, JSON.stringify(entry));
+    // An OP decision becomes a durable card before the append; a failed append puts the card back (no unposted decision).
+    const undoCard = saveBusDecision(stateRoot, space, entry);
+    try { appendLine(file, JSON.stringify(entry)); }
+    catch (error) {
+      try { undoCard?.(); } catch (undoError) { log('bus.decision-card-undo-failed', { space, id: entry.id, error: String(undoError).slice(0, 160) }); }
+      throw error;
+    }
     // The post is durable once appended: a failed rollup never turns it into a reported failure (it retries next post).
     try { rollupLocked(stateRoot, space, opts.maxLines ?? BUS_MAX_LINES, now); }
     catch (error) { log('bus.rollup-failed', { space, error: String(error).slice(0, 160) }); }
@@ -327,16 +461,32 @@ export function catchUp(stateRoot: string, seat: string, space = BUS_DEFAULT_SPA
   return busSince(readBus(stateRoot, space), ackCursor(readAcks(stateRoot, space), seat));
 }
 
-export interface DigestOptions { readonly forSeat: string; readonly other?: string; readonly maxChars?: number; readonly sinceId?: string | null }
+export interface DigestOptions {
+  readonly forSeat: string;
+  readonly other?: string;
+  readonly maxChars?: number;
+  readonly sinceId?: string | null;
+  readonly policy?: BusQosPolicy;
+  readonly policyPath?: string;
+  readonly overrideMask?: Partial<BusQosMaskPolicy>;
+  readonly strictPolicy?: boolean;
+}
 
 const oneLine = (s: string, n: number): string => { const f = s.replace(/\s+/gu, ' ').trim(); return f.length <= n ? f : `${f.slice(0, n - 1)}…`; };
 
 /**
- * The compact digest a turn envelope carries: items after `forSeat`'s cursor (or `sinceId`), ceo-request pinned first,
- * then decisions/commitments, then the rest — newest first inside each band. `✓` = the other side acked it, `·` = not
- * yet; `⚠` marks a conflicting decision. Bounded by `maxChars` (default 2000); the overflow is counted on the last line.
+ * The compact digest a turn envelope carries: items after `forSeat`'s cursor (or `sinceId`), ordered by YAML QoS lanes
+ * (interrupt -> high -> medium -> low, newest first within each band), with same-shape low-lane notifications coalesced
+ * (N -> 1) and per-lane caps + `maxChars` enforced from highest lane downwards.
  */
 export function busDigest(stateRoot: string, opts: DigestOptions, space = BUS_DEFAULT_SPACE): string {
+  const policy = opts.policy ?? (opts.strictPolicy
+    ? loadBusQosPolicy(opts.policyPath)
+    : (() => {
+      const loaded = tryLoadBusQosPolicy(opts.policyPath);
+      return loaded.ok ? loaded.policy : null;
+    })());
+  if (!policy) return '';
   const items = readBus(stateRoot, space);
   const acks = readAcks(stateRoot, space);
   const since = opts.sinceId !== undefined ? opts.sinceId : ackCursor(acks, opts.forSeat);
@@ -344,20 +494,22 @@ export function busDigest(stateRoot: string, opts: DigestOptions, space = BUS_DE
   if (fresh.length === 0) return '';
   const other = (opts.other ?? (opts.forSeat.toUpperCase() === 'OP' ? 'CLAUDE-OP' : 'OP')).toUpperCase();
   const otherCursor = ackCursor(acks, other);
-  const band = (i: BusItem): number => (i.type === 'ceo-request' ? 0 : BUS_PINNED_TYPES.includes(i.type as BusType) ? 1 : 2);
-  const ordered = [...fresh].sort((a, b) => band(a) - band(b) || (a.id < b.id ? 1 : -1));
+  const plan = planQosDigest(fresh, policy, {
+    ...(opts.overrideMask ? { overrideMask: opts.overrideMask } : {}),
+  });
   const max = opts.maxChars ?? 2000;
   const head = `<op_context_bus space="${safeSpace(space)}" new="${fresh.length}">`;
   const lines: string[] = [head];
   let used = head.length;
   let shown = 0;
-  for (const i of ordered) {
+  for (const { item: i, count } of plan.entries) {
     const seen = otherCursor !== null && i.id <= otherCursor ? '✓' : '·';
     const mark = i.conflictsWith ? ` ⚠ conflicts ${i.conflictsWith}` : '';
     const where = i.source ? `@${i.source}${i.alsoFrom.length ? `+${i.alsoFrom.join('+')}` : ''}` : '';
     const extra = i.type === 'commitment' ? ` (owner ${i.owner ?? '?'}${i.due ? ` · due ${i.due}` : ''} · done when ${oneLine(i.doneWhen ?? '?', 60)})` : '';
     const refs = i.refs.length ? ` [${i.refs.slice(0, 4).join(' ')}]` : '';
-    let line = `${seen} ${i.id} ${i.type} ${i.from}${where}${mark}: ${oneLine(i.body, i.type === 'ceo-request' ? 400 : 160)}${extra}${refs}`;
+    const repeat = count > 1 ? ` (×${count})` : '';
+    let line = `${seen} ${i.id} ${i.type} ${i.from}${where}${mark}: ${oneLine(i.body, i.type === 'ceo-request' ? 400 : 160)}${extra}${refs}${repeat}`;
     const room = max - 40 - used - 1;
     if (line.length > room) {
       // CEO words are never dropped for lack of room while some room is left: they are clipped (marked) instead.
@@ -368,7 +520,9 @@ export function busDigest(stateRoot: string, opts: DigestOptions, space = BUS_DE
     used += line.length + 1;
     shown++;
   }
-  if (shown < ordered.length) lines.push(`… ${ordered.length - shown} more (eln bus since ${since ?? '-'})`);
+  const totalOverflow = (plan.entries.length - shown) + plan.overflowCount;
+  if (plan.maskedCount > 0) lines.push(`… masked ${plan.maskedCount}`);
+  if (totalOverflow > 0) lines.push(`… ${totalOverflow} more (eln bus since ${since ?? '-'})`);
   lines.push('</op_context_bus>');
   return lines.join('\n');
 }

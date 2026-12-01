@@ -1,0 +1,18 @@
+# UPDATEALL-PIN-TARGET — update-all pinned target SHA, federation runtime classification,
+# bounded remote restart readiness backoff, and remote build-lag guardian escalation.
+# Change numbers here, not in TypeScript.
+version: 1
+
+non_eln_runtimes: [codex, claude, grok, agy, shell]
+
+remote_retry:
+  # Maximum bounded attempts for transient remote ELS restart readiness errors
+  # (result unavailable / receipt absent / not ready).
+  max_attempts: 3
+  # Bounded per-retry backoff delays in milliseconds.
+  backoff_ms: [1000, 2000, 4000]
+
+build_lag:
+  # Raise a GUARDIAN incident when a remote eln tab lags behind the host's installed build
+  # by strictly more than this many minutes (60 min boundary: 60 = ok, 61 = incident).
+  incident_threshold_min: 60

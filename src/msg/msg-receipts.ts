@@ -16,6 +16,7 @@ import type { Database } from 'bun:sqlite';
 import { debug } from '../debug/log.js';
 import { noteAnnounceReceipt } from './announce.js';
 import { immediateWithLockRetry } from './ledger-lock.js';
+import { receiptConsumes } from '../kit/mail-importance/consume.js';
 
 export const RECEIPT_STATES = ['posted', 'delivered', 'seen', 'started', 'accepted', 'rejected', 'done', 'expired', 'overdue'] as const;
 export type ReceiptState = typeof RECEIPT_STATES[number];
@@ -168,6 +169,12 @@ const SELECT_RECEIPT = `SELECT r.id, r.message_id, r.recipient, m.sender AS send
 
 type ReceiptMessage = { recipient: string; kind: string | null; intent: string | null };
 
+/** The message row the receipt writer needs — an old ledger without `needs_ack` still reads (treated as absent). */
+function readReceiptMessage(db: Database, id: number): (ReceiptMessage & { needs_ack?: number | null }) | null {
+  try { return db.query('SELECT recipient, kind, intent, needs_ack FROM msg_messages WHERE id = ?').get(id) as (ReceiptMessage & { needs_ack: number | null }) | null; }
+  catch { return db.query('SELECT recipient, kind, intent FROM msg_messages WHERE id = ?').get(id) as ReceiptMessage | null; }
+}
+
 /** Body-free observation line. `intent` = the B1-A column, or the §1b table for a v1 row (NULL intent). */
 function emitReceiptEvent(receipt: Receipt, message: ReceiptMessage): void {
   try {
@@ -196,7 +203,8 @@ export function recordReceiptOn(db: Database, input: ReceiptInput, now: () => Da
   if (input.state === 'done' && !input.evidence?.trim()) throw new Error('done needs evidence');
   // MSG-LEDGER-LOCK-CONTENTION — a BEGIN that met a locked ledger is retried (jittered · logged) before the receipt is lost.
   const outcome = immediateWithLockRetry(db, 'msg.receipt', (): { outcome: ReceiptRecordOutcome; message?: ReceiptMessage } => {
-    const message = db.query('SELECT recipient, kind, intent FROM msg_messages WHERE id = ?').get(input.messageId) as ReceiptMessage | null;
+    const row0 = readReceiptMessage(db, input.messageId);
+    const message: ReceiptMessage | null = row0 === null ? null : { recipient: row0.recipient, kind: row0.kind, intent: row0.intent ?? null };
     if (message === null) return { outcome: { recorded: false, reason: 'unknown-message', current: null } };
     const states = (db.query('SELECT state FROM msg_receipts WHERE message_id = ? AND recipient = ?')
       .all(input.messageId, input.recipient) as Array<{ state: ReceiptState }>).map(row => row.state);
@@ -211,7 +219,10 @@ export function recordReceiptOn(db: Database, input: ReceiptInput, now: () => Da
     // §4c 호환 쓰기 — seen 은 acked 를 «없을 때만»(done 을 되감지 않는다), done 은 done 으로 올린다.
     // MSG-RECEIPT-IMPLIES-ACK — accepted · rejected 도 «처리함» 이다: acked 를 «없을 때만» 같이 쓴다. 그래야 결정된
     // 승인 요청이 미읽음으로 영영 남지 않는다(11-23 OP 미읽음 29통 중 14통 = 이미 결정한 승인 요청).
-    if (ACK_IMPLYING_STATES.has(input.state) && input.recipient !== 'ALL' && !input.recipient.startsWith('group:')) {
+    // MAIL-INFO-AUTO-CONSUME — a delivered receipt on mail that owes no ack (info · report · bulletin … · mail-importance.yaml
+    // consume:) CONSUMES it: the same compat ack row, so the seat never has to `eln msg ack` information.
+    const consumes = row0 !== null && receiptConsumes({ kind: row0.kind, intent: row0.intent, needsAck: row0.needs_ack ?? null }, input.state);
+    if ((ACK_IMPLYING_STATES.has(input.state) || consumes) && input.recipient !== 'ALL' && !input.recipient.startsWith('group:')) {
       db.query(`INSERT INTO msg_message_acks(message_id, recipient, status) VALUES (?, ?, ?)
         ON CONFLICT(message_id, recipient) DO ${input.state === 'done' ? "UPDATE SET status = 'done'" : 'NOTHING'}`)
         .run(input.messageId, input.recipient, input.state === 'done' ? 'done' : 'acked');

@@ -1,0 +1,28 @@
+# ELS-TILE-FPS-SOAK (0.4.5 P2 · FU of ELS-TILE-MODE #40212) — adaptive tile fps tuning,
+# server-side tile-frame burst coalescing, bounded tile screen cache, and 10-min 12-pane soak budget.
+schema: 1
+tile_fps:
+  # Refresh cadence ladder (ms): calm 4 fps -> nominal 2 fps -> burst-throttled 1 fps
+  calm_interval_ms: 250
+  nominal_interval_ms: 500
+  burst_interval_ms: 1000
+  # Poll latency or pane-change pressure thresholds that step cadence down under burst
+  slow_poll_threshold_ms: 80
+  burst_changed_ratio: 0.75
+  burst_bytes_per_sec: 524288
+  # Consecutive calm polls required before stepping cadence back up
+  calm_recovery_polls: 3
+  # Server-side core.tileFrame burst coalescing TTL (ms)
+  server_frame_ttl_ms: 150
+  # Hard memory caps per cached tile screen (prevents RSS growth during 1 MB/s bursts)
+  max_screen_bytes: 32768
+  max_screen_lines: 120
+
+soak_budget:
+  panes: 12
+  burst_bytes_per_sec_per_pane: 1048576
+  duration_minutes: 10
+  max_rss_delta_mb: 50
+  max_cpu_avg_pct: 5
+  max_key_rtt_p99_ms: 50
+  min_tile_fps: 0.5

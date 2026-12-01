@@ -20,6 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { readCases } from '../case-ledger/index.js';
+import { oldAddressesOf } from '../mail-door/addresses.js';
 import { DEFAULT_ORG, orgSpaceOfSeat, type OrgMap } from '../../org/org-map.js';
 
 const REF_RE = /^loop:([a-z][a-z0-9-]*)@([1-9]\d*)$/u;
@@ -77,8 +78,10 @@ export function readAgents(repoRoot: string): AgentDecl[] {
     const aid = str(ident.id) || id;
     const sup = isObj(j.supervisor) ? j.supervisor : {};
     const supervisor = str(sup.duty) ? { duty: str(sup.duty) } : str(sup.seat) ? { seat: str(sup.seat).toUpperCase() } : {};
-    const voices = (Array.isArray(ident.voices) ? ident.voices : []).map(v => str(v).toUpperCase()).filter(Boolean);
-    return [{ id: aid, address: (str(ident.address) || aid).toUpperCase(), kpis, trigger: str(wake.registered_as) || null, supervises,
+    const address = (str(ident.address) || aid).toUpperCase();
+    // DSP-RENAME: old addresses = identity.voices ⊕ the mail-door forward rows that end here (THE alias table · old rows read through it)
+    const voices = [...new Set([...(Array.isArray(ident.voices) ? ident.voices : []).map(v => str(v).toUpperCase()).filter(Boolean), ...oldAddressesOf(address)])];
+    return [{ id: aid, address, kpis, trigger: str(wake.registered_as) || null, supervises,
       space: str(j.space).trim().toUpperCase() || null, voices, supervisor }];
   });
 }

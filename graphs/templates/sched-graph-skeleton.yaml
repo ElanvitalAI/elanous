@@ -1,0 +1,54 @@
+# SCHED-GRAPH-SKELETON (0.4.7 P2 · TC):
+# Standard 6-stage scheduled graph template:
+# phase-guard -> preconditions -> run -> verify-effect -> record -> next
+graph_id: sched-graph-skeleton-template
+entry_node: phase-guard
+phases:
+  deny:
+    - hard-rehearsal
+    - gate-window
+nodes:
+  - node_id: phase-guard
+    kind: kit:phase-guard
+  - node_id: preconditions
+    kind: observe
+  - node_id: run
+    kind: capability
+  - node_id: verify-effect
+    kind: judge
+  - node_id: record
+    kind: kit:receipt
+  - node_id: next
+    kind: gate
+  - node_id: hitl
+    kind: hitl
+edges:
+  - from: phase-guard
+    on: outcome
+    map:
+      ok: preconditions
+      skipped: next
+  - from: preconditions
+    on: outcome
+    map:
+      ok: run
+      hold: next
+  - from: run
+    on: outcome
+    map:
+      ok: verify-effect
+      failed: hitl
+  - from: verify-effect
+    on: outcome
+    map:
+      ok: record
+      retry: run
+      effect-anomaly: hitl
+  - from: record
+    on: outcome
+    map:
+      ok: next
+  - from: hitl
+    on: outcome
+    map:
+      ok: next

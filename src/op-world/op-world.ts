@@ -297,7 +297,7 @@ export function readSituation(dir?: string): string | null {
   try {
     const k = req<typeof import('../kit/liaison/index.js')>('../kit/liaison/index.js');
     const d = dir ?? req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js').snapshotDir();
-    return k.situationBlock(d) || null;
+    return k.situationBlock(d, undefined, { recipe: false }) || null;
   } catch { return null; }
 }
 
@@ -305,13 +305,9 @@ export function readSituation(dir?: string): string | null {
 function readRecipes(instanceRoot: string | null): string[] | null {
   try {
     const { snapshotDir } = req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js');
-    const { recipeContextLines } = req<typeof import('../kit/recipe-book/index.js')>('../kit/recipe-book/index.js');
-    const live: Array<{ source: 'top-blocker' | 'anomaly' | 'pulse'; value: string }> = [];
-    try {
-      const snap = JSON.parse(readFileSync(join(snapshotDir(), 'latest.json'), 'utf8')) as { top?: { kind?: string; route?: string } | null; anomalies?: Array<{ rule?: string }> };
-      if (snap.top?.kind && snap.top.route !== 'none') live.push({ source: 'top-blocker', value: snap.top.kind });
-      for (const a of snap.anomalies ?? []) if (typeof a.rule === 'string') live.push({ source: 'anomaly', value: a.rule });
-    } catch { /* no snapshot — the throughput verdict alone */ }
+    const { recipeContextLines, snapshotSignals } = req<typeof import('../kit/recipe-book/index.js')>('../kit/recipe-book/index.js');
+    // RECIPE-REACH — one snapshot reader for every door (kit/recipe-book snapshotSignals).
+    const live = snapshotSignals(snapshotDir());
     if (instanceRoot) {
       try {
         const text = readFileSync(join(instanceRoot, 'loops', 'throughput-controller.jsonl'), 'utf8');

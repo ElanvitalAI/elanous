@@ -26,6 +26,28 @@ describe('parent RunShell approval wire', () => {
     expect(runShellApprovalCard(wrapped)).toContain('(destructive)');
     expect(runShellApprovalCard({ ...request, argv: ['/usr/bin/bwrap', '--unknown'] })).toContain('WARNING:');
   });
+  test('sandbox wrapper bypass attempts (non-canonical bwrap/sandbox-exec paths, cwd=--new-session) and empty/large argv still warn', () => {
+    const destructiveTail = ['/bin/rm', '-rf', '/srv/data'];
+    // Non-canonical bwrap and sandbox-exec wrappers fail closed with a warning instead of falling through
+    expect(runShellApprovalCard({ ...request, cwd: '/srv', argv: ['bwrap', '--ro-bind', '/', '/', ...destructiveTail] }))
+      .toContain('WARNING: potential irreversible risk (empty)');
+    expect(runShellApprovalCard({ ...request, cwd: '/srv', argv: ['/opt/homebrew/bin/bwrap', ...destructiveTail] }))
+      .toContain('WARNING: potential irreversible risk (empty)');
+    expect(runShellApprovalCard({ ...request, cwd: '/srv', argv: ['sandbox-exec', '-p', '(version 1)', ...destructiveTail] }))
+      .toContain('WARNING: potential irreversible risk (empty)');
+    // cwd containing --new-session must not shift bwrap inner argv extraction before prefix end
+    const trickyCwd = '--new-session';
+    const bwrapTrickyCwd = {
+      ...request,
+      cwd: trickyCwd,
+      argv: ['/usr/bin/bwrap', '--ro-bind', '/', '/', '--bind', trickyCwd, trickyCwd, '--tmpfs', '/tmp', '--proc', '/proc', '--dev', '/dev', '--die-with-parent', '--new-session', '--unshare-net', ...destructiveTail],
+    };
+    expect(runShellApprovalCard(bwrapTrickyCwd)).toContain('WARNING: potential irreversible risk (destructive)');
+    // Empty and large destructive inputs both surface explicit warnings
+    expect(runShellApprovalCard({ ...request, argv: [] })).toContain('WARNING: potential irreversible risk (empty)');
+    const largeArgv = ['/bin/rm', '-rf', ...Array.from({ length: 40 }, (_, i) => `/tmp/pad-${i}-${'x'.repeat(120)}`), '/srv/production-db'];
+    expect(runShellApprovalCard({ ...request, cwd: '/srv', argv: largeArgv })).toContain('WARNING: potential irreversible risk (destructive)');
+  });
   test('parent disconnect denies promptly and removes listeners', async () => {
     const events = new EventEmitter();
     const proc = Object.assign(events, { connected: true, send: (_message: unknown) => true });

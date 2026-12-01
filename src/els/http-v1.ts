@@ -26,6 +26,7 @@ import {
   type HitlAsk,
   type Principal,
 } from './control.js';
+import { createPluginGraphHookResolver } from '../graph-runner/plugin-graph-entry.js';
 import { routeElsHook, type HookDeps } from './webhook-in.js';
 
 export interface HttpV1Request {
@@ -67,6 +68,10 @@ export interface HttpV1Deps {
   readonly nonces: Map<string, number>;
   /** GRAPH-SCHEDULER §1-3 — person gate for the first firing of a write/external-send graph hook (absent = held). */
   readonly askGraphFirstFiring?: HookDeps['askGraphFirstFiring'];
+  /** TRIGGER-WEBHOOK-ONE-DOOR — optional plugin graph hook resolver routed through the one HOOK-IN door. */
+  readonly resolvePluginHook?: HookDeps['resolvePluginHook'];
+  /** Optional graph trigger dispatcher override for tests / custom state roots. */
+  readonly dispatchHookInGraphTrigger?: HookDeps['dispatchHookInGraphTrigger'];
 }
 
 const PATH_ACTION: Readonly<Record<string, ControlAction>> = {
@@ -136,6 +141,8 @@ async function routeHook(deps: HttpV1Deps, req: HttpV1Request, name: string): Pr
     ...(deps.hitl ? { hitl: deps.hitl } : {}),
     ...(deps.now ? { now: deps.now } : {}),
     ...(deps.askGraphFirstFiring ? { askGraphFirstFiring: deps.askGraphFirstFiring } : {}),
+    ...(deps.resolvePluginHook ? { resolvePluginHook: deps.resolvePluginHook } : {}),
+    ...(deps.dispatchHookInGraphTrigger ? { dispatchHookInGraphTrigger: deps.dispatchHookInGraphTrigger } : {}),
   }, {
     name: hookName,
     body: req.body ?? '',
@@ -222,6 +229,10 @@ export function startElsHttpV1(deps: HttpV1Deps, bind: ElsHttpBind): Promise<Ser
   // One limiter for the life of the server; the nonce ledger is required on the deps (#38609 REVIEW
   // must ⓑ) — per-request ones would never remember anything.
   const { limiter: shared, ...router } = deps;   // the router runs without a limiter: the minute is spent below
+  const wiredRouter: HttpV1Deps = {
+    ...router,
+    resolvePluginHook: router.resolvePluginHook ?? createPluginGraphHookResolver(),
+  };
   const limiter = shared ?? new MinuteIpLimiter(deps.rateLimitPerMinute ?? 60);
   const server = createServer((req, res) => {
     // #38453 REVIEW must ⑤ — counting starts with the request itself, before the body begins to arrive: a
@@ -241,7 +252,7 @@ export function startElsHttpV1(deps: HttpV1Deps, bind: ElsHttpBind): Promise<Ser
       if (tooLarge) { res.writeHead(413, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'body too large' })); return; }
       const body = Buffer.concat(chunks).toString('utf8');
       // The minute was already spent at the top, so the router runs without a limiter (no double count).
-      void routeElsHttpV1(router, {
+      void routeElsHttpV1(wiredRouter, {
         method: req.method ?? 'GET',
         rawUrl: req.url ?? '/',
         body,

@@ -1,0 +1,121 @@
+
+# */10 * * * * /home/op/hq/seat-state/JUD/check-every-10m.sh >> /tmp/check-every-10m.sh.log 2>&1
+# HQ lease hosta; migrated 2026-11-11 23:39; hoste counterparts disabled by OP-MBP
+50 4 * * * /home/op/.elanous/bin/hq-fence git-push 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/publish-internal-dist.ts --checkout /home/op/hq/work/OP-rail-edge --out /home/op/hq/ops/internal-dist >> /tmp/publish-internal-dist.log 2>&1' >> /tmp/elanous-hq-fence.log 2>&1
+*/5 * * * * /home/op/.elanous/bin/hq-fence cron '/home/op/.local/share/elanous/bin/eln loop status --all --notify --json > /home/op/.elanous/logs/loop-check.json 2>> /home/op/.elanous/logs/loop-check.err' >> /tmp/elanous-hq-fence.log 2>&1 # LOOP-CHECK1 5분 점검기 (MK 10-04)
+*/2 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs --config-dir /home/op/.elanous harness queue tick >> /home/op/.elanous/logs/harness-queue-tick.log 2>&1'
+30 3 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs graph run graphs/context/nightly-condense.yaml >> /tmp/elanous-loop-nightly-condense.log 2>&1'
+*/2 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs away tick >> /tmp/elanous-away.log 2>&1'
+15 0,6,12,18 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh host-e-wsl --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
+25 1,7,13,19 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh hostd --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
+35 2,8,14,20 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh hostc --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
+45 3,9,15,21 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh hosta --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
+50 2,8,14,20 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh hostb --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
+5 5,11,17,23 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/tmp-gc.sh hoste --apply >> /home/op/hq/seat-state/OP/tools/tmp-gc.cron.log 2>&1'
+*/10 * * * * /home/op/.elanous/bin/hq-fence conatus 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/price-guard-cycle.ts >> /tmp/price-guard-cycle.log 2>&1' >> /tmp/elanous-hq-fence.log 2>&1
+*/5 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/market-posture-cycle.ts >> /tmp/market-posture-cycle.log 2>&1'
+3,13,23,33,43,53 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /usr/bin/python3 /home/op/hq/seat-state/K-EAST/feed-sync-1112.py >> /home/op/hq/seat-state/K-EAST/feed-sync.log 2>&1' # RES-FEED-SYNC
+*/10 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /usr/bin/python3 /home/op/hq/seat-state/K-EAST/tools/host-ready.py >> /home/op/hq/seat-state/K-EAST/host-ready.log 2>&1' # RES-A43-HOST-READY
+* * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /usr/bin/python3 /home/op/hq/seat-state/K-EAST/tools/remote-inbox-relay.py >> /home/op/hq/seat-state/K-EAST/remote-inbox-relay.log 2>&1' # RES-REMOTE-INBOX-RELAY
+# 0,30 * * * * /opt/homebrew/bin/python3 /home/op/hq/seat-state/REL/tools/workq-feeder-0315.py >> /home/op/hq/seat-state/REL/workq-feeder.log 2>&1 # REL-A78-WORKQ-FEEDER
+
+# 37 * * * * cd /tmp && /usr/bin/python3 /home/op/hq/seat-state/OP/tools/pull-forward.py >> /home/op/hq/seat-state/OP/tools/pull-forward.cron.log 2>&1  # OP 10-09 조기 달성 판은 뒤 판 칸을 당긴다(RELEASE-PULL-FORWARD 제품화 전 대행)
+# */15 * * * * /bin/zsh /home/op/hq/seat-state/OP/tools/stall-watch.sh >/dev/null 2>&1  # OP 10-10 승인 굶주림 감지(«스턱 미리 감지·개입»)
+
+0 9 * * 1 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && ELANOUS_STATE_DIR=/home/op/.elanous /home/op/.bun/bin/bun scripts/cron-run.ts scripts/doc-map-report.ts >> /tmp/doc-map-report.log 2>&1'
+30 3 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && ELANOUS_STATE_DIR=/home/op/.elanous /home/op/.bun/bin/bun scripts/cron-run.ts scripts/nightly-docops.ts >> /tmp/nightly-docops.log 2>&1'
+0 9 * * 1 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && ELANOUS_STATE_DIR=/home/op/.elanous /home/op/.bun/bin/bun scripts/cron-run.ts scripts/repo-audit-weekly.ts >> /tmp/repo-audit-weekly.log 2>&1'
+30 1 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && ELANOUS_STATE_DIR=/home/op/.elanous /home/op/.bun/bin/bun scripts/cron-run.ts scripts/contract-red-sweep.ts src scripts test skills >> /tmp/contract-red-sweep.log 2>&1'
+0 8 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/red-sweep-diff.ts --notify >> /tmp/red-sweep-diff.log 2>&1'
+
+*/10 8-23 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && grep -q ONLY_KINDS scripts/ops-health-check.ts && ELANOUS_STATE_DIR=/home/op/.elanous /home/op/.bun/bin/bun scripts/ops-health-check.ts --only repeated_failure >> /tmp/ops-health-check.log 2>&1'
+*/10 * * * * cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs --config-dir /home/op/.elanous hq heartbeat >> /tmp/elanous-hq-heartbeat.log 2>&1 # HQ-HB drill 10-04
+*/2 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/K-EAST/tools/mirror-sync-2m.sh >/dev/null 2>&1' # RES mirror 11-12
+CRON_TZ=Asia/Seoul
+0 20 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/bash /home/op/hq/seat-state/K-EAST/tools/demo-live-smoke-qr.sh'
+30 3 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/bash /home/op/hq/seat-state/K-EAST/tools/demo-live-smoke-qr.sh'
+6 20 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/bash /home/op/hq/seat-state/K-EAST/tools/demo-live-smoke-watch.sh'
+36 3 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/bash /home/op/hq/seat-state/K-EAST/tools/demo-live-smoke-watch.sh'
+25 21 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/bash /home/op/hq/seat-state/K-EAST/tools/win-vm-stop-2125.sh' # RES-WIN-STOP-1112
+0,30 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /opt/homebrew/bin/python3 /home/op/hq/seat-state/K-EAST/tools/silent-fallback-watch.py >> /home/op/hq/seat-state/K-EAST/SILENT-FALLBACK-CRON-1112.log 2>&1'
+# */2 * * * * /bin/zsh /home/op/hq/seat-state/K-EAST/tools/work-feeder.sh >> /home/op/hq/seat-state/K-EAST/WORK-FEEDER-CRON-1112.log 2>&1 # RES A87 OP19284
+# 50 10 13 11 * /opt/homebrew/bin/python3 /home/op/hq/seat-state/JUD/evidence/doorbell-29076/report-1050.py >> /tmp/python3.log 2>&1
+# 50 11 13 11 * /opt/homebrew/bin/python3 /home/op/hq/seat-state/JUD/evidence/doorbell-29784/report-1150.py >> /tmp/python3.log 2>&1
+# 20 12 13 11 * /opt/homebrew/bin/python3 /home/op/hq/seat-state/JUD/evidence/doorbell-30420/report-1220.py >> /tmp/python3.log 2>&1
+# 20 13 13 11 * /opt/homebrew/bin/python3 /home/op/hq/seat-state/JUD/evidence/doorbell-30660/report-1320.py >> /tmp/python3.log 2>&1
+# 20 14 13 11 * /opt/homebrew/bin/python3 /home/op/hq/seat-state/JUD/evidence/doorbell-30988/report-1420.py >> /tmp/python3.log 2>&1
+0,30 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /usr/bin/python3 /home/op/hq/seat-state/JUD-B/land_feed.py --enqueue --hourly >> /tmp/python3.log 2>&1'
+# 0 18 13 11 * /opt/homebrew/bin/python3 /home/op/hq/seat-state/JUD/evidence/doorbell-31877/report-1800.py >> /tmp/python3.log 2>&1
+# 0,30 * * * * /opt/homebrew/bin/python3 /home/op/hq/seat-state/REL/tools/refresh-demo-0316.py >> /home/op/hq/seat-state/REL/evidence/demo-0316-refresh/cron.log 2>&1 # REL-DEMO-0316-30M
+# 15,45 * * * * /opt/homebrew/bin/python3 /home/op/hq/seat-state/REL/tools/accel-green-0317.py --report >> /home/op/hq/seat-state/REL/evidence/accel-0857/green-cron.log 2>&1 # REL-ACCEL-0317-GREEN
+# */2 10-12 * * * /opt/homebrew/bin/python3 /home/op/hq/seat-state/REL/tools/append-quick-0317.py >> /home/op/hq/seat-state/REL/evidence/quickpath-0317-1000/append-cron.log 2>&1 # REL-APPEND-QUICK-0317
+# 20,50 * * * * /opt/homebrew/bin/python3 /home/op/hq/seat-state/REL/tools/federal-card-0317.py >> /home/op/hq/seat-state/REL/evidence/quickpath-0317-1000/federal-card-cron.log 2>&1 # REL-FEDERAL-CARD-0317
+# 30 13 14 11 * /opt/homebrew/bin/python3 /home/op/hq/seat-state/REL/tools/reverify-0317-1330.py >> /home/op/hq/seat-state/REL/evidence/quickpath-0317-1000/publish-1300/reverify-cron.log 2>&1 # REL-REVERIFY-0317-1330
+# */20 * * * * /opt/homebrew/bin/python3 /home/op/hq/seat-state/REL/tools/ready-pull-0323.py >> /home/op/hq/seat-state/REL/evidence/A142/tick.log 2>&1 # REL-A142-READY-PULL
+# */5 * * * * /usr/bin/python3 /home/op/hq/seat-state/REL/tools/cut-readiness.py --source-root /home/op/hq/work/rel-command-0324-0708 --version 0.3.24 --hotfix-base c3037f3581351a31731e703e33dd72e5d4109b88 --cron --notify >> /home/op/hq/seat-state/REL/evidence/A157/cron.log 2>&1 # REL-A157-CUT-READINESS-T60-HOTFIX
+# */5 * * * * /usr/bin/python3 /home/op/hq/seat-state/REL/tools/cut-readiness.py --version 0.3.25 --source-root /home/op/hq/work/rel-command-0324-0708 --expected-cut 2026-11-16T04:30:00+09:00 --cron --notify >> /home/op/hq/seat-state/REL/evidence/A157/cron.log 2>&1 # REL-A157-CUT-READINESS-T60-REGULAR
+# */2 * * * * /usr/bin/python3 /home/op/hq/seat-state/REL/tools/reverify-0324.py >> /home/op/hq/seat-state/REL/evidence/quickpath-0324/reverify.log 2>&1 # REL-REVERIFY-0324
+# 0 * * * * /usr/bin/python3 /home/op/hq/seat-state/REL/tools/tps-0325.py --report >> /home/op/hq/seat-state/REL/evidence/TPS-0325/cron.log 2>&1 # REL-TPS-0325-HOURLY
+# 9 10 15 11 * /usr/bin/python3 /home/op/hq/seat-state/REL/tools/ready-checkpoint-63830.py >> /home/op/hq/seat-state/REL/evidence/READY-63830/checkpoint.log 2>&1 # REL-READY-CHECKPOINT-63830
+# */5 * * * * ELANOUS_TRACK=OP /usr/bin/python3 /home/op/hq/seat-state/REL/tools/cut-readiness.py --version 0.3.25 --source-root /home/op/hq/work/rel-command-0324-0708 --expected-cut 2026-11-16T02:30:00+09:00 --cron --notify >> /home/op/hq/seat-state/REL/evidence/A157/cron.log 2>&1
+# 0 2 16 11 * ELANOUS_TRACK=OP /usr/bin/python3 /home/op/hq/seat-state/REL/tools/release-yellow-0325.py --apply >> /tmp/ELANOUS_TRACK=OP.log 2>&1
+# OP69354 canonical mirror owner=hosta; keep hoste until first all-host success
+*/5 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /home/op/.local/bin/elanous-hostb-mirror-push.sh'
+# * * 17-22 11 * /usr/bin/python3 /home/op/hq/seat-state/REL/tools/milestones-0328-0329-accelerated.py >> /home/op/hq/seat-state/REL/evidence/OP79087/cron.log 2>&1 # REL-0328-0329-ACCELERATED-OP79087
+0 6 * * 1 /home/op/.elanous/bin/hq-fence cron 'cd /home/op && CLOUDSDK_STORAGE_PROCESS_COUNT=1 CLOUDSDK_STORAGE_THREAD_COUNT=1 CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD=0 CLOUDSDK_STORAGE_USE_GCLOUD_CRC32C=false CLOUDSDK_STORAGE_CHECK_HASHES=always /bin/bash /home/op/.local/share/elanous/current/node_modules/elanous/scripts/backup/verify-restore.sh --source cron >> /tmp/verify-restore.log 2>&1'
+0 3 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/memory-lifecycle-cycle.ts >> /tmp/memory-lifecycle-cycle.log 2>&1'
+*/10 8-20 * * 1-5 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun /home/op/hq/seat-state/RES/MBP-DECOM/evidence/STEP-PERSONAL-CRON-79368/credential-consumers/community-buzz-cycle.ts community-buzz-cycle scripts/cron-run.ts scripts/community-buzz-cycle.ts --collect-only >> /tmp/community-buzz-cycle.log 2>&1'
+10 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/x-breaking-alert.ts --collect-only >> /tmp/x-breaking-alert.log 2>&1'
+*/30 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/regime-refresh-cycle.ts >> /tmp/regime-refresh-cycle.log 2>&1'
+*/30 7-19 * * 1-5 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/dart-disclosure-alert.ts --to-pool >> /tmp/dart-disclosure-alert.log 2>&1'
+0 7 * * 6 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/buzz-validate.ts >> /tmp/buzz-validate.log 2>&1'
+0 11 * * 1-5 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/buzz-discovery.ts --to-pool >> /tmp/buzz-discovery.log 2>&1'
+30 20 * * 0 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/weekly-alpha.ts --collect-only >> /tmp/weekly-alpha.log 2>&1'
+0 6 * * 1 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/buzz-dict-evolve.ts --collect-only >> /tmp/buzz-dict-evolve.log 2>&1'
+0 9 * * 1 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/retro-cycle.ts --collect-only >> /tmp/retro-cycle.log 2>&1'
+0 20 * * 1-5 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/backtest-cycle.ts >> /tmp/backtest-cycle.log 2>&1'
+30 20 * * 1-5 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/oos-verify.ts >> /tmp/oos-verify.log 2>&1'
+40 3 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && BAKE_EDGE_DIR=/home/op/hq/work/RES-IMAGE-2B233-79178 ELANOUS_BUILD_REGISTRY_TAG_KEEP=100 GIT_TERMINAL_PROMPT=0 /usr/bin/nice -n 19 /bin/zsh /home/op/hq/seat-state/RES/tools/image-bake-daily-hosta-79178.sh >> /home/op/hq/seat-state/OP/tools/image-bake-daily.cron.log 2>&1'
+50 4 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && zsh /home/op/.local/share/elanous/current/node_modules/elanous/scripts/collect-market-backbone.sh >> /tmp/collect-market-backbone.log 2>&1'
+55 4 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && zsh /home/op/.local/share/elanous/current/node_modules/elanous/scripts/collect-market-daily.sh >> /tmp/collect-market-daily.log 2>&1'
+20 4 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && CLOUDSDK_PYTHON=/opt/homebrew/bin/python3 /bin/bash /home/op/.elanous/bin/elanous-backup.sh --data-only --source cron >> /tmp/elanous-backup-data-only.log 2>&1' # RES-OP80397-BACKUP-DATA-ONLY
+2-59/5 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && PATH=/home/op/.local/share/elanous/bin:/opt/homebrew/bin:/usr/bin:/bin CODEX_HOME=/home/op/.codex-owner ELANOUS_CODEX_ACCOUNT=team ELANOUS_CODEX_ACCOUNT_HOME=/home/op/.codex-owner MFW_STATE=/home/op/hq/seat-state/RES/MBP-DECOM/evidence/STEP-MIRROR-WATCH-80397/state.active /bin/zsh /home/op/hq/seat-state/OP/tools/mirror-freshness-watch.sh >/dev/null 2>&1' # RES-OP80397-MIRROR-WATCH
+# 0,30 * 17,18 11 * /usr/bin/python3 /home/op/hq/seat-state/REL/tools/green-candidates-0328.py >> /home/op/hq/seat-state/REL/evidence/OP81456/cron.log 2>&1 # REL-GREEN-0328-CANDIDATES-OP81456
+# 25,30 7 17 11 * /usr/bin/python3 /home/op/hq/seat-state/REL/tools/cut-risk-0328-0730.py >> /home/op/hq/seat-state/REL/evidence/OP0610/risk-cron.log 2>&1 # REL-CUT-RISK-0730-OP0610
+# [OP82290 RES 2026-11-17 hosta success SHA106207a1, hoste off after install]
+0 8 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs self repair-signals --since 24h >> /tmp/elanous.mjs.log 2>&1'
+# [OP82290 RES 2026-11-17 hosta success with no active deferred queue; hoste off after install]
+31 6 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun scripts/cron-run.ts scripts/outbound-flush.ts >> /tmp/outbound-flush.log 2>&1'
+# [OP82290 RES 2026-11-17 hosta model-watch status ok, 6 sources 21 candidates, no auto apply; hoste off after install]
+0 8 * * 1 /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs model-watch --json >> /tmp/elanous.mjs.log 2>&1'
+20 */2 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/bash /home/op/hq/seat-state/RES/tools/wt-hygiene-run.sh >/dev/null 2>&1'
+# 35 3 19 11 * /home/op/.local/share/elanous/bin/eln msg post --from HAND-GROK-2 --to HAND-GROK-2 --kind maintenance --body-file /home/op/hq/seat-state/HAND-GROK-2/scratch/w8-wakeup-body.md >> /tmp/eln.log 2>&1
+# 10 4 19 11 * /home/op/.local/share/elanous/bin/eln msg post --from HAND-GROK-2 --to HAND-GROK-2 --kind maintenance --body-file /home/op/hq/seat-state/HAND-GROK-2/scratch/w8-wakeup-body.md >> /tmp/eln.log 2>&1
+# 30 4 19 11 * /home/op/.elanous/bin/eln msg post --from HAND-GROK-2 --to HAND-GROK-2 --kind maintenance --body-file /home/op/hq/seat-state/HAND-GROK-2/scratch/w9-wakeup-body.md >> /tmp/eln.log 2>&1
+# */20 * * * * /usr/local/bin/gh pr view 38823 --repo example-owner/example-repo --json state --jq "\(.state)" 2>/dev/null | grep -q MERGED && /home/op/.local/share/elanous/bin/eln msg post --from HAND-GROK-2 --to HAND-GROK-2 --kind maintenance --body-file /home/op/hq/seat-state/HAND-GROK-2/scratch/w9-lease-wakeup-body.md >> /tmp/eln.log 2>&1 || true  # HAND-GROK-2 lease2 watcher
+# */20 * * * * [ ~/hq/seat-state/TC/HOT-FILE-LEASE.md -nt ~/hq/seat-state/HAND-GROK-2/scratch/w9-lease-wakeup-body.md ] && /home/op/.local/share/elanous/bin/eln msg post --from HAND-GROK-2 --to HAND-GROK-2 --kind maintenance --body "임대 표 갱신 감지 — HOT-FILE-LEASE.md 04:0x+ 섹션에서 내 차례(entry.ts 임대) 여부 확인 · 차례면 o2-o1-stacked 재적층→PR→pregate 착수" >> /tmp/eln.log 2>&1 || true  # HAND-GROK-2 lease-lease watcher
+# 49 22 19 11 * /home/op/.local/share/elanous/bin/eln seat say HAND-ELN-MSG --from HAND-GROK-2 --intent info '0.3.30 ELN-SEAT-WAKEUP-SCHEDULE-FAIL 영수증 실측 — 예약 깨움 정시 발화 1/3 (22:49 KST) · 확인용 · 읽고 넘어가면 된다' >> /tmp/eln.log 2>&1
+# 50 22 19 11 * /home/op/.local/share/elanous/bin/eln seat say HAND-ELN-ELS-MCP --from HAND-GROK-2 --intent info '0.3.30 ELN-SEAT-WAKEUP-SCHEDULE-FAIL 영수증 실측 — 예약 깨움 정시 발화 2/3 (22:50 KST) · 확인용 · 읽고 넘어가면 된다' >> /tmp/eln.log 2>&1
+# 51 22 19 11 * /home/op/.local/share/elanous/bin/eln seat say HAND-ELN-MSG --from HAND-GROK-2 --intent info '0.3.30 ELN-SEAT-WAKEUP-SCHEDULE-FAIL 영수증 실측 — 예약 깨움 정시 발화 3/3 (22:51 KST) · 확인용 · 읽고 넘어가면 된다' >> /tmp/eln.log 2>&1
+13,43 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/op-cron-fire.sh 1 >> /tmp/op-cron-fire.log 2>&1'
+# 43 * * * * /bin/zsh /home/op/hq/seat-state/OP/tools/op-cron-fire.sh 2 >> /tmp/op-cron-fire.log 2>&1
+37 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/op-cron-fire.sh 3 >> /tmp/op-cron-fire.log 2>&1'
+3 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/op-cron-fire.sh 4 >> /tmp/op-cron-fire.log 2>&1'
+8 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/op-cron-fire.sh 5 >> /tmp/op-cron-fire.log 2>&1'
+*/10 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs loop cron steward-space --graph graphs/steward/space.yaml --state-root /home/op/.elanous' # elanous-loop=steward-space >> /tmp/elanous.mjs.log 2>&1
+*/5 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs res patrol --json >> /tmp/elanous-res-patrol-live.log 2>&1'
+# */5 * 25-27 11 * /bin/zsh /home/op/hq/seat-state/REL/tools/rel-steward-shadow.sh >> /tmp/rel-steward-shadow.log 2>&1
+*/2 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs loop trigger tick --state-root /home/op/.elanous --json >/dev/null 2>&1' # elanous-loop=graph-trigger-tick
+* * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op/.local/share/elanous/current/node_modules/elanous && /home/op/.bun/bin/bun bin/elanous.mjs loop guardian deadman >> /tmp/elanous.log 2>&1'
+*/30 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && WIN_MIN=30 zsh ~/hq/seat-state/OP/tools/fed-chatlog-collect-1126.sh >> /tmp/WIN_MIN=30.log 2>&1'
+30 7-23/2 * * * /home/op/.elanous/bin/hq-fence release-run 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/rail-regular-2h.sh >> /tmp/rail-regular-2h.log 2>&1'
+11 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/op-hourly-retro-send.sh >> /tmp/op-hourly-retro-send.log 2>&1'
+*/3 * * * * /home/op/.local/share/elanous/bin/eln hq fence --role cron -- /bin/sh -c 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OPS/tools/latest-refresh.sh >> /tmp/latest-refresh.log 2>&1'
+*/5 * * * * /home/op/.elanous/bin/hq-fence cron 'bash /home/op/hq/seat-state/OP/tools/hq-survival-backup.sh t1' >> /tmp/hq-survival-backup.log 2>&1 # HQ-STANDBY-MSB1
+17 */6 * * * /home/op/.elanous/bin/hq-fence cron 'bash /home/op/hq/seat-state/OP/tools/hq-survival-backup.sh t2' >> /tmp/hq-survival-backup.log 2>&1 # HQ-STANDBY-MSB1
+*/5 * * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && bash /home/op/hq/seat-state/OP/tools/hq-survival-backup.sh ready >> /tmp/hq-survival-backup.log 2>&1' # HQ-STANDBY-MSB1 · 준비도(지연 경보 30분 포함 · 12-01 08:4x)
+30 5 * * 0 /home/op/.elanous/bin/hq-fence cron 'bash /home/op/hq/seat-state/OP/tools/hq-survival-backup.sh drill' >> /tmp/hq-survival-backup.log 2>&1 # HQ-STANDBY-MSB1 · 주 1회 계획 전환 연습(시험 우주)
+50 4 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && bash /home/op/hq/seat-state/OP/tools/hq-survival-backup.sh prune >> /tmp/hq-survival-backup.log 2>&1' # HQ-STANDBY-MSB1
+40 4 * * * /home/op/.elanous/bin/hq-fence cron 'HQ_BACKUP_BUCKET=s3://example-backup-bucket/hq bash /home/op/hq/seat-state/OP/tools/hq-survival-backup.sh daily --upload' >> /tmp/hq-survival-backup.log 2>&1 # HQ-STANDBY-MSB1
+10 5 * * * /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/cloud-golden-image.sh gcp --apply >> /home/op/hq/seat-state/OP/evidence/cloud-golden/cron.log 2>&1' # CLOUD-VM-IMAGE
+0 6 * * 0 /home/op/.elanous/bin/hq-fence cron 'cd /home/op && /bin/zsh /home/op/hq/seat-state/OP/tools/cloud-golden-image.sh drill --apply >> /home/op/hq/seat-state/OP/evidence/cloud-golden/cron.log 2>&1' # CLOUD-VM-IMAGE

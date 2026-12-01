@@ -32,10 +32,9 @@ import { pn } from '../policy-context.js';
 // RELEASE-CUT-TRIGGER-OWNER: the cut-due rule, the wake marker and the wake trigger id live in the shared release door
 // (src/release-loop/release-graph-knob.ts) — this body only routes them (PLUGIN-FIRST: no agent-specific functions here).
 import { CUT_WAKE_TRIGGER, cutDueOf, cutWakeMarker, type CutDue } from '../../release-loop/release-graph-knob.js';
+import { deriveCadenceClock, deriveClockFromPublishAt, evaluateCadenceWaiver, loadReleaseCadencePolicy } from '../../kit/release-cadence/index.js';
 
 export const AGENT_ID = 'release-rocket';
-// 출처: OPS-RULES 발행 케이던스 — 예행 22:00 · 컷 04:00 · 발행 06:00 (local). Used only when no run/schedule names the times.
-export const DEFAULT_CLOCK = { rehearsalHour: 22, cutHour: 4, publishHour: 6 } as const;
 
 export interface Clock { readonly rehearsalAt: string; readonly cutAt: string; readonly publishAt: string }
 export type ClockSource = 'run' | 'schedule' | 'default';
@@ -221,13 +220,11 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
 }
 
 // ── live ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-/** OPS-RULES default clock around `now` (local time): the next publish at 06:00, cut 04:00 that day, rehearsal 22:00 the night before. */
+/** Cadence YAML default clock around `now` (graphs/policies/release-cadence.yaml · local timezone alignment). */
 export function defaultClock(now: Date): Clock {
-  const pub = new Date(now); pub.setHours(DEFAULT_CLOCK.publishHour, 0, 0, 0);
-  if (now.getTime() >= pub.getTime() + pn('grace_min') * 60_000) pub.setDate(pub.getDate() + 1);
-  const cut = new Date(pub); cut.setHours(DEFAULT_CLOCK.cutHour, 0, 0, 0);
-  const reh = new Date(pub); reh.setDate(reh.getDate() - 1); reh.setHours(DEFAULT_CLOCK.rehearsalHour, 0, 0, 0);
-  return { rehearsalAt: reh.toISOString(), cutAt: cut.toISOString(), publishAt: pub.toISOString() };
+  const cadence = loadReleaseCadencePolicy();
+  const c = deriveCadenceClock(cadence, now, { graceMin: pn('grace_min'), useLocalTz: true });
+  return { rehearsalAt: c.rehearsalAt, cutAt: c.cutAt, publishAt: c.publishAt };
 }
 
 type Exec = typeof import('../../release-loop/release-graph-exec.js');
@@ -256,16 +253,17 @@ export function liveDeps(stateRoot: string, card?: AgentCard): ReleaseRocketDeps
         let clock: Clock | null = null; let clockSource: ClockSource | null = null;
         if (run?.clock) { clock = { rehearsalAt: run.clock.rehearsalAt, cutAt: run.clock.cutAt, publishAt: run.clock.publishAt }; clockSource = 'run'; }
         else if (cur.schedule?.cutAt && cur.schedule.publishAt) {
-          const pub = new Date(cur.schedule.publishAt); const reh8 = new Date(pub.getTime() - 8 * 3_600_000);
-          clock = { rehearsalAt: reh8.toISOString(), cutAt: cur.schedule.cutAt, publishAt: cur.schedule.publishAt }; clockSource = 'schedule';
+          const derived = deriveClockFromPublishAt(loadReleaseCadencePolicy(), cur.schedule.publishAt, { cutAt: cur.schedule.cutAt });
+          clock = { rehearsalAt: derived.rehearsalAt, cutAt: derived.cutAt, publishAt: derived.publishAt }; clockSource = 'schedule';
         } else if (!cur.published) { clock = defaultClock(now); clockSource = 'default'; }
         let yellow: YellowCell[] | null = null;
         try {
           const { listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
           const { releaseLedgerRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+          const cadencePolicy = loadReleaseCadencePolicy();
           yellow = listChecklist(version, releaseLedgerRoot()).items.filter(i => i.status === 'yellow').map(i => {
-            const why = i.priority === 'P0' ? 'P0' : i.must ? 'MUST' : i.disposition === 'block' ? 'block' : '';
-            return { id: i.id, critical: !!why, why: why || (i.priority ?? '-') };
+            const evalResult = evaluateCadenceWaiver(cadencePolicy, { priority: i.priority, must: Boolean(i.must), disposition: i.disposition, reason: 'proposal' });
+            return { id: i.id, critical: evalResult.critical, why: evalResult.why };
           });
         } catch { yellow = null; }
         // RELEASE-CUT-TRIGGER-OWNER: the cut-due version (schedule cutAt passed · not published · knob/run not on it).

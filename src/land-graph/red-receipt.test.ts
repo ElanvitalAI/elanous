@@ -164,6 +164,19 @@ describe('tick: land-time tsc unmeasured', () => {
 });
 
 describe('NEXT-ACTION', () => {
+  test('same-head refusal records an updated owner without duplicating unchanged decisions', async () => {
+    const s = mkdtempSync(join(tmpdir(), 'rr-reown-'));
+    const p = mk(4);
+    const d = base(s, [p], { mode: 'shadow', receipt: () => rc(4, p.head, { focusedExit: 1 }), focused: () => ({ swept: true, exit: 1 }) });
+    await tickLand(d);
+    appendLedger(s, { at: '2026-11-27T09:00:01Z', pr: p.number, head: p.head, mode: 'shadow', event: 'decision', action: 'refuse', cls: 'baseline-failing-focused', why: 'old owner', next: { owner: 'OP', action: 'baseline-failing-focused' } });
+    await tickLand(d);
+    const rows = () => readLedger(s).filter(r => r.pr === p.number && r.event === 'decision');
+    expect(rows().at(-1)?.next?.owner).toBe('UX');
+    const count = rows().length;
+    await tickLand(d);
+    expect(rows()).toHaveLength(count);
+  });
   test('every non-land decision carries an owner', async () => {
     const s = mkdtempSync(join(tmpdir(), 'rr-t4-'));
     const prs = [mk(1), mk(2, { base: 'other' }), mk(3), mk(4)];

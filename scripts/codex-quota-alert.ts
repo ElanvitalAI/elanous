@@ -30,7 +30,7 @@ import { dirname, join } from 'node:path';
 import { ensureCronNodePath } from '../src/domains/cron-path.js';
 import { registerStandaloneLogSink } from '../src/domains/standalone-log-sink.js';
 import { getUserConfig } from '../src/user-config.js';
-import { buildLlmBudgetAlert, type LlmBudgetSnapshot } from '../src/notify/llm-budget-alert.js';
+import { buildLlmBudgetAlert, type LlmBudgetSnapshot } from '../src/notifications/adapters.js';
 import { creditPaceStatus, recordCreditBalances } from '../src/budget/codex-credit-pace.js';
 import { loadLlmPolicy } from '../src/policy/llm-policy.js';
 import { DEFAULT_FALLBACK_CHAIN } from '../src/oauth/fallback-chain.js';

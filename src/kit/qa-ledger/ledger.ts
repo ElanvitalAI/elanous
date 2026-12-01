@@ -25,6 +25,10 @@ export interface QaAnswer {
   readonly subject: AnswerSubject;
   /** how it was answered — the source's own code (hand-outcome:resolve · reply · block pattern A/B/manual/touch · resume reason · sign · landed) */
   readonly how: string;
+  /** the block table rule the answer applied — `<pattern>-<action>` (A-release · B-proceed …) when the answer row names a table
+   *  pattern letter (A–F · G from #41200 · any one capital letter — the table in force decides which exist: apply.ts promotes only
+   *  when the table has that pattern-action's answer sentence); absent for a free answer (manual · resume · reply). */
+  readonly rule?: string;
 }
 
 export interface QaRow {
@@ -34,6 +38,9 @@ export interface QaRow {
   readonly at: string;
   readonly from: string;
   readonly to: string;
+  /** AUTHOR-RESOLVE: how `to` was found (kit/writer-seat basis ⊕ path · the case id · finisher) — absent on sources that carry
+   *  their recipient (mail · ✋ · block); `AUTHOR` only for a legacy row that recorded no recipient */
+  readonly toPath?: string;
   /** the structured shape key (L4 groups by it) — `<source>:<code>[:<sub>]` */
   readonly cause: string;
   readonly cell?: string;
@@ -155,7 +162,10 @@ export function blockRows(input: {
     const ans = ansByBlock.get(`${b.version}\u0000${b.cell}\u0000${b.at}`);
     const res = (resumes.get(`${b.version}\u0000${b.cell}`) ?? []).find(r => Date.parse(r.at) > t);
     let answer: QaAnswer | null = null; let closedWithout: string | undefined;
-    if (ans) answer = { at: ans.at, by: ans.by, subject: answerSubject(ans.by, rules, ans.auto), how: `block-answer:${ans.pattern}` };
+    if (ans) {
+      const rule = /^[A-Z]$/u.test(ans.pattern) && /^(release|proceed)$/u.test(ans.action) ? `${ans.pattern}-${ans.action}` : undefined;
+      answer = { at: ans.at, by: ans.by, subject: answerSubject(ans.by, rules, ans.auto), how: `block-answer:${ans.pattern}`, ...(rule ? { rule } : {}) };
+    }
     else if (res) {
       const head = (res.reason ?? '').split(':')[0]!.trim() || 'resume';
       if (noAns.has(head)) closedWithout = head;
@@ -203,7 +213,14 @@ export function mailRows(mails: readonly MailInput[], rules: SubjectRules): QaRo
 
 // ── judge refusals (one question per cell: the first refusal in the window · answered by a later sign) ─────────────
 
-export interface JudgeCaseInput { readonly at: string; readonly kind: string; readonly subject: string; readonly why?: string; readonly decidedBy?: string }
+export interface JudgeCaseInput {
+  readonly at: string; readonly kind: string; readonly subject: string; readonly why?: string; readonly decidedBy?: string;
+  /** AUTHOR-RESOLVE: the recipient the butler resolved (kit/writer-seat) — `to` · `toBasis` · `toPath` */
+  readonly extra?: { readonly to?: unknown; readonly toBasis?: unknown; readonly toPath?: unknown } | null;
+}
+/** The placeholder a row gets when its source recorded no recipient (rows written before AUTHOR-RESOLVE). */
+export const UNRESOLVED_TO = 'AUTHOR';
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 
 export function judgeRows(cases: readonly JudgeCaseInput[], input: { sinceMs: number; untilMs: number; refusedKinds: readonly string[]; signKinds: readonly string[]; owner?: string }, rules: SubjectRules): QaRow[] {
   const refused = new Set(input.refusedKinds); const sign = new Set(input.signKinds);
@@ -219,7 +236,9 @@ export function judgeRows(cases: readonly JudgeCaseInput[], input: { sinceMs: nu
     const s = sorted.find(x => x.subject === cell && sign.has(x.kind) && Date.parse(x.at) > t);
     const by = (c.decidedBy ?? input.owner ?? 'JUDGE-BUTLER').toUpperCase();
     out.push(row({
-      id: `judge:${cell}@${c.at}`, source: 'judge', at: c.at, from: by, to: 'AUTHOR', cause: `judge:${c.kind}`, cell,
+      id: `judge:${cell}@${c.at}`, source: 'judge', at: c.at, from: by, to: str(c.extra?.to)?.toUpperCase() ?? UNRESOLVED_TO,
+      ...(str(c.extra?.to) ? { toPath: `${str(c.extra?.toBasis) ?? '?'}: ${str(c.extra?.toPath) ?? '-'}` } : { toPath: 'legacy row (no recipient recorded)' }),
+      cause: `judge:${c.kind}`, cell,
       answer: s ? { at: s.at, by: (s.decidedBy ?? by).toUpperCase(), subject: answerSubject(s.decidedBy ?? by, rules, true), how: `judge:${s.kind}` } : null,
       text: oneLine(c.why),
     }));
@@ -229,9 +248,22 @@ export function judgeRows(cases: readonly JudgeCaseInput[], input: { sinceMs: nu
 
 // ── land refusals (one question per PR × cls · answered by a later landed event) ──────────────────────────────────
 
-export interface LandEventInput { readonly at: string; readonly pr?: number; readonly event?: string; readonly cls?: string; readonly why?: string }
+export interface LandEventInput { readonly at: string; readonly pr?: number; readonly event?: string; readonly cls?: string; readonly why?: string; readonly head?: string; readonly autoMerge?: boolean }
 
-export function landRows(events: readonly LandEventInput[], input: { sinceMs: number; untilMs: number; refusedEvents: readonly string[]; answerEvents: readonly string[]; door?: string }, rules: SubjectRules): QaRow[] {
+/** AUTHOR-RESOLVE: the land graph's refusal case (cases/land-refusal.jsonl · id `pr-<n>-<cls>`) — its named owner and how it ended. */
+export interface LandCaseInput {
+  readonly owner: string; readonly why: string; readonly detectedAt: string;
+  /** the resolving move, when the case is resolved (`owner-acted: …` = the owner pushed) */
+  readonly resolved?: { readonly at: string; readonly why: string } | null;
+}
+
+export function landRows(events: readonly LandEventInput[], input: {
+  sinceMs: number; untilMs: number; refusedEvents: readonly string[]; answerEvents: readonly string[]; door?: string;
+  /** refusal cases by id `pr-<n>-<cls>` (absent = not read) */
+  cases?: ReadonlyMap<string, LandCaseInput>;
+  /** classes the graph retries itself (land-steward incident.skip) — the question is the graph's own, no seat's */
+  selfClasses?: readonly string[];
+}, rules: SubjectRules): QaRow[] {
   const refused = new Set(input.refusedEvents); const ans = new Set(input.answerEvents);
   const sorted = [...events].filter(e => typeof e.pr === 'number').sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const first = new Map<string, LandEventInput>();
@@ -244,9 +276,25 @@ export function landRows(events: readonly LandEventInput[], input: { sinceMs: nu
   for (const e of first.values()) {
     const t = Date.parse(e.at);
     const a = sorted.find(x => x.pr === e.pr && ans.has(x.event ?? '') && Date.parse(x.at) > t);
+    // AUTHOR-RESOLVE — who the refusal asks: the finisher (a conflict the graph merges itself) · the graph (its own retry class) ·
+    // the case's named owner (refusal-incident → kit/writer-seat) · AUTHOR only when none of them recorded anything
+    const caseId = `pr-${e.pr}-${e.cls ?? '-'}`;
+    const kase = input.cases?.get(caseId);
+    let to = UNRESOLVED_TO; let toPath = 'no refusal case recorded';
+    let answer: QaAnswer | null = a ? { at: a.at, by: door, subject: answerSubject(door, rules, true), how: `land:${a.event}` } : null;
+    if (e.autoMerge) { to = door; toPath = 'finisher (smart refresh · the graph merges main itself)'; }
+    else if (e.cls && input.selfClasses?.includes(e.cls)) { to = door; toPath = `graph retry (incident.skip ${e.cls})`; }
+    else if (kase) {
+      to = kase.owner.toUpperCase(); toPath = `case ${caseId} · ${oneLine(kase.why, 160)}`;
+      const r = kase.resolved;
+      if (!answer && r && Date.parse(r.at) >= t) {
+        const owner = r.why.startsWith('owner-acted');
+        answer = { at: r.at, by: owner ? to : door, subject: owner ? answerSubject(to, rules) : answerSubject(door, rules, true), how: `case:${r.why.split(/[:(]/u)[0]!.trim()}` };
+      }
+    }
     out.push(row({
-      id: `land:${e.pr}@${e.at}`, source: 'land', at: e.at, from: door, to: 'AUTHOR', cause: `land:${e.cls ?? '-'}`, pr: e.pr!,
-      answer: a ? { at: a.at, by: door, subject: answerSubject(door, rules, true), how: `land:${a.event}` } : null,
+      id: `land:${e.pr}@${e.at}`, source: 'land', at: e.at, from: door, to, toPath, cause: `land:${e.cls ?? '-'}`, pr: e.pr!,
+      answer,
       text: oneLine(e.why),
     }));
   }

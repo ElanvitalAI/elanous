@@ -93,30 +93,33 @@ export function createHandTitleReporter(deps: HandTitleDeps): { refresh(reason: 
   };
 }
 
-/** Live wiring for the eln TUI in an els pane: checklist ⊕ federation ladder ⊕ the session's model. */
+/** Live wiring for the eln TUI in an els pane: checklist (working version) ⊕ federation ladder ⊕ the session's model. */
 export function liveHandTitleReporter(input: {
   readonly cwd: string;
   readonly emit: (meta: { title: string; model?: string }) => void;
   readonly model: () => Promise<string | undefined> | string | undefined;
+  readonly seat?: () => string | null;
+  readonly spaceOf?: (seat: string) => string | undefined;
 }): { refresh(reason: string): Promise<string | null> } {
   /* eslint-disable @typescript-eslint/no-require-imports */
   return createHandTitleReporter({
-    seat: () => {
+    seat: input.seat ?? (() => {
       const { resolveSeatId } = require('../tui/seat-mail-boot.js') as typeof import('../tui/seat-mail-boot.js');
       return (process.env.ELANOUS_TRACK?.trim().toUpperCase() || resolveSeatId(input.cwd)) ?? null;
-    },
+    }),
     cells: () => {
       const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
-      const { activeBoardVersion } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
-      return listChecklist(activeBoardVersion()).items;
+      // WORK-NEXT-AFTER-CUT-READERS: read the working board (the next scheduled board once the current board's cut is done).
+      const { workingBoardVersion } = require('../release-loop/working-version.js') as typeof import('../release-loop/working-version.js');
+      return listChecklist(workingBoardVersion()).items;
     },
-    spaceOf: (seat) => {
+    spaceOf: input.spaceOf ?? ((seat) => {
       const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
       const ladder = loadFederationLadder({ cwd: input.cwd });
       const parent = ladder.parentOf(seat);
       // A hand with no space in the ladder falls back to the HQ — say nothing rather than «OP».
       return parent && parent !== ladder.hq && parent !== 'CEO' ? parent : seat.split('-H-')[0];
-    },
+    }),
     model: input.model,
     emit: input.emit,
     log: (event, data) => {

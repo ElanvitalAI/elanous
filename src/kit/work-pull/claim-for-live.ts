@@ -1,6 +1,6 @@
 // kit/work-pull/claim-for-live — the live ports of the one claim-for door (claim-for.ts): the shared wake ledger
 // (seat/wake-ledger defaultWakeLedgerPath) and `eln work next` over the live board (steward/space/work-next-cli
-// liveWorkNextDeps). hand-steward's claim-for and steward:hq R1 both call claimForHandLive — never a copy.
+// liveWorkNextDeps). dsp's claim-for and steward:hq R1 both call claimForHandLive — never a copy.
 import { claimForHand, type ClaimForPorts, type ClaimForResult } from './claim-for.js';
 
 type WorkNextMod = typeof import('../../steward/space/work-next.js');

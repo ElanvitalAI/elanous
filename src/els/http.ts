@@ -117,7 +117,13 @@ export async function routeElsHttp(core: ElsCore, hostName: string, method: stri
     const paneId = core.locate(address.ws, address.tab, address.pane);
     if (!paneId) return json(404, { error: 'unknown pane' });
     const read = await core.read(paneId);
-    return read.exitCode === 0 ? json(200, { screen: read.message }) : json(502, { error: read.message });
+    if (read.exitCode !== 0) return json(502, { error: read.message });
+    // ELS-DUMP: `?ansi=1` adds the coloured frame (the attach render · read-only) next to the plain screen.
+    if (url.searchParams.get('ansi') === '1') {
+      const frame = await core.frame(paneId);
+      return json(200, { screen: read.message, ...(frame.exitCode === 0 ? { frame: frame.message } : {}) });
+    }
+    return json(200, { screen: read.message });
   }
   return json(404, { error: 'not found' });
 }

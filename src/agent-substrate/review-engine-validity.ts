@@ -22,7 +22,7 @@ const FAMILY_ALIASES: Readonly<Record<string, string>> = {
   gpt: 'gpt', codex: 'gpt', o: 'gpt', openai: 'gpt', terra: 'gpt', sol: 'gpt',
   glm: 'glm', zai: 'glm', z: 'glm',
   grok: 'grok', xai: 'grok',
-  gemini: 'gemini', google: 'gemini',
+  gemini: 'gemini', google: 'gemini', agy: 'gemini', antigravity: 'gemini',
 };
 
 // Tokens that state no family at all (selector words, not model names).

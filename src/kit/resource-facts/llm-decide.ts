@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
 import type { LlmOverrideSet, LlmPolicyLedgerEvent, LlmStateEvent, OverrideActor } from '../../resource-ledger/llm-policy-events.js';
-import { loadLlmAccountPack, PACK_NAME, type Level, type LevelAction, type LlmAccountPack, type LoadedPack } from './llm-accounts.js';
+import { loadLlmAccountPack, PACK_NAME, type Level, type LevelAction, type LlmAccountPack, type LlmUse, type LoadedPack, type UsePayment } from './llm-accounts.js';
 
 export type ClaimLayer = 'CEO' | 'safety' | 'OP' | 'RES' | 'GUARDIAN' | 'phase' | 'level' | 'pack';
 export const LAYER_RANK: Readonly<Record<ClaimLayer, number>> = { CEO: 60, safety: 50, OP: 40, RES: 40, GUARDIAN: 30, phase: 20, level: 10, pack: 0 };
@@ -30,6 +30,13 @@ export interface AccountDecision {
   readonly capPercent: number | null;
   /** The uses this account may serve (pack `uses` · absent = all). */
   readonly uses: Readonly<Record<string, boolean>>;
+  /** AUTHORING-PAYS-CREDITS — per use, how it pays here (pack `uses.<use>: credits_first`). */
+  readonly pay: Readonly<Partial<Record<LlmUse, UsePayment>>>;
+  readonly creditFloor: number | null;
+  readonly dailyCreditBudget: number | null;
+  /** The guardian's last credit sample of this account (balance · today's spend) — null = not sampled. */
+  readonly creditBalance: number | null;
+  readonly creditSpentToday: number | null;
   readonly level: Level;
   readonly creditLevel: Level;
   readonly credits: Knob<boolean>;
@@ -207,7 +214,10 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
       const tierDown = flag('tier_down');
       const routable = !skip.value || credits.value;
       // Skipped = its subscription window is off: rotate away at once (0 %); credits, when allowed, are the only path left.
-      rows.push({ id, provider, account, capPercent: ap.capPercent, level, creditLevel, credits, skip, demote, tierDown, routable, subscriptionRoutable: !skip.value, rotateAtPercent: skip.value ? 0 : ap.capPercent ?? 100, uses: ap.uses });
+      const sample = state?.credits?.[`${id}:credits`];
+      rows.push({ id, provider, account, capPercent: ap.capPercent, level, creditLevel, credits, skip, demote, tierDown, routable, subscriptionRoutable: !skip.value, rotateAtPercent: skip.value ? 0 : ap.capPercent ?? 100, uses: ap.uses,
+        pay: ap.pay ?? {}, creditFloor: ap.creditFloor, dailyCreditBudget: ap.dailyCreditBudget,
+        creditBalance: typeof sample?.balance === 'number' ? sample.balance : null, creditSpentToday: typeof sample?.spent === 'number' ? sample.spent : null });
     }
     if (!rows.length) continue;
     const LR = (l: Level) => ['L0', 'L1', 'L2', 'L3'].indexOf(l);
@@ -252,6 +262,51 @@ export function decideLlmAccounts(input: DecideInput): LlmAccountDecision {
   };
 }
 
+// ── per-use payment (AUTHORING-PAYS-CREDITS) ──
+
+/** How one call of `use` on `provider` pays now.
+ *  - `policy`  — no account states a payment for this use: the ordinary rule (subscription rotation, then credits as today).
+ *  - `credit`  — pin `account` for this call: its subscription window is full (level L3), so the server bills paid credits.
+ *  - `exhausted` — the use pays by credits only and no account can right now (window not full · safety budget/floor ·
+ *                an override denies credits): the caller goes to its own fallback — NEVER back to a subscription window. */
+export type UsePaymentRoute =
+  | { readonly route: 'policy'; readonly use: LlmUse; readonly provider: string; readonly why: string }
+  | { readonly route: 'credit'; readonly use: LlmUse; readonly provider: string; readonly account: string; readonly order: readonly string[]; readonly skipped: readonly { readonly account: string; readonly why: string }[]; readonly why: string }
+  | { readonly route: 'exhausted'; readonly use: LlmUse; readonly provider: string; readonly skipped: readonly { readonly account: string; readonly why: string }[]; readonly why: string };
+
+const DENY_LAYERS: ReadonlySet<ClaimLayer> = new Set(['CEO', 'safety', 'OP', 'RES', 'GUARDIAN']);
+
+/** Pure. `expiries` = the day each account's credits expire (YYYY-MM-DD · from the llm policy's credits.grants) — the account
+ *  whose credits expire first pays first, then the most credit left (the guardian's balance sample), then the pack order. */
+export function decideUsePayment(d: LlmAccountDecision, input: { provider: string; use: LlmUse; expiries?: Readonly<Record<string, string | null | undefined>> }): UsePaymentRoute {
+  const { provider, use } = input;
+  const rows = d.accounts.filter(a => a.provider === provider && a.pay[use] === 'credits_first');
+  if (!rows.length) return { route: 'policy', use, provider, why: `no ${provider} account states uses.${use}: credits_first — ordinary rule` };
+  const skipped: { account: string; why: string }[] = [];
+  const ok: { a: AccountDecision; i: number }[] = [];
+  rows.forEach((a, i) => {
+    if (a.uses[use] === false) return void skipped.push({ account: a.account, why: `never for ${use}` });
+    if (a.level !== 'L3') return void skipped.push({ account: a.account, why: `subscription window not full (level ${a.level}) — a call here would spend the subscription` });
+    const deny = a.credits.claims.find(c => c.value === false && DENY_LAYERS.has(c.layer));
+    if (deny) return void skipped.push({ account: a.account, why: `credits denied by ${deny.layer}: ${deny.why}` });
+    // Money: a safety limit that cannot be checked (no guardian sample) does not pass — fail-closed.
+    if (a.creditFloor !== null && a.creditBalance === null) return void skipped.push({ account: a.account, why: 'no credit balance sample — floor cannot be checked' });
+    if (a.dailyCreditBudget !== null && a.creditSpentToday === null) return void skipped.push({ account: a.account, why: 'no spent-today sample — daily budget cannot be checked' });
+    if (a.creditFloor !== null && a.creditBalance !== null && a.creditBalance <= a.creditFloor) return void skipped.push({ account: a.account, why: `credit balance ${a.creditBalance} ≤ floor ${a.creditFloor}` });
+    if (a.dailyCreditBudget !== null && a.creditSpentToday !== null && a.creditSpentToday >= a.dailyCreditBudget) return void skipped.push({ account: a.account, why: `credits spent today ${a.creditSpentToday} ≥ daily budget ${a.dailyCreditBudget}` });
+    ok.push({ a, i });
+  });
+  const exp = (name: string): string => { const e = input.expiries?.[name]; return typeof e === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(e) ? e : '9999-12-31'; };
+  ok.sort((x, y) => exp(x.a.account).localeCompare(exp(y.a.account)) || (y.a.creditBalance ?? -1) - (x.a.creditBalance ?? -1) || x.i - y.i);
+  const first = ok[0];
+  if (!first) return { route: 'exhausted', use, provider, skipped, why: `${use} pays by credits only and no ${provider} account can now (${skipped.map(s => `${s.account}: ${s.why}`).join(' · ')})` };
+  const e = input.expiries?.[first.a.account];
+  return {
+    route: 'credit', use, provider, account: first.a.account, order: ok.map(x => x.a.account), skipped,
+    why: `${use} pays credits on ${first.a.account} (window full · balance ${first.a.creditBalance ?? '?'}${e ? ` · expires ${e}` : ''})`,
+  };
+}
+
 // ── explain ──
 
 const onOff = (v: unknown) => (typeof v === 'boolean' ? (v ? 'ON' : 'OFF') : String(v));
@@ -271,7 +326,7 @@ export function explainLines(d: LlmAccountDecision, account?: string): string[] 
   for (const a of d.accounts) {
     if (account && a.account !== account && a.id !== account) continue;
     const denied = Object.entries(a.uses).filter(([, v]) => !v).map(([u]) => u);
-    L.push(`${a.id} · level ${a.level} · credit level ${a.creditLevel} · ${a.capPercent === null ? 'no subscription window (prepaid)' : `cap ${a.capPercent}% → rotate at ${a.rotateAtPercent}%`} · ${a.subscriptionRoutable ? 'subscription routable' : a.routable ? 'credits path only' : 'NOT routable'}${denied.length ? ` · never for ${denied.join(', ')}` : ''}`);
+    L.push(`${a.id} · level ${a.level} · credit level ${a.creditLevel} · ${a.capPercent === null ? 'no subscription window (prepaid)' : `cap ${a.capPercent}% → rotate at ${a.rotateAtPercent}%`} · ${a.subscriptionRoutable ? 'subscription routable' : a.routable ? 'credits path only' : 'NOT routable'}${denied.length ? ` · never for ${denied.join(', ')}` : ''}${Object.entries(a.pay ?? {}).map(([u, p]) => ` · ${u} pays ${p}`).join('')}`);
     for (const [n, k] of [['credits', a.credits], ['skip', a.skip], ['demote', a.demote], ['tier down', a.tierDown]] as const) if (n === 'credits' || k.winner) L.push(`  ${knobLine(n, k)}`);
   }
   for (const [p, r] of Object.entries(d.route)) L.push(`route ${p}: ${r.join(' → ') || '(none — fallback chain)'}`);

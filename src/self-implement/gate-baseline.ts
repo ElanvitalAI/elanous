@@ -30,7 +30,7 @@ export interface GateTestFailure {
   attributedBy?: 'name-across-files' | 'copied-across-files';
   precondition?: GateFailurePrecondition;
   /** 귀속 불일치 등으로 `unknown` 판정을 내린 이유. 판정 enum 은 바꾸지 않는다. */
-  unknownReason?: '귀속 불일치' | 'interference';
+  unknownReason?: '귀속 불일치' | 'interference' | 'baseline-timeout';
   /** 같은 gate 실행 안에서 같은 시험의 통과 기록이 있으면 `may-vary`로 보존한다. 타임아웃은 재실행 결과 변동성도 함께 표현한다. */
   timeoutVariability?: TimeoutVariability;
   /** 시간 초과한 정확한 시험이 base 로그에서는 통과해 자식 회귀로 귀속됐는지 나타낸다. */
@@ -239,6 +239,8 @@ export interface BaselineProcessResult {
   gitStderrTail?: string;
   missingAtBase?: readonly string[];
   passedTestEvidence?: GatePassedTestEvidence;
+  /** Baseline files whose isolated run or runner-level timeout prevented attribution (only these become unknown). */
+  timedOutFiles?: readonly string[];
 }
 
 type VerifyByBreakingClassification = 'distinguishes' | 'does-not-distinguish' | 'unknown' | 'missing-at-base';
@@ -294,7 +296,7 @@ export function hasModuleLoadFailure(output: string): boolean {
   return MODULE_LOAD_ERROR_RE.test(output);
 }
 
-const INFRASTRUCTURE_ERROR_RE = [
+const LOADER_INFRASTRUCTURE_ERROR_RE = [
   /cannot find package/i,
   /cannot find module/i,
   /module not found/i,
@@ -306,6 +308,8 @@ const INFRASTRUCTURE_ERROR_RE = [
   /(?:spawn|exec).*\b(?:enoent|eacces)\b/i,
   /command not found/i,
   /no such file or directory/i,
+];
+const TIMEOUT_INFRASTRUCTURE_ERROR_RE = [
   /timed? ?out/i,
   /timeout/i,
 ];
@@ -313,7 +317,14 @@ const RUNNER_LOADER_ERROR_RE = /^(?:error|syntaxerror):\s/i;
 const DIAGNOSTIC_LINE_BUDGET = 40;
 const TEST_FAILURE_LINE_RE = /^\s*(?:\(fail\)|[✗×])\s+/u;
 const TEST_OUTPUT_BOUNDARY_RE = /^\s*(?:[\w@+~./-]+\.(?:test|spec)\.[cm]?[tj]sx?:|\d+\s+(?:pass|fail)\b)/i;
+const TEST_FILE_HEADER_RE = /^([\w@+~./-]+\.(?:test|spec)\.[cm]?[tj]sx?):$/;
 const TIMEOUT_MARKER_RE = /^\s*\^ this test timed out/;
+const BASELINE_ISOLATED_PTY_TEST_RE = /(?:^|\/)[^/]+-pty(?:-e2e)?\.(?:test|spec)\.[cm]?[tj]sx?$/;
+
+/** Real-screen PTY test files are isolated in baseline runs so a single PTY timeout never poisons regular baseline attribution. */
+export function isBaselineIsolatedPtyTestFile(file: string): boolean {
+  return BASELINE_ISOLATED_PTY_TEST_RE.test(file);
+}
 
 interface GatePreconditionRule extends GateFailurePrecondition {
   pattern: RegExp;
@@ -342,7 +353,7 @@ export function gateBaselineLogLevel(report: GateBaselineReport, nonTestStepsPas
   return nonTestStepsPassed && allowsBaselineOnlyFailure(report) ? 'info' : 'warn';
 }
 
-function hasInfrastructureFailure(...streams: string[]): boolean {
+function hasRunnerErrorMatching(patterns: readonly RegExp[], ...streams: string[]): boolean {
   for (const stream of streams) {
     let inTestDiagnostic = false;
     for (const line of stripAnsi(stream).split('\n')) {
@@ -352,10 +363,40 @@ function hasInfrastructureFailure(...streams: string[]): boolean {
       }
       if (TEST_OUTPUT_BOUNDARY_RE.test(line)) inTestDiagnostic = false;
       if (!inTestDiagnostic && RUNNER_LOADER_ERROR_RE.test(line)
-        && INFRASTRUCTURE_ERROR_RE.some((pattern) => pattern.test(line))) return true;
+        && patterns.some((pattern) => pattern.test(line))) return true;
     }
   }
   return false;
+}
+
+function extractBaselineTimeoutErrorFiles(...streams: string[]): string[] {
+  const files = new Set<string>();
+  for (const stream of streams) {
+    let inTestDiagnostic = false;
+    let currentFile: string | undefined;
+    for (const line of stripAnsi(stream).split('\n')) {
+      const headerFile = line.trim().match(TEST_FILE_HEADER_RE)?.[1];
+      if (headerFile) {
+        currentFile = headerFile;
+        inTestDiagnostic = false;
+        continue;
+      }
+      if (TEST_FAILURE_LINE_RE.test(line)) {
+        inTestDiagnostic = true;
+        continue;
+      }
+      if (TEST_OUTPUT_BOUNDARY_RE.test(line)) {
+        inTestDiagnostic = false;
+        continue;
+      }
+      if (!inTestDiagnostic && RUNNER_LOADER_ERROR_RE.test(line)
+        && TIMEOUT_INFRASTRUCTURE_ERROR_RE.some((pattern) => pattern.test(line))
+        && currentFile) {
+        files.add(currentFile);
+      }
+    }
+  }
+  return [...files];
 }
 
 function normalizeFailureName(name: string): string {
@@ -1044,10 +1085,10 @@ export function classifyBaselineProcess(result: ProcessResult, budget?: { timeou
       output,
     };
   }
-  const infrastructureFailure = result.error?.code
+  const loaderInfrastructureFailure = result.error?.code
     || result.signal
-    || hasInfrastructureFailure(stdout, stderr);
-  if (infrastructureFailure) {
+    || hasRunnerErrorMatching(LOADER_INFRASTRUCTURE_ERROR_RE, stdout, stderr);
+  if (loaderInfrastructureFailure) {
     return {
       status: 'unknown',
       unknownReason: 'infrastructure-failure',
@@ -1057,8 +1098,27 @@ export function classifyBaselineProcess(result: ProcessResult, budget?: { timeou
     };
   }
   if (result.status === 0) return { status: 'pass', log: 'baseline tests passed', output };
-  if (result.status !== null && extractGateTestFailures(output).length > 0) {
-    return { status: 'test-fail', log: `baseline tests failed with code ${result.status}`, output };
+  const parsedFailures = result.status !== null ? extractGateTestFailures(output) : [];
+  const timeoutRunnerError = hasRunnerErrorMatching(TIMEOUT_INFRASTRUCTURE_ERROR_RE, stdout, stderr);
+  if (timeoutRunnerError && parsedFailures.length === 0) {
+    return {
+      status: 'unknown',
+      unknownReason: 'infrastructure-failure',
+      childResponsibility: 'none',
+      log: 'baseline infrastructure failure: timeout',
+      output,
+    };
+  }
+  if (result.status !== null && parsedFailures.length > 0) {
+    const timedOutFiles = timeoutRunnerError ? extractBaselineTimeoutErrorFiles(stdout, stderr) : [];
+    return {
+      status: 'test-fail',
+      log: timeoutRunnerError
+        ? `baseline tests failed with code ${result.status} (per-test timeout isolated)`
+        : `baseline tests failed with code ${result.status}`,
+      output,
+      ...(timedOutFiles.length > 0 ? { timedOutFiles } : {}),
+    };
   }
   const unknownReason = unknownReasonForUnavailableResult(output);
   return {
@@ -1219,22 +1279,129 @@ function withVerifyWorktree<T>(cwd: string, baseRef: string, run: (dir: string) 
   }
 }
 
+export interface BaselineIsolatedRun {
+  files: readonly string[];
+  isolated: boolean;
+  result: BaselineProcessResult;
+}
+
+function mergePassedTestEvidence(runs: readonly BaselineIsolatedRun[]): GatePassedTestEvidence | undefined {
+  const evidences = runs
+    .map((run) => run.result.passedTestEvidence)
+    .filter((entry): entry is GatePassedTestEvidence => entry !== undefined);
+  if (evidences.length === 0) return undefined;
+  const unavailable = evidences.find((entry) => entry.status === 'unavailable');
+  if (unavailable) return unavailable;
+  const tests = evidences.flatMap((entry) => entry.tests ?? []);
+  const hasTestCases = evidences.every((entry) => entry.testCases !== undefined);
+  return {
+    status: 'available',
+    tests,
+    ...(hasTestCases ? { testCases: evidences.flatMap((entry) => entry.testCases ?? []) } : {}),
+  };
+}
+
+/** Merge regular and isolated PTY baseline runs so an isolated PTY timeout marks only that file unknown. */
+export function mergeBaselineRuns(runs: readonly BaselineIsolatedRun[]): BaselineProcessResult {
+  if (runs.length === 0) return { status: 'unknown', log: 'baseline skipped: no baseline runs executed' };
+  if (runs.length === 1 && !runs[0]!.isolated) return runs[0]!.result;
+
+  const missingAtBase = [...new Set(runs.flatMap((run) => run.result.missingAtBase ?? []))];
+  const regularUnknown = runs.find((run) => !run.isolated && run.result.status === 'unknown');
+  if (regularUnknown) {
+    return {
+      ...regularUnknown.result,
+      ...(missingAtBase.length > 0 ? { missingAtBase } : {}),
+    };
+  }
+
+  const completed = runs.filter((run) => run.result.status !== 'unknown');
+  const abortedIsolated = runs.filter((run) => run.isolated && run.result.status === 'unknown');
+  const timedOutFiles = [...new Set([
+    ...runs.flatMap((run) => run.result.timedOutFiles ?? []),
+    ...abortedIsolated.flatMap((run) => run.files),
+  ])];
+
+  if (completed.length === 0) {
+    const first = runs[0]!.result;
+    return {
+      ...first,
+      output: runs.map((run) => run.result.output).filter(Boolean).join('\n'),
+      log: runs.map((run) => run.result.log).filter(Boolean).join('; '),
+      ...(missingAtBase.length > 0 ? { missingAtBase } : {}),
+      ...(timedOutFiles.length > 0 ? { timedOutFiles } : {}),
+    };
+  }
+
+  const status: BaselineProcessStatus = completed.some((run) => run.result.status === 'test-fail') ? 'test-fail' : 'pass';
+  const output = completed.map((run) => run.result.output).filter((text): text is string => Boolean(text)).join('\n');
+  const passedTestEvidence = mergePassedTestEvidence(completed);
+  const isolatedNote = abortedIsolated.length > 0
+    ? `isolated baseline PTY timeout/unknown: ${abortedIsolated.flatMap((run) => run.files).join(', ')}`
+    : undefined;
+  const log = [...completed.map((run) => run.result.log), ...(isolatedNote ? [isolatedNote] : [])].filter(Boolean).join('; ');
+  return {
+    status,
+    output,
+    log,
+    ...(missingAtBase.length > 0 ? { missingAtBase } : {}),
+    ...(passedTestEvidence ? { passedTestEvidence } : {}),
+    ...(timedOutFiles.length > 0 ? { timedOutFiles } : {}),
+  };
+}
+
+function executeBaselineBatch(
+  baselineDir: string,
+  files: readonly string[],
+  missingAtBase: readonly string[],
+  isolated: boolean,
+): BaselineIsolatedRun {
+  const timeoutMs = baselineTimeoutForFiles(files.length);
+  const process = runBaselineBunTest(baselineDir, [...files], timeoutMs);
+  const baseline = classifyBaselineProcess(process, { timeoutMs, fileCount: files.length });
+  return {
+    files,
+    isolated,
+    result: {
+      ...baseline,
+      log: process.passedTestEvidence.status === 'unavailable'
+        ? `${baseline.log}; ${process.passedTestEvidence.reason}`
+        : baseline.log,
+      missingAtBase: [...missingAtBase],
+      passedTestEvidence: process.passedTestEvidence,
+    },
+  };
+}
+
 export function runGateBaseline(cwd: string, failedFiles: readonly string[], baseRef = 'HEAD'): BaselineProcessResult {
   const files = [...new Set(failedFiles.filter(Boolean))];
   if (files.length === 0) return { status: 'unknown', log: 'baseline skipped: failed test files could not be identified' };
   const result = withBaselineWorktree(cwd, baseRef, (baselineDir) => {
     const missingAtBase = files.filter((f) => probeBaseTestFilePresence(cwd, baseRef, f) === 'missing');
-    const timeoutMs = baselineTimeoutForFiles(files.length);
-    const process = runBaselineBunTest(baselineDir, files, timeoutMs);
-    const baseline = classifyBaselineProcess(process, { timeoutMs, fileCount: files.length });
-    return {
-      ...baseline,
-      log: process.passedTestEvidence.status === 'unavailable'
-        ? `${baseline.log}; ${process.passedTestEvidence.reason}`
-        : baseline.log,
-      missingAtBase,
-      passedTestEvidence: process.passedTestEvidence,
-    };
+    const missingSet = new Set(missingAtBase);
+    const regularFiles = files.filter((file) => !isBaselineIsolatedPtyTestFile(file));
+    const ptyFiles = files.filter(isBaselineIsolatedPtyTestFile);
+    if (ptyFiles.length === 0) {
+      return executeBaselineBatch(baselineDir, regularFiles, missingAtBase, false).result;
+    }
+    const runs: BaselineIsolatedRun[] = [];
+    if (regularFiles.length > 0) {
+      runs.push(executeBaselineBatch(
+        baselineDir,
+        regularFiles,
+        regularFiles.filter((file) => missingSet.has(file)),
+        false,
+      ));
+    }
+    for (const ptyFile of ptyFiles) {
+      runs.push(executeBaselineBatch(
+        baselineDir,
+        [ptyFile],
+        missingSet.has(ptyFile) ? [ptyFile] : [],
+        true,
+      ));
+    }
+    return mergeBaselineRuns(runs);
   });
   return result as BaselineProcessResult;
 }
@@ -1622,6 +1789,23 @@ export function buildGateBaselineReport(
     baseline.passedTestEvidence,
     currentFileExists,
   );
+  if (baseline.status !== 'unknown' && baseline.timedOutFiles && baseline.timedOutFiles.length > 0) {
+    const timedOutFiles = new Set(baseline.timedOutFiles);
+    const baselinePassed = baseline.passedTestEvidence?.status === 'available'
+      ? passedIdentities(baseline.passedTestEvidence.tests ?? [])
+      : passedIdentities(extractGatePassedTests(baseline.output ?? ''));
+    failures = failures.map((failure) => {
+      if (failure.attribution !== 'introduced' || !failure.file || !timedOutFiles.has(failure.file)) return failure;
+      const identity = gateTestIdentity(failure);
+      if (identity && baselinePassed.has(identity)) return failure;
+      return {
+        ...failure,
+        attribution: 'unknown' as const,
+        baselinePresence: 'unknown' as const,
+        unknownReason: 'baseline-timeout' as const,
+      };
+    });
+  }
   const worktreeFailuresParsed = failures.length > 0;
   if (!worktreeFailuresParsed) {
     failures = [{ name: '(unparsed test failure)', file: undefined, attribution: 'unknown', baselinePresence: 'unknown' }];

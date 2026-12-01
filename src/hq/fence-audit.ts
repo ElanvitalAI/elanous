@@ -1,8 +1,92 @@
-// Read-only HQ fence inventory: use the installed crontab, never install a proposed replacement.
+// Read-only HQ fence inventory + host-agnostic config/fence resolution (HQ-HOST-AGNOSTIC-CONFIG · 0.4.3 P1).
+import { existsSync, readFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { FENCE_ROLES } from './hq.js';
 import { inventoryCrontab, listSchedules, openSchedulesDb, parseCronLine, readCrontab } from '../domains/schedule-registry.js';
 import { cronLaunchedActionsWithFence, listAllLoops, shellSegments, type LoopRegistryOptions } from '../loops/registry.js';
+
+export interface HostConfigResolveOpts {
+  readonly explicit?: string;
+  readonly home?: string;
+  readonly osHostname?: string;
+  readonly packageRoot?: string;
+  readonly exists?: (path: string) => boolean;
+  readonly readText?: (path: string) => string;
+}
+
+/**
+ * Single unified HQ config-dir resolver (~/.elanous vs ~/.elanous-hqcfg) with zero hardcoded hostnames:
+ *   1. explicit override when provided
+ *   2. ~/.elanous if ~/.elanous/config.json already declares `hq`
+ *   3. ~/.elanous-hqcfg if ~/.elanous-hqcfg/config.json exists
+ *   4. ~/.elanous default
+ */
+export function resolveHqConfigDir(opts: HostConfigResolveOpts = {}): string {
+  if (opts.explicit && opts.explicit.trim() !== '') return resolve(opts.explicit.trim());
+  const exists = opts.exists ?? existsSync;
+  const readText = opts.readText ?? ((p: string) => readFileSync(p, 'utf8'));
+  const primaryDir = opts.home ? join(opts.home, '.elanous') : getElanousConfigDir();
+  const baseHome = opts.home ?? dirname(primaryDir);
+  const primaryCfg = join(primaryDir, 'config.json');
+  if (exists(primaryCfg)) {
+    try {
+      const parsed = JSON.parse(readText(primaryCfg)) as { hq?: unknown };
+      if (parsed && typeof parsed === 'object' && parsed.hq && typeof parsed.hq === 'object') {
+        return primaryDir;
+      }
+    } catch { /* fall through to legacy hqcfg check */ }
+  }
+  const hqCfgDir = join(baseHome, '.elanous-hqcfg');
+  if (exists(join(hqCfgDir, 'config.json'))) return hqCfgDir;
+  return primaryDir;
+}
+
+/**
+ * Host-agnostic self identity resolver (replaces hardcoded `targets.self=<host>`):
+ *   1. <home>/.elanous-hq/host (host-local identity file outside replicated state)
+ *   2. <resolvedConfigDir>/config.json `hq.hostName`
+ *   3. OS hostname stripped of `.local`
+ */
+export function resolveSelfHostName(opts: HostConfigResolveOpts = {}): string {
+  const baseHome = opts.home ?? dirname(effectiveInstanceRoot());
+  const exists = opts.exists ?? existsSync;
+  const readText = opts.readText ?? ((p: string) => readFileSync(p, 'utf8'));
+  const hostFile = join(baseHome, '.elanous-hq', 'host');
+  if (exists(hostFile)) {
+    try {
+      const text = readText(hostFile).trim();
+      if (text && !/[\r\n]/.test(text)) return text;
+    } catch { /* fall through */ }
+  }
+  const cfgDir = resolveHqConfigDir(opts);
+  const cfgPath = join(cfgDir, 'config.json');
+  if (exists(cfgPath)) {
+    try {
+      const parsed = JSON.parse(readText(cfgPath)) as { hq?: { hostName?: unknown } };
+      if (typeof parsed?.hq?.hostName === 'string' && parsed.hq.hostName.trim()) {
+        return parsed.hq.hostName.trim();
+      }
+    } catch { /* fall through */ }
+  }
+  return (opts.osHostname ?? hostname()).replace(/\.local$/, '');
+}
+
+/** Resolve the bundled `hq-fence` executable: package `bin/hq-fence` first, then installed prefix, then config-dir bin. */
+export function resolveBundledHqFenceBin(opts: HostConfigResolveOpts = {}): string | null {
+  const baseHome = opts.home ?? dirname(effectiveInstanceRoot());
+  const exists = opts.exists ?? existsSync;
+  const pkgRoot = opts.packageRoot ?? resolve(import.meta.dir, '../..');
+  const candidates = [
+    join(pkgRoot, 'bin', 'hq-fence'),
+    join(baseHome, '.local', 'share', 'elanous', 'current', 'node_modules', 'elanous', 'bin', 'hq-fence'),
+    join(resolveHqConfigDir(opts), 'bin', 'hq-fence'),
+  ];
+  return candidates.find((p) => exists(p)) ?? null;
+}
 
 type SuggestedRole = 'cron' | 'seat-loop' | 'release-run' | 'conatus' | 'git-push' | 'ledger-cli' | 'unknown';
 export interface UnfencedCron {
@@ -32,6 +116,12 @@ const READ_ONLY = /^(?:hq (?:heartbeat|arbiter-check|seen|lease status|fence-aud
 /** `hq fence --role <x>` with a role the CLI rejects never runs the payload fenced. */
 function isFenceRole(role: string | undefined): boolean {
   return !!role && (FENCE_ROLES as readonly string[]).includes(role);
+}
+/** HOST-SCHEDULE-INTERNAL: the registry tick fences itself — it asks the HQ lease once and runs the `scope: hq` share only on
+ *  the holder (src/hq/tick-gate.ts). Wrapping it in `hq fence` would also stop the host share on a standby. */
+const SELF_FENCED = /^loop trigger tick(?: |$)/;
+function isSelfFenced(script: string, args: string[]): boolean {
+  return /^(?:elanous|elanous\.mjs|eln)$/.test(script.split('/').pop() ?? '') && SELF_FENCED.test(args.slice(0, 3).join(' '));
 }
 function isReadOnly(script: string, args: string[]): boolean {
   if (/^(?:cd|echo|printf|date|true)$/.test(script.split('/').pop() ?? '')) return true;
@@ -68,7 +158,7 @@ export function hqFenceAudit(deps: {
   const results: UnfencedCron[] = [];
   for (const { raw, job: { cron, command } } of parsed) {
     const launches = cronLaunchedActionsWithFence(command);
-    const unfenced = launches.filter(({ script, args, fenceRole }) => script && !isFenceRole(fenceRole) && !isReadOnly(script, args));
+    const unfenced = launches.filter(({ script, args, fenceRole }) => script && !isFenceRole(fenceRole) && !isReadOnly(script, args) && !isSelfFenced(script, args));
     if (!unfenced.length) continue;
     const unfencedCommand = unfenced.map(({ script, args }) => [script, ...args].join(' ')).join(' ; ');
     const registered = loops.find(loop => loop.cron === cron && loop.command === command);
@@ -87,4 +177,22 @@ export function hqFenceAudit(deps: {
     unfenced: results.length, unknownRole: results.filter(row => row.recommendedRole === 'unknown').length,
   }); } catch { /* observation is fail-soft */ }
   return results;
+}
+
+/**
+ * HQ transfer step ③ (src/hq/transfer.ts) — one host's crontab is safe to move the lease across when:
+ *   · no unfenced HQ write remains (`audit` = hqFenceAudit of that crontab is empty),
+ *   · the lease heartbeat line is there, and
+ *   · the HQ work is fenced: either the registry tick line (HOST-SCHEDULE-INTERNAL — it fences its `scope: hq` share
+ *     itself, so the HQ share moves in one tick) or, for the hosts not yet migrated, per-line `hq fence --role cron`.
+ */
+export interface CronFenceVerdict { ok: boolean; unfenced: number; heartbeat: boolean; triggerTick: boolean; lineFenced: boolean; measurement: string }
+export function cronFenceVerdict(crontab: string, audit: readonly unknown[]): CronFenceVerdict {
+  const live = crontab.split('\n').filter(line => line.trim() && !line.trimStart().startsWith('#'));
+  const heartbeat = live.some(line => /\bhq heartbeat\b/.test(line));
+  const triggerTick = live.some(line => /\bloop trigger tick\b/.test(line));
+  const lineFenced = live.some(line => /\bhq fence --role cron\b|(?:^|[\s/])hq-fence\s+cron\b/.test(line));
+  const ok = audit.length === 0 && heartbeat && (triggerTick || lineFenced);
+  return { ok, unfenced: audit.length, heartbeat, triggerTick, lineFenced,
+    measurement: `unfenced=${audit.length} heartbeat=${heartbeat} tick=${triggerTick} lineFenced=${lineFenced}` };
 }

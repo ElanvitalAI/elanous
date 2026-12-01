@@ -12,4 +12,14 @@ export { patchIdFromOutput, stablePatchId, prDelta, deltaBetween, deltaSince, SH
 export { revertGuard, removedLines, type RevertGuardResult, type ForeignRemoval } from './revert-guard.js';
 export { RERERE_ARGS, parseDiff3, resolveHunkStructurally, resolveFileStructurally, importUnion, runLadderSync, runLadderLlm, conflictCard, type LlmResolve, type FileConflict, type Hunk } from './conflict-ladder.js';
 export { smartRefresh, smartRefreshSync, pickParent, acquirePrLock, type SmartRefreshInput, type SmartRefreshResult } from './smart-refresh.js';
+export { defaultSmartMergeLlm } from './llm.js';
+export {
+  isProviderFailureOutput,
+  mergeWorktreeThroughKit,
+  resolveStoppedWorktree,
+  type MergeWorktreeThroughKitOpts,
+  type ResolveStoppedWorktreeOpts,
+  type WorktreeMergeOutcome,
+  type WorktreeMergeStatus,
+} from './worktree-merge.js';
 export { detectStaleBaseRevert, type StaleRevertResult } from '../../land-guard/stale-base-revert.js';

@@ -1,6 +1,6 @@
 import { defaultMsgStorePath } from './msg-path.js';
 import { recordFact as recordFedFact } from '../fed-state/ledger.js';
-import { V2_AGENT_SEATS } from '../loop-agent/seats.js';
+import { RENAMED_LOOP_AGENTS, V2_AGENT_SEATS } from '../loop-agent/seats.js';
 import { Database } from 'bun:sqlite';
 import { recordProxyLesson } from './op-proxy-lesson.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -10,15 +10,18 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
 import { validateProvenance, type Provenance } from '../provenance/provenance.js';
 import { currentReceiptState, hasReceiptTable, latestReceiptIdOn, receiptsCheckNeedsStart, TERMINAL_RECEIPT_STATES, legacyIntent, listReceiptsOn, MSG_RECEIPTS_SCHEMA, recordReceiptOn, type Receipt, type ReceiptInput, type ReceiptQuery, type ReceiptRecordOutcome, type ReceiptSource, type ReceiptState } from './msg-receipts.js';
+import { resolveAutoThread } from './msg-thread-auto.js';
 import { recordReceiptClock } from '../hq/msg-receipt-clock-sink.js';
 import { appendLedgerEvent } from './ledger-events.js';
 import { ensureLedgerWal, immediateWithLockRetry, openLedgerReadOnly } from './ledger-lock.js';
 import { ALL_SEAT_BELL, ringSeatBell } from './seat-bell.js';
 import { isLive, mayRetract } from './directive-expiry.js';
+import { buildBatonCopyEnvelope, readActiveBatonFile } from './baton-copy.js';
 import { appendedBody } from './outbound-coalesce.js';
 import { readMailRoutePolicy } from '../kit/mail-route/policy.js';
 import { readHandRoutes } from '../kit/mail-route/hand-routes.js';
 import { defaultNeedsAck } from '../kit/mail-route/notice.js';
+import { ackRequiredSql, consumedByDeliverySql } from '../kit/mail-importance/consume.js';
 import { mailDoorOf, normalizeMailDoor } from '../kit/mail-door/index.js';
 import { addressVerdict, DeadAddressError, FORWARDED_FROM_REF, readMailAddressBook, type MailAddressBook } from '../kit/mail-door/addresses.js';
 import type { CosDoorPolicy } from '../kit/mail-door/cos-door.js';
@@ -247,6 +250,9 @@ export function canonicalMessageAddress(value: string): string {
   if (loopAgent && Object.hasOwn(LOOP_AGENT_SEATS, loopAgent[1]!.toLowerCase())) return LOOP_AGENT_SEATS[loopAgent[1]!.toLowerCase()]!;
   // SUPERVISOR-REVIVE-1127: the v2 supervisors on the generic shell (src/loop-agent/seats.ts).
   if (loopAgent && Object.hasOwn(V2_AGENT_SEATS, loopAgent[1]!.toLowerCase())) return V2_AGENT_SEATS[loopAgent[1]!.toLowerCase()]!;
+  // DSP-RENAME: a renamed agent's old id (`loop:hand-steward` in old scripts) → the new agent's address
+  const renamed = loopAgent && Object.hasOwn(RENAMED_LOOP_AGENTS, loopAgent[1]!.toLowerCase()) ? RENAMED_LOOP_AGENTS[loopAgent[1]!.toLowerCase()]! : null;
+  if (renamed && Object.hasOwn(V2_AGENT_SEATS, renamed)) return V2_AGENT_SEATS[renamed]!;
   if (/^group:/i.test(address)) {
     const name = address.slice(address.indexOf(':') + 1).trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name)) throw new Error('invalid group name');
@@ -612,8 +618,7 @@ function parseStoredProvenance(json: string | null | undefined): Provenance | un
 }
 
 /** SQLite owns both append order and per-recipient acknowledgement progress. */
-/** HAND-FLOOD-CAP — automated ✋ escalation rows per recipient per window (overflow folds into the newest row). */
-export const HAND_ESCALATION_MAIL_CAP = 3;
+/** MAIL-CAPS-IMPORTANCE — the same ✋ escalated twice inside this window folds into its first row (no count cap any more). */
 export const HAND_ESCALATION_MAIL_WINDOW_MS = 10 * 60_000;
 
 export class MsgStore {
@@ -633,6 +638,7 @@ export class MsgStore {
   /** COS 문 (kit/mail-door/cos-door) — 'live' = graphs/policies/cos-door.yaml ⊕ the steward's tick age under this ledger's state
    *  root (the canonical ledger) · an object = a sim / test door · null = off. */
   private readonly cosDoorOption: CosDoorOption | 'live' | null = null;
+  private readonly batonDirOption: string | 'live' | null = null;
   private archiveDb: Database | null = null;
 
   /** ELS-SERVER-EVENT-HUB-NO-DB-POLL — one best-effort sidecar line beside a COMMITTED ledger write; ':memory:' is exempt. */
@@ -737,10 +743,11 @@ export class MsgStore {
   /** MAIL-ANTI-FLOOD — the ledger file (its folder holds the diverted side ledgers). */
   get storePath(): string { return this.dbPath; }
 
-  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null; cosDoor?: CosDoorOption | 'live' | null } = {}) {
+  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null; cosDoor?: CosDoorOption | 'live' | null; batonDir?: string | 'live' | null } = {}) {
     this.clock = options.now ?? (() => new Date());
     this.addressBookOption = options.addressBook !== undefined ? options.addressBook : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.cosDoorOption = options.cosDoor !== undefined ? options.cosDoor : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
+    this.batonDirOption = options.batonDir !== undefined ? options.batonDir : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.readOnlyStore = options.readOnly === true;
     this.dbPath = path;
     this.dedupeWindowMs = resolveDedupeWindowMs(options.dedupeWindowMs);
@@ -981,22 +988,24 @@ export class MsgStore {
   }
 
   /**
-   * HAND-FLOOD-CAP (11-25 22:5x · 140+ rows to OP in 30 min): automated ✋ escalation mail (`hand-escalation:*` forwards and
-   * `hand-told:*` notices) is capped at the post layer — at most HAND_ESCALATION_MAIL_CAP rows per recipient per 10 min.
-   * Overflow is folded into the newest such row (repeat_count +1) instead of a new row. Beacon cards are not tagged, so exempt.
+   * HAND-FLOOD-CAP (11-25 22:5x · 140+ rows to OP in 30 min) → MAIL-CAPS-IMPORTANCE (대표 12-01 · graphs/policies/mail-importance.yaml):
+   * a ✋ climb is immediate — never folded by a count (the old «3 rows / 10 min» merged the 4th DIFFERENT ✋ into an old row and the
+   * climb never reached OP). Only the SAME ✋ (same `hand-escalated-from:` / `hand-told:` id) inside the window is a duplicate,
+   * folded into its row (repeat_count +1 · nothing lost). The flood is closed upstream: one escalation per ✋ cause and hop.
    */
   private foldHandEscalation(msg: MessageEnvelope): Message | null {
-    const tag = (msg.refs ?? []).find((r) => r.startsWith('hand-escalation:') || r.startsWith('hand-told:'));
-    if (!tag) return null;
+    const refs = msg.refs ?? [];
+    if (!refs.some((r) => r.startsWith('hand-escalation:') || r.startsWith('hand-told:'))) return null;
+    const identity = refs.find((r) => r.startsWith('hand-escalated-from:')) ?? refs.find((r) => r.startsWith('hand-told:'));
+    if (!identity) return null;
     const since = new Date(Date.now() - HAND_ESCALATION_MAIL_WINDOW_MS).toISOString();
-    const rows = this.db.query(`SELECT id FROM msg_messages WHERE recipient = ? AND created_at >= ?
-      AND (refs_json LIKE '%"hand-escalation:%' OR refs_json LIKE '%"hand-told:%') ORDER BY id DESC`)
-      .all(canonicalMessageAddress(msg.to), since) as { id: number }[];
-    if (rows.length < HAND_ESCALATION_MAIL_CAP) return null;
-    const newest = this.getMessage(rows[0]!.id);
-    if (!newest) return null;
-    try { debug.log('msg.hand-escalation-capped', 'folded', { recipient: msg.to, into: newest.id, cap: HAND_ESCALATION_MAIL_CAP }); } catch { /* fail-open */ }
-    return this.recordRepeat(newest, HAND_ESCALATION_MAIL_WINDOW_MS);
+    const row = this.db.query(`SELECT id FROM msg_messages WHERE recipient = ? AND created_at >= ? AND refs_json LIKE ? ORDER BY id DESC LIMIT 1`)
+      .get(canonicalMessageAddress(msg.to), since, `%${JSON.stringify(identity)}%`) as { id: number } | null;
+    if (!row) return null;
+    const same = this.getMessage(row.id);
+    if (!same) return null;
+    try { debug.log('msg.hand-escalation-duplicate', 'folded', { recipient: msg.to, into: same.id, identity }); } catch { /* fail-open */ }
+    return this.recordRepeat(same, HAND_ESCALATION_MAIL_WINDOW_MS);
   }
 
   /**
@@ -1182,16 +1191,31 @@ export class MsgStore {
       && this.archivedMessagesWhere('id = ?', [msg.replyTo], 1).length === 0) {
       throw new Error(`reply target not found: #${msg.replyTo}`);
     }
-    // ELS-ORCH-TASK-ENVELOPE §1 — a reply inherits the parent's correlationId when it carries none
-    // (an explicit correlationId on the reply always wins; a parent without one leaves it absent).
-    const correlationId = msg.correlationId ?? (msg.replyTo !== undefined && columnPresent(this.db, 'correlation_id')
-      ? ((this.db.query('SELECT correlation_id FROM msg_messages WHERE id = ?').get(msg.replyTo) as { correlation_id: string | null } | null)?.correlation_id ?? undefined)
-      : undefined);
     const createdAt = this.clock().toISOString();
     if (msg.supersedes !== undefined && !this.db.query('SELECT 1 FROM msg_messages WHERE id = ?').get(msg.supersedes)) throw new Error(`superseded message not found: #${msg.supersedes}`);
     // §5 canonical intent (v2 rows never store NULL): absent intent maps through the §1b legacy-kind table —
     // identical to the v1 read-path normalization (`fromRow`).
     const intent: MessageEnvelope['intent'] = msg.intent ?? legacyIntent(msg.kind);
+    // MSG-THREAD-AUTO (0.4.7 P1) — bind new-mail replies to open counterparty requests sharing a structured ref
+    // (cell:/pr:) within the policy window (strictly structured fields, zero body regex) and auto-assign
+    // correlationId on structured requests.
+    const autoThread = columnPresent(this.db, 'correlation_id') && columnPresent(this.db, 'refs_json')
+      ? resolveAutoThread(this.db, {
+          from: msg.from,
+          to: msg.to,
+          intent,
+          refs: msg.refs,
+          replyTo: msg.replyTo,
+          correlationId: msg.correlationId,
+          createdAtMs: Date.parse(createdAt),
+        })
+      : { replyTo: msg.replyTo, correlationId: msg.correlationId, autoBound: false };
+    const effectiveReplyTo = autoThread.replyTo;
+    // ELS-ORCH-TASK-ENVELOPE §1 — a reply inherits the parent's correlationId when it carries none
+    // (an explicit correlationId on the reply always wins; a parent without one leaves it absent).
+    const correlationId = autoThread.correlationId ?? (effectiveReplyTo !== undefined && columnPresent(this.db, 'correlation_id')
+      ? ((this.db.query('SELECT correlation_id FROM msg_messages WHERE id = ?').get(effectiveReplyTo) as { correlation_id: string | null } | null)?.correlation_id ?? undefined)
+      : undefined);
     // needsAck default (SEAT-INBOX-PROTOCOL B1-A, doc-settled): request·decision → true, info·alert → false —
     // except a notice by kit/mail-route/notice-policy.yaml (passive kind · work-block shape): it informs, nobody owes a reply
     // (SILENCE-NOTICE-NOT-REQUEST). An explicit needsAck still wins.
@@ -1203,7 +1227,7 @@ export class MsgStore {
       : baseOrigin;
     const fromKind = origin?.kind ?? null;
     const result = this.db.query(`INSERT INTO msg_messages(sender, recipient, body, kind, reply_to, created_at, expires_at, priority, supersedes, provenance_json, from_kind, intent, refs_json, deadline_at, needs_ack, crown_directive, schema_version, body_ref_json, origin_seat, origin_delegated, done_when, body_sha256, post_attempt, correlation_id, result_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(msg.from, msg.to, msg.body, msg.kind ?? null, msg.replyTo ?? null, createdAt, msg.expiresAt ?? null, msg.priority ?? null, msg.supersedes ?? null, msg.provenance ? JSON.stringify(msg.provenance) : null, fromKind, intent, msg.refs ? JSON.stringify(msg.refs) : null, msg.deadlineAt ?? null, needsAck ? 1 : 0, msg.crownDirective ?? null, 2, null, origin?.seat ?? null, origin?.delegatedByCrown === undefined ? null : (origin.delegatedByCrown ? 1 : 0), msg.doneWhen ?? null, messageBodySha256(msg.body), attemptToken ?? null, correlationId ?? null, msg.result ? JSON.stringify(msg.result) : null);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(msg.from, msg.to, msg.body, msg.kind ?? null, effectiveReplyTo ?? null, createdAt, msg.expiresAt ?? null, msg.priority ?? null, msg.supersedes ?? null, msg.provenance ? JSON.stringify(msg.provenance) : null, fromKind, intent, msg.refs ? JSON.stringify(msg.refs) : null, msg.deadlineAt ?? null, needsAck ? 1 : 0, msg.crownDirective ?? null, 2, null, origin?.seat ?? null, origin?.delegatedByCrown === undefined ? null : (origin.delegatedByCrown ? 1 : 0), msg.doneWhen ?? null, messageBodySha256(msg.body), attemptToken ?? null, correlationId ?? null, msg.result ? JSON.stringify(msg.result) : null);
     const id = Number(result.lastInsertRowid);
     recordProxyLesson(this.db, { id, from: msg.from, body: msg.body, createdAt });
     // CROWN-GOAL-APPLY — the structured goal rides its own column (same transaction as the INSERT above).
@@ -1221,8 +1245,18 @@ export class MsgStore {
     // fed-state mail flow counter — after commit, fail-open.
     this.pendingPostedEvents.push(() => { recordFedFact({ type: 'mail', state: 'post', from: msg.from, to: msg.to, kind: msg.kind ?? intent, ref: String(id), source: 'msg-store' }); });
     // ELS-ORCH-TASK-ENVELOPE §1 — the returned message reflects the stored row: a reply's
-    // inherited correlationId (an explicit one already lives in msg) and the result envelope.
-    return { id, ...msg, ...(correlationId !== undefined ? { correlationId } : {}), intent, needsAck, ...(origin ? { origin } : {}), schemaVersion: 2, createdAt };
+    // inherited/auto-bound replyTo + correlationId and the result envelope.
+    return {
+      id,
+      ...msg,
+      ...(effectiveReplyTo !== undefined ? { replyTo: effectiveReplyTo } : {}),
+      ...(correlationId !== undefined ? { correlationId } : {}),
+      intent,
+      needsAck,
+      ...(origin ? { origin } : {}),
+      schemaVersion: 2,
+      createdAt,
+    };
   }
 
   /**
@@ -1406,8 +1440,32 @@ export class MsgStore {
       if (message.to.startsWith('group:') && !this.db.query('SELECT 1 FROM msg_groups WHERE address = ?').get(message.to)) throw new Error(`group not found: ${message.to}`);
       const posted = this.insertMessage(message);
       this.db.query('INSERT INTO msg_request_posts(request_id, payload, message_id) VALUES (?, ?, ?)').run(requestId, payload, posted.id);
+      this.maybeCopyToBatonActing(posted, message, this.clock().getTime());
       return posted;
     });
+  }
+
+  /** ELS-HQ-ACTING-BATON ③: while OP's acting baton is live, copy OP-bound mail/approvals/alerts to the acting seat (original stays in OP). */
+  private maybeCopyToBatonActing(row: Message, message: MessageEnvelope, nowMs: number): void {
+    if (this.batonDirOption === null) return;
+    const batonDir = this.batonDirOption === 'live' ? join(elanousStateRoot(), 'els') : this.batonDirOption;
+    const baton = readActiveBatonFile(batonDir, nowMs);
+    if (!baton) return;
+    const copy = buildBatonCopyEnvelope({
+      id: row.id,
+      from: message.from,
+      to: message.to,
+      body: message.body,
+      ...(message.kind ? { kind: message.kind } : {}),
+      ...(message.intent ? { intent: message.intent } : {}),
+      ...(message.refs ? { refs: message.refs } : {}),
+      ...(message.needsAck !== undefined ? { needsAck: message.needsAck } : {}),
+      ...(message.priority !== undefined ? { priority: message.priority } : {}),
+      ...(message.deadlineAt ? { deadlineAt: message.deadlineAt } : {}),
+      ...(message.doneWhen ? { doneWhen: message.doneWhen } : {}),
+      ...(message.correlationId ? { correlationId: message.correlationId } : {}),
+    }, baton);
+    if (copy) this.insertMessage(copy);
   }
   /** `dedupe: true` = the sender idempotency key applies (see {@link MSG_DEDUPE_WINDOW_MS}). */
   post(input: MessageEnvelope, options: { dedupe?: boolean; attemptToken?: string } = {}): Message {
@@ -1445,6 +1503,7 @@ export class MsgStore {
         if (parked) return parked;
         const existing = recent();
         const row = existing === null ? insert(message) : this.recordRepeat(existing, windowMs);
+        if (existing === null) this.maybeCopyToBatonActing(row, message, now.getTime());
         if (message.to === OP_DIGEST_RECIPIENT) this.flushOpDigestIfDue();
         return row;
       }
@@ -1465,18 +1524,19 @@ export class MsgStore {
     // moves a cursor). Only an original addressed to the replying seat qualifies (original.to === message.from); ALL
     // broadcasts, group mail and other seats' mail are naturally excluded. A failed auto-ack is a warn, never a post
     // failure — the reply is already stored.
-    if (options.dedupe === true && message.replyTo !== undefined) {
+    const resolvedReplyTo = posted.replyTo ?? message.replyTo;
+    if (options.dedupe === true && resolvedReplyTo !== undefined) {
       try {
         // ③ 원문이 보관돼도 auto-ack 은 남는다 — 조회만 폴백(쓰기는 운영 원장).
-        const liveOriginal = this.getMessage(message.replyTo);
-        const original = liveOriginal ?? this.archivedMessagesWhere('id = ?', [message.replyTo], 1)[0] ?? null;
+        const liveOriginal = this.getMessage(resolvedReplyTo);
+        const original = liveOriginal ?? this.archivedMessagesWhere('id = ?', [resolvedReplyTo], 1)[0] ?? null;
         if (original !== null && original.to === message.from) {
-          if (liveOriginal !== null) this.ackMessage(message.from, message.replyTo, 'acked');
-          else { this.ackArchivedOriginal(message.from, message.replyTo, 'acked'); this.flushBells(); }
-          posted = { ...posted, autoAcked: message.replyTo };
+          if (liveOriginal !== null) this.ackMessage(message.from, resolvedReplyTo, 'acked');
+          else { this.ackArchivedOriginal(message.from, resolvedReplyTo, 'acked'); this.flushBells(); }
+          posted = { ...posted, autoAcked: resolvedReplyTo };
         }
       } catch (error) {
-        try { debug.log('msg', 'msg.post.auto-ack-failed', { msgId: posted.id, replyTo: message.replyTo, from: message.from, error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
+        try { debug.log('msg', 'msg.post.auto-ack-failed', { msgId: posted.id, replyTo: resolvedReplyTo, from: message.from, error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
         catch { /* observability is fail-open */ }
       }
     }
@@ -2035,18 +2095,25 @@ export class MsgStore {
     const to = canonicalMessageAddress(recipient);
     if (to === 'ALL') throw new Error('ALL is a topic, not a recipient');
     const arms = unreadArmsOn(this.db, to);
-    const intentSql = columnPresent(this.db, 'intent') ? 'm.intent' : 'NULL';
-    const needsAckSql = columnPresent(this.db, 'needs_ack') ? 'm.needs_ack' : 'NULL';
-    // A row without a stored intent reads the legacy kind the same way legacyIntent() does.
-    const actionable = `(COALESCE(${needsAckSql}, 0) = 1 OR COALESCE(${intentSql}, CASE
-        WHEN m.kind IN ('request', 'question', 'ask') THEN 'request' WHEN m.kind = 'decision' THEN 'decision'
-        WHEN m.kind IN ('alert', 'supervisor') THEN 'alert' ELSE 'info' END) IN ('request', 'decision', 'alert'))`;
+    // MAIL-INFO-AUTO-CONSUME — «needs this seat» = the consume rule's ack duty (mail-importance.yaml consume:): ack-required
+    // kinds always · consume-on-delivery kinds never · any other kind by needsAck or intent request/decision/alert.
+    const actionable = ackRequiredSql({ intent: columnPresent(this.db, 'intent'), needsAck: columnPresent(this.db, 'needs_ack') });
     const terminal = hasReceiptTable(this.db)
       ? `AND NOT EXISTS (SELECT 1 FROM msg_receipts r WHERE r.message_id = m.id AND r.recipient = ?
           AND r.state IN (${TERMINAL_RECEIPT_STATES.map(state => `'${state}'`).join(', ')}))`
       : '';
     return (this.db.query(`SELECT COUNT(*) AS count FROM (${arms.sql}) u JOIN msg_messages m ON m.id = u.id
       WHERE ${actionable} ${terminal}`).get(...arms.params, ...(terminal ? [to] : [])) as { count: number }).count;
+  }
+
+  /** MAIL-INFO-AUTO-CONSUME — «미확인» for boards (els ls badge · world lens): unread minus named information (info · report …). */
+  unconsumedUnreadCount(recipient: string): number {
+    const to = canonicalMessageAddress(recipient);
+    if (to === 'ALL') throw new Error('ALL is a topic, not a recipient');
+    const arms = unreadArmsOn(this.db, to);
+    const info = consumedByDeliverySql({ intent: columnPresent(this.db, 'intent'), needsAck: columnPresent(this.db, 'needs_ack') });
+    return (this.db.query(`SELECT COUNT(*) AS count FROM (${arms.sql}) u JOIN msg_messages m ON m.id = u.id WHERE NOT ${info}`)
+      .get(...arms.params) as { count: number }).count;
   }
 
   /**
@@ -2082,6 +2149,50 @@ export class MsgStore {
     // ③ UNION 팔(direct · ALL · group)을 탄다 — 기존 OR 술어(unreadWhereOn)는 커버 색인을 못 타고 전수 행을 훑는다.
     const arms = unreadArmsOn(this.db, to, after);
     return (this.db.query(`SELECT COUNT(*) AS count FROM (${arms.sql})`).get(...arms.params) as { count: number }).count;
+  }
+
+  /**
+   * MAIL-INFO-AUTO-CONSUME ③ — the backlog: unread mail to `recipient` (direct · ALL · group) that a delivery receipt would
+   * consume now (a named info · report · bulletin … kind that owes no ack). Dry by default — `apply` writes the compat ack row (= consumed) for each.
+   * Returns the rows (oldest first) so the caller can keep an undo file; an existing ack is never touched.
+   */
+  /** `only` = apply to exactly these ids (still re-checked inside the write) — the caller wrote them to its undo file first. */
+  consumeBacklog(recipient: string, opts: { apply?: boolean; only?: readonly number[] } = {}): Array<{ id: number; sender: string; kind: string | null }> {
+    const to = canonicalMessageAddress(recipient);
+    if (to === 'ALL' || to.startsWith('group:')) throw new Error('consume-backlog needs one seat');
+    if (!hasMessageAckTable(this.db)) return [];
+    // The same set a delivery receipt would consume now — named information kinds only (a kindless post is conversation).
+    const pred = consumedByDeliverySql({ intent: columnPresent(this.db, 'intent'), needsAck: columnPresent(this.db, 'needs_ack') });
+    const read = (): Array<{ id: number; sender: string; kind: string | null }> => {
+      const arms = unreadArmsOn(this.db, to);
+      return this.db.query(`SELECT m.id AS id, m.sender AS sender, m.kind AS kind FROM (${arms.sql}) u JOIN msg_messages m ON m.id = u.id
+        WHERE ${pred} ORDER BY m.id ASC`).all(...arms.params) as Array<{ id: number; sender: string; kind: string | null }>;
+    };
+    if (!opts.apply) return read();
+    const rows = this.db.transaction(() => {
+      const only = opts.only === undefined ? null : new Set(opts.only);
+      const found = only === null ? read() : read().filter(row => only.has(row.id));
+      const insert = this.db.query(`INSERT INTO msg_message_acks(message_id, recipient, status) VALUES (?, ?, 'acked') ON CONFLICT(message_id, recipient) DO NOTHING`);
+      for (const row of found) insert.run(row.id, to);
+      if (found.length > 0) this.queueBell(to, found.at(-1)!.id);
+      return found;
+    }).immediate();
+    if (rows.length > 0) this.emitLedgerEvent('ack');
+    return rows;
+  }
+
+  /** Undo of {@link consumeBacklog}: removes exactly these `acked` rows (a later `done` is kept). Returns how many went. */
+  unconsumeBacklog(recipient: string, ids: readonly number[]): number {
+    const to = canonicalMessageAddress(recipient);
+    if (!hasMessageAckTable(this.db) || ids.length === 0) return 0;
+    const removed = this.db.transaction(() => {
+      const del = this.db.query(`DELETE FROM msg_message_acks WHERE message_id = ? AND recipient = ? AND status = 'acked'`);
+      let n = 0;
+      for (const id of ids) n += del.run(id, to).changes;
+      return n;
+    }).immediate();
+    if (removed > 0) { this.queueBell(to, Math.max(...ids)); this.emitLedgerEvent('ack'); }
+    return removed;
   }
 
   unreadRecipients(): UnreadRecipient[] {
@@ -2222,13 +2333,18 @@ export function readUnreadMailBadgesOn(db: Database, recipients: Iterable<string
   const seats = [...new Set(recipients)];
   const out = new Map<string, UnreadMailBadge | null>(seats.map((seat) => [seat, null]));
   let failure: string | null = null;
+  // MAIL-INFO-AUTO-CONSUME — the els ls badge leaves out named information (info · report · bulletin … — consumed on delivery,
+  // never «미확인»); requests and kindless conversation still count. One schema probe per listing (the 5 ms line · #128692).
+  let pred: string;
+  try { pred = `NOT ${consumedByDeliverySql({ intent: columnPresent(db, 'intent'), needsAck: columnPresent(db, 'needs_ack') })}`; }
+  catch (error) { return { badges: out, error: error instanceof Error ? error.message : String(error) }; }
   for (const seat of seats) {
     let to: string;
     try { to = canonicalMessageAddress(seat); } catch { continue; /* a bad address only skips that seat */ }
     if (to === 'ALL') continue;
     try {
       const arms = unreadArmsOn(db, to);
-      const row = db.query(`SELECT COUNT(*) AS count, MIN(created_at) AS oldest_created_at FROM (${arms.sql})`)
+      const row = db.query(`SELECT COUNT(*) AS count, MIN(u.created_at) AS oldest_created_at FROM (${arms.sql}) u JOIN msg_messages m ON m.id = u.id WHERE ${pred}`)
         .get(...arms.params) as { count: number; oldest_created_at: string | null };
       out.set(seat, { count: row.count, oldestCreatedAt: row.oldest_created_at ?? null });
     } catch (error) {

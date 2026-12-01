@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIL-CLAUDE-OP-NOT-COACH, module: src/ux-sim/sim-world/supervisors/mail-claude-op-not-coach.ts }

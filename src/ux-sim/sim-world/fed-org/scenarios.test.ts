@@ -132,6 +132,8 @@ describe('fed-org registration', () => {
       // CONTEXT-BUS-FEDERATION (0.3.39 P0)
       'CTX-BUS-DECIDE@src/ux-sim/sim-world/fed-org/context-bus.ts', 'CTX-BUS-HQ-HANDOFF@src/ux-sim/sim-world/fed-org/context-bus.ts', 'CTX-BUS-RAW-CONTEXT@src/ux-sim/sim-world/fed-org/context-bus.ts',
       'CTX-BUS-LOOP-STATUS@src/ux-sim/sim-world/fed-org/context-bus.ts', 'CTX-BUS-FALLBACK@src/ux-sim/sim-world/fed-org/context-bus.ts',
+      'RELAY-ORIGIN-ID-TAG@src/ux-sim/sim-world/fed-org/relay-origin-id.ts',
+      'FED-DECISION-FENCE-AT-CUT@src/ux-sim/sim-world/fed-org/decision-fence-at-cut.ts',
     ]);
     expect(simWorldScenarios.map((s) => s.id)).toEqual(own.map((row: { id: string }) => row.id));
   });

@@ -1,0 +1,30 @@
+{
+  "id": "sim-world-memory-writer",
+  "name": "Memory sim world: writer death and resume device over D17",
+  "audience": "internal",
+  "checklistCells": [
+    "SIM-WORLD-MEMORY"
+  ],
+  "implementation": [
+    "src/ux-sim/sim-world/memory/lifecycle-devices.ts"
+  ],
+  "tests": [
+    "src/ux-sim/sim-world/memory/lifecycle-devices.test.ts"
+  ],
+  "target": "Runs a line-by-line batch writer on D17, kills the writer mid-write on a chosen line, and replays the batch on resume to check zero partial rows and zero duplicates (M16, M17).",
+  "inputs": [
+    "Batch lines",
+    "Death line (1-based)",
+    "Resume replay"
+  ],
+  "observations": [
+    "Committed rows",
+    "memory.writer-died and memory.write-deduped events"
+  ],
+  "entryCommands": [
+    "bun test src/ux-sim/sim-world/memory/lifecycle-devices.test.ts"
+  ],
+  "logsRecorded": "no",
+  "eventNames": [],
+  "recentUse": null
+}

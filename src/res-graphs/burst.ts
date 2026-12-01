@@ -102,15 +102,97 @@ export function receipt(root: string, row: Record<string, unknown>, now: Date): 
 }
 
 const LIVE: LeaseState[] = ['requested', 'active', 'draining'];
-export function liveLease(leases: Lease[], host: string): Lease | undefined { return leases.find(l => l.host === host && LIVE.includes(l.state)); }
+
+/** RES-LEASE-STALE-SUPERSEDE: true when a `requested` or `active` lease has passed its TTL / endsAt. */
+export function isLeaseExpired(lease: Lease, now: Date): boolean {
+  const nowMs = now.getTime();
+  if (lease.state === 'requested') {
+    const reqMs = Date.parse(lease.requestedAt);
+    return Number.isFinite(reqMs) && reqMs + lease.ttlMin * 60_000 <= nowMs;
+  }
+  if (lease.state === 'active') {
+    const endMs = lease.endsAt
+      ? Date.parse(lease.endsAt)
+      : Date.parse(lease.startedAt ?? lease.requestedAt) + lease.ttlMin * 60_000;
+    return Number.isFinite(endMs) && endMs <= nowMs;
+  }
+  return false;
+}
+
+/** True when `lease` is currently live (not stopped/failed, and when `now` is given, not past TTL). */
+export function isLeaseLiveAt(lease: Lease, now?: Date): boolean {
+  if (!LIVE.includes(lease.state)) return false;
+  return now ? !isLeaseExpired(lease, now) : true;
+}
+
+/** Pure helper: true when a new start/adopt on the same host may supersede an existing lease (unactivated or expired). */
+export function isLeaseSupersedeable(lease: Lease, now: Date): boolean {
+  if (lease.state === 'requested') return true;
+  if (lease.state === 'active' && isLeaseExpired(lease, now)) return true;
+  return false;
+}
+
+/** Auto-expire any `requested` leases past `requestedAt + ttlMin`. Returns the expired lease IDs. */
+export function expireStaleRequestedLeases(root: string, now: Date): string[] {
+  const leases = loadLeases(root);
+  const expiredIds: string[] = [];
+  for (const lease of leases) {
+    if (lease.state === 'requested' && isLeaseExpired(lease, now)) {
+      lease.state = 'stopped';
+      lease.stoppedAt = now.toISOString();
+      lease.note = 'auto-expired: requested past ttl';
+      expiredIds.push(lease.id);
+      receipt(root, { kind: 'lease-expired', lease: lease.id, host: lease.host, prevState: 'requested' }, now);
+    }
+  }
+  if (expiredIds.length > 0) saveLeases(root, leases);
+  return expiredIds;
+}
+
+export function liveLease(leases: Lease[], host: string, now?: Date): Lease | undefined {
+  return leases.find(l => l.host === host && isLeaseLiveAt(l, now));
+}
+
+function supersedeStaleOnHost(root: string, leases: Lease[], host: string, newLeaseId: string, now: Date): void {
+  for (const lease of leases) {
+    if (lease.state === 'requested' && isLeaseExpired(lease, now)) {
+      lease.state = 'stopped';
+      lease.stoppedAt = now.toISOString();
+      lease.note = 'auto-expired: requested past ttl';
+      receipt(root, { kind: 'lease-expired', lease: lease.id, host: lease.host, prevState: 'requested' }, now);
+    }
+  }
+  for (const lease of leases) {
+    if (lease.host !== host || !LIVE.includes(lease.state)) continue;
+    if (isLeaseSupersedeable(lease, now)) {
+      const prevState = lease.state;
+      lease.state = 'stopped';
+      lease.stoppedAt = now.toISOString();
+      lease.note = `superseded by ${newLeaseId}`;
+      receipt(root, { kind: 'lease-superseded', lease: lease.id, supersededBy: newLeaseId, host: lease.host, prevState }, now);
+    }
+  }
+}
+
+/** LEASE-ACTIVATION-STUCK (12-01 14:58): two ready-pool runs in one minute minted the same id (R-gcp2-20261126T1032 ×2) —
+ *  every update hit the first (already stopped) row, the second stayed «active» forever, and the route's due[0] drained it
+ *  every run, so no requested lease was ever activated. Ids are unique now: a minute stamp, then -2 · -3 … on a collision. */
+export function mintLeaseId(leases: readonly Lease[], prefix: 'L' | 'R', host: string, at: Date): string {
+  const base = `${prefix}-${host}-${at.toISOString().replace(/[-:]/g, '').slice(0, 13)}`;
+  const taken = new Set(leases.map(l => l.id));
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n += 1) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+}
 
 export function requestLease(root: string, input: { host: string; ttlMin: number; budgetUsd?: number | null; reason: string; requester: string; ratePerHourUsd?: number | null }, now: Date): Lease {
   if (!input.reason.trim()) throw new Error('lease needs --reason');
   if (!(input.ttlMin > 0 && input.ttlMin <= 24 * 60)) throw new Error('ttl must be within (0, 24h]');
   const leases = loadLeases(root);
-  const open = liveLease(leases, input.host);
+  const newId = mintLeaseId(leases, 'L', input.host, now);
+  supersedeStaleOnHost(root, leases, input.host, newId, now);
+  const open = liveLease(leases, input.host, now);
   if (open) throw new Error(`${input.host} already has lease ${open.id} (${open.state})`);
-  const lease: Lease = { id: `L-${input.host}-${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}`, host: input.host, ttlMin: input.ttlMin,
+  const lease: Lease = { id: newId, host: input.host, ttlMin: input.ttlMin,
     budgetUsd: input.budgetUsd ?? null, reason: input.reason, requester: input.requester, state: 'requested', requestedAt: now.toISOString(),
     ratePerHourUsd: input.ratePerHourUsd ?? null };
   saveLeases(root, [...leases, lease]);
@@ -123,9 +205,11 @@ export function adoptLease(root: string, input: { host: string; startedAt: strin
   const start = Date.parse(input.startedAt); const end = Date.parse(input.endsAt);
   if (Number.isNaN(start) || Number.isNaN(end) || end <= start) throw new Error('adopt needs --started-at < --ends-at (ISO)');
   const leases = loadLeases(root);
-  const open = liveLease(leases, input.host);
+  const newId = mintLeaseId(leases, 'L', input.host, new Date(start));
+  supersedeStaleOnHost(root, leases, input.host, newId, now);
+  const open = liveLease(leases, input.host, now);
   if (open) throw new Error(`${input.host} already has lease ${open.id} (${open.state})`);
-  const lease: Lease = { id: `L-${input.host}-${new Date(start).toISOString().replace(/[-:]/g, '').slice(0, 13)}`, host: input.host,
+  const lease: Lease = { id: newId, host: input.host,
     ttlMin: Math.round((end - start) / 60_000), budgetUsd: input.budgetUsd ?? null, reason: input.reason, requester: input.requester, state: 'active',
     requestedAt: new Date(start).toISOString(), startedAt: new Date(start).toISOString(), endsAt: new Date(end).toISOString(), adopted: true,
     ratePerHourUsd: input.ratePerHourUsd ?? null };
@@ -136,20 +220,23 @@ export function adoptLease(root: string, input: { host: string; startedAt: strin
   return lease;
 }
 
-/** The requester says it is done → the graph drains on its next tick. */
+/** The requester says it is done → the graph drains on its next tick. A lease never started (requested) is cancelled at once:
+ *  nothing runs to drain, and «requested ⊕ done» used to be activated anyway (dueLeases) — the VM the requester gave back. */
 export function markRequesterDone(root: string, hostOrId: string, now: Date): Lease {
   const leases = loadLeases(root);
   const lease = leases.find(l => (l.id === hostOrId || l.host === hostOrId) && LIVE.includes(l.state));
   if (!lease) throw new Error(`no live lease for ${hostOrId}`);
   lease.requesterDone = true;
+  if (lease.state === 'requested') { lease.state = 'stopped'; lease.stoppedAt = now.toISOString(); lease.note = 'cancelled before start'; }
   saveLeases(root, leases);
-  receipt(root, { kind: 'lease-stop-requested', lease: lease.id, host: lease.host }, now);
+  receipt(root, { kind: lease.state === 'stopped' ? 'lease-cancelled' : 'lease-stop-requested', lease: lease.id, host: lease.host }, now);
   return lease;
 }
 
 export function updateLease(root: string, id: string, patch: Partial<Lease>): Lease {
   const leases = loadLeases(root);
-  const lease = leases.find(l => l.id === id);
+  // a duplicated id (legacy rows before mintLeaseId): the live row is the one the graph is working on
+  const lease = leases.find(l => l.id === id && LIVE.includes(l.state)) ?? leases.find(l => l.id === id);
   if (!lease) throw new Error(`unknown lease ${id}`);
   Object.assign(lease, patch);
   saveLeases(root, leases);
@@ -163,11 +250,12 @@ export function spentUsd(lease: Lease, now: Date): number | null {
 
 export type DueAction = { action: 'activate'; lease: Lease } | { action: 'drain'; lease: Lease; why: 'ttl' | 'requester-done' | 'budget' | 'draining' };
 
-/** What the lease graph must do now, oldest first. Draining leases re-fire every 5 min (a new key) until stopped. */
+/** What the lease graph must do now, in route order (see the sort). Auto-expires stale requested leases past TTL. Draining leases re-fire every 5 min (a new key) until stopped. */
 export function dueLeases(root: string, now: Date): DueAction[] {
+  expireStaleRequestedLeases(root, now);
   const out: DueAction[] = [];
   for (const lease of loadLeases(root)) {
-    if (lease.state === 'requested') out.push({ action: 'activate', lease });
+    if (lease.state === 'requested') { if (!lease.requesterDone) out.push({ action: 'activate', lease }); }
     else if (lease.state === 'draining') out.push({ action: 'drain', lease, why: 'draining' });
     else if (lease.state === 'active') {
       const spent = spentUsd(lease, now);
@@ -176,7 +264,11 @@ export function dueLeases(root: string, now: Date): DueAction[] {
       else if (lease.budgetUsd != null && spent != null && spent >= lease.budgetUsd) out.push({ action: 'drain', lease, why: 'budget' });
     }
   }
-  return out;
+  // The route takes due[0]: money first (a budget hit), then the newest request (someone is waiting on it — an old drain
+  // or a forgotten request never holds a fresh one behind it), then the other drains oldest first.
+  const rank = (d: DueAction): number => d.action === 'drain' && d.why === 'budget' ? 0 : d.action === 'activate' ? 1 : 2;
+  return out.map((d, i) => ({ d, i })).sort((a, b) => rank(a.d) - rank(b.d)
+    || (a.d.action === 'activate' && b.d.action === 'activate' ? Date.parse(b.d.lease.requestedAt) - Date.parse(a.d.lease.requestedAt) : a.i - b.i)).map(x => x.d);
 }
 
 export function dueKey(due: DueAction[], now: Date): string {
@@ -189,7 +281,7 @@ export function staleHosts(root: string, hosts: readonly string[], maxAgeDays: n
   const ready = loadReady(root); const leases = loadLeases(root);
   const out: Array<{ host: string; why: string }> = [];
   for (const host of hosts) {
-    if (liveLease(leases, host)) continue;
+    if (liveLease(leases, host, now)) continue;
     const row = ready[host];
     if (!row) out.push({ host, why: 'never verified' });
     else if (row.state !== 'ready') out.push({ host, why: `last ${row.state} ${row.verifiedAt}` });
@@ -213,12 +305,12 @@ export function markReady(root: string, host: string, state: ReadyRow['state'], 
   return row;
 }
 
-/** The status board row block (one line per burst host) — `{root}/BOARD.md`. */
+/** The status board row block (one line per burst host) — `{root}/BOARD.md` (zero ghost leases). */
 export function writeBoard(root: string, now: Date): void {
   const ready = loadReady(root); const leases = loadLeases(root);
   const lines = [`# RES burst pool (graph-written ${now.toISOString()})`, '', '| host | ready | verified | lease |', '|---|---|---|---|'];
   for (const host of BURST_HOSTS) {
-    const r = ready[host]; const l = liveLease(leases, host);
+    const r = ready[host]; const l = liveLease(leases, host, now);
     const fresh = r && r.state === 'ready' && now.getTime() - Date.parse(r.verifiedAt) <= READY_MAX_AGE_DAYS * 86_400_000;
     lines.push(`| ${host} | ${r ? (fresh ? 'ready' : r.state === 'ready' ? 'stale' : r.state) : 'never'} | ${r?.verifiedAt ?? '—'} | ${l ? `${l.id} ${l.state}${l.endsAt ? ` →${l.endsAt}` : ''}` : '—'} |`);
   }

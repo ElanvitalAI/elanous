@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elanous.ai/schemas/hand.schema.json",
+  "title": "Hand kind capability declaration",
+  "description": "Schema for graphs/hands/<kind>.yaml declarations (docs/conductor/HAND-CONTRACT.md §1b). Orchestrators read capabilities only, never branch on kind name.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "transport", "binary", "auth", "capabilities", "limits"],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "minLength": 1
+    },
+    "transport": {
+      "type": "string",
+      "enum": ["claude-stream-json", "codex-app-server", "acp", "pty"]
+    },
+    "binary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "unmodified"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "unmodified": { "const": true }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "relay"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["own-login", "api-key"] },
+        "relay": { "const": "never" }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessions", "turns", "approvals", "streaming", "subagents", "context", "usage"],
+      "properties": {
+        "sessions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resume", "fork"],
+          "properties": {
+            "resume": { "type": "boolean" },
+            "fork": { "type": "boolean" }
+          }
+        },
+        "turns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["steer", "interrupt", "rollback"],
+          "properties": {
+            "steer": { "type": "boolean" },
+            "interrupt": { "type": "boolean" },
+            "rollback": { "type": "boolean" }
+          }
+        },
+        "approvals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["runtimeRequests", "decisions"],
+          "properties": {
+            "runtimeRequests": { "type": "boolean" },
+            "decisions": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "enum": ["allow", "deny", "allow-always"] }
+            }
+          }
+        },
+        "streaming": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["textDelta", "toolEvents", "commandOutput"],
+          "properties": {
+            "textDelta": { "type": "boolean" },
+            "toolEvents": { "type": "boolean" },
+            "commandOutput": { "type": "boolean" }
+          }
+        },
+        "subagents": { "type": "boolean" },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["window", "compaction"],
+          "properties": {
+            "window": { "const": "model" },
+            "compaction": { "const": "provider" }
+          }
+        },
+        "usage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tokens", "limitSignal", "resetAt"],
+          "properties": {
+            "tokens": { "type": "boolean" },
+            "limitSignal": { "type": "string", "enum": ["structured", "none"] },
+            "resetAt": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["windows"],
+      "properties": {
+        "windows": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["five_hour", "weekly"] }
+        }
+      }
+    }
+  }
+}

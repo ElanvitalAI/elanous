@@ -1,0 +1,146 @@
+# LLM-ROUTING-POLICY-PACK · accounts (대표 12-01 08:0x «이 모든 정책이 yaml 로 정리되나요? 구독, 구현, 저작 간 유로 정책, 구독 소진 정책,
+# fallback, 구성 비율 등» → «구현»). One of three files of ONE pack (graphs/policies/llm/):
+#   accounts.yaml  who pays — subscription windows · credits · budgets · floors · account order · levels · phases · overrides ·
+#                  the Claude account table · the agy (Antigravity) quota groups          ← this file
+#   uses.yaml      what each use (implement · review · author · judge · loop-voice) runs first, its fallback chain, its mix,
+#                  how it pays and what happens when every step is out
+#   hands.yaml     the hand runtime allocation: difficulty → worker kind (runtime) → model · difficulty thresholds · hot files ·
+#                  the Claude hand runtime (launch · route · fuel · scale)
+# ONE reader: src/kit/resource-facts/llm-pack.ts (compose · lint · show). Every consumer asks it — the llm-accounts decision
+# (kit/resource-facts/llm-accounts.ts), the review mix (kit/review-mix), the goal author (kit/authoring-llm), Claude hands
+# (kit/claude-hands), DSP's worker-kind route (kit/dispatch) and the hand model by difficulty (seat/model-by-difficulty).
+# R&R: LLM 배분 A = GUARDIAN (graphs/policies/liaison-map.yaml rnr «LLM 배분» rights: this pack = the guardian's action rights).
+# `eln llm policy show` (one table) · `eln llm policy lint` · `eln policy show|lint|explain llm-accounts` (the decision detail).
+#
+# Moved here unchanged (12-01): graphs/policies/llm-accounts.yaml (providers · fallback · levels · phases · overrides — hand_models
+# went to hands.yaml) ⊕ graphs/policies/claude-hands.yaml home_rule · accounts. The old paths are thin aliases for one release.
+#
+# Layers (lowest → highest): code defaults < legacy config keys (llm.codexQuotaPolicy · llm.codexCreditAccounts ·
+# llm.codexAccountRotationThresholdPercentByAccount · llm.grokWeeklyCapPct · llm.openrouter.fallbackModel — read only
+# when this pack is absent or invalid) < THIS PACK (versioned) < the live overlay <state>/resource-facts/llm-accounts.yaml
+# (same shape as the composed llm-accounts view, partial · OP/guardian edit it; takes effect on the next read) — then, per
+# decision: phase & levels (guardian 연료관 ledger fact `llm-state`) and overrides (ledger `llm-override`, ranked CEO > safety >
+# OP > guardian auto; each one expires). `eln policy override set|ls|clear`.
+version: 1
+providers:
+  # Every provider says the same things, per account (= one subscription window or one prepaid balance):
+  #   subscription_cap_percent  rotate away at this used % of the window (null = no window — prepaid only)
+  #   credits                   go on with paid credits once the window is full? true | false | until_reset
+  #                             (until_reset = yes, but only while the window stays full — back to subscription at reset)
+  #   daily_credit_budget       SAFETY: spent today ≥ this → credits stop (credit level L2) — in the provider's unit
+  #   credit_floor              SAFETY: balance ≤ this → credits stop (credit level L3) — in the provider's unit
+  #   uses                      what it may serve (implementation · review · judge · chat · authoring) — absent = everything ·
+  #                             a use set to `credits_first` = that use PAYS only with credits here (AUTHORING-PAYS-CREDITS ↓)
+  #   homes                     KEYS-PROACTIVE-REFRESH: CLI credential homes (CODEX_HOME) holding this account's login — the
+  #                             guardian 열쇠지기 refreshes each before its access token expires (HQ lists them in the overlay)
+  # per provider: order (who is used first) · credit_order (by_balance_desc = most credit left first · listed = order)
+  openai-codex:                      # unit: codex credits
+    order: [team, third, default]
+    credit_order: by_balance_desc
+    # AUTHORING-PAYS-CREDITS (대표 12-01 07:5x «지금 codex 가 저작에 쓰이고 있어서 구독 소진율이 올라가고 있다 · 저작에 쓰이는 codex 는
+    # credit 을 쓰는 것으로»). `uses.authoring: credits_first` on every account — an authoring call goes ONLY to an account whose
+    # window is already full (L3 → the server bills credits), the expiring credits first, then the most credit left; authoring only
+    # (the `credits` rule stays for every other use). None can (no full window · daily_credit_budget · credit_floor · a credits_deny
+    # override) → uses.yaml author fallback (agy → claude), never a subscription window. Observe: `elanous logs --category
+    # authoring-llm` (event pay · pay=credit|acp|subscription · account) · `eln usage` «오늘 저작».
+    accounts:
+      team: { subscription_cap_percent: 100, credits: false, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
+      third: { subscription_cap_percent: 100, credits: false, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
+      default: { subscription_cap_percent: 100, credits: true, daily_credit_budget: 30000, credit_floor: 2000, uses: { authoring: credits_first } }
+  grok:                              # weekly subscription window
+    # The weekly window counts as full at this used % (CEO 11-11: grok fallback is not used at ≥ 70 %).
+    weekly_cap_percent: 80   # 대표 12-01 23:2x «grok 은 80% 이상 못씁니다»
+    accounts:
+      default: { subscription_cap_percent: 80, credits: false }
+  zai:                               # GLM coding plan: a 5-hour and a weekly window
+    accounts:
+      plan-5h: { subscription_cap_percent: 95, credits: false, uses: { review: false } }
+      plan-week: { subscription_cap_percent: 100, credits: false, uses: { review: false } }
+  openrouter:                        # unit: US dollars (prepaid · auto top-up)
+    fallback_model: openrouter/openai/gpt-6-luna
+    accounts:
+      # OR-HANDS-FIRST-CLASS (대표 12-01 17:1x «하루 50$ 정책 풉니다. 하루 300$ 도 괜찮습니다.»): daily budget 50 → 300 USD · floor 5 kept.
+      default: { subscription_cap_percent: null, credits: true, daily_credit_budget: 300, credit_floor: 5 }
+# The fallback chain after the codex rotation (steps of src/oauth/fallback-chain.ts FALLBACK_STEPS), in order. codex-credits
+# = an account allowed above goes on with paid credits before anything external (dropped while no account may).
+# Live 11-27: llm.fallbackChain [openrouter] with codexQuotaPolicy=credits — the same order, now stated in one place.
+fallback: [codex-credits, openrouter]
+levels:
+  # A resource stays at least this long in a level before it may move again (no flapping around a watermark).
+  dwell_min: 15
+  # Watermarks on the REMAINING share of the subscription window (cap − used). Enter a level when remaining drops
+  # below `below`; leave it only once remaining is back at or above `exit_at` (exit_at > below = hysteresis).
+  # L3 = exhausted (remaining ≤ 0 or the provider said quota reached).
+  watermarks:
+    L1: { below: 30, exit_at: 35 }
+    L2: { below: 10, exit_at: 15 }
+    L3: { exit_at: 5 }
+  # Actions per level of a subscription account: demote (route later) · skip (not routed) · tier_down (one model tier
+  # down for new cells) · credits_deny · credits_allow · fallback:<n> (start the fallback chain at step n) · mode:<phase>.
+  actions:
+    L1: [demote]
+    L2: [demote, tier_down]
+    L3: [skip]
+  # Actions per level of a credit balance (<provider>:<account>:credits). These are the safety hard stops.
+  credit_actions:
+    L2: [credits_deny]
+    L3: [credits_deny]
+# Named phases (modes). The guardian 연료관 evaluates them top → bottom on every tick and usage event; the first whose
+# `when` all hold wins (dwell_min applies to phase changes too); none = normal. `set` = what the phase changes.
+# requires_ceo: entering it spends money no YAML budget bounds → a decision card to 대표, never automatic.
+phases:
+  - name: maintenance
+    when: [maintenance_window]
+    set: { implementation: throttled }
+    why: guardian maintenance window — review/judging only, implementation throttled
+  - name: fallback-openrouter
+    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3', 'openai-codex:default>=L3', 'openai-codex:default:credits>=L2']
+    set: { skip: ['openai-codex:team', 'openai-codex:third', 'openai-codex:default'], fallback_index: 1 }
+    why: every codex subscription full and default credits at budget/floor — OpenRouter carries the work
+  - name: credits-default
+    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3', 'openai-codex:default>=L3']
+    set: { credits: { 'openai-codex:default': true } }
+    why: every codex subscription full — default goes on with paid credits (bounded by its daily budget and floor)
+  - name: subscription-tight
+    when: ['openai-codex:team>=L3', 'openai-codex:third>=L3']
+    set: {}
+    why: team and third full — default carries codex work on its subscription
+overrides:
+  # An override without `until` expires after this many hours (or at its `until_event`, e.g. reset:openai-codex:team).
+  default_hours: 24
+
+# The Claude account table (was claude-hands.yaml home_rule · accounts) — the ONE list: Claude hands (hands.yaml claude_code) and
+# Claude ACP reviews (uses.yaml review · claude_pool) both read it.
+# Account homes (CLAUDE_CONFIG_DIR). One login per directory: the CLI keeps the login bound to the directory's path, so a home
+# never moves once logged in. default = the coordinators' own login (never a hand's) · a named account = its own home.
+# Login (대표 confirms first · Claude OP via Aside): `CLAUDE_CONFIG_DIR=<home> claude` → /login in that pane. Secrets never printed.
+#   hands       true = the account's subscription feeds Claude hands
+#   review      true = the account may run Claude ACP reviews (the pool the review mix picks from)
+#   reset_hint  weekday the seven_day window resets (mon … sun) — a HINT only: the account's own CLI rate_limit_event
+#               resetsAt is canonical. 대표: three subscriptions reset Mon · Wed · Fri. A home with no login is skipped.
+claude:
+  home_rule:
+    default: '~/.claude'
+    named: '~/.claude-{account}'
+  accounts:
+    default: { hands: false, review: true }
+    third: { hands: true, review: true }
+
+# agy (Antigravity CLI · personal Google login · 대표 11-30 «개인 로그인») quota groups. One login carries two model groups, each with
+# a 5-hour and a weekly window (12-01 measured: the GEMINI group and the CLAUDE group run out separately).
+#   models      model id prefixes billed to the group
+#   windows     five_hour · weekly: stop_at = used share (0–1) at or over which the group takes no new turn
+#   source      where «used» comes from, in order: usage = `agy /usage` (the CLI's own numbers) · error = the quota/limit text of a
+#               failed turn (blocked until the stated reset, else block_min) — never a guess
+# A blocked group → the use's next fallback step (uses.yaml). gemini = review (gemini-acp) · author (agy gemini-4-carbon) · HAND-AGY.
+agy:
+  block_min: 60
+  groups:
+    gemini:
+      models: [gemini-]
+      windows: { five_hour: { stop_at: 0.95 }, weekly: { stop_at: 0.95 } }
+      source: [usage, error]
+    claude:
+      models: [claude-, opus, sonnet, haiku]
+      windows: { five_hour: { stop_at: 0.95 }, weekly: { stop_at: 0.95 } }
+      source: [usage, error]

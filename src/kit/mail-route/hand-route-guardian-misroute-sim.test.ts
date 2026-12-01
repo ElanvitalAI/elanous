@@ -66,22 +66,28 @@ async function postThroughEntrance(s: MsgStore, r: Real, to: string, block: stri
   return { id: m.id, to: m.to };
 }
 
-test('replay: the nine live ✋ → TC (both engines) · posted to OP they still land at TC (the hand\'s coordinator)', async () => {
+// AUTHOR-RESOLVE (12-01): a DEPENDENCY_WAIT read as run state / a coordinator's call now goes to the chief of staff's fixed answer
+// (hand-routes.yaml refineKeep · steward-mail-queue dependency-wait) — still never GUARDIAN; the other codes stay with TC.
+const EXPECTED_RUNG: Readonly<Record<number, string>> = {
+  203970: 'COS', 204051: 'COS', 204113: 'COS', 204182: 'COS', 204216: 'TC', 204425: 'TC', 204672: 'COS', 204737: 'COS', 204860: 'COS',
+};
+test('replay: the nine live ✋ → their rung (both engines) · posted to OP they land at the same rung · never GUARDIAN', async () => {
   const s = store();
   try {
     for (const r of NINE) {
+      const want = EXPECTED_RUNG[r.id];
       const a = await routeHandMail({ from: r.seat, to: 'TC', body: body(r), refs: refsOf(r, `blk-${r.id}`) }, classifierFor(r), { table: TABLE, parentOf });
-      expect([r.id, a?.to]).toEqual([r.id, 'TC']);
-      expect([r.id, (await postThroughEntrance(s, r, 'TC', `blk-${r.id}`)).to]).toEqual([r.id, 'TC']);
-      expect([r.id, (await postThroughEntrance(s, r, 'OP', `blk-op-${r.id}`)).to]).toEqual([r.id, 'TC']);
+      expect([r.id, a?.to ?? 'TC']).toEqual([r.id, want]);
+      expect([r.id, (await postThroughEntrance(s, r, 'TC', `blk-${r.id}`)).to]).toEqual([r.id, want]);
+      expect([r.id, (await postThroughEntrance(s, r, 'OP', `blk-op-${r.id}`)).to]).toEqual([r.id, want]);
     }
     expect(s.db.query("SELECT COUNT(*) AS n FROM msg_messages WHERE recipient = 'GUARDIAN'").get()).toEqual({ n: 0 });
   } finally { s.close(); }
 });
 
-test('narrow env rule: a `guardian` pick below rootMinProbability (0.65) is unclear → stays with TC; at 0.65 it goes to GUARDIAN', async () => {
+test('narrow env rule: a `guardian` pick below rootMinProbability (0.65) is unclear → the reason\'s own rung (DEPENDENCY_WAIT → COS); at 0.65 it goes to GUARDIAN', async () => {
   const at = (p: number): Real => ({ ...RESOURCE[0]!, p });
-  expect((await routeHandMail({ from: 'TC-H-CX-2', to: 'TC', body: body(at(0.64)), refs: refsOf(at(0.64), 'b') }, classifierFor(at(0.64)), { table: TABLE, parentOf }))?.to).toBe('TC');
+  expect((await routeHandMail({ from: 'TC-H-CX-2', to: 'TC', body: body(at(0.64)), refs: refsOf(at(0.64), 'b') }, classifierFor(at(0.64)), { table: TABLE, parentOf }))?.to).toBe('COS');
   expect((await routeHandMail({ from: 'TC-H-CX-2', to: 'TC', body: body(at(0.65)), refs: refsOf(at(0.65), 'b') }, classifierFor(at(0.65)), { table: TABLE, parentOf }))?.to).toBe('GUARDIAN');
   // a structured resource code is not gated: PROVIDER_ERROR → GUARDIAN with no classifier at all
   expect((await routeHandMail({ from: 'TC-H-CX-2', to: 'TC', body: 'x', refs: ['block:b', 'reason:PROVIDER_ERROR'] }, null, { table: TABLE, parentOf }))?.to).toBe('GUARDIAN');
@@ -96,7 +102,7 @@ test('defaultOwner coordinator never moves a ✋ up or sideways: TC → OP keeps
 });
 
 describe.each(SEEDS)('seed %i', (seed) => {
-  test('scene 1 · TC-domain ✋ → TC (engine A = pure route · engine B = entrance into a ledger)', async () => {
+  test('scene 1 · TC-domain ✋ → its rung, never GUARDIAN (engine A = pure route · engine B = entrance into a ledger)', async () => {
     const r0 = rng(seed);
     const s = store();
     try {
@@ -105,7 +111,8 @@ describe.each(SEEDS)('seed %i', (seed) => {
         const to = pick(r0, ['TC', 'OP'] as const);
         const a = await routeHandMail({ from: r.seat, to, body: body(r), refs: refsOf(r, `blk-${seed}-${i}`) }, classifierFor(r), { table: TABLE, parentOf });
         const b = await postThroughEntrance(s, r, to, `blk-${seed}-${i}`);
-        expect([r.id, to, a?.to, b.to]).toEqual([r.id, to, 'TC', 'TC']);
+        const want = EXPECTED_RUNG[r.id];
+        expect([r.id, to, a?.to ?? to, b.to]).toEqual([r.id, to, want, want]);
       }
     } finally { s.close(); }
   });

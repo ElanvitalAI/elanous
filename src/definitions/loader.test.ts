@@ -10,9 +10,9 @@ function fixture(text: string, name = 'definition.yaml'): string {
   return path;
 }
 describe('definition loader', () => {
-  test('existing land-steward definition remains valid', () => {
+  test('existing land body definition (absorbed land-steward · train-manager/land-graph) remains valid', () => {
     const root = resolve(import.meta.dir, '../..');
-    const result = loadDefinition(join(root, 'graphs/loop-agents/land-steward/agent.yaml'), { triggersDir: join(root, 'graphs/triggers') });
+    const result = loadDefinition(join(root, 'graphs/loop-agents/train-manager/land-graph/agent.yaml'), { triggersDir: join(root, 'graphs/triggers') });
     expect(result.errors).toEqual([]);
     expect(result.value).toBeDefined();
   });

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SIM-INIT-FROM-AGENT, module: src/ux-sim/sim-world/supervisors/sim-init-from-agent.ts }

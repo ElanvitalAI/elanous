@@ -17,7 +17,7 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [review-loop.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate]
+    node_kinds: [review-loop.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, loop-scale-out.dispatch]
     facts: []
   provides:
     agent: review-loop
@@ -28,8 +28,14 @@ identity:
   address: REVIEW-LOOP
   rank: supervisor
   soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+rights: { profile: coordinator }
 supervisor:
-  duty: veto                        # org duty «veto» → the judge seat (판정국 · security-4 · waiver cards)
+  duty: escalation-parent           # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 «JUD 탭 0»): L0 = OP (waiver cards · incidents) — was «veto» → the JUD tab
+# LOOP-AGENT-SPACE (대표 12-01 10:5x «JUD 스페이스 정리»): 판정국 탭 0 — the review loop's row and view tab live in SUP (guardian form).
+space: SUP
 # v2 card fields that live only here — graphs/loop-agents/review-loop/goal.yaml is GENERATED from this file
 card:
   name: 리뷰 루프
@@ -49,7 +55,7 @@ card:
     - 착지 그래프 원장이 바뀌면 (review-required 행)
     - 5분마다 (max_wait 5분 · 진행 중 리뷰 정리·슬롯 하트비트)
   voice_role: coordinator
-  fallback_seat: JUD
+  fallback_seat: OP                  # JUD 탭 은퇴(12-01) — L0 = OP
 goal: "review-required 로 기다리는 PR 마다 리뷰가 돌고 있거나 결과가 있다 · 리뷰어가 모두 막힌 PR 은 판정국 카드가 나가 있다"
 policies:   # tier ① — the loop numbers (the kind reads them through pn())
   overload_streak_max: 2      # 같은 리뷰어 과부하 연속 2회 → 다른 반쪽 (대표 11-11 «Terra 가 같은 head 에서 과부하로 2회 실패하면»)
@@ -62,6 +68,19 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   escalate_after_min: 60
   heartbeat_every_min: 5
   subject_lost_ticks: 3       # 착지 그래프 원장을 이 틱 수만큼 못 읽으면 → 읽기 실패 사건
+  # REVIEW-SCALE-OUT (대표 12-01 17:4x «원격 머신 포함해서 리뷰 루프도 스케일 · 수호자와 연계 · 판정과 마찬가지로»): the shared
+  # scale-out executor (kit/loop-scale-out) — one capsule per PR@head · host room ⊕ budget = GUARDIAN · review slot cap
+  # (graphs/policies/stage-slots.yaml review floor..ceiling ⊕ per_reviewer_slots) bounds the concurrent reviews.
+  scale_queue_age_target_min: 10
+  scale_max_parallel: 8       # = stage-slots review ceiling (the guardian's cap stays the binding bound under it)
+  scale_per_host: 4
+  scale_lease_ttl_min: 2
+scale:
+  queue_age_target_min: $policies.scale_queue_age_target_min
+  max_parallel: $policies.scale_max_parallel
+  per_host: $policies.scale_per_host
+  shard_by: pr+head
+  lease_ttl_min: $policies.scale_lease_ttl_min
 kpis:
   - { name: review_waiting, at_most: $policies.review_waiting_max, unit: "건" }
 done_when:
@@ -83,7 +102,7 @@ soul:
     - "PR 을 올린 손 자리 (보안 필수 지적)"
 wake:
   registered_as: review-loop-agent
-  owner: JUD                  # the trigger's exception-card owner = the L0 (duty veto) — its row sits in JUD's space
+  owner: OP                   # the trigger's exception-card owner = the L0 (OP · JUD tab closed 12-01)
   trigger:
     condition:
       predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/land-graph/ledger.jsonl"}]}
@@ -100,18 +119,22 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
     - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    # REVIEW-SCALE-OUT (대표 12-01 17:4x): the scale-out dispatch after finish — observe ok and observe error both reach it (finish → scale)
+    - { node_id: scale, kind: loop-scale-out.dispatch, max_visits: 1 }
     - { node_id: done, kind: gate }
   edges:
     - { from: observe, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
     - { from: act, on: outcome, map: { ok: learn } }
     - { from: learn, on: outcome, map: { ok: judge } }
     - { from: judge, on: outcome, map: { ok: finish } }
-    - { from: finish, on: outcome, map: { ok: done } }
+    - { from: finish, on: outcome, map: { ok: scale } }
+    - { from: scale, on: outcome, map: { ok: done, error: done } }
 voice:   # «리뷰 뭐 밀렸어?» — one LLM turn when spoken to · facts = PR ids and counts only
   channel: loop:review-loop
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
   mail: l0-only
   per_hour_max: 4
+  model: luna-openrouter   # 대표 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서» — 상 등급 7 중 3 = luna · 4 = grok
 memory:
   knowhow: knowhow.md
 budget:

@@ -355,19 +355,31 @@ export function resolveTurnTypeaheadHandoff(state: TurnTypeaheadState): TurnType
   return dequeueTurnTypeaheadHandoff(state).handoff;
 }
 
+/** 슬래시 명령 줄(/model … · /provider …)과 ! 셸 줄 — 명령이지 문장이 아니므로 턴 안 steer 주입이 될 수 없다. */
+const isSlashCommandText = (text: string): boolean => /^\s*[\/!]/.test(String(text ?? ''));
+
 /**
  * ★ ***대기 큐를 «통째로» 비우고 그 내용을 낸다*** — `B3`(턴 «안» 주입)의 공급원. 순수.
  *
  * ⛔ 「비우면서 돌려준다」가 계약이다 — 안 비우면 같은 발화가 다음 루프 경계에서 «또» 들어간다.
  * ⚠️ 버퍼(치던 중인 초안)는 «건드리지 않는다» — 그건 아직 제출되지 않은 글이다.
+ * ⛔ 슬래시 명령 줄은 절대 턴 «안» 주입에 들어가지 않는다(실측 «Steer applied» — /model 이
+ *    steer 텍스트로 모델에 들어갔다): 큐에 남겨 턴 종료 Enter(dequeue → composer)로만 나간다.
  */
 export function drainTurnTypeaheadQueue(
   state: TurnTypeaheadState,
 ): { state: TurnTypeaheadState; drained: string[] } {
   if (state.queuedSubmissions.length === 0) return { state, drained: [] };
+  const kept = state.queuedSubmissions.filter(text => isSlashCommandText(text));
+  if (kept.length === 0) {
+    return {
+      state: { ...withoutIds(state), queuedSubmissions: [] },
+      drained: [...state.queuedSubmissions],
+    };
+  }
   return {
-    state: { ...withoutIds(state), queuedSubmissions: [] },
-    drained: [...state.queuedSubmissions],
+    state: { ...withoutIds(state), queuedSubmissions: kept },
+    drained: state.queuedSubmissions.filter(text => !isSlashCommandText(text)),
   };
 }
 

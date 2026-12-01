@@ -5,19 +5,19 @@
 //   ① parseReviewMixPolicy / loadReviewMixPolicy — weights · sticky key · reviewer flags · block rule · fallback · forbid (GLM refused)
 //   ② mixSlot                                    — PR number → its reviewer by weight (gcd-reduced · same PR = same reviewer)
 //   ③ pickClaudeAccount                          — the Claude pool: reset-nearest first · skip unlogged / rejected / overage / ≥ stop_at
-//   ④ decideReviewer                             — primary by slot → the other half when blocked → grok when both are → none
+//   ④ decideReviewer                             — primary by slot → the other weighted reviewers → `when_blocked` in order → none
 //   ⑤ reviewerFingerprint                        — `reviewer=<r> · mix=… · slot=… · pr=…` carried by every saved result
 //
 // 세 얼굴: 관측 = Decision.line (one line, every skip with its reason) ⊕ fingerprint in the saved result · 판단 근거 = the YAML ⊕
 //          codex level ⊕ Claude samples ⊕ grok usage · 수복과 인계 = blocked → other half → grok → none (waiver path) · never GLM.
-import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
+import { llmPackView, readPolicyDoc } from '../resource-facts/llm-pack.js';
 import { WEEKDAYS, type ClaudeHandsPolicy, type FuelSample, type Weekday } from '../claude-hands/index.js';
 
-export type MixReviewer = 'terra' | 'claude-acp';
+export type MixReviewer = 'terra' | 'claude-acp' | 'gemini-acp';
 export type Reviewer = MixReviewer | 'grok';
-export const MIX_REVIEWERS: readonly MixReviewer[] = ['terra', 'claude-acp'];
+export const MIX_REVIEWERS: readonly MixReviewer[] = ['terra', 'claude-acp', 'gemini-acp'];
+export const REVIEWERS: readonly Reviewer[] = [...MIX_REVIEWERS, 'grok'];
 const LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
 export type CodexLevel = typeof LEVELS[number];
 
@@ -28,9 +28,22 @@ export interface ReviewMixPolicy {
    *  (`--acp --acp-backend <id> --acp-model <model>` — an explicit model so the responder reports it). */
   readonly reviewers: Readonly<Record<Reviewer, { readonly engine: string; readonly acpBackend?: string }>>;
   readonly terraBlockedAt: CodexLevel;
+  /** gemini-acp: a usage-limit failure without a reset time blocks it this long (a stated reset time wins). */
+  readonly geminiUsageBlockMin: number;
   readonly claudePool: { readonly order: 'reset-nearest'; readonly probeMaxAgeMin: number; readonly probeModel: string };
-  readonly whenBothBlocked: 'grok' | null;
+  /** Every weighted reviewer blocked → these, in order (grok: CEO 11-11 · terra: CEO 12-01 «리뷰 = 전부 ACP»). */
+  readonly whenBlocked: readonly Reviewer[];
   readonly forbid: readonly string[];
+  /** JUD-KINGDOM-LOOP-TAKEOVER: the reviewer must not be the author's model family (absent = no rule · an old file). */
+  readonly independence?: Independence;
+}
+
+/** JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x): «구현 손과 다른 모델이 판정» — review-mix.yaml `independence`. */
+export interface Independence {
+  readonly rule: 'author-runtime-differs';
+  readonly reviewerFamily: Readonly<Record<Reviewer, string>>;
+  readonly authorSignals: readonly { readonly family: string; readonly in: 'branch' | 'commits'; readonly re: RegExp }[];
+  readonly unknownAuthor: 'mix';
 }
 
 type Obj = Record<string, unknown>;
@@ -47,18 +60,18 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
   const mixRaw = isObj(v.review_mix) ? v.review_mix : bad('review_mix');
   for (const k of Object.keys(mixRaw)) {
     if (forbidden(k)) bad(`review_mix.${k} (forbidden reviewer)`);
-    if (!(MIX_REVIEWERS as readonly string[]).includes(k)) bad(`review_mix.${k} (unknown reviewer — terra | claude-acp)`);
+    if (!(MIX_REVIEWERS as readonly string[]).includes(k)) bad(`review_mix.${k} (unknown reviewer — ${MIX_REVIEWERS.join(' | ')})`);
   }
   const w = (k: MixReviewer): number => {
     const n = mixRaw[k] ?? 0;
     return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : bad(`review_mix.${k}`);
   };
-  const mix = { terra: w('terra'), 'claude-acp': w('claude-acp') };
-  if (mix.terra + mix['claude-acp'] <= 0) bad('review_mix (all zero)');
+  const mix = { terra: w('terra'), 'claude-acp': w('claude-acp'), 'gemini-acp': w('gemini-acp') };
+  if (MIX_REVIEWERS.every((r) => mix[r] <= 0)) bad('review_mix (all zero)');
   if (v.sticky !== 'pr') bad('sticky');
   const rv = isObj(v.reviewers) ? v.reviewers : bad('reviewers');
   const reviewers = {} as Record<Reviewer, { engine: string; acpBackend?: string }>;
-  for (const r of ['terra', 'claude-acp', 'grok'] as const) {
+  for (const r of REVIEWERS) {
     const row = isObj(rv[r]) ? rv[r] as Obj : bad(`reviewers.${r}`);
     const engine = typeof row.engine === 'string' && row.engine.trim() ? row.engine.trim() : bad(`reviewers.${r}.engine`);
     const acpBackend = row.acp_backend === undefined ? undefined : typeof row.acp_backend === 'string' && row.acp_backend.trim() ? row.acp_backend.trim() : bad(`reviewers.${r}.acp_backend`);
@@ -70,30 +83,70 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
   const tb = isObj(blocked.terra) ? blocked.terra : bad('blocked.terra');
   const lvl = tb.codex_level_at_or_above;
   if (!(LEVELS as readonly unknown[]).includes(lvl)) bad('blocked.terra.codex_level_at_or_above');
+  const gb = isObj(blocked['gemini-acp']) ? blocked['gemini-acp'] as Obj : bad('blocked.gemini-acp');
+  const gmin = gb.usage_limit_block_min;
+  if (typeof gmin !== 'number' || !Number.isFinite(gmin) || gmin <= 0) bad('blocked.gemini-acp.usage_limit_block_min');
   const cp = isObj(v.claude_pool) ? v.claude_pool : bad('claude_pool');
   if (cp.order !== 'reset-nearest') bad('claude_pool.order');
   const age = cp.probe_max_age_min;
   if (typeof age !== 'number' || !Number.isFinite(age) || age <= 0) bad('claude_pool.probe_max_age_min');
   if (typeof cp.probe_model !== 'string' || !cp.probe_model.trim() || forbidden(cp.probe_model)) bad('claude_pool.probe_model');
-  const wb = v.when_both_blocked;
-  if (wb !== 'grok' && wb !== null) bad('when_both_blocked');
+  const independence = v.independence === undefined ? undefined : parseIndependence(v.independence, bad);
+  const wb = v.when_blocked;
+  if (!Array.isArray(wb) || !wb.every((r) => typeof r === 'string' && (REVIEWERS as readonly string[]).includes(r)) || new Set(wb).size !== wb.length) bad('when_blocked');
   return {
-    mix, sticky: 'pr', reviewers, terraBlockedAt: lvl as CodexLevel,
+    mix, sticky: 'pr', reviewers, terraBlockedAt: lvl as CodexLevel, geminiUsageBlockMin: gmin as number,
     claudePool: { order: 'reset-nearest', probeMaxAgeMin: age as number, probeModel: (cp.probe_model as string).trim() },
-    whenBothBlocked: wb as 'grok' | null, forbid,
+    whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}),
   };
 }
 
-export const reviewMixPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'review-mix.yaml');
-export function loadReviewMixPolicy(path = reviewMixPolicyPath()): ReviewMixPolicy {
-  return parseReviewMixPolicy(parse(readFileSync(path, 'utf8')));
+function parseIndependence(raw: unknown, bad: (path: string) => never): Independence {
+  const v = isObj(raw) ? raw : bad('independence');
+  if (v.rule !== 'author-runtime-differs') bad('independence.rule');
+  const rf = isObj(v.reviewer_family) ? v.reviewer_family : bad('independence.reviewer_family');
+  const reviewerFamily = {} as Record<Reviewer, string>;
+  for (const r of REVIEWERS) {
+    const f = rf[r];
+    reviewerFamily[r] = typeof f === 'string' && f.trim() ? f.trim().toLowerCase() : bad(`independence.reviewer_family.${r}`);
+  }
+  const sig = Array.isArray(v.author_signals) && v.author_signals.length ? v.author_signals : bad('independence.author_signals');
+  const authorSignals = sig.map((x, i) => {
+    const row = isObj(x) ? x : bad(`independence.author_signals[${i}]`);
+    const family = typeof row.family === 'string' && row.family.trim() ? row.family.trim().toLowerCase() : bad(`independence.author_signals[${i}].family`);
+    if (typeof row.re !== 'string' || !row.re.trim()) bad(`independence.author_signals[${i}].re`);
+    const where: 'branch' | 'commits' = row.in === 'branch' || row.in === 'commits' ? row.in : bad(`independence.author_signals[${i}].in (branch | commits)`);
+    let re: RegExp;
+    try { re = new RegExp(row.re as string, 'imu'); } catch { return bad(`independence.author_signals[${i}].re (not a regex)`); }
+    return { family, in: where, re };
+  });
+  if (v.unknown_author !== 'mix') bad('independence.unknown_author');
+  return { rule: 'author-runtime-differs', reviewerFamily, authorSignals, unknownAuthor: 'mix' };
+}
+
+/** Pure: the author's model families from the PR's head branch name and its commit messages (each signal reads only its own source ·
+ *  the PR body is never read — it mentions reviewers) — every family whose signal matches (several = all excluded) · none = [] (unknown
+ *  author → the mix as is). */
+export function authorFamilies(src: { readonly branch: string; readonly commits: string }, policy: Pick<ReviewMixPolicy, 'independence'>): string[] {
+  const ind = policy.independence;
+  if (!ind) return [];
+  return [...new Set(ind.authorSignals.filter((s) => s.re.test(s.in === 'branch' ? src.branch : src.commits)).map((s) => s.family))].sort();
+}
+
+/** The review row of the LLM routing policy pack (graphs/policies/llm/uses.yaml review · LLM-ROUTING-POLICY-PACK 12-01).
+ *  review-mix.yaml is a one-release alias of it. */
+export const reviewMixPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'llm', 'uses.yaml');
+/** No path = the pack (kit/resource-facts/llm-pack review view) · a path = that file (an `alias_of` file = the pack). */
+export function loadReviewMixPolicy(path?: string): ReviewMixPolicy {
+  return parseReviewMixPolicy(path ? readPolicyDoc(path, 'review-mix') : llmPackView('review-mix'));
 }
 
 // ── ② the slot ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
 
-/** The PR's own reviewer by weight: weights reduced by gcd, PR number mod the reduced total, policy order terra → claude-acp.
+/** The PR's own reviewer by weight: weights reduced by gcd, PR number mod the reduced total, policy order terra → claude-acp → gemini-acp
+ *  (a weight-0 reviewer has no slot).
  *  Consecutive PRs alternate exactly at 1:1; the head is never an input, so every re-review of a PR keeps its reviewer. */
 export function mixSlot(pr: number, mix: Readonly<Record<MixReviewer, number>>): { reviewer: MixReviewer; slot: number; total: number } {
   if (!Number.isSafeInteger(pr) || pr <= 0) throw new Error(`review-mix: not a PR number: ${pr}`);
@@ -181,6 +234,8 @@ export interface ReviewSignals {
   readonly claude: ClaudePick;
   /** grok weekly usage under its cap (llm-accounts.yaml grok.weekly_cap_percent). unknown = not usable (fail closed, CEO 11-11). */
   readonly grokUsable: boolean;
+  /** gemini-acp (agy acp): null = usable · else why not (no agy login · a usage-limit block until its reset). */
+  readonly geminiBlocked: string | null;
 }
 export interface ReviewDecision {
   readonly pr: number;
@@ -188,6 +243,8 @@ export interface ReviewDecision {
   readonly reviewer: Reviewer | null;
   /** Reviewers to try in order (the chosen one first, then the unblocked rest of the mix) — never GLM. */
   readonly order: readonly Reviewer[];
+  /** `when_blocked` reviewers usable now but not in `order` (the weighted ones can run) — the next step after them. */
+  readonly fallback: readonly Reviewer[];
   readonly blocked: Readonly<Partial<Record<Reviewer, string>>>;
   readonly claudeAccount: string | null;
   /** Child env for the Claude ACP spawn (CLAUDE_CONFIG_DIR of a non-default home) — empty for the default home. */
@@ -196,36 +253,59 @@ export interface ReviewDecision {
   readonly total: number;
   readonly fingerprint: string;
   readonly line: string;
+  /** JUD-KINGDOM-LOOP-TAKEOVER: the author families the decision honoured (absent = independence not asked). */
+  readonly authorFamilies?: readonly string[];
 }
 
-export function reviewerFingerprint(d: { reviewer: Reviewer | null; primary: MixReviewer; pr: number; slot: number; total: number; claudeAccount: string | null }, policy: ReviewMixPolicy): string {
+export function reviewerFingerprint(d: { reviewer: Reviewer | null; primary: MixReviewer; pr: number; slot: number; total: number; claudeAccount: string | null; authorFamilies?: readonly string[] | null }, policy: ReviewMixPolicy): string {
   const mix = MIX_REVIEWERS.map((r) => `${r}:${policy.mix[r]}`).join('/');
-  return `reviewer=${d.reviewer ?? 'none'} · primary=${d.primary} · mix=${mix} · slot=${d.slot}/${d.total} · pr=${d.pr}${d.reviewer === 'claude-acp' && d.claudeAccount ? ` · account=${d.claudeAccount}` : ''}`;
+  const author = d.authorFamilies === undefined || d.authorFamilies === null || !policy.independence ? '' : ` · author=${d.authorFamilies.length ? d.authorFamilies.join('+') : 'unknown'}`;
+  return `reviewer=${d.reviewer ?? 'none'} · primary=${d.primary} · mix=${mix} · slot=${d.slot}/${d.total} · pr=${d.pr}${d.reviewer === 'claude-acp' && d.claudeAccount ? ` · account=${d.claudeAccount}` : ''}${author}`;
 }
 
 const LEVEL_RANK: Readonly<Record<CodexLevel, number>> = { L0: 0, L1: 1, L2: 2, L3: 3 };
 
-export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; signals: ReviewSignals; defaultHome?: string }): ReviewDecision {
+export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; signals: ReviewSignals; defaultHome?: string;
+  /** JUD-KINGDOM-LOOP-TAKEOVER: the author's model families (authorFamilies) — a reviewer of the same family is out (independence) ·
+   *  undefined = not asked (callers that review their own PR on purpose) · [] = asked, unknown author (the mix as is). */
+  authorFamilies?: readonly string[] }): ReviewDecision {
   const { pr, policy, signals } = input;
   const { reviewer: primary, slot, total } = mixSlot(pr, policy.mix);
+  // Why each reviewer cannot run now (its own signal) — independent of its weight.
+  const why: Partial<Record<Reviewer, string>> = {};
+  if (signals.codexLevel && LEVEL_RANK[signals.codexLevel] >= LEVEL_RANK[policy.terraBlockedAt]) why.terra = `codex ${signals.codexLevel} ≥ ${policy.terraBlockedAt}`;
+  if (!signals.claude.account) why['claude-acp'] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
+  if (signals.geminiBlocked) why['gemini-acp'] = signals.geminiBlocked;
+  if (!signals.grokUsable) why.grok = 'grok usage at/over cap or unmeasured';
+  // Independence (review-mix.yaml `independence`): the author's own model family never judges its PR — counts as blocked.
+  const ind = policy.independence;
+  if (ind && input.authorFamilies?.length) for (const r of REVIEWERS) {
+    const fam = ind.reviewerFamily[r];
+    if (!why[r] && input.authorFamilies.includes(fam)) why[r] = `independence: author ${fam}`;
+  }
+  // The weighted reviewers (primary first, then the rest in policy order); `when_blocked` only when none of them can run.
+  const weighted: MixReviewer[] = [primary, ...MIX_REVIEWERS.filter((r) => r !== primary && policy.mix[r] > 0)];
+  const order: Reviewer[] = weighted.filter((r) => !why[r]);
+  if (order.length === 0) order.push(...policy.whenBlocked.filter((r) => !why[r]));
+  // Usable fallbacks not already in the order (a later caller — overload, a failed run — may still move to them).
+  const fallback: Reviewer[] = policy.whenBlocked.filter((r) => !why[r] && !order.includes(r));
+  // The blocked map: every reviewer out by its own signal, a weight-0 reviewer that is not a fallback, grok when not a fallback.
   const blocked: Partial<Record<Reviewer, string>> = {};
-  if (policy.mix.terra <= 0) blocked.terra = 'weight 0';
-  else if (signals.codexLevel && LEVEL_RANK[signals.codexLevel] >= LEVEL_RANK[policy.terraBlockedAt]) blocked.terra = `codex ${signals.codexLevel} ≥ ${policy.terraBlockedAt}`;
-  if (policy.mix['claude-acp'] <= 0) blocked['claude-acp'] = 'weight 0';
-  else if (!signals.claude.account) blocked['claude-acp'] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
-  if (policy.whenBothBlocked !== 'grok') blocked.grok = 'no fallback in policy';
-  else if (!signals.grokUsable) blocked.grok = 'grok usage at/over cap or unmeasured';
-  const other: MixReviewer = primary === 'terra' ? 'claude-acp' : 'terra';
-  const order: Reviewer[] = [primary, other].filter((r) => !blocked[r]);
-  if (order.length === 0 && !blocked.grok) order.push('grok');
+  for (const r of REVIEWERS) {
+    if (order.includes(r)) continue;
+    if (why[r]) blocked[r] = why[r];
+    else if (policy.whenBlocked.includes(r)) continue;
+    else if (r === 'grok') blocked.grok = 'no fallback in policy';
+    else if (policy.mix[r] <= 0) blocked[r] = 'weight 0';
+  }
   const reviewer = order[0] ?? null;
   const claudeAccount = signals.claude.account;
   const env: Record<string, string> = order.includes('claude-acp') && signals.claude.home && signals.claude.home !== input.defaultHome ? { CLAUDE_CONFIG_DIR: signals.claude.home } : {};
-  const base = { pr, primary, reviewer, slot, total, claudeAccount };
+  const base = { pr, primary, reviewer, slot, total, claudeAccount, ...(input.authorFamilies !== undefined ? { authorFamilies: [...input.authorFamilies] } : {}) };
   const fingerprint = reviewerFingerprint(base, policy);
   const skips = Object.entries(blocked).map(([r, why]) => `${r} blocked: ${why}`);
   const line = `[review-mix] #${pr} slot ${slot}/${total} → primary ${primary} → ${reviewer ?? 'none (waiver path)'}${reviewer === 'claude-acp' ? ` (account ${claudeAccount}${signals.claude.unmeasured ? ', unmeasured' : ''})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}`;
-  return { ...base, order, blocked, env, fingerprint, line };
+  return { ...base, order, fallback, blocked, env, fingerprint, line };
 }
 
 

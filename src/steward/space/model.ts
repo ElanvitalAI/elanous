@@ -37,6 +37,8 @@ export interface CellView {
   readonly dispatchKind?: string;
   /** The evidence's first line (≤ 120 chars) — the roster marker lives there («[예비 0.3.39] …» · «[WIP 잔류 0.3.39] …»). */
   readonly evidenceHead?: string;
+  /** CHECKLIST-RESERVE-MARKER — the native reserve mark (the evidence marker is the legacy fallback). */
+  readonly reserve?: true;
   readonly updatedBy?: string;
   /** WORK-PULL-REACHES-ROSTER — the hand writing this coordinator-held cell (checklist `writer` event). */
   readonly writer?: { readonly seat: string; readonly at: string };
@@ -66,12 +68,12 @@ export const DEFAULT_LIVE_R1: LiveR1Policy = { idleMin: 2, rosterStallExempt: tr
 /** Before STEWARD-HQ-LIVE-ALIGN — what a planMatch call without a policy does (unit fixtures · older callers). */
 export const LEGACY_R1: LiveR1Policy = { idleMin: D.idleMinMinutes, rosterStallExempt: false, directLend: false, notRosterMarkers: [] };
 
-/** Never pushed at a hand (same set as hand-steward · op-next-action). */
+/** Never pushed at a hand (same set as dsp · op-next-action). */
 export const NOT_ASSIGNABLE_KINDS: ReadonlySet<string> = new Set(['umbrella', 'decision']);
 export const isAssignableCell = (c: Pick<CellView, 'dispatchKind'>): boolean => !NOT_ASSIGNABLE_KINDS.has(c.dispatchKind ?? '');
-/** On the current roster = no «not roster» marker at the head of its evidence. */
-export const isRosterCell = (c: Pick<CellView, 'evidenceHead'>, markers: readonly string[]): boolean =>
-  !markers.some((m) => (c.evidenceHead ?? '').trimStart().startsWith(m));
+/** On the current roster = not natively reserve and no «not roster» marker at the head of its evidence. */
+export const isRosterCell = (c: Pick<CellView, 'evidenceHead' | 'reserve'>, markers: readonly string[]): boolean =>
+  c.reserve !== true && !markers.some((m) => (c.evidenceHead ?? '').trimStart().startsWith(m));
 
 export interface PrView {
   readonly number: number;
@@ -276,10 +278,10 @@ export function movableCells(snap: Snapshot, scope: string, state: ScopeState, r
   // WORK-PULL-REACHES-ROSTER — the shared priorities (work-pull.yaml order.priorities · OP's table and `work next` use the
   // same) · a cell a hand is live-writing is that hand's · «[WIP 잔류 …]» never moves.
   const ranked = (c: CellView): boolean => c.priority !== undefined && (pull ? pull.policy.priorities.includes(c.priority) : c.priority in PRIORITY_RANK);
-  const roster = (c: CellView): boolean => (pull ? pullClass(c.evidenceHead, pull.policy) === 'roster' : isRosterCell(c, r1.notRosterMarkers));
+  const roster = (c: CellView): boolean => (pull ? pullClass(c, pull.policy) === 'roster' : isRosterCell(c, r1.notRosterMarkers));
   return snap.cells
     .filter((c) => c.status === 'yellow' && ranked(c) && isAssignableCell(c))
-    .filter((c) => !pull || pullClass(c.evidenceHead, pull.policy) !== 'never')
+    .filter((c) => !pull || pullClass(c, pull.policy) !== 'never')
     // A cell waiting on someone else (verdict · receipt · HOLD · train — its PR is done) is not work to push (the board's
     // rule · 11-28 22:25Z replay: JEV-DECIDE-KIT / JEV-MEMORY-RECALL were awaiting a receipt and still drew hands).
     .filter((c) => !cellWaitOf(c.id, snap))

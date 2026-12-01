@@ -219,9 +219,15 @@ function buildDashboardTurnPreambleUnmeasured(
     ))
     : [];
   // 🧠 OP-MEMORY-PARITY (O6) — 자리 기억: 색인(대화마다 한 번 · 바이트 고정 → 캐시 접두 안정 구역) ⊕ 턴 회상(매 턴 · 휘발 구역).
+  // MEMORY-NO-USE-WIRING — ctx.memory === false opts this turn out of seat memory recall & index injection as well.
   const seatMemory = seatBoot
     ? timed(builderMs, 'seatMemory', () => buildSeatMemoryLayers(
-      { cwd: ctx.cwd, userText: ctx.userText, ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}) },
+      {
+        cwd: ctx.cwd,
+        userText: ctx.userText,
+        ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+        ...(ctx.memory === false ? { memory: 'off' as const } : {}),
+      },
       seatBoot === true ? {} : seatBoot,
     ))
     : { index: [] as LLMMessage[], recall: [] as LLMMessage[] };

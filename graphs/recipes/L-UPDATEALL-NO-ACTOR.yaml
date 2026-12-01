@@ -1,0 +1,24 @@
+# L-UPDATEALL-NO-ACTOR — 원격 catch-up 행위자 없음 — 레일 원장이 거절해 원격 탭이 옛 판
+schema: recipe/1
+id: L-UPDATEALL-NO-ACTOR
+title: "원격 catch-up 행위자 없음 — 레일 원장이 거절해 원격 탭이 옛 판"
+signals:
+  - { source: log, match: "catch-up failed" }
+  - { source: log, match: "unidentified-tab-stale" }
+  - { source: log, match: "actor-less" }
+words: ["update-all", "catch-up", "원격", "행위자", "actor"]
+check:
+  - "eln rail ledger"
+  - "els status-board"
+device:
+  state: present
+  name: "update-all 이 호출자 행위자를 원격 catch-up 에 넘김 · 식별 안 된 탭은 건너뛰고 수호자에 올림 (UPDATE-ALL-REMOTE-ACTOR)"
+  evidence: "src/els/update-all.ts"
+manual:
+  - "원격 탭이 옛 판이면 ELANOUS_ACTOR 를 달고 els update-all 한 번"
+owner: "RELEASE-ROCKET (발행 매니저)"
+lesson: "원장이 행위자를 요구하면 모든 경로가 행위자를 실어 날라야 한다 — 원격 자식도"
+source:
+  date: "2026-12-01"
+  refs: ["#41055", "#41080"]
+related: [L-INSTALL-ROLLED-BACK]

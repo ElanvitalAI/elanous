@@ -7,6 +7,7 @@
 // 세 얼굴: 관측 = `<state>/stage-ledger/assign.jsonl` ⊕ assignProjection (lines by path · open / overdue vacancies) /
 //          판단 근거 = the YAML above (pure functions here) / 수복과 인계 = a vacancy ranks first on DSP's board
 //          (loop-agent/bodies/hand-steward.ts) · overdue → case `assign-vacancy` (owner = vacancy.overdue_case_owner).
+import { currentAddressOf } from '../mail-door/addresses.js';
 import { appendStage, loadStagePolicy, parseStagePolicy, pathOf, projectStage, readStage, requestId, type StageLine, type StagePolicyBase, type StageRow } from './index.js';
 
 export const ASSIGN_STAGE = 'assign';
@@ -45,7 +46,7 @@ export function parseAssignPolicy(doc: unknown): { policy: AssignPolicy | null; 
 /** The shape every reader falls back to when the YAML is unreadable (named in `errors`) — the same rules as the file. */
 export const FALLBACK_ASSIGN_POLICY: AssignPolicy = {
   stage: ASSIGN_STAGE, owner: 'DSP', door: 'DSP', doc: {},
-  paths: [{ id: 'dsp', match: { actors: ['DSP', 'HAND-STEWARD', 'STEWARD-HQ'] } }, { id: 'cos-auto', match: { actors: ['COS', 'STEWARD-MAIL', 'BLOCK-CLOCK'] } },
+  paths: [{ id: 'dsp', match: { actors: ['DSP', 'STEWARD-HQ'] } }, { id: 'cos-auto', match: { actors: ['COS', 'STEWARD-MAIL', 'BLOCK-CLOCK'] } },
     { id: 'tc-legacy', match: { actors: ['TC'] } }, { id: 'op-assign', match: { via: ['assign'] } }, { id: 'op-force', match: { force: true } },
     { id: 'self-claim', match: { self: true } }, { id: 'other' }],
   forceRequiresReason: true, vacancyPriorities: ['P0'], reassignWithinMin: 10, overdueCaseOwner: 'OP', neverDispatchKinds: ['umbrella', 'decision'],
@@ -79,7 +80,8 @@ const seatOf = (s: string | null | undefined): string => (s ?? '').split('/')[0]
 
 /** The side door a request came through (the YAML's first matching path). */
 export function assignPath(policy: AssignPolicy, req: AssignRequest): string {
-  const actor = seatOf(req.actor);
+  // DSP-RENAME: an old address (HAND-STEWARD …) reads as the address it forwards to (kit/mail-door addresses.yaml — the one alias table)
+  const actor = currentAddressOf(seatOf(req.actor));
   return pathOf(policy.paths, { actors: actor, via: req.via, force: req.force === true, self: !!req.to && seatOf(req.to) === actor });
 }
 

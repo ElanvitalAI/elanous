@@ -1,4 +1,7 @@
-// 착지 집사 — cards (graphs/loop-agents/land-steward/{agent.yaml,soul.md,knowhow.md}) ⊕ memory (LOOP-AGENT §1 ②③). The body and
+// 착지 몸 — cards (graphs/loop-agents/train-manager/land-graph/{agent.yaml,soul.md,knowhow.md}) ⊕ memory (LOOP-AGENT §1 ②③). The body and
+// TRAIN-MANAGER-ABSORBS-LAND-STEWARD (대표 12-01): the old land steward is absorbed into the train manager — its card is the train
+// manager's land body card (address TRAIN-MANAGER · channel loop:train-manager); the memory home keeps the id land-steward (goal file ·
+// KPI rollups · fleet audit · rail canary read it), as LOOP-AGENT-DEMOTE bodies keep their old body id home.
 // the voice are the shared kinds land-graph.tick ⊕ kpi-voice (CODE-BODY-TO-KIND) — this file is only the agent's own file layout.
 //   <state>/loop-agents/land-steward/cases.jsonl — every tick summary · voice answer · KPI breach line
 //   <state>/loop-agents/land-steward/state.json  — breach cursor (one line per breach key per 30 min)
@@ -11,7 +14,12 @@ import type { LintEnv } from '../loop-agent/v3/agent-yaml.js';
 import { loadAgentCards, type AgentTickCards } from '../loop-agent/v3/land-graph-kind.js';
 
 export const STEWARD_ID = 'land-steward';
-export const STEWARD_SEAT = 'LAND-STEWARD';
+/** The address the land body speaks and owns refusals as — the train manager (old LAND-STEWARD forwards there · addresses.yaml). */
+export const STEWARD_SEAT = 'TRAIN-MANAGER';
+/** The els channel the land body's KPI lines go to — one channel with the train manager. */
+export const STEWARD_CHANNEL = 'loop:train-manager';
+/** The old address (mail · scripts · ledgers before 12-01) — forwarded to STEWARD_SEAT. */
+export const STEWARD_OLD_SEAT = 'LAND-STEWARD';
 export const STEWARD_SUPERVISOR = 'TC';
 export const STEWARD_LEVELS = ['live', 'shadow', 'off'] as const;
 export type StewardLevel = typeof STEWARD_LEVELS[number];
@@ -21,11 +29,13 @@ export const STEWARD_DEMOTERS = new Set(['TC', 'OP', 'CLAUDE-OP']);
 /** The cards the land-graph.tick kind runs with (src/loop-agent/v3/land-graph-kind.ts): the linted agent.yaml or `refused`. */
 export type StewardCards = AgentTickCards;
 
-export const cardsDir = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'loop-agents', STEWARD_ID);
+export const cardsDir = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'loop-agents', 'train-manager', 'land-graph');
+const repoTriggers = (dir: string): string => join(dir, '..', '..', '..', 'triggers');
 
 /** agent.yaml (lint ⊕ strict loader) → the cards · refused / absent → `refused` for the L0 report (the steward stays down). Never throws. */
 export function loadCards(dir = cardsDir(), env: LintEnv = {}): StewardCards {
-  return loadAgentCards(dir, '착지 집사 (land-steward) — 착지 거절의 최종 주인 · L0 = TC', env);
+  // the card sits one level deeper than an agent package (graphs/loop-agents/train-manager/land-graph) → name the triggers dir
+  return loadAgentCards(dir, '기차 매니저 착지 몸 (train-manager · 옛 land-steward) — 착지 거절의 최종 주인 · L0 = TC', { triggersDir: repoTriggers(dir), ...env });
 }
 
 export interface StewardCase { at: string; kind: 'tick' | 'voice' | 'breach' | 'level'; subject: string; why: string; refs?: string[]; extra?: Record<string, unknown> }

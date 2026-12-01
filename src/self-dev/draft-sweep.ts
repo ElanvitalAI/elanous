@@ -1,7 +1,7 @@
 import { isRecord } from '../primitives/guards.js';
 import { CLAIM_IDLE_HOURS, PR_LABELS, STALLED_DRAFT_HOURS } from '../github/pr-labels.js';
 import { debug } from '../debug/log.js';
-import { assessDraftTriage, decideDraft, draftClaimComment, draftClaimState, draftIntentHoldReason, draftIntentHoldRejection, draftReleaseComment, harvestDeferredMarker, laterMergedTwins, parseDraftIntentHold, sameGoalPr, PROTECTED_LABELS, type DraftTriageAssessment, type DraftTriagePr, type DraftTriageReviewState } from './draft-triage-rules.js';
+import { assessDraftTriage, decideDraft, draftClaimComment, draftStalled, draftClaimState, draftIntentHoldReason, draftIntentHoldRejection, draftReleaseComment, harvestDeferredMarker, laterMergedTwins, parseDraftIntentHold, sameGoalPr, PROTECTED_LABELS, type DraftTriageAssessment, type DraftTriagePr, type DraftTriageReviewState } from './draft-triage-rules.js';
 import { cellIdFromBody } from '../pr-tool/census.js';
 import { RELEASE_PATH_LABEL } from './release-path-guard.js';
 import { cardPrNumber, draftTaskOwner, type TaskCard } from '../task-agent/task-hand.js';
@@ -1539,7 +1539,7 @@ export async function runDraftSweep({ repository, adapters, apply = false, now =
     const fallback = decision.reason === 'unobserved' || decision.reason === 'stale-unobserved'
       || decision.reason === 'recent' || decision.reason.startsWith('recent (') || decision.reason.startsWith('stale-ended-run');
     if (!contradiction && draft.labels.includes(harvestableLabel) && fallback) {
-      decision = Number.isFinite(idleHours) && idleHours >= STALLED_DRAFT_HOURS
+      decision = draftStalled(idleHours)
         ? { action: 'close', reason: 'harvest-expired' } : { action: 'keep', reason: 'harvestable' };
     }
     if (!runStatus && (decision.reason === 'unobserved' || decision.reason === 'stale-unobserved')) unobserved += 1;

@@ -34,6 +34,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join } from 'node:path';
 import { kpiOk, HOUR_MS, MINUTE_MS } from '../../kit/kpi/index.js';
 import type { AgentKpi, AgentSoul, CompiledAgent } from './agent-yaml.js';
+import { scaleHourlyTurnBudget, superTurnsFactorFor, type SuperTurnsPolicy } from '../voice-turns-budget.js';
+import { promoteRecurringLessons, type LessonPromotionSweepResult } from './learn-knowhow-node.js';
 
 export { HOOK_POLICIES } from './node-kinds.js';
 
@@ -68,7 +70,7 @@ export interface SmartConfig {
 }
 
 /** The smart config of a linted agent.yaml, or null when it declares none of the three hook nodes (plain v2 behaviour). */
-export function smartConfig(c: CompiledAgent): SmartConfig | null {
+export function smartConfig(c: CompiledAgent, superTurnsPolicy?: SuperTurnsPolicy): SmartConfig | null {
   const has = (k: string) => c.body.nodes.some(n => n.kind === k);
   const reflect = has('reflect'); const plan = has('plan'); const learn = has('learn-knowhow'); const retroHook = has('retro');
   if (!reflect && !plan && !learn && !retroHook) return null;
@@ -78,8 +80,14 @@ export function smartConfig(c: CompiledAgent): SmartConfig | null {
     margin: n('plan_ambiguity_margin', 0), penalty: n('unacted_penalty', 1), llmPerHour: n('plan_llm_per_hour', 0),
     lessonCap: n('lesson_cap', 0), promoteMin: n('knowhow_promote_min', Number.POSITIVE_INFINITY), knowhowCap: n('knowhow_cap', 0),
   };
+  const factor = superTurnsFactorFor(c.id, {
+    address: c.address,
+    voiceModel: (c.voice as { readonly model?: string | null }).model ?? null,
+    ...(superTurnsPolicy ? { policy: superTurnsPolicy } : {}),
+  });
+  const baseCap = Math.max(0, Math.min(p.llmPerHour, c.budget.llmTurnsPerHour));
   return { agent: c.id, reflect, plan, learn, retro: retroHook, retroEveryH: n('retro_every_h', Number.POSITIVE_INFINITY), soul: c.soul ?? null,
-    actions: c.actions, kpis: c.kpis, p, llmPerHour: Math.max(0, Math.min(p.llmPerHour, c.budget.llmTurnsPerHour)) };
+    actions: c.actions, kpis: c.kpis, p, llmPerHour: scaleHourlyTurnBudget(baseCap, factor) };
 }
 
 // ── memory ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -300,7 +308,22 @@ export function plan(i: { cfg: SmartConfig; reflection: Reflection; lessons: rea
 export interface Router { complete(system: string, user: string): Promise<{ text: string; model: string }> }
 
 /** LLM judgment node: only for an ambiguous choice · budget-capped · any failure → the deterministic top (recorded). */
-export async function judge(i: { cfg: SmartConfig; choice: Choice; intent: Intent; l0: string; router: Router | null; state: SmartState; now: Date; facts?: string }): Promise<Choice> {
+/** SITUATION-AWARE port: the fixed head (primer) ⊕ the changing tail (situation) for agent `agent` · default = live kit/liaison (fail-open ''). */
+export interface SituationPort { primer(): string; tail(agent: string): string }
+export const liveSituationPort: SituationPort = {
+  primer() { try { return (require('../../kit/liaison/agent-situation.js') as typeof import('../../kit/liaison/agent-situation.js')).situationPrimer(); } catch { return ''; } },
+  tail(agent) { try { const a = require('../../kit/liaison/agent-situation.js') as typeof import('../../kit/liaison/agent-situation.js'); return a.situationSection(a.liveAgentSituationTail(agent)); } catch { return ''; } },
+};
+/** The judgment prompt (pure): soul ⊕ primer in the fixed system part · facts ⊕ situation at the END of the user part. */
+export function judgePrompt(i: { cfg: SmartConfig; choice: Choice; intent: Intent; facts?: string; primer?: string; situation?: string }): { system: string; user: string } {
+  const c = i.choice; const [a, b] = c.ambiguous ?? [c.action, c.action];
+  const soul = i.cfg.soul ? `\nPurpose: ${i.cfg.soul.purpose}\nValues: ${i.cfg.soul.values.join('; ')}\nNever: ${i.cfg.soul.doNot.join('; ')}` : '';
+  const system = `You are the planning judgment of loop agent ${i.cfg.agent}. Answer with exactly one action id from the list, nothing else.${soul}${i.primer ? `\n\n${i.primer}` : ''}`;
+  const user = `intent: ${i.intent.intent} · receiver: ${i.intent.to}\ncandidates: ${a}, ${b}\nscores: ${JSON.stringify(c.scores)}\nwhy: ${c.why}${i.facts ? `\nfacts: ${i.facts.slice(0, 800)}` : ''}${i.situation ? `\n\n${i.situation}` : ''}`;
+  return { system, user };
+}
+
+export async function judge(i: { cfg: SmartConfig; choice: Choice; intent: Intent; l0: string; router: Router | null; state: SmartState; now: Date; facts?: string; situation?: SituationPort }): Promise<Choice> {
   const c = i.choice;
   if (!c.ambiguous) return c;
   if (!i.router) return { ...c, judgedBy: 'fallback', fallback: 'router-unavailable' };
@@ -309,9 +332,8 @@ export async function judge(i: { cfg: SmartConfig; choice: Choice; intent: Inten
   if (i.state.llmTurns.length >= i.cfg.llmPerHour) return { ...c, judgedBy: 'fallback', fallback: 'over-budget' };
   i.state.llmTurns.push(nowMs);
   const [a, b] = c.ambiguous;
-  const soul = i.cfg.soul ? `\nPurpose: ${i.cfg.soul.purpose}\nValues: ${i.cfg.soul.values.join('; ')}\nNever: ${i.cfg.soul.doNot.join('; ')}` : '';
-  const system = `You are the planning judgment of loop agent ${i.cfg.agent}. Answer with exactly one action id from the list, nothing else.${soul}`;
-  const user = `intent: ${i.intent.intent} · receiver: ${i.intent.to}\ncandidates: ${a}, ${b}\nscores: ${JSON.stringify(c.scores)}\nwhy: ${c.why}${i.facts ? `\nfacts: ${i.facts.slice(0, 800)}` : ''}`;
+  const port = i.situation ?? liveSituationPort;
+  const { system, user } = judgePrompt({ cfg: i.cfg, choice: c, intent: i.intent, ...(i.facts ? { facts: i.facts } : {}), primer: port.primer(), situation: port.tail(i.cfg.agent) });
   try {
     const r = await i.router.complete(system, user);
     const pick = /[a-z][a-z0-9-]*/u.exec(r.text.trim().toLowerCase())?.[0];
@@ -328,7 +350,7 @@ export interface KnowhowSink { text(): string; add(item: { title: string; situat
 export interface SmartSession {
   readonly cfg: SmartConfig;
   readonly reflection: Reflection;
-  readonly learned: Omit<LearnResult, 'lessons'> & { promoted: string[] };
+  readonly learned: Omit<LearnResult, 'lessons'> & { promoted: string[]; lessonPromotions?: LessonPromotionSweepResult };
   readonly lessons: readonly SmartLesson[];
   choose(intent: Intent): Choice;
   chooseJudged(intent: Intent, router: Router | null, facts?: string): Promise<Choice>;
@@ -339,7 +361,7 @@ export interface SmartSession {
 export const lessonMarker = (key: string): string => `[v3:${createHash('sha256').update(key).digest('hex').slice(0, 10)}]`;
 
 /** begin = reflect → learn → promote (when the hooks are present). Fail-open: a broken store reads as empty. */
-export function beginSmart(i: { cfg: SmartConfig; store: SmartStore; now: Date; readings: readonly KpiReading[]; outcome?: OutcomePort; l0: string; knowhow?: KnowhowSink | null }): SmartSession {
+export function beginSmart(i: { cfg: SmartConfig; store: SmartStore; now: Date; readings: readonly KpiReading[]; outcome?: OutcomePort; l0: string; knowhow?: KnowhowSink | null; situation?: SituationPort; lessonLedger?: { readonly stateDir: string; readonly threshold?: number } | null }): SmartSession {
   const { cfg, store, now } = i;
   const nowMs = now.getTime();
   const rows = store.actions().filter(r => nowMs - Date.parse(r.at) <= ROW_KEEP_MS).slice(-ROW_KEEP);
@@ -368,13 +390,24 @@ export function beginSmart(i: { cfg: SmartConfig; store: SmartStore; now: Date; 
       } catch { /* fail-open: try again next window */ }
     }
   }
+  let lessonPromotions: LessonPromotionSweepResult | undefined;
+  if (cfg.learn && i.lessonLedger) {
+    try {
+      lessonPromotions = promoteRecurringLessons({
+        stateDir: i.lessonLedger.stateDir,
+        ...(i.lessonLedger.threshold !== undefined ? { threshold: i.lessonLedger.threshold } : {}),
+        now: () => now,
+        by: `learn-knowhow:${cfg.agent}`,
+      });
+    } catch { /* fail-open: preserve ledger bytes on corrupt state */ }
+  }
   const lessons = l.lessons;
   state.reflections++;
   const session: SmartSession = {
     cfg, reflection, lessons,
-    learned: { created: l.created, cleared: l.cleared, evicted: l.evicted, promote: l.promote, promoted },
+    learned: { created: l.created, cleared: l.cleared, evicted: l.evicted, promote: l.promote, promoted, ...(lessonPromotions ? { lessonPromotions } : {}) },
     choose: intent => plan({ cfg, reflection, lessons, intent, l0: i.l0 }),
-    chooseJudged: async (intent, router, facts) => judge({ cfg, choice: plan({ cfg, reflection, lessons, intent, l0: i.l0 }), intent, l0: i.l0, router, state, now, ...(facts ? { facts } : {}) }),
+    chooseJudged: async (intent, router, facts) => judge({ cfg, choice: plan({ cfg, reflection, lessons, intent, l0: i.l0 }), intent, l0: i.l0, router, state, now, ...(facts ? { facts } : {}), ...(i.situation ? { situation: i.situation } : {}) }),
     record(row) { rows.push({ ...row, at: row.at ?? now.toISOString() }); },
     save() { try { store.writeActions(rows.slice(-ROW_KEEP)); store.writeLessons(lessons); store.writeState(state); } catch { /* fail-open */ } },
   };

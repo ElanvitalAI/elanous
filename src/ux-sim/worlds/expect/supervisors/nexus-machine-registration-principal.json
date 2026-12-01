@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-NEXUS-MACHINE-REGISTRATION-PRINCIPAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Nexus machine registration mints immutable machineIds bound to host and generation, rejects spoofed hosts and rotated generations, and proves remote tab ownership"
+    }
+  }
+}

@@ -13,6 +13,10 @@
  */
 import { tddPlanFromGoal, type TddEvidenceJudgment } from './off-diff-evidence.js';
 import { isEdgeFinding, isSecurityScopeWidening, loadGoalRubric, securityOverSpecLines, type GoalRubric } from '../self-dev/goal-rubric.js';
+import {
+  lintStage, loadPrinciplesPolicy,
+  type CellOrigin, type DoneProof, type PrincipleFinding, type PrinciplesPolicy,
+} from '../kit/principles-lint/index.js';
 
 export interface GoalRevision {
   /** 판정값을 바꿨나. */
@@ -97,6 +101,10 @@ export interface ReviewCorrection {
   readonly fu: readonly string[];
   /** Done-when lines to add (repeated disagreements made explicit). */
   readonly tighten: readonly string[];
+  /** PRINCIPLES-LINT-ONE-MIGRATE ④: stage `round` findings from the single `lintPrinciples` checker. */
+  readonly principlesFindings?: readonly PrincipleFinding[];
+  /** PRINCIPLES-LINT-ONE-MIGRATE ④: stage `round` evidence lines (findings + policy read failures). */
+  readonly principlesLines?: readonly string[];
 }
 
 const norm = (s: string): string => s.replace(/^(앞 지적\(직전 head must #\d+\):\s*)+/u, '').replace(/\s+/gu, ' ').trim().slice(0, 160);
@@ -109,6 +117,8 @@ const norm = (s: string): string => s.replace(/^(앞 지적\(직전 head must #\
  *  policy pack's «보안 기본 = 완화» line and decides. */
 export function correctAfterReview(input: {
   readonly mustFix: readonly string[]; readonly previousMustFix: readonly string[]; readonly targetPaths: readonly string[];
+  readonly cellId?: string; readonly kind?: string; readonly dispatchKind?: string; readonly doneProof?: DoneProof;
+  readonly owner?: string; readonly origin?: CellOrigin; readonly principlesPolicy?: PrinciplesPolicy; readonly now?: Date;
 }, rubric: GoalRubric = loadGoalRubric()): ReviewCorrection {
   const corrections: RoundCorrection[] = []; const fu: string[] = []; const tighten: string[] = []; const keep: string[] = [];
   const previous = new Set(input.previousMustFix.map(norm));
@@ -129,7 +139,21 @@ export function correctAfterReview(input: {
     }
     keep.push(finding);
   }
-  return { mustFix: keep, corrections, fu, tighten };
+  const roundOrigin: CellOrigin | undefined = input.origin ?? (fu.length > 0 ? { by: 'generator', generator: 'goal-revise', purpose: 'edge-fu' } : undefined);
+  const principles = lintStage('round', {
+    subject: 'cell',
+    id: input.cellId ?? 'round-review',
+    ...(input.kind ? { kind: input.kind } : {}),
+    ...(input.dispatchKind ? { dispatchKind: input.dispatchKind } : {}),
+    ...(input.doneProof ? { doneProof: input.doneProof } : {}),
+    ...(input.owner ? { owner: input.owner } : {}),
+    ...(roundOrigin ? { origin: roundOrigin } : {}),
+  }, input.principlesPolicy ?? loadPrinciplesPolicy(), { now: input.now ?? new Date() });
+  return {
+    mustFix: keep, corrections, fu, tighten,
+    ...(principles.findings.length ? { principlesFindings: principles.findings } : {}),
+    ...(principles.lines.length ? { principlesLines: principles.lines } : {}),
+  };
 }
 
 /** Append correction lines under one `## 판정값 재조정` section per round; tightened lines also go into the done-when. */

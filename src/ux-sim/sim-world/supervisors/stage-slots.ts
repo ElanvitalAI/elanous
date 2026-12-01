@@ -4,8 +4,12 @@
 // one signal row per tick (waiting for a slot · refusals · landed), three placeholder lane hosts stand for the registry's tsc
 // hosts with their RES host-slot leases. Only the outside is faked (clock · hosts · signal rows); the fold, the lane and the
 // cap are the product's kit (src/kit/stage-slots) — the same stageSlotsTick the live node runs.
-//   STAGE-SLOTS  U   waiting 40 ÷ 4 slots for 10 min → +2 per window → ceiling 12 · the lane opens one host per 4 slots
-//                C   same-file conflict refusals 50 % → −2 per window → floor 1
+// LAND-SLOTS-NO-FIXED-BOUNDS (대표 12-01 10:3x «제약은 기본적으로 없애주세요»): no ceiling · no fixed step · floor 1 · one 5-min signal
+// period · each placeholder host's room is MEASURED (⌊ncpu × the shipped guardian scale_headroom − load1⌋ · ncpu 10 load 2 → 4).
+//   STAGE-SLOTS  U   waiting 40 ÷ 4 slots for one period → one jump to ⌈waiting ÷ 2⌉ → bound by the lane's measured room 12
+//                C   same-file conflict refusals 50 % → cap × (1 − 0.5) each period → floor 1
+//                Q147 the 10:02 queue 147 on three big hosts (room 30 each) → 4 → 74 in two ticks · conflicts 50 % → 37 at once ·
+//                    the GitHub budget at 10 % → the jump never happens (gh-budget)
 //                H   the first lane host's leases fill (the old node-b pile-up) → the lane closes it, the checks spread to the
 //                    next host, the cap drops to the room left, one dropped row (incident) · leases free → reopens, no drop
 //                D   an open lane host dies (unhealthy) → closed at once, cap bound to the rest, one dropped row
@@ -15,7 +19,7 @@
 //                N   no fresh signal → the cap stays (blocked no-signal)
 //                SIL no row at cap 1 → start 4 (never the floor) · 15 min silence = incident flag (train manager) · rows back → cleared
 //                BUSY a 40-min land holds the lock → carried rows every 5 min → never «no-signal» · the cap still climbs
-//                TGT lands/h 5 of 20 · waiting 6 at 1 → 3 → 5 (target link) · on target the same queue stops at 3
+//                TGT lands/h 5 of 20 · waiting 6 at 1 → 6 in one jump (target link) · on target the same queue stops at 3
 //                REV review waiting 8 · both halves free → 2 → 4 · one half blocked → bound 4 · overload > 30 % → −2
 //                L   the land graph's read: fresh snapshot → cap ⊕ ratchet order · stale → null (config fallback) · ratchetEnv
 //                S   the land signal counts this tick's own rows only (a sticky refusal is not re-counted)
@@ -26,8 +30,8 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { ratchetEnv } from '../../../cli/land-graph-cli.js';
-import { carriedSignalOf, landSignalOf, landSlotsFrom, parseStageSlotsPolicy, reviewSignalOf, reviewSlotsFrom, stageSlotsTick, type LaneHost, type StageSlotsSnapshot, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview } from '../../../kit/stage-slots/index.js';
-import { parseThroughputTargets } from '../../../kit/stage-slots/live.js';
+import { parseThroughputTargets, withGuardianHeadroom } from '../../../kit/stage-slots/live.js';
+import { carriedSignalOf, implSignalOf, implSlotsFrom, landSignalOf, landSmartMergeSignalOf, landSlotsFrom, parseStageSlotsPolicy, releaseSignalOf, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSlotsTick, stageWaitP50Map, testSignalOf, testSlotsFrom, type LaneHost, type StageSlotsSnapshot, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview, type StageSlotsSnapshotStage } from '../../../kit/stage-slots/index.js';
 import { readTriggerDecl } from '../../../loops/trigger-registry.js';
 import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -35,7 +39,9 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 const repo = resolve(import.meta.dir, '../../../..');
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
 
-export const policy = parseStageSlotsPolicy(parse(readFileSync(join(repo, 'graphs/policies/stage-slots.yaml'), 'utf8')));
+/** The shipped guardian scale_headroom (graphs/loop-agents/guardian/agent.yaml) — the live side fills the lane with it the same way. */
+export const HEADROOM = (parse(readFileSync(join(repo, 'graphs/loop-agents/guardian/agent.yaml'), 'utf8')) as { policies: { scale_headroom: number } }).policies.scale_headroom;
+export const policy = withGuardianHeadroom(parseStageSlotsPolicy(parse(readFileSync(join(repo, 'graphs/policies/stage-slots.yaml'), 'utf8'))), () => HEADROOM);
 export const T0 = new Date(2026, 10, 29, 21, 0).getTime();
 /** The shipped hourly land target (graphs/policies/throughput-targets.yaml). */
 export const TARGET_LANDS = parseThroughputTargets(parse(readFileSync(join(repo, 'graphs/policies/throughput-targets.yaml'), 'utf8'))).landsPerHour;
@@ -43,7 +49,7 @@ export const MIN = 60_000; // 출처: one minute in ms (scenario clock unit, not
 const iso = (t: number) => new Date(t).toISOString();
 
 /** Placeholder lane hosts (the registry's tsc hosts in priority order): name → { ok · why · capacity · active }. */
-const host = (name: string, over: Partial<LaneHost> = {}): LaneHost => ({ host: name, ok: true, why: 'role gate · healthy · registry', capacity: null, active: 0, ...over });
+const host = (name: string, over: Partial<LaneHost> = {}): LaneHost => ({ host: name, ok: true, why: 'role gate · healthy · registry', capacity: null, active: 0, ncpu: 10, load1: 2, ...over });
 
 /** A tiny world: the signal rows, the lane hosts, the guardian's last snapshot, a clock. */
 export class StageSlotsWorld {
@@ -89,33 +95,52 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   if (decl.legacy !== undefined) return fail('G3-live-from-register', 'a legacy block makes the registry start it in shadow');
   const guardian = parse(readFileSync(join(repo, 'graphs/loop-agents/guardian/agent.yaml'), 'utf8')) as { supervises: Array<{ graph: string; kpis: string[] }>; kpis: Array<{ name: string; from?: { file: string; path: string } }> };
   const pair = guardian.supervises.find((s) => s.graph === 'stage-slots');
-  const kpi = guardian.kpis.find((k) => k.name === 'land_slot_wait_p50');
-  if (pair?.kpis.join(',') !== 'land_slot_wait_p50' || `${kpi?.from?.file} ${kpi?.from?.path}` !== 'stage-slots.json stages.land.kpi.waitP50') return fail('G4-guardian-pair', { pair, kpi });
+  const wantKpis = ['land_slot_wait_p50', 'test_slot_wait_p50', 'impl_slot_wait_p50', 'review_slot_wait_p50', 'release_slot_wait_p50'];
+  const kpiPaths = wantKpis.map((name) => { const k = guardian.kpis.find((x) => x.name === name); return `${k?.from?.file} ${k?.from?.path}`; });
+  const wantPaths = ['land', 'test', 'impl', 'review', 'release'].map((st) => `stage-slots.json stages.${st}.kpi.waitP50`);
+  if (pair?.kpis.join(',') !== wantKpis.join(',') || kpiPaths.join('|') !== wantPaths.join('|')) return fail('G4-guardian-pair', { pair, kpiPaths });
   const unwired = Object.entries(policy.stages).filter(([, v]) => v === null).map(([k]) => k).join(',');
-  if (unwired !== 'release,impl,test') return fail('G5-unwired', unwired);
+  if (unwired !== '') return fail('G5-all-wired', unwired);
   if (TARGET_LANDS !== 20) return fail('G6-target', TARGET_LANDS);
+  if (HEADROOM !== 0.6) return fail('G7-headroom', HEADROOM);
 
-  // U — the queue waits: +2 per 10-min window up to the ceiling; the lane opens one host per 4 slots.
+  // U — the queue waits one period: one jump to ⌈waiting ÷ 2⌉, bound by the measured lane room 3 × 4 = 12 (no fixed ceiling).
   const u = new StageSlotsWorld();
   const caps: string[] = []; const opens: string[] = [];
   for (let m = 0; m <= 50; m += 5) { u.signal(40 + extra); const l = u.tick(); caps.push(`${m}:${l.cap}`); opens.push(`${m}:${l.lane.open.length}`); u.step(5); }
-  if (caps.join(' ') !== '0:4 5:4 10:6 15:6 20:8 25:8 30:10 35:10 40:12 45:12 50:12' || u.land().blocked !== 'ceiling') return fail('U-up', { caps, blocked: u.land().blocked });
-  if (opens.join(' ') !== '0:1 5:1 10:2 15:2 20:2 25:2 30:3 35:3 40:3 45:3 50:3') return fail('U-lane-opens', opens);
+  if (caps.join(' ') !== '0:4 5:12 10:12 15:12 20:12 25:12 30:12 35:12 40:12 45:12 50:12' || u.land().blocked !== 'host-room') return fail('U-up', { caps, blocked: u.land().blocked });
+  if (opens.join(' ') !== '0:1 5:3 10:3 15:3 20:3 25:3 30:3 35:3 40:3 45:3 50:3') return fail('U-lane-opens', opens);
   const mid = new StageSlotsWorld(); mid.seed(6, ['gate-a', 'gate-b']); mid.signal(0); const ml = mid.tick();
   if (ml.ratchetHosts.join(',') !== 'gate-a,gate-b,gate-a,gate-b,gate-a,gate-b') return fail('U-ratchet-spread', ml.ratchetHosts);
 
-  // C — conflicts climb: −2 per window to the floor.
+  // C — losses (conflicts smart-merge could not merge) climb to 50 %: the cap halves each period (8 → 4 → 2 → 1) to the floor 1.
   const c = new StageSlotsWorld(); c.seed(8, ['gate-a', 'gate-b']);
   const down: string[] = [];
-  for (let m = 0; m <= 40; m += 5) { c.signal(extra, 2, { 'merge-conflict': 1, 'stale-base-revert': 1 }); const l = c.tick(); down.push(`${m}:${l.cap}`); c.step(5); }
-  if (down.join(' ') !== '0:6 5:6 10:4 15:4 20:2 25:2 30:1 35:1 40:1' || c.land().blocked !== 'floor') return fail('C-down', { down, blocked: c.land().blocked });
+  for (let m = 0; m <= 40; m += 5) { c.signal(extra, 2, { 'unmerged-conflict': 2 }); const l = c.tick(); down.push(`${m}:${l.cap}`); c.step(5); }
+  if (down.join(' ') !== '0:4 5:2 10:1 15:1 20:1 25:1 30:1 35:1 40:1' || c.land().blocked !== 'floor') return fail('C-down', { down, blocked: c.land().blocked });
+
+  // Q147 — the 10:02 picture (147 waiting): three big hosts (ncpu 64 · load 8 → room ⌊64 × 0.6 − 8⌋ = 30 each · 90 in all).
+  const big = () => [host('gate-a', { ncpu: 64, load1: 8 }), host('gate-b', { ncpu: 64, load1: 8 }), host('gate-c', { ncpu: 64, load1: 8 })];
+  const q = new StageSlotsWorld(big());
+  const qCaps: string[] = [];
+  for (let m = 0; m <= 5; m += 5) { q.signal(147); const l = q.tick(); qCaps.push(`${m}:${l.cap}`); q.step(5); }
+  // the lands that slot count runs now collide on the same files: 10 landed · 10 losses smart-merge could not merge → 50 % → 74 × 0.5 = 37 at once
+  q.signal(147, 10, { 'unmerged-conflict': 10 }); const qd = q.tick(); qCaps.push(`10:${qd.cap}`);
+  if (qCaps.join(' ') !== '0:4 5:74 10:37' || qd.kpi.conflictRate !== 0.5 || q.land().lane.open.length !== 2) return fail('Q147-track-and-loss', { qCaps, kpi: qd.kpi, open: q.land().lane.open });
+  // the GitHub budget floor: 10 % left (under gh_min_share_left 20 %) → the queue does not move the cap
+  const qg = new StageSlotsWorld(big()); qg.gh = 0.1;
+  for (let m = 0; m <= 10; m += 5) { qg.signal(147); qg.tick(); if (m < 10) qg.step(5); }
+  if (qg.land().cap !== 4 || qg.land().blocked !== 'gh-budget') return fail('Q147-gh-budget', qg.land());
+  // a host over the guardian headroom gives no room (overload = a loss signal) — the lane closes it, the cap follows the room left
+  const qo = new StageSlotsWorld([host('gate-a', { ncpu: 64, load1: 8 }), host('gate-b', { ncpu: 64, load1: 60 })]); qo.seed(40, ['gate-a', 'gate-b']); qo.signal(147 % 3); const qol = qo.tick();
+  if (qol.cap !== 30 || qol.blocked !== 'host-room' || qol.lane.dropped.map((x) => `${x.host} ${x.why}`).join(',') !== 'gate-b host load 60/64 over the headroom') return fail('Q147-overload', qol);
 
   // H — the first lane host's leases fill: closed, checks spread to the next host, cap drops to the room left, one drop.
   const h = new StageSlotsWorld([host('gate-a', { capacity: 4, active: 4 }), host('gate-b')]); h.seed(8, ['gate-a', 'gate-b']);
-  h.signal(extra); const hl = h.tick();
+  h.signal(extra % 3); const hl = h.tick();
   if (hl.cap !== 4 || hl.blocked !== 'host-room' || hl.lane.open.map((o) => o.host).join(',') !== 'gate-b' || hl.ratchetHosts.join(',') !== 'gate-b,gate-b,gate-b,gate-b'
     || hl.lane.dropped.map((d) => `${d.host} ${d.why}`).join(',') !== 'gate-a host-slot leases full (4/4)') return fail('H-saturated', hl);
-  h.hosts = [host('gate-a', { capacity: 4, active: 1 }), host('gate-b')]; h.step(5); h.signal(extra); const hr = h.tick();
+  h.hosts = [host('gate-a', { capacity: 4, active: 1 }), host('gate-b')]; h.step(5); h.signal(extra % 3); const hr = h.tick();
   if (hr.lane.open.map((o) => `${o.host}:${o.room}`).join(',') !== 'gate-b:4' || hr.lane.dropped.length !== 0 || hr.cap !== 4) return fail('H-recovered', hr);
 
   // D — an open lane host dies: closed at once, one drop, cap bound to the rest.
@@ -156,12 +181,12 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   for (let m = 5; m <= 40; m += 5) { busy.step(5); const c = carriedSignalOf(busy.rows, 'land', new Date(busy.now), 'land tick holds the lock'); if (c) busy.rows.push(c); const l = busy.tick(); busyCaps.push(l.cap); if (l.blocked === 'no-signal') return fail('BUSY-silent', { m, l }); }
   if (busyCaps[busyCaps.length - 1]! <= 1) return fail('BUSY-climb', busyCaps);
 
-  // TGT — STAGE-SLOTS-AUTO ④: lands/h 5 of 20 (behind) · waiting 6 at slot 1 → 10 min → 3 → 10 more → 5 (6 ÷ 3 = 2 is not over the
-  // plain bar 2 — only the target link keeps it climbing) · on target the same queue stops at 3.
+  // TGT — STAGE-SLOTS-AUTO ④: lands/h 5 of 20 (behind) · waiting 6 at slot 1 → one period → ⌈6 ÷ 1⌉ = 6 in one jump · on target the
+  // plain bar 2 → ⌈6 ÷ 2⌉ = 3 and there it stops (6 ÷ 3 = 2 is not over 2).
   const tgtRun = (lands: number) => { const w = new StageSlotsWorld(); w.seed(1, ['gate-a', 'gate-b']); w.lands = lands; const at: string[] = [];
     for (let m = 0; m <= 20; m += 5) { w.signal(6); const l = w.tick(); at.push(`${m}:${l.cap}`); w.step(5); } return at.join(' '); };
   const behindCaps = tgtRun(5); const onCaps = tgtRun(19);
-  if (behindCaps !== '0:1 5:1 10:3 15:3 20:5' || onCaps !== '0:1 5:1 10:3 15:3 20:3') return fail('TGT-target-link', { behindCaps, onCaps });
+  if (behindCaps !== '0:1 5:6 10:6 15:6 20:6' || onCaps !== '0:1 5:3 10:3 15:3 20:3') return fail('TGT-target-link', { behindCaps, onCaps });
 
   // REV — STAGE-SLOTS-AUTO ③: review waiting 8 · both halves free → 2 → 4 · one half blocked → bound 4 · overload deaths > 30 % → −2.
   const rev = new StageSlotsWorld(); rev.reviewers = ['terra', 'claude-acp'];
@@ -188,13 +213,92 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   // S — the land signal: this tick's waits and its own rows only.
   const start = new Date(T0);
   const sig = landSignalOf({ landed: [101, 102], decisions: [{ action: 'wait', why: 'slots 2 full' }, { action: 'wait', why: 'slots 2 full' }, { action: 'refuse', cls: 'tsc', why: 'gate refused this head: tsc' }, { action: 'wait', cls: 'main-moved-overlap', why: 'same files landed this tick' }] },
-    [{ at: iso(T0 - 5 * MIN), event: 'refused', cls: 'merge-conflict' }, { at: iso(T0), event: 'refused', cls: 'stale-base-revert' }, { at: iso(T0), event: 'decision', action: 'wait', cls: 'main-moved-overlap' }, { at: iso(T0), event: 'landed' }], 2, start, start);
-  if (JSON.stringify(sig) !== JSON.stringify({ at: iso(T0), stage: 'land', waiting: 2, cap: 2, done: 2, refused: { 'stale-base-revert': 1, 'main-moved-overlap': 1 }, reviewWaiting: 0 })) return fail('S-signal', sig);
+    // LAND-TICK-CEILING: a conflict counts only for a PR that took a slot (#7 landing → refused) — #8's pre-slot conflict and
+    // #9's overlap wait are the backlog / the file serializer, not colliding lands.
+    [{ at: iso(T0 - 5 * MIN), event: 'refused', cls: 'merge-conflict', pr: 7 }, { at: iso(T0), event: 'landing', pr: 7 }, { at: iso(T0), event: 'refused', cls: 'stale-base-revert', pr: 7 },
+      { at: iso(T0), event: 'refused', cls: 'merge-conflict', pr: 8 }, { at: iso(T0), event: 'decision', action: 'wait', cls: 'main-moved-overlap', pr: 9 }, { at: iso(T0), event: 'landed', pr: 101 }], 2, start, start);
+  if (JSON.stringify(sig) !== JSON.stringify({ at: iso(T0), stage: 'land', waiting: 2, cap: 2, done: 2, refused: { 'unmerged-conflict': 1 }, reviewWaiting: 0 })) return fail('S-signal', sig);
 
-  ctx.recorder.event('sup:stage-slots', { caps, down, saturated: hl.ratchetHosts, died: dl.lane.dropped, busyCaps, behindCaps, revCaps });
+  // ALL5 — test · impl · release live: queue surge -> step up, failure surge -> step down, host/gh bounds, consumer reads & per-stage waitP50.
+  const allRows: unknown[] = [];
+  let allSnap: StageSlotsSnapshot | null = null;
+  const gateHosts = [host('gate-a'), host('gate-b')];
+  const mkHandHost = (name: string, capacity: number) => host(name, { capacity, active: 0 });
+  const handHosts = [mkHandHost('hand-a', 6), mkHandHost('hand-b', 6)];
+  const mkLandRow = (atMs: number, waiting: number, cap: number, done: number) => ({ at: iso(atMs), stage: 'land', waiting, cap, done, refused: {} });
+  const mkTestRow = (atD: Date, waiting: number, cap: number, done: number, refused?: Record<string, number>) => testSignalOf({ waiting, cap, done, ...(refused ? { refused } : {}) }, atD);
+  const mkImplRow = (atD: Date, waiting: number, cap: number, done: number, refused?: Record<string, number>) => implSignalOf({ waiting, cap, done, ...(refused ? { refused } : {}) }, atD);
+  const mkRevRow = (atD: Date, waiting: number, cap: number, done: number) => reviewSignalOf({ waiting, inflight: cap, cap, done, overload: 0 }, atD);
+  const mkRelRow = (atD: Date, waiting: number, cap: number, done: number, refused?: Record<string, number>) => releaseSignalOf({ waiting, cap, done, ...(refused ? { refused } : {}) }, atD);
+  for (let m = 0; m <= 10; m += 5) {
+    const atMs = T0 + m * MIN;
+    const atD = new Date(atMs);
+    allRows.push(
+      mkLandRow(atMs, 2, 4, 2),
+      mkTestRow(atD, 10 + extra, 4, 2),
+      mkImplRow(atD, 12 + extra, 4, 2),
+      mkRevRow(atD, 3, 2, 2),
+      mkRelRow(atD, 3 + (extra % 4), 1, 1),
+    );
+    allSnap = stageSlotsTick({ now: atMs, policy, signalRows: allRows, prev: allSnap, hosts: gateHosts, testHosts: gateHosts, implHosts: handHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
+  }
+  const stTest = allSnap!.stages.test as StageSlotsSnapshotStage;
+  const stImpl = allSnap!.stages.impl as StageSlotsSnapshotStage;
+  const stRel = allSnap!.stages.release as StageSlotsSnapshotStage;
+  if (stTest.cap !== 6 || stImpl.cap !== 6 || stRel.cap !== 2) return fail('ALL5-up', { test: stTest.cap, impl: stImpl.cap, rel: stRel.cap });
+  if (testSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 6 || implSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 6 || releaseSlotsFrom(allSnap, T0 + 11 * MIN, policy.snapshotMaxAgeMin)?.cap !== 2) return fail('ALL5-consumer-read', allSnap);
+  const p50s = stageWaitP50Map(allSnap!);
+  if (p50s.land !== 2 || p50s.test !== 10 + extra || p50s.impl !== 12 + extra || p50s.review !== 3 || p50s.release !== 3 + (extra % 4)) return fail('ALL5-wait-p50', p50s);
+  // Failure surge steps down test, impl, release
+  const failRows: unknown[] = [];
+  for (let m = 20; m <= 30; m += 5) {
+    const atD = new Date(T0 + m * MIN);
+    failRows.push(
+      mkTestRow(atD, 10, 6, 1, { 'pregate-timeout': 2 }),
+      mkImplRow(atD, 12, 6, 1, { 'first-turn-fail': 2 }),
+      mkRelRow(atD, 3, 2, 1, { 'rehearsal-red': 1 }),
+    );
+  }
+  const downAll = stageSlotsTick({ now: T0 + 30 * MIN, policy, signalRows: failRows, prev: allSnap, hosts: gateHosts, testHosts: gateHosts, implHosts: handHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
+  if ((downAll.stages.test as StageSlotsSnapshotStage).cap !== 4 || (downAll.stages.impl as StageSlotsSnapshotStage).cap !== 4 || (downAll.stages.release as StageSlotsSnapshotStage).cap !== 1) return fail('ALL5-down', downAll);
+  // Release stage respects gh_min_share_left (0.1)
+  const relGhRows = [0, 5, 10].map((m) => mkRelRow(new Date(T0 + m * MIN), 4, 1, 1));
+  const relGh = stageSlotsTick({ now: T0 + 10 * MIN, policy, signalRows: relGhRows, prev: null, hosts: gateHosts, ghShareLeft: 0.05 }).snapshot.stages.release as StageSlotsSnapshotStage;
+  if (relGh.cap !== 1 || relGh.blocked !== 'gh-budget') return fail('ALL5-rel-gh-budget', relGh);
+
+  // SM — SLOTS-SMART-MERGE-AWARE (CEO 12-01 16:3x): the land graph's own ledger rows for 3 ticks at cap 8 — 8 landed · 10 post-slot
+  // overlaps handed to smart-merge (9 auto-merged · 1 semantic-conflict) → 1 loss in 9 attempts (11 %) · the cap holds at 8.
+  const sm = new StageSlotsWorld(); sm.seed(8, ['gate-a', 'gate-b']); sm.lands = 13;
+  const smCaps: string[] = []; let pr = 500;
+  for (let t = 0; t < 3; t++) {
+    const tickRows: Array<{ at: string; event: string; pr: number; head: string; cls?: string; autoMerge?: boolean }> = [];
+    const landed: number[] = [];
+    const overlaps = t === 0 ? 4 : 3; const lands = t === 2 ? 2 : 3;
+    for (let i = 0; i < lands; i++) { const n = pr++; landed.push(n); tickRows.push({ at: iso(sm.now), event: 'landing', pr: n, head: `h${n}` }, { at: iso(sm.now), event: 'landed', pr: n, head: `h${n}` }); }
+    const ov: number[] = [];
+    for (let i = 0; i < overlaps; i++) { const n = pr++; ov.push(n); tickRows.push({ at: iso(sm.now), event: 'landing', pr: n, head: `h${n}` }, { at: iso(sm.now), event: 'refused', cls: i % 2 ? 'stale-base-revert' : 'merge-conflict', pr: n, head: `h${n}`, autoMerge: true }); }
+    const first = landSignalOf({ landed, decisions: [{ action: 'wait', why: 'slots 8 full' }] }, tickRows, sm.cap(), new Date(sm.now), new Date(sm.now));
+    sm.rows.push(first);
+    const outcomes = ov.map((n, i) => ({ at: iso(sm.now + MIN), event: 'smart-merge', pr: n, head: `h${n}`, result: t === 1 && i === 0 ? 'semantic-conflict' : 'auto-merged' }));
+    const follow = landSmartMergeSignalOf(outcomes, [...tickRows, ...outcomes], 1, sm.cap(), new Date(sm.now + MIN));
+    if (follow) sm.rows.push(follow);
+    sm.step(5); smCaps.push(`${t}:${sm.tick().cap}`);
+  }
+  const smKpi = sm.land().kpi;
+  if (smCaps.join(' ') !== '0:8 1:8 2:8' || smKpi.conflictRate !== 0.11) return fail('SM-overlap-not-loss', { smCaps, kpi: smKpi });
+  // the same 10 conflicts as real losses (no refresh can take them) → 10 ÷ 18 = 56 % → the cap shrinks at once (8 − (8 − ⌊8 × 0.44⌋) = 3).
+  const real = new StageSlotsWorld(); real.seed(8, ['gate-a', 'gate-b']); real.lands = 13;
+  real.signal(1, 8, { 'unmerged-conflict': 10 }); const rl8 = real.tick();
+  if (rl8.cap !== 3 || rl8.kpi.conflictRate !== 0.56) return fail('SM-real-loss-down', { cap: rl8.cap, kpi: rl8.kpi });
+  // far behind the target (lands 4/h < 20 × 0.5) with a queue → the same losses hold the cap (hold_down).
+  const hold = new StageSlotsWorld(); hold.seed(8, ['gate-a', 'gate-b']); hold.lands = 4;
+  hold.signal(30, 8, { 'unmerged-conflict': 10 }); const hl8 = hold.tick();
+  if (hl8.cap !== 8 || !hl8.why.includes('축소 보류')) return fail('SM-behind-hold', { cap: hl8.cap, why: hl8.why });
+
+  ctx.recorder.event('sup:stage-slots', { caps, down, qCaps, saturated: hl.ratchetHosts, died: dl.lane.dropped, busyCaps, behindCaps, revCaps, all5P50: p50s });
   return { ok: true };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'STAGE-SLOTS', title: 'shipped stage-slots policy ⊕ graph: waiting ÷ slots > 2 for 10 min → +2 per window to 12 · conflicts > 30 % → −2 to the floor · lane host full / dead → closed, checks spread, cap = room left, one drop · no host → 0 · gh budget → no up · no signal → start, 15 min = incident · busy tick carried · target link 1 → 3 → 5 · review 2 → 4 in the account bound · guardian primary', run: stageSlots },
+  { id: 'STAGE-SLOTS', title: 'shipped stage-slots policy ⊕ graph (all 5 stages live: land · test · impl · review · release): no fixed ceiling/step for land · smart-merge overlap never shrinks · far behind target holds · 147 waiting → 74 · queue surge → step up, conflict/failure surge → step down, host & gh budget bounds, consumer reads, guardian per-stage wait p50 KPIs', run: stageSlots },
 ];

@@ -28,6 +28,8 @@ import { nexusLogsDir } from '../paths.js';
 import { runCli as defaultRunCli, type RunCli } from '../config/secrets/cli-helper.js';
 import { debug } from '../../debug/log.js';
 import { PROVIDER_ENV_SPEC, summarizeAuxiliaryAiEnv, type AuxiliaryAiEnvVar } from '../../setup/llm-env-detect.js';
+import { elanousBinDir, elanousHomeDir, elanousStateDir } from '../../instance/cli-bin.js';
+import { stateDirSourceForChild } from '../../agent/identity-env.js';
 
 export const LAUNCHD_LABEL = 'com.elanous.nexus';
 export const LAUNCHD_DEFAULT_THROTTLE_SECONDS = 10;
@@ -200,12 +202,23 @@ export function providerSecretNames(): string[] {
   return [...new Set(PROVIDER_ENV_SPEC.flatMap((spec) => [spec.primaryKeyEnv, ...(spec.aliasKeyEnvs ?? [])]).filter((n): n is string => Boolean(n)))];
 }
 
-function defaultEnv(): Record<string, string> {
-  // launchd 최소 PATH 보완 — install 시점의 PATH 를 상속해 데몬 러너가 부르는
-  // 도구(bun/git/tailscale/python 등 · adopt 된 크론 스크립트 의존)를 찾게 한다.
-  const env: Record<string, string> = { HOME: homedir() };
-  if (process.env.PATH) env.PATH = process.env.PATH;
-  // ★ provider «비밀이 아닌» 설정(모델·base URL)만 plist 로 스냅샷한다.
+export function defaultServiceEnv(sourceEnv: NodeJS.ProcessEnv = process.env, home: string = homedir()): Record<string, string> {
+  // launchd/systemd 최소 PATH 보완 — ELANOUS_HOME(설치 뿌리) · ELANOUS_STATE_DIR(상태 뿌리)를 표준 env로 기록하고
+  // $ELANOUS_HOME/bin 을 PATH 앞에 두어 데몬 자식이 eln/els 를 찾게 한다(ELANOUS-ENV-ROOTS).
+  const installRoot = elanousHomeDir(sourceEnv, home);
+  const stateRoot = elanousStateDir(sourceEnv, home);
+  const binDir = elanousBinDir(sourceEnv, home);
+  const env: Record<string, string> = {
+    HOME: home,
+    ELANOUS_HOME: installRoot,
+    ELANOUS_STATE_DIR: stateRoot,
+    ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(stateRoot, sourceEnv),
+  };
+  const basePath = sourceEnv.PATH?.trim() ?? '';
+  const pathParts = basePath ? basePath.split(':').filter(Boolean) : [];
+  if (!pathParts.includes(binDir)) pathParts.unshift(binDir);
+  env.PATH = pathParts.join(':');
+  // ★ provider «비밀이 아닌» 설정(모델·base URL)만 plist/unit 로 스냅샷한다.
   //   ⛔ 2026-09-24 (재시작 최소화 RFC S1) — 키는 더 이상 plist 에 굽지 않는다. 07-22 처방(「launchd 는 셸 env 를
   //   못 봐 데몬이 키 없이 떠 401」)은 이제 데몬 부팅의 `hydrateEnvFromKeyCache`(키 캐시 → env · `#20109`)가 맡고,
   //   install 은 셸에만 있던 키를 키 캐시(600)로 옮긴다(`persistProviderKeysToCache`). 굽던 판의 결손 = 평문 비밀 ⊕
@@ -214,11 +227,15 @@ function defaultEnv(): Record<string, string> {
   for (const spec of PROVIDER_ENV_SPEC) {
     for (const name of [spec.modelEnv, spec.baseUrlEnv]) {
       if (!name || name in env || secrets.has(name)) continue;
-      const val = process.env[name]?.trim();
+      const val = sourceEnv[name]?.trim();
       if (val) env[name] = val;
     }
   }
   return env;
+}
+
+function defaultEnv(): Record<string, string> {
+  return defaultServiceEnv();
 }
 
 export interface KeyCachePersistResult {

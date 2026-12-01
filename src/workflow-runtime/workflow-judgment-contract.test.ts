@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { mkdtempSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { runWorkflow, runWorkflowToCompletion } from './executor.js';
+import { runWorkflowViaGraph as runWorkflow, runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../graph-unify/wf-graph-native.js';
 import { validateJudgmentContract } from './judgment-contract.js';
 import type { JudgmentContext, WorkflowDefinition, WorkflowDeps } from './types.js';
 

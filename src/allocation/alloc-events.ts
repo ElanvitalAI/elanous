@@ -13,12 +13,14 @@ export const ALLOC_IDENTITY_KINDS = ['seat', 'loop-agent', 'ta-card', 'graph-run
 export type AllocIdentityKind = typeof ALLOC_IDENTITY_KINDS[number];
 
 /** Where an identity link came from — never a free-text label typed by the caller. */
-export type AllocIdentitySource = 'env:ELANOUS_TRACK' | 'env:ELANOUS_SEAT' | 'cwd:seats' | 'env:COORD_ID' | 'env:ELANOUS_LOOP_ID'
-  | 'env:ELANOUS_LOOP_NAME' | 'env:ELANOUS_GRAPH_RUN_ID' | 'env:ELANOUS_TASK_CARD_ID' | 'env:ELANOUS_PARENT_RUN_ID' | 'env:ELANOUS_RUN_ID'
-  | 'proxy:seat' | 'none';
-export const ALLOC_IDENTITY_SOURCES: readonly AllocIdentitySource[] = ['env:ELANOUS_TRACK', 'env:ELANOUS_SEAT', 'cwd:seats', 'env:COORD_ID',
-  'env:ELANOUS_LOOP_ID', 'env:ELANOUS_LOOP_NAME', 'env:ELANOUS_GRAPH_RUN_ID', 'env:ELANOUS_TASK_CARD_ID', 'env:ELANOUS_PARENT_RUN_ID',
-  'env:ELANOUS_RUN_ID', 'proxy:seat', 'none'];
+export type AllocIdentitySource = 'env:ELANOUS_TRACK' | 'env:ELANOUS_SEAT' | 'env:ELANOUS_SEAT_ID' | 'env:ELANOUS_ACTOR'
+  | 'cwd:seats' | 'cwd:seat-state' | 'env:COORD_ID' | 'env:ELANOUS_LOOP_ID' | 'env:ELANOUS_LOOP_NAME'
+  | 'env:ELANOUS_AGENT_ID' | 'env:ELANOUS_GRAPH_RUN_ID' | 'env:ELANOUS_TASK_CARD_ID' | 'env:ELANOUS_PARENT_RUN_ID'
+  | 'env:ELANOUS_RUN_ID' | 'proxy:seat' | 'ambient:seat' | 'ambient:agent' | 'none';
+export const ALLOC_IDENTITY_SOURCES: readonly AllocIdentitySource[] = ['env:ELANOUS_TRACK', 'env:ELANOUS_SEAT', 'env:ELANOUS_SEAT_ID',
+  'env:ELANOUS_ACTOR', 'cwd:seats', 'cwd:seat-state', 'env:COORD_ID', 'env:ELANOUS_LOOP_ID', 'env:ELANOUS_LOOP_NAME',
+  'env:ELANOUS_AGENT_ID', 'env:ELANOUS_GRAPH_RUN_ID', 'env:ELANOUS_TASK_CARD_ID', 'env:ELANOUS_PARENT_RUN_ID',
+  'env:ELANOUS_RUN_ID', 'proxy:seat', 'ambient:seat', 'ambient:agent', 'none'];
 
 export interface AllocIdentityLink { readonly kind: AllocIdentityKind; readonly id: string; readonly source: AllocIdentitySource }
 /** The principal is the innermost link (who actually spends); chain[0] is the outermost parent (e.g. seat:OP → capsule → ta-card). */

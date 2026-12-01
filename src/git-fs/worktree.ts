@@ -805,11 +805,46 @@ export function worktreeDependenciesAvailable(repoRoot: string, fallbackRoot = G
   return true;
 }
 
-export function prepareWorktreeDependencies(repoRoot: string, worktreePath: string, opts: Pick<CreateWorktreeOpts, 'dependencyFallbackRoot' | 'dependencyInstallTimeoutMs'>, deps: WorktreeAddDeps): void {
+/** POD-LEAN-PWA-PROFILE: returns true when goal metadata or target paths reference apps/pwa or PWA build inputs. */
+export function goalTouchesPwa(input: {
+  readonly goalFile?: string;
+  readonly goalTitle?: string;
+  readonly goalDescription?: string;
+  readonly targetPaths?: readonly string[];
+}): boolean {
+  const paths = input.targetPaths ?? [];
+  if (paths.some((p) => /(?:^|\/)apps\/pwa(?:\/|$)|next\.config/i.test(p))) return true;
+  const text = [input.goalFile, input.goalTitle, input.goalDescription].filter(Boolean).join('\n');
+  if (!text.trim()) return false;
+  return /\bapps\/pwa\b|\bpwa-build\b|\bnext\.config\b|\bPWA\b/i.test(text);
+}
+
+/** POD-LEAN-PWA-PROFILE: hydrate only apps/pwa dependencies on demand right before a PWA-reachable gate runs. */
+export function preparePwaDependenciesOnDemand(
+  repoRoot: string,
+  worktreePath: string,
+  opts: Pick<CreateWorktreeOpts, 'dependencyFallbackRoot' | 'dependencyInstallTimeoutMs'> = {},
+  deps: WorktreeAddDeps = {},
+): void {
+  prepareWorktreeDependencies(
+    repoRoot,
+    worktreePath,
+    { ...opts, dependencyTrees: ['apps/pwa'], skipPwaDependencies: false },
+    deps,
+  );
+}
+
+export function prepareWorktreeDependencies(
+  repoRoot: string,
+  worktreePath: string,
+  opts: Pick<CreateWorktreeOpts, 'dependencyFallbackRoot' | 'dependencyInstallTimeoutMs' | 'skipPwaDependencies' | 'dependencyTrees'>,
+  deps: WorktreeAddDeps,
+): void {
   const fallbackRoot = opts.dependencyFallbackRoot?.trim() || GATE_DEPS_DIR;
   const timeoutMs = opts.dependencyInstallTimeoutMs ?? WORKTREE_DEPENDENCY_INSTALL_TIMEOUT_MS;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('dependencyInstallTimeoutMs must be a positive integer');
-  for (const tree of GATE_DEPS_TREES) {
+  const trees = opts.dependencyTrees ?? GATE_DEPS_TREES;
+  for (const tree of trees) {
     const targetTree = join(worktreePath, tree);
     const relativePath = tree === '.' ? 'node_modules' : 'apps/pwa/node_modules';
     const target = join(worktreePath, relativePath);
@@ -821,6 +856,10 @@ export function prepareWorktreeDependencies(repoRoot: string, worktreePath: stri
         worktreePath, path: relativePath, source, fallback, installed, ok, error, method,
       }, ok ? undefined : { level: 'warn' });
     };
+    if (tree === 'apps/pwa' && opts.skipPwaDependencies === true) {
+      report(false, true, null, 'lean-skipped');
+      continue;
+    }
     // Detach only links created by this mechanism. User-owned dependency links
     // survive lock changes and missing lockfiles unchanged.
     try {
@@ -927,6 +966,10 @@ export interface CreateWorktreeOpts {
   dependencyFallbackRoot?: string;
   /** Pod child only: require dependencies before its tests. Other callers remain fail-soft. */
   requireDependencies?: boolean;
+  /** POD-LEAN-PWA-PROFILE: skip apps/pwa dependency preparation for non-PWA goals (emit method=lean-skipped). */
+  skipPwaDependencies?: boolean;
+  /** Subset of GATE_DEPS_TREES to prepare (defaults to all GATE_DEPS_TREES). */
+  dependencyTrees?: readonly (typeof GATE_DEPS_TREES[number])[];
   /** Maximum install time for each missing dependency tree; default 600 seconds. */
   dependencyInstallTimeoutMs?: number;
 }

@@ -1,0 +1,5 @@
+schema: 1
+contract:
+  max_bytes: 65536
+  max_inputs: 64
+  max_postconditions: 32

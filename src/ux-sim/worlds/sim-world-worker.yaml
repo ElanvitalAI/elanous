@@ -16,3 +16,4 @@ scenarios:
   - { id: KIT-AUDIT-ROTATE, module: src/ux-sim/sim-world/worker/kit-audit-ledger.ts }
   - { id: KIT-AUDIT-MALFORMED-TAIL, module: src/ux-sim/sim-world/worker/kit-audit-ledger.ts }
   - { id: KIT-AUDIT-FAIL-SOFT, module: src/ux-sim/sim-world/worker/kit-audit-ledger.ts }
+  - { id: WORKER-S5-MISSION-LIFECYCLE, module: src/ux-sim/sim-world/worker/mission-name-one.ts }

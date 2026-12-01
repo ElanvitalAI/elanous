@@ -7,8 +7,9 @@ import { join, resolve } from 'node:path';
 import { DEFAULT_ORG, orgSpaceOfSeat } from '../../org/org-map.js';
 import { findAgent, loopMembership, readAgents } from '../../kit/supervisor-index/owners.js';
 import { lintAgentYaml } from './agent-yaml.js';
-import { loopElsRows, loopLiveness, loopViewPaneAgent, parseLoopViewPolicy, planLoopViewTabs, readLoopViewTabs, wakeCadenceMin, writeLoopViewTab, loadLoopViewPolicy } from './loop-view.js';
-import { renderLoopAgentView } from '../../tui/widgets/scenes/loop-agent-view.js';
+import { loopElsRows, loopLiveness, loopSeatState, loopViewPaneAgent, parseLoopViewPolicy, planLoopViewTabs, readLoopViewTabs, wakeCadenceMin, writeLoopViewTab, loadLoopViewPolicy } from './loop-view.js';
+import { filterPanesBySeatState, parsePaneSeatStatus, statusBoardLines } from '../../els/seat-status.js';
+import { formatKstStamp, renderLoopAgentView } from '../../tui/widgets/scenes/loop-agent-view.js';
 import type { LoopViewSnapshot } from './loop-view.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -17,12 +18,12 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'loop-view-')); dirs.push(d); return d; };
 
 describe('membership', () => {
-  test('the shipped tree: COS in OP · DSP in OP (declared · CEO 11-30 10:1x) · guardian in SUP · release-rocket by its L0 (a loop seat → OP)', () => {
+  test('the shipped tree: COS in OP · DSP in OP (declared · CEO 11-30 10:1x) · guardian · release-rocket in SUP (CEO 12-01 10:5x «DSP·COS 는 OP · 나머지 루프는 SUP»)', () => {
     const m = new Map(loopMembership(readAgents(REPO), DEFAULT_ORG).map(r => [r.id, r]));
     expect(m.get('steward-mail')).toEqual({ id: 'steward-mail', address: 'COS', space: 'OP', declared: true, l0: 'OP' });
     expect(m.get('guardian')).toEqual({ id: 'guardian', address: 'GUARDIAN', space: 'SUP', declared: true, l0: 'GUARDIAN' });
-    expect(m.get('hand-steward')).toEqual({ id: 'hand-steward', address: 'DSP', space: 'OP', declared: true, l0: 'OP' });
-    expect(m.get('release-rocket')).toEqual({ id: 'release-rocket', address: 'RELEASE-ROCKET', space: 'OP', declared: false, l0: 'RELEASE-ROCKET' });
+    expect(m.get('dsp')).toEqual({ id: 'dsp', address: 'DSP', space: 'OP', declared: true, l0: 'OP' });
+    expect(m.get('release-rocket')).toEqual({ id: 'release-rocket', address: 'RELEASE-ROCKET', space: 'SUP', declared: true, l0: 'RELEASE-ROCKET' });
     expect(m.get('judge-butler')?.space).toBe('JUD');
   });
   test('orgSpaceOfSeat: a conversational seat is its own space · a loop-agent seat climbs the ladder', () => {
@@ -38,8 +39,8 @@ describe('membership', () => {
     expect(findAgent(agents, 'COS')?.id).toBe('steward-mail');
     expect(findAgent(agents, 'steward-mail')?.id).toBe('steward-mail');
     expect(findAgent(agents, 'STEWARD-MAIL')?.id).toBe('steward-mail');
-    expect(findAgent(agents, 'DSP')?.id).toBe('hand-steward');
-    expect(findAgent(agents, 'HAND-STEWARD')?.id).toBe('hand-steward');
+    expect(findAgent(agents, 'DSP')?.id).toBe('dsp');
+    expect(findAgent(agents, 'HAND-STEWARD')?.id).toBe('dsp');
     expect(findAgent(agents, 'nobody')).toBeUndefined();
   });
   test('agent.yaml lint: space must be an els space name · absent = null', () => {
@@ -83,10 +84,45 @@ describe('els rows · view tabs', () => {
       listing: { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'SUP' }], panes: [{ tab: 't9', address: 'h:w1/t9/p1', workspace: 'OP', command: ['/bun', 'bin/elanous.mjs', 'loop', 'view', 'steward-mail', '--state-root', '/s'], state: 'idle' }] },
       unread: (a) => (a.includes('COS') ? 4 : 0) });
     const cos = rows.find(r => r.agent === 'steward-mail')!;
-    expect(cos).toEqual({ kind: 'loop', agent: 'steward-mail', address: 'COS', title: 'COS', workspace: 'OP', workspaceId: 'w1', spaceDeclared: true, l0: 'OP',
-      level: 'live', state: 'stalled', lastTickAt: '2026-11-30T07:00:00.000Z', lastTickAgeMin: 60, unread: 4, viewTab: 'h:w1/t9/p1' });
-    expect(rows.find(r => r.agent === 'guardian')).toMatchObject({ workspace: 'SUP', workspaceId: 'w2', state: 'never', viewTab: null });
-    expect(rows.find(r => r.agent === 'hand-steward')).toMatchObject({ address: 'DSP', title: 'DSP', workspace: 'OP', workspaceId: 'w1' });
+    expect(cos).toEqual({ kind: 'loop', agent: 'steward-mail', seat: 'COS', address: 'COS', title: 'COS', workspace: 'OP', workspaceId: 'w1', spaceDeclared: true, l0: 'OP',
+      level: 'live', state: 'stalled', status: { state: 'STALLED', since: Date.parse('2026-11-30T07:00:00.000Z'), source: 'derived' },
+      lastTurn: { at: '2026-11-30T07:00:00.000Z', outcome: 'tick', ageMin: 60 },
+      lastTickAt: '2026-11-30T07:00:00.000Z', lastTickAgeMin: 60, unread: 4, viewTab: 'h:w1/t9/p1' });
+    expect(rows.find(r => r.agent === 'guardian')).toMatchObject({ seat: 'GUARDIAN', workspace: 'SUP', workspaceId: 'w2', state: 'never', status: { state: 'IDLE', source: 'derived' }, lastTurn: { at: null, outcome: null, ageMin: null }, viewTab: null });
+    expect(rows.find(r => r.agent === 'dsp')).toMatchObject({ seat: 'DSP', address: 'DSP', title: 'DSP', workspace: 'OP', workspaceId: 'w1' });
+  });
+  test('els ls seat-parity status: WORKING while unread/running, IDLE when caught up, filterable by --state and printable on status-board', () => {
+    expect(loopSeatState('alive', true, 0)).toBe('WORKING');
+    expect(loopSeatState('alive', false, 2)).toBe('WORKING');
+    expect(loopSeatState('alive', false, 0)).toBe('IDLE');
+    expect(loopSeatState('stalled', false, 0)).toBe('STALLED');
+    expect(loopSeatState('off', false, 5)).toBe('EXITED');
+    const state = tmp();
+    const now = new Date('2026-11-30T08:00:00.000Z');
+    const recentTick = '2026-11-30T07:58:00.000Z';
+    for (const id of ['steward-mail', 'guardian']) {
+      const home = join(state, 'loop-agents', id);
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: recentTick }));
+    }
+    const rows = loopElsRows({
+      cardsRoot: join(REPO, 'graphs', 'loop-agents'), stateRoot: state, now, policy: loadLoopViewPolicy(),
+      listing: { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'SUP' }], panes: [] },
+      unread: (a) => (a.includes('COS') ? 1 : 0),
+    });
+    const cos = rows.find(r => r.agent === 'steward-mail')!;
+    const guardian = rows.find(r => r.agent === 'guardian')!;
+    expect(parsePaneSeatStatus(cos.status)).toEqual({ state: 'WORKING', since: Date.parse(recentTick), source: 'derived' });
+    expect(cos.lastTurn).toEqual({ at: recentTick, outcome: 'tick', ageMin: 2 });
+    expect(parsePaneSeatStatus(guardian.status)).toEqual({ state: 'IDLE', since: Date.parse(recentTick), source: 'derived' });
+    expect(guardian.lastTurn).toEqual({ at: recentTick, outcome: 'tick', ageMin: 2 });
+    expect(filterPanesBySeatState(rows, { states: ['WORKING'] }).map(r => r.seat)).toEqual(['COS']);
+    expect(filterPanesBySeatState(rows, { states: ['IDLE'], ws: 'SUP' }).map(r => r.seat)).toContain('GUARDIAN');
+    const board = statusBoardLines([cos, guardian], now.getTime()).join('\n');
+    expect(board).toContain('COS');
+    expect(board).toContain('WORKING');
+    expect(board).toContain('GUARDIAN');
+    expect(board).toContain('IDLE');
   });
   test('loopViewPaneAgent reads `… loop view <id>`', () => {
     expect(loopViewPaneAgent(['elanous', 'loop', 'view', 'guardian'])).toBe('guardian');
@@ -123,12 +159,39 @@ describe('screen', () => {
     const lines = renderLoopAgentView(snap, 100, 40);
     expect(lines[0]).toBe('✕ COS · OP 비서실장 (steward-mail) · 공간 OP · L0 OP · level live');
     expect(lines[1]).toBe('  멈춤 · 마지막 틱 4시간 전 · 주기 5분 · 15분 넘으면 멈춤 · 틱 9 · → L0 OP 확인');
-    expect(lines.some(l => l.includes('fold:OP — 10통 → 카드 1장'))).toBe(true);
+    expect(lines.some(l => l.includes('11-30 12:59 act    fold:OP — 10통 → 카드 1장'))).toBe(true);
     expect(lines.some(l => l.includes('미읽음 2'))).toBe(true);
-    expect(lines.some(l => l.includes('#41 11-30 05:00 OP → COS [request]: 대기열 어때?'))).toBe(true);
-    expect(lines.some(l => l.includes('#40 11-30 03:59 → OP [info]: 카드 1장'))).toBe(true);
+    expect(lines.some(l => l.includes('#41 11-30 14:00 OP → COS [request]: 대기열 어때?'))).toBe(true);
+    expect(lines.some(l => l.includes('#40 11-30 12:59 → OP [info]: 카드 1장'))).toBe(true);
     expect(lines.some(l => l.includes('L-1 [active] 같은 ✋ 두 번 답 금지'))).toBe(true);
     expect(lines.every(l => Bun.stringWidth(l) <= 100)).toBe(true);
+  });
+  test('LOOP-VIEW-KST: UTC ledger timestamps render in KST (05:04Z → 14:04) across recent/talk/mail while snapshot stays UTC', () => {
+    expect(formatKstStamp('2026-12-01T05:04:00.000Z')).toBe('12-01 14:04');
+    expect(formatKstStamp('2026-11-30T15:04:00.000Z')).toBe('12-01 00:04');
+    expect(formatKstStamp('2026-12-01T14:04:00+09:00')).toBe('12-01 14:04');
+    expect(formatKstStamp('not-a-timestamp')).toBe('not-a-timestamp');
+    const cosSnap: LoopViewSnapshot = {
+      ...snap,
+      lastTickAt: '2026-12-01T05:04:00.000Z',
+      ageMin: 1,
+      liveness: 'alive',
+      recent: [{ at: '2026-12-01T05:04:00.000Z', kind: 'act', subject: 'fold:OP', why: '12-01 오후 활동' }],
+      unread: { count: 1, rows: [{ id: 51, at: '2026-12-01T05:04:00.000Z', peer: 'OP', kind: 'request', body: '상태 보고' }] },
+      sent: [{ id: 52, at: '2026-12-01T05:04:00.000Z', peer: 'OP', kind: 'reply', body: '정상 동작' }],
+    };
+    const lines = renderLoopAgentView(cosSnap, 120, 40, {
+      thread: [{ id: 50, at: '2026-12-01T05:04:00.000Z', from: 'CROWN', to: 'COS', kind: 'request', replyTo: null, body: 'COS 잘 도나?' }],
+      draft: '',
+      note: null,
+    });
+    expect(lines.some(l => l.includes('12-01 14:04 act    fold:OP — 12-01 오후 활동'))).toBe(true);
+    expect(lines.some(l => l.includes('12-01 14:04 \u{1F451} › COS 잘 도나?'))).toBe(true);
+    expect(lines.some(l => l.includes('#51 12-01 14:04 OP → COS [request]: 상태 보고'))).toBe(true);
+    expect(lines.some(l => l.includes('#52 12-01 14:04 → OP [reply]: 정상 동작'))).toBe(true);
+    expect(lines.some(l => l.includes('12-01 05:04'))).toBe(false);
+    // 원장/JSON 스냅샷은 UTC 유지
+    expect(cosSnap.recent[0]!.at).toBe('2026-12-01T05:04:00.000Z');
   });
   test('a short screen keeps every section heading and the footer', () => {
     const lines = renderLoopAgentView(snap, 80, 11);

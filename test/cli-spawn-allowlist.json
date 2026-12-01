@@ -123,7 +123,7 @@
   "src/hq/hq.test.ts": 5,
   "src/hq/launch-seat.test.ts": 1,
   "src/hq/move-plan.test.ts": 1,
-  "src/hq/promote.test.ts": 15,
+  "src/hq/promote.test.ts": 13,
   "src/hq/prove-merged-pr.test.ts": 2,
   "src/hq/seats.test.ts": 10,
   "src/index-seat-pack.test.ts": 1,

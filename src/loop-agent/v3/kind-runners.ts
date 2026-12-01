@@ -5,11 +5,12 @@
 // 세 얼굴: 관측 = the body's own tick report → <stateRoot>/loop-agents/<id>/last-tick.json (the trigger's goal file) ⊕ the
 //   heartbeat / 판단 근거 = the body (unchanged) / 수복과 인계 = a kind without a runner refuses with its own door named · a
 //   failed tick beats with err (watchers-check · the registry's goal deadline → exception card to the trigger owner).
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { LandTickReport } from './land-graph-kind.js';
 
 export interface KindRunResult { readonly summary: unknown; readonly text: string }
-export type KindRunner = (o: { stateRoot: string }) => Promise<KindRunResult>;
+export type KindRunner = (o: { stateRoot: string; agentId?: string }) => Promise<KindRunResult>;
 
 /** Distinct cells the butler signed within the last hour that are still green — the judge-butler KPI greens_per_hour. */
 export function greensInWindow(cases: ReadonlyArray<{ at: string; kind: string; subject: string }>, reversed: Readonly<Record<string, unknown>>, nowMs: number, windowMs: number): number {
@@ -48,7 +49,7 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
   const { butlerHome, fileMemory } = await import('../../judge-butler/memory.js');
   const { beatSafe } = await import('../../kit/heartbeat/index.js');
   const { HOUR_MS } = await import('../../kit/kpi/index.js');
-  const { acquireTickLock } = await import('../../judge-butler/tick-lock.js');
+  const { acquireTickLock } = await import('../../kit/tick-lock/index.js');
   // BUTLER-TICK-CADENCE: one tick at a time (trigger ⊕ manual/stopgap ticks used to race and refuse each other's signs).
   mkdirSync(butlerHome(stateRoot), { recursive: true });
   const lock = acquireTickLock(butlerHome(stateRoot));
@@ -99,6 +100,79 @@ const judgeButlerTick: KindRunner = async ({ stateRoot }) => {
   finally { ctx.close(); lock.release(); }
 };
 
+/**
+ * LAND-STEWARD-TICK-RECORD: persist `<home>/last-tick.json` without disguising locked, skipped, failed,
+ * or write-failed wakes as healthy completions.
+ * - Completed: writes full report atomically (`at` matches `state.lastTickAt`, `outcome: 'completed'`).
+ * - Skipped: preserves last valid report KPI/lanes (`reportAt`) and stamps `outcome: 'skipped'` + `lastSkipped` reason.
+ * - Locked: never overwrites last valid report `at`/KPI; returns explicit `outcome: 'locked'` + reason.
+ * - Failed / record-failed: never advances `at` over a previous valid report; records `lastFailed` with reason.
+ * - Any write error surfaces `outcome: 'record-failed'` + `recordError` + `error` on the returned report.
+ */
+export function writeLandStewardTickFile(homeDir: string, r: LandTickReport, nowIso: string): LandTickReport {
+  const p = join(homeDir, 'last-tick.json');
+  const writeAtomic = (payload: Record<string, unknown>) => {
+    mkdirSync(homeDir, { recursive: true });
+    const tmp = `${p}.tmp.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(payload));
+    renameSync(tmp, p);
+  };
+  const readPrev = (): Record<string, unknown> | null => {
+    try { return JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { return null; }
+  };
+  const recordFail = (e: unknown): LandTickReport => {
+    const why = `last-tick-write-failed: ${e instanceof Error ? e.message : String(e)}`;
+    const recordError = [r.recordError, why].filter(Boolean).join('; ');
+    return { ...r, outcome: 'record-failed', recordError, error: r.error ?? recordError, reason: recordError };
+  };
+
+  if (r.locked) {
+    return { ...r, outcome: 'locked', reason: r.reason ?? 'lock-held: another tick holds the lock' };
+  }
+  if (!r.error && !r.recordError) {
+    try {
+      const completed: LandTickReport = { ...r, outcome: 'completed' };
+      writeAtomic(completed as unknown as Record<string, unknown>);
+      return completed;
+    } catch (e) {
+      return recordFail(e);
+    }
+  }
+  if (r.skipped) {
+    try {
+      const prev = readPrev();
+      const prevValidAt = typeof prev?.reportAt === 'string' ? prev.reportAt : typeof prev?.at === 'string' && !prev.skipped && !prev.error ? prev.at : undefined;
+      writeAtomic({
+        ...(prev ?? r),
+        at: nowIso,
+        outcome: r.recordError ? 'record-failed' : 'skipped',
+        skipped: r.skipped,
+        reason: r.reason ?? r.error,
+        ...(r.recordError ? { recordError: r.recordError } : {}),
+        ...(prevValidAt ? { reportAt: prevValidAt } : {}),
+        lastSkipped: { at: nowIso, why: r.error },
+      });
+      return r;
+    } catch (e) {
+      return recordFail(e);
+    }
+  }
+  // Failed / refused / record-failed: preserve prior valid `at` and KPI, record explicit `lastFailed` reason.
+  try {
+    const prev = readPrev();
+    const outcome = r.outcome ?? (r.recordError ? 'record-failed' : 'failed');
+    const why = r.reason ?? r.error ?? r.recordError ?? 'tick failed';
+    if (prev && !prev.error && typeof prev.at === 'string') {
+      writeAtomic({ ...prev, lastFailed: { at: nowIso, outcome, why } });
+    } else {
+      writeAtomic({ ...(r as unknown as Record<string, unknown>), outcome, reason: why, lastFailed: { at: nowIso, outcome, why } });
+    }
+    return { ...r, outcome, reason: why };
+  } catch (e) {
+    return recordFail(e);
+  }
+}
+
 /** land-graph.tick — CODE-BODY-TO-KIND: one wake of the land-graph agent (`eln land steward tick` is the alias): body ⊕ kpi-voice ⊕
  *  the cell-link sweep, the report written as the trigger's goal file. */
 const landGraphTick: KindRunner = async ({ stateRoot }) => {
@@ -110,30 +184,107 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
   const { liveSweepDeps } = await import('../../land-steward/cell-link-live.js');
   const d = { ...defaultLandDeps(), stateRoot };
   const cellSweep = () => sweepMainCellLinks(liveSweepDeps(d.stateRoot, d.dry ? { dry: true } : {}));
-  const r = await landGraphAgentTick(d, { memory: fileMemory(d.stateRoot), channel: channelPort(d.stateRoot), report: l0MailPort(), cellSweep }, loadCards(),
+  const raw = await landGraphAgentTick(d, { memory: fileMemory(d.stateRoot), channel: channelPort(d.stateRoot), report: l0MailPort(), cellSweep }, loadCards(),
     { id: STEWARD_ID, address: STEWARD_SEAT, l0Fallback: STEWARD_SUPERVISOR });
-  // A lock-held duplicate tick reports itself but keeps the last valid report (KPI · lanes · blocked) on disk.
-  if (!r.locked && !r.error) { mkdirSync(stewardHome(d.stateRoot), { recursive: true }); writeFileSync(join(stewardHome(d.stateRoot), 'last-tick.json'), JSON.stringify(r)); }
-  // GH-BUDGET-GOVERNOR ④: a skipped tick (GitHub read failed) keeps the last valid report and stamps the skip on it — the
-  // trigger's done-when (last-tick.json rewritten) holds, so a GitHub cooldown is never a trigger exception.
-  else if (r.skipped) {
-    const p = join(stewardHome(d.stateRoot), 'last-tick.json');
-    let prev: Record<string, unknown> | null = null;
-    try { prev = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { prev = null; }
-    mkdirSync(stewardHome(d.stateRoot), { recursive: true });
-    const at = d.now().toISOString();
-    writeFileSync(p, JSON.stringify({ ...(prev ?? r), at, skipped: r.skipped, ...(prev?.at ? { reportAt: prev.at } : {}), lastSkipped: { at, why: r.error } }));
-  }
+  const r = writeLandStewardTickFile(stewardHome(d.stateRoot), raw, d.now().toISOString());
   if (!r.locked && !d.dry) await (await import('../live.js')).liveJournalRollup(STEWARD_ID); // SUPERVISOR-CORRECTION-JOURNAL
   const k = r.kpi;
-  const text = r.locked ? `${STEWARD_ID}: another tick holds the lock` : [`${STEWARD_ID} ${r.level} · body ${r.mode} · ${r.skipped ? 'skipped (next tick retries)' : `landed ${r.landed.join(',') || '—'}`}${r.error ? ` · ${r.error}` : ''}`,
+  const text = r.locked ? `${STEWARD_ID}: another tick holds the lock` : [`${STEWARD_ID} ${r.level} · body ${r.mode} · ${r.skipped ? 'skipped (next tick retries)' : r.recordError ? `record-failed (${r.recordError})` : `landed ${r.landed.join(',') || '—'}`}${r.error && !r.recordError ? ` · ${r.error}` : ''}`,
     k ? `lands/h ${k.landsLastHour} · ready ${k.ready}/${k.judged} · finisher p50 ${k.needsFinisherWaitP50Min === null ? '—' : Math.round(k.needsFinisherWaitP50Min)}m · no-next ${k.refusalsWithoutNext.length}` : '',
     ...(r.cellLink ? [`cell-link ${r.cellLink.version ?? '—'} · merged ${r.cellLink.scanned} · ${Object.entries(r.cellLink.counts).map(([n, v]) => `${n} ${v}`).join(' · ') || 'nothing new'}${r.cellLink.error ? ` · ${r.cellLink.error}` : ''}`] : []),
     ...r.posted, ...(r.slots && r.slots.advise !== r.slots.slots ? [`slots: ${r.slots.why}`] : [])].filter(Boolean).join('\n');
   return { summary: r, text };
 };
 
+/** loop-scale-out.dispatch — JUDGE-SCALE-OUT-WIRE: the agent's scale-out dispatch (src/loop-agent/v3/scale-dispatch.ts). */
+const scaleOutDispatch: KindRunner = async ({ stateRoot, agentId }) => {
+  if (!agentId) throw new Error('loop-scale-out.dispatch needs the agent id (run it through runAgentBody)');
+  const { liveScaleDispatch, scaleLine } = await import('./scale-dispatch.js');
+  const r = await liveScaleDispatch(agentId, stateRoot);
+  return { summary: r, text: `${agentId} ${scaleLine(r.status)} · leased ${r.leased}${r.hostsRegistered.length ? ` · hosts registered ${r.hostsRegistered.join(',')}` : ''}${r.cards ? ` · L0 cards ${r.cards}` : ''}` };
+};
+
+/** gate-desk.scale — GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6): the desk agent's main tick = demand →
+ *  scale-up / scale-down request rows only (kit/gate-desk capacity.ts planScale · numbers = job-kinds.yaml capacity:). The guardian
+ *  pulse answers them (liveGuardianCapacity) — this node never leases, never runs a job. Report = <home>/last-tick.json (the goal). */
+const gateDeskScale: KindRunner = async ({ stateRoot, agentId }) => {
+  const id = agentId ?? 'gate-desk';
+  const { liveScaleTick } = await import('../../kit/gate-desk/live.js');
+  const { lintAgentDir } = await import('./agent-yaml.js');
+  const { cardsRoot } = await import('../card.js');
+  const { agentHome } = await import('../memory.js');
+  const base = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled?.policies ?? {};
+  const phase = (await import('../../kit/op-phase/live.js')).phaseTickBegin('GATE-DESK', base as Record<string, number>, { stateRoot });
+  const budget = Number(phase.policies.tick_budget_sec ?? 0);
+  const r = liveScaleTick(stateRoot, { tickBudgetSec: budget });
+  phase.finish();
+  const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec };
+  const summary = { ...r, kpi, level: 'live' };
+  const home = agentHome(stateRoot, id);
+  mkdirSync(home, { recursive: true });
+  const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(summary)); renameSync(tmp, join(home, 'last-tick.json'));
+  return { summary, text: `${id} · ${r.lanes.map(l => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ') || '줄 없음'} · 요청 ${r.requested.map(q => `${q.kind} ${q.lane} ${q.slots}`).join(',') || '0'} · 대기 응답 ${r.pending} · 틱 ${r.budget.usedSec}s/${budget}s` };
+};
+
 /** node kind → runner. A kind not here runs only through its own door (KIND_DOORS). */
-export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = { 'judge-butler.tick': judgeButlerTick, 'land-graph.tick': landGraphTick };
+export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = { 'judge-butler.tick': judgeButlerTick, 'land-graph.tick': landGraphTick, 'loop-scale-out.dispatch': scaleOutDispatch, 'gate-desk.scale': gateDeskScale };
+
+export interface BodyNodeRun { readonly node: string; readonly kind: string; readonly outcome: 'ok' | 'error' | 'skip'; readonly summary?: unknown; readonly text?: string; readonly error?: string }
+
+/**
+ * JUDGE-SCALE-OUT-WIRE (D6): the shared door walks the agent.yaml body graph instead of running only the entry node. A node whose
+ * kind has a runner runs (throw = outcome `error`, else `ok`); a gate / hook kind passes `ok`; the edge map picks the next node
+ * (`error` falls back to `fail`). A failed node does not stop the walk — the dispatch node behind a failed tick still runs (the
+ * live retry-wait stall: a failed butler tick used to stop the scale-out with it) — and `failed` carries the first error so the
+ * door still exits non-zero (the trigger's backoff ⊕ goal deadline see the failure).
+ */
+export async function runAgentBody(o: {
+  readonly agentId: string; readonly stateRoot: string;
+  readonly body: { readonly entry: string; readonly terminal: readonly string[]; readonly nodes: ReadonlyArray<{ readonly node_id: string; readonly kind: string; readonly max_visits?: number }>; readonly edges: ReadonlyArray<{ readonly from: string; readonly map: Readonly<Record<string, string>> }> };
+  readonly runners?: Readonly<Record<string, KindRunner>>;
+}): Promise<{ readonly runs: BodyNodeRun[]; readonly failed: Error | null }> {
+  const runners = o.runners ?? KIND_RUNNERS;
+  const runs: BodyNodeRun[] = []; let failed: Error | null = null;
+  const visits = new Map<string, number>();
+  let node: string | undefined = o.body.entry;
+  for (let hops = 0; node && hops < 50 && !o.body.terminal.includes(node); hops++) { // not-policy: a walk bound (a body is a handful of nodes)
+    const n = o.body.nodes.find((x) => x.node_id === node);
+    if (!n) break;
+    const v = (visits.get(node) ?? 0) + 1; visits.set(node, v);
+    if (v > (n.max_visits ?? 1)) break;
+    const run = runners[n.kind];
+    let outcome: BodyNodeRun['outcome'] = 'skip';
+    if (run) {
+      try { const r = await run({ stateRoot: o.stateRoot, agentId: o.agentId }); runs.push({ node: n.node_id, kind: n.kind, outcome: 'ok', summary: r.summary, text: r.text }); outcome = 'ok'; }
+      catch (e) { const err = e instanceof Error ? e : new Error(String(e)); failed ??= err; runs.push({ node: n.node_id, kind: n.kind, outcome: 'error', error: err.message }); outcome = 'error'; }
+    }
+    const map = o.body.edges.find((e) => e.from === node)?.map ?? {};
+    node = outcome === 'error' ? map.error ?? map.fail : map.ok;
+  }
+  return { runs, failed };
+}
+/**
+ * TC-SUPER-AGENT-TICK (대표 12-01 18:4x «TC SUPER AGENT 는 지금 어떻게 결과물을 내고 있나요» — 실측: 틱 0): a walked body whose
+ * nodes do not write the goal file themselves (e.g. a shadow agent whose only runnable node is the scale-out dispatch) still leaves
+ * ONE tick record — <home>/last-tick.json {at, agent, level, nodes, failed} — so the trigger's goal (file-mtime) is met and
+ * `eln loop dump` / `loop view` see the tick (liveness reads its `at`). A node that wrote the file during this tick (judge-butler ·
+ * land-graph) or one a body owns (no `walked: true`) is left alone. Returns whether it wrote.
+ */
+export function writeWalkTickFile(o: { readonly home: string; readonly agentId: string; readonly level: string; readonly startedMs: number; readonly now: Date; readonly runs: readonly BodyNodeRun[]; readonly failed: Error | null }): boolean {
+  const file = join(o.home, 'last-tick.json');
+  try {
+    if (statSync(file).mtimeMs >= o.startedMs) return false;
+    // a body that owns its goal file (its report · e.g. the butler's `queue` the scale-out reads) is never replaced by a walk record
+    if ((JSON.parse(readFileSync(file, 'utf8')) as { walked?: unknown }).walked !== true) return false;
+  } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return false; /* absent → write · unreadable → leave it */ }
+  mkdirSync(o.home, { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify({ at: o.now.toISOString(), agent: o.agentId, level: o.level, walked: true,
+    nodes: o.runs.map(r => ({ node: r.node, kind: r.kind, outcome: r.outcome, ...(r.error ? { error: r.error } : {}) })),
+    ...(o.failed ? { error: o.failed.message } : {}) }));
+  renameSync(tmp, file);
+  return true;
+}
+
 /** The bespoke door of a kind the shared door does not run yet (named in the refusal). */
 export const KIND_DOORS: Readonly<Record<string, string>> = { 'guardian.pulse': 'eln loop guardian pulse' };

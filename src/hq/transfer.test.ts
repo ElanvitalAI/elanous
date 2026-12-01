@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,11 @@ import { pathToFileURL } from 'node:url';
 import { decideAcquire, fileLeaseStore, parseLease, serializeLease, sshLeaseStore, type SshRunner } from './lease.js';
 import { hqLease } from './hq.js';
 import { transferHq, type TransferDeps } from './transfer.js';
+
+// HQ-LEASE-DRIVES-SERVICES evidence run (2026-12-01 node-b): each drill spawns real bun fence subprocesses — promote+handback took >5 s
+// under load and bun's default 5 s timeout killed them mid-transfer (halt «node-b: exit=null»). The evidence-run allow-list refuses
+// `--timeout`, so the budget lives here.
+setDefaultTimeout(30_000); // 출처: src/hq/lease-drives-services.test.ts:219 — same 30 s budget for the same subprocess drills
 
 function drill() {
   const dir = mkdtempSync(join(tmpdir(), 'hq-transfer-'));
@@ -28,7 +33,9 @@ process.exit(hqFenceRun('cron', process.argv.slice(7), {
   seenPath: join(root, host + '.seen'), now: () => 100, log: () => {},
 }));
 `);
-  for (const [host, name] of [['mbp', 'MacBookProM5'], ['node-b', 'MacStudioB1']]) writeFileSync(join(dir, `${host}.host`), `${name}\n`);
+  const hosts = [['mbp', 'MacBookProM5'], ['node-b', 'MacStudioB1']] as const;
+  const legacyHome = hosts[0][0]; // this drill keeps the pre-11-11 home alias; production defaults to the current HQ
+  for (const [host, name] of hosts) writeFileSync(join(dir, `${host}.host`), `${name}\n`);
   const shim = join(dir, 'elanous');
   writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${helper}" "$@"\n`);
   chmodSync(shim, 0o700);
@@ -66,15 +73,18 @@ process.exit(hqFenceRun('cron', process.argv.slice(7), {
     }
     throw new Error(`unexpected: ${script}`);
   };
+  const returnSyncs: Array<[string, string, string]> = [];
   let confirmations = 0;
   let promotions = 0;
   const deps: TransferDeps = {
-    store, run, journalDir: join(dir, 'journal'),
+    store, run, journalDir: join(dir, 'journal'), home: legacyHome,
+    mirrorCheck: () => ({ ok: true, measurement: 'mirror tag=t age=60s≤1800s dbs=5/5 lint=0' }),
     reallocatePools: () => 0,
+    returnSync: (from, to) => { { const held = parseLease(store.read().raw); returnSyncs.push([from, to, held && held.renewedAt !== 0 ? held.holder : 'released']); } return { ok: true, measurement: 'return-snapshot=t dbs=2 paths=1 → return-sync=t dbs=2 paths=1' }; },
     confirm: () => { confirmations++; return true; },
     promote: (host) => { promotions++; return { ok: true, host, apply: true, lines: [{ step: '⑤ nexus health', status: 'done', measurement: 'health=200', command: 'nexus' }] }; },
   };
-  return { dir, store, calls, fenceOutputs, deps, get confirmations() { return confirmations; }, get promotions() { return promotions; }, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, store, calls, fenceOutputs, deps, returnSyncs, get confirmations() { return confirmations; }, get promotions() { return promotions; }, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('one promote and one handback move lease, increase generation and switch cron fence with durable step records', () => {
@@ -102,6 +112,9 @@ test('one promote and one handback move lease, increase generation and switch cr
     expect(readFileSync(handback.journal!, 'utf8')).toContain('"direction":"handback"');
     expect(f.promotions).toBe(1);
     expect(f.confirmations).toBe(2);
+    // CEO 12-01: tier 1 returns while nobody holds the lease (standby fenced · home not yet writing).
+    expect(f.returnSyncs).toEqual([[handback.from, handback.to, 'released']]);
+    expect(handback.steps.map(s => s.step).indexOf('⑥ return sync')).toBe(handback.steps.map(s => s.step).indexOf('⑥ release old lease') + 1);
   } finally { f.cleanup(); }
 });
 

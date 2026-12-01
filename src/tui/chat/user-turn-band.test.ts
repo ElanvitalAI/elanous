@@ -12,8 +12,8 @@ const previousNoColor = process.env.NO_COLOR;
 afterEach(() => { if (previousNoColor === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = previousNoColor; });
 
 const turn = (role: 'user' | 'assistant', content: string): SerializedMessage => ({ role, content, ts: '2026-11-17T00:00:00Z' });
-// The dark token (COLORFGBG pinned to dark): grey 235 band, grey 252 text — a literal (rule 11).
-const BAND = '\x1b[48;5;235;38;5;252m';
+// The dark token (COLORFGBG pinned to dark): grey 236 band, sky 153 text — a literal (rule 11 · 대표 12-01).
+const BAND = '\x1b[48;5;236;38;5;153m';
 
 test('a user turn is one band per row across the full width; «>» bold, the body normal weight; answers are not banded', () => {
   delete process.env.NO_COLOR;

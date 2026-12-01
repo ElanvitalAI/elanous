@@ -1,24 +1,2 @@
-// Arc B — Guardian public surface.
-
-export {
-  runGuardian,
-  summarizeArgs,
-  isGuardianEnabled,
-  __resetGuardianForTests,
-} from './check.js';
-
-export {
-  appendGuardianAudit,
-  setGuardianAuditRootForTesting,
-  setGuardianAuditSinkForTesting,
-} from './audit-sink.js';
-
-export type {
-  GuardianSpec,
-  GuardianVerdict,
-  GuardianDecision,
-  GuardianContext,
-  GuardianSurface,
-} from './types.js';
-
-export type { GuardianAuditEvent } from './audit-sink.js';
+// Compatibility facade — canonical implementation lives in `src/kit/guard/index.ts` (GUARDIAN-HOOKS-TO-KIT-GUARD).
+export * from '../kit/guard/index.js';

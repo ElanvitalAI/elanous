@@ -14,8 +14,11 @@ scenarios:
   - { id: SUP-TRAIN-MANAGER, module: src/ux-sim/sim-world/supervisors/delegates.ts }
   - { id: SUP-LANE-POLICY, module: src/ux-sim/sim-world/supervisors/delegates.ts }
   - { id: SUP-LAND-KIND-PARAMS, module: src/ux-sim/sim-world/supervisors/land-kind.ts }
+  - { id: SUP-LAND-ABSORB-ONE-TICK, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
+  - { id: SUP-LAND-TICK-RECORD, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
+  - { id: SUP-LAND-ABSORB-ADDRESS, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
   - { id: SUP-RELEASE-ROCKET, module: src/ux-sim/sim-world/supervisors/flow.ts }
-  - { id: SUP-HAND-STEWARD, module: src/ux-sim/sim-world/supervisors/flow.ts }
+  - { id: SUP-DSP, module: src/ux-sim/sim-world/supervisors/flow.ts }
   - { id: SUP-POOL-NEEDS-SPEC, module: src/ux-sim/sim-world/supervisors/pool-needs-spec.ts }
   - { id: SUP-SEAT-AREA-GUARD, module: src/ux-sim/sim-world/supervisors/seat-area.ts }
   - { id: SUP-SEAT-AREA-ALL-PATHS, module: src/ux-sim/sim-world/supervisors/seat-area.ts }
@@ -80,13 +83,16 @@ scenarios:
   - { id: LOOP-VIEW-SPACE, module: src/ux-sim/sim-world/supervisors/loop-view.ts }
   - { id: LOOP-VIEW-RECENT, module: src/ux-sim/sim-world/supervisors/loop-view.ts }
   - { id: LOOP-VIEW-STALL, module: src/ux-sim/sim-world/supervisors/loop-view.ts }
-  # HAND-TAB-NORMALIZE ⊕ TA-LAND-NORMALIZE (대표 11-30 05:2x) — hand tab health (owner hand-steward) · TA land rate (owner run-doctor)
+  # HAND-TAB-NORMALIZE ⊕ TA-LAND-NORMALIZE (대표 11-30 05:2x) — hand tab health (owner dsp) · TA land rate (owner run-doctor)
   - { id: TAB-OLD-BUILD, module: src/ux-sim/sim-world/supervisors/tab-ta-normalize.ts }
   - { id: TAB-QUEUE-STUCK, module: src/ux-sim/sim-world/supervisors/tab-ta-normalize.ts }
   - { id: TA-LAND-REPEAT, module: src/ux-sim/sim-world/supervisors/tab-ta-normalize.ts }
   - { id: TAB-TA-OWNERS, module: src/ux-sim/sim-world/supervisors/tab-ta-normalize.ts }
   # QA-LEDGER-3H-RETRO (대표 11-30 09:3x · 10:0x 4h · 09:5x 21:00 daily) — the question retro (kind qa-retro.observe · owner steward-mail = COS)
   - { id: QA-RETRO-60, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
+  # QA-RETRO-APPLY (대표 12-01 09:1x) — E4 처방 → 규칙 적용 → 다음 창 꼴 감소 · OP 결정 대기열 ⊕ 2창 지연 신호
+  - { id: QA-RETRO-APPLY, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
+  - { id: QA-RETRO-OP-DUE, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
   - { id: QA-RETRO-QUIET, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
   - { id: QA-RETRO-DAILY, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
   # OP-CHIEF-OF-STAFF (대표 11-30 06:1x) — the mail steward as a judging loop agent (kind mail-queue.observe · pack steward-mail-queue)
@@ -107,6 +113,9 @@ scenarios:
   - { id: SUP-ORG-CHANGE-LAYOUT, module: src/ux-sim/sim-world/supervisors/org-change.ts }
   - { id: SUP-LOOP-TAB-PARITY, module: src/ux-sim/sim-world/supervisors/loop-tab-parity.ts }
   - { id: SUP-LOOP-INBOX-FOLD, module: src/ux-sim/sim-world/supervisors/loop-tab-parity.ts }
+  - { id: SUP-HAND-DONE-REPORT, module: src/ux-sim/sim-world/supervisors/hand-done-report.ts }
+  - { id: SUP-WIP-AUTOPARK, module: src/ux-sim/sim-world/supervisors/wip-autopark.ts }
+  - { id: SUP-HAND-SWITCH-KPI, module: src/ux-sim/sim-world/supervisors/wip-autopark.ts }
   - { id: SUP-V3-LISTED, module: src/ux-sim/sim-world/supervisors/v3-listed.ts }
   - { id: SUP-STEWARD-CAPS-NORMAL, module: src/ux-sim/sim-world/supervisors/steward-caps.ts }
   - { id: SUP-STEWARD-CAPS-EDGE, module: src/ux-sim/sim-world/supervisors/steward-caps.ts }
@@ -132,6 +141,11 @@ scenarios:
   - { id: SUP-REVIEW-OVERLOAD, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
   - { id: SUP-REVIEW-BOTH-BLOCKED, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
   - { id: SUP-REVIEW-NO-RESULT, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
+  # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 «JUD 탭 0»): security-4 judgment ⊕ veto by the judge butler ⊕ the review loop (independent model)
+  - { id: JK-SEC-LOOP, module: src/ux-sim/sim-world/supervisors/jud-kingdom-loop.ts }
+  - { id: SUP-PLATFORM-KITS-TICK-LOCK, module: src/ux-sim/sim-world/supervisors/platform-kits-consolidate.ts }
+  - { id: SUP-RES-OPS-SCRIPTS-ABSORB, module: src/ux-sim/sim-world/supervisors/res-ops-scripts-absorb.ts }
+  - { id: SUP-BUS-ROLE-SUBSCRIPTION, module: src/ux-sim/sim-world/supervisors/bus-role-subscription.ts }
   - { id: BOARD-PUBLISH-FLIP, module: src/ux-sim/sim-world/supervisors/current-board.ts }
   - { id: BOARD-PUBLISH-FAIL, module: src/ux-sim/sim-world/supervisors/current-board.ts }
   - { id: BOARD-DEVBUMP-FAIL, module: src/ux-sim/sim-world/supervisors/current-board.ts }
@@ -167,11 +181,14 @@ scenarios:
   - { id: JB-SCENE-NONE-ONE-MAIL, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
   - { id: JB-SIM-TEST-IN-RECEIPT, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
   - { id: JB-SCENE-RERUN-ON-BUILD, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
+  - { id: JB-SCENE-FAIL-CLOSED, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
   - { id: JB-SYNTH-AS-LIVE, module: src/ux-sim/sim-world/supervisors/judge-synthetic-as-live.ts }
   - { id: JB-E4-OWN-NO-PR, module: src/ux-sim/sim-world/supervisors/judge-synthetic-as-live.ts }
   - { id: JB-STD-SIGN-RETURN, module: src/ux-sim/sim-world/supervisors/judge-standards.ts }
   - { id: JB-STD-SEC-VETO, module: src/ux-sim/sim-world/supervisors/judge-standards.ts }
   - { id: JB-STD-L0-CARD, module: src/ux-sim/sim-world/supervisors/judge-standards.ts }
+  - { id: JB-STD-ONE-YAML-EVIDENCE, module: src/ux-sim/sim-world/supervisors/judge-standard-one-yaml.ts }
+  - { id: JB-STD-ONE-YAML-RECEIPT, module: src/ux-sim/sim-world/supervisors/judge-standard-one-yaml.ts }
   - { id: RP-S1, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
   - { id: RP-S2, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
   - { id: RP-S3, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
@@ -221,9 +238,11 @@ scenarios:
   - { id: HAND-MODEL-MIX, module: src/ux-sim/sim-world/supervisors/hand-model-mix.ts }
   - { id: DSP-ONE-ASSIGNER, module: src/ux-sim/sim-world/supervisors/dispatcher.ts }
   - { id: DSP-HAND-MIX-ATTRIBUTION, module: src/ux-sim/sim-world/supervisors/dispatcher.ts }
+  - { id: SUP-LOOP-ADMISSION-GATE, module: src/ux-sim/sim-world/supervisors/loop-admission-gate.ts }
   - { id: REVIEW-MIX-SPLIT, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
   - { id: REVIEW-MIX-BLOCKED, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
   - { id: REVIEW-MIX-CLAUDE-POOL, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
+  - { id: REVIEW-MIX-GEMINI-ACP, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
   - { id: STAGE-SLOTS, module: src/ux-sim/sim-world/supervisors/stage-slots.ts }
   - { id: NAPC-GREEN-SIGN, module: src/ux-sim/sim-world/supervisors/no-auto-paper-cells.ts }
   - { id: NAPC-REVIEW-EDGES, module: src/ux-sim/sim-world/supervisors/no-auto-paper-cells.ts }
@@ -257,6 +276,7 @@ scenarios:
   - { id: LIAISON-WAIT-REROUTE, module: src/ux-sim/sim-world/supervisors/liaison-map.ts }
   - { id: LIAISON-SAME-SITUATION, module: src/ux-sim/sim-world/supervisors/liaison-map.ts }
   - { id: LIAISON-REVIEW-QUEUE, module: src/ux-sim/sim-world/supervisors/liaison-map.ts }
+  - { id: RES-MAINT-WINDOW-ON-BOARD, module: src/ux-sim/sim-world/supervisors/liaison-map.ts }
   - { id: LIAISON-HOST-ID, module: src/ux-sim/sim-world/supervisors/liaison-map.ts }
   - { id: LIAISON-KPI-OWNER-LINT, module: src/ux-sim/sim-world/supervisors/liaison-map.ts }
   - { id: LIAISON-WEAKEST-SUPPLY, module: src/ux-sim/sim-world/supervisors/liaison-map.ts }
@@ -270,3 +290,70 @@ scenarios:
   - { id: RNR-KPI-OWNER-NOT-A, module: src/ux-sim/sim-world/supervisors/rnr-map.ts }
   - { id: RNR-SHOW-OP, module: src/ux-sim/sim-world/supervisors/rnr-map.ts }
   - { id: SUP-SIM-AT-LAND-NOT-RAIL, module: src/ux-sim/sim-world/supervisors/sim-at-land.ts }
+  - { id: SUP-LOOP-SCALE-OUT, module: src/ux-sim/sim-world/supervisors/loop-scale-out.ts }
+  - { id: JSO-BURST-CURVE, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: JSO-REMOTE-4HOST, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: JSO-BUDGET-GATE, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: JSO-LEASE-FENCE, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: JSO-SCALE-DOWN-FLAP, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: JSO-REVIEW-CAP, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: JSO-ESTIMATE-ERROR, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: RSO-REVIEW-BURST, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: RSO-REVIEWER-FAILOVER, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: RSO-REMOTE-SPREAD, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: RSO-BUDGET-GATE, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: RSO-SUPPLY-SWITCH, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: JSO-TICK-FAIL-DISPATCH, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: RSO-TICK-FAIL-DISPATCH, module: src/ux-sim/sim-world/supervisors/judge-scale-out.ts }
+  - { id: KINGDOMS-LOOP-STABLE-24H, module: src/ux-sim/sim-world/supervisors/kingdoms-loop-stable.ts }
+  - { id: KINGDOMS-LOOP-STABLE-FAULTS, module: src/ux-sim/sim-world/supervisors/kingdoms-loop-stable.ts }
+  # REL-LOOP-STABLE (0.4.2 P0) — unmanned release loop (cut -> rehearsal-hard -> preauth-go -> publish -> board-flip -> update-all) + auto surgery + fault recovery
+  - { id: SUP-REL-LOOP-STABLE, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }
+  - { id: SUP-REL-LOOP-FAULTS, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }
+  - { id: LAND-SMART-MERGE-REGISTRY, module: src/ux-sim/sim-world/supervisors/land-smart-merge.ts }
+  - { id: REPAIR-LANE, module: src/ux-sim/sim-world/supervisors/repair-lane.ts }
+  - { id: REPAIR-THROUGHPUT, module: src/ux-sim/sim-world/supervisors/repair-throughput.ts }
+  # HQ-MOVE-VIA-FEDERATION (0.4.2 P1) — OP-approved Guardian HQ move A->B via federation export + WAL transfer + federation up + readonly retire + rollback
+  - { id: HQ-MOVE-FEDERATION-REHEARSAL, module: src/ux-sim/sim-world/supervisors/hq-move-via-federation.ts }
+  - { id: HQ-MOVE-FEDERATION-FAULTS, module: src/ux-sim/sim-world/supervisors/hq-move-via-federation.ts }
+  # YAML-RELEASE-CADENCE-DEF (0.4.3 P1) — release cadence YAML SSOT (cut · rehearsal · hard rehearsal T-4h · waiver · auto-surgery)
+  - { id: YAML-RELEASE-CADENCE-CLOCK, module: src/ux-sim/sim-world/supervisors/yaml-release-cadence.ts }
+  - { id: YAML-RELEASE-CADENCE-FAULTS, module: src/ux-sim/sim-world/supervisors/yaml-release-cadence.ts }
+  # MEMORY-BACKFILL-CROWN (0.4.6 P0) — OP/TC/UX/MK gap measurement, 4-source directive backfill, dedup, superseded marking, active-only pin, 5/5 isolated recall
+  - { id: SUP-MEMORY-BACKFILL-CROWN, module: src/ux-sim/sim-world/supervisors/memory-backfill-crown.ts }
+  - { id: RES-READY-POOL-LIFECYCLE, module: src/ux-sim/sim-world/supervisors/res-ready-pool.ts }
+  - { id: RES-READY-POOL-FAULTS, module: src/ux-sim/sim-world/supervisors/res-ready-pool.ts }
+  # OPS-SCRIPTS-TO-GRAPHS (#41316 · 대표 12-01 13:4x) — the real graphs/ops rail · direct-land · codex-mirror on the real runner ⊕ generic node (fake shell) · census on the real incident kit
+  - { id: OPS-GRAPH-NORMAL, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
+  - { id: OPS-GRAPH-ARG, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
+  - { id: OPS-GRAPH-RESUME, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
+  - { id: OPS-GRAPH-HOST-DOWN, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
+  - { id: OPS-GRAPH-LAND-RIGHTS, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
+  - { id: OPS-CENSUS, module: src/ux-sim/sim-world/supervisors/ops-graphs.ts }
+  # HAND-CONTRACT-SPEC (0.4.2 P0) — graphs/hands/ schema + src/kit/hand/ validator
+  - { id: SUP-HAND-CONTRACT-SPEC, module: src/ux-sim/sim-world/supervisors/hand-contract-spec.ts }
+  # TC-SUPER-AGENT (0.4.2 P0) — pure YAML plugin shadow board + 5-cell leased capsule scale-out
+  - { id: SUP-TC-SUPER-AGENT, module: src/ux-sim/sim-world/supervisors/tc-super-agent.ts }
+  - { id: SUP-HARNESS-GRAPH-CALL, module: src/ux-sim/sim-world/supervisors/harness-graph-call.ts }
+  # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a) — the gate desk's ten edges (내부 문서 `GATE-INTAKE` §9)
+  - { id: GATE-DESK-E1, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E2, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E3, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E4, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E5, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E6, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E7, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E8, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E9, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  - { id: GATE-DESK-E10, module: src/ux-sim/sim-world/supervisors/gate-desk.ts }
+  # GATE-DESK 2b — the desk ⇄ guardian scale contract (내부 문서 `GATE-INTAKE` §6 · hysteresis · budget · flap cooldown)
+  - { id: GATE-DESK-S1, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
+  - { id: GATE-DESK-S2, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
+  - { id: GATE-DESK-S3, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
+  - { id: GATE-DESK-S4, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
+  - { id: GATE-DESK-S5, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
+  - { id: GATE-DESK-S6, module: src/ux-sim/sim-world/supervisors/gate-desk-scale.ts }
+  # LAND-DECIDE-INCREMENTAL (0.4.3 P0) — incremental decide cache + immediate single-PR re-decide on smart-merge push
+  - { id: LAND-DECIDE-INCREMENTAL, module: src/ux-sim/sim-world/supervisors/land-decide-incremental.ts }
+  # HAND-USAGE-WINDOW (0.4.2 P1) — per-instance usage windows, earliest-reset selection, auto-resume
+  - { id: SUP-HAND-USAGE-WINDOW, module: src/ux-sim/sim-world/supervisors/hand-usage-window.ts }

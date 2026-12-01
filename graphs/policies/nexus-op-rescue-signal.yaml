@@ -1,0 +1,13 @@
+# NEXUS-OP-RESCUE-SIGNAL declarative policy (0.4.12)
+# 1-minute OP heartbeat, stall detection thresholds, and self-heal -> acting-OP rescue ladder.
+schema: 1
+heartbeatIntervalMs: 60000
+heartbeatSilenceThresholdMs: 180000
+approvalWaitThresholdMs: 30000
+turnDurationThresholdMs: 600000
+toolRunThresholdMs: 300000
+mailBacklogMinPending: 1
+mailStallWindowMs: 300000
+selfHealGraceMs: 120000
+maxSelfHealAttempts: 2
+escalationTarget: ELS-HQ-ACTING

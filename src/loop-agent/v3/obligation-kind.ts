@@ -17,6 +17,9 @@
 //          left vs the rungs (kit/obligation-ledger decideObligations) · the pack's status words / 수복과 인계 = the card names the
 //          evidence paths and the human steps in order; the person acts and records it in the ledger; the next tick reads it.
 //          The ledger and the source documents are never written (no door for it) · the only outbound door is mail to the L0.
+// LAND100-10H-CHALLENGE: when graphs/policies/land-challenge.yaml names this agent its `carrier`, observe also runs one challenge
+//          step (board first line ⊕ jsonl receipt ⊕ 10:00/18:00 reviews · src/loop-agent/v3/land-challenge-door.ts) — the board
+//          and its ledger are the only files it writes, and only at the instance paths land_board · land_ledger.
 import { existsSync, lstatSync, readFileSync, readlinkSync, symlinkSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -43,6 +46,9 @@ export interface ObligationDeps {
   link(home: string, link: string, target: string): boolean;
   /** Mail to the L0 (deduped by key · null = already sent · false = failed). */
   post(key: string, to: string, body: string, kind: string): number | string | null | false;
+  /** LAND100-10H-CHALLENGE: one challenge step on this tick when graphs/policies/land-challenge.yaml names this agent its carrier
+   *  (src/loop-agent/v3/land-challenge-door.ts runLandChallenge) — returns facts for the tick report · absent = none. */
+  land?(now: Date): string[];
 }
 
 /** The pack name of an agent on this kind: agent.yaml `obligations.pack`, else its id. */
@@ -60,7 +66,14 @@ export function createObligationBody(env: BodyEnv, deps: ObligationDeps = liveOb
   let st: ObligationState = readObligationState(home);
   let steps: ObligationStep[] = []; let kpi: ObligationKpi | null = null;
 
+  // LAND100-10H-CHALLENGE rides this tick (no runner of its own): its facts join whatever the obligations observe returns —
+  // it runs first and never throws, so a refused pack or a missing ledger does not stop the board update.
   const observe = (ctx: { now: Date }): Observation => {
+    const land = deps.land ? deps.land(ctx.now) : [];
+    const o = observeObligations(ctx);
+    return land.length ? { ...o, facts: [...o.facts, ...land] } : o;
+  };
+  const observeObligations = (ctx: { now: Date }): Observation => {
     pack = deps.pack(); policy = obligationPolicy(pn);
     st = readObligationState(home);
     steps = []; kpi = null;
@@ -126,7 +139,7 @@ export function createObligationBody(env: BodyEnv, deps: ObligationDeps = liveOb
 const expandHome = (p: string): string => (p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
 
 export function liveObligationDeps(env: BodyEnv): ObligationDeps {
-  return {
+  const d: ObligationDeps = {
     pack() {
       const name = obligationPackOf(env.card.id);
       const r = parseObligationPack(readFileSync(join(REPO, 'graphs', 'policies', `${name}.yaml`), 'utf8'));
@@ -154,6 +167,9 @@ export function liveObligationDeps(env: BodyEnv): ObligationDeps {
         return true;
       } catch { return false; }
     },
+    land: now => (require('./land-challenge-door.js') as typeof import('./land-challenge-door.js')).runLandChallenge(env.card.id,
+      key => d.instance(agentHome(env.stateRoot, env.card.id), 'instance.yaml', key), now),
     post: (key, to, body, kind) => (require('../live.js') as typeof import('../live.js')).livePostResult(env.stateRoot, env.card, env.card.id)(key, to, body, kind),
   };
+  return d;
 }

@@ -1,0 +1,224 @@
+/**
+ * Single-definition always-ratchets resolver (PREGATE-LIGHT-RATCHET-PARITY).
+ *
+ * Reads `graphs/policies/always-ratchets.yaml` so both `pregate --light`
+ * (`seat-state/RES/tools/pregate.py`) and land-time `RATCHET_PREFLIGHT`
+ * (`seat-state/OP/tools/enqueue-ratchet-remote.sh`) execute the exact same
+ * ratchet test set.
+ *
+ * Usage:
+ *   bun scripts/ratchets/always-ratchets.ts --list      # resolved repo-relative test files
+ *   bun scripts/ratchets/always-ratchets.ts --patterns  # raw policy entries
+ *   bun scripts/ratchets/always-ratchets.ts --json      # structured policy + resolved files
+ */
+import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, posix, resolve } from 'node:path';
+
+export const ALWAYS_RATCHETS_POLICY_PATH = 'graphs/policies/always-ratchets.yaml';
+const ENTRY_RE = /^[A-Za-z0-9_.*\/-]+\.(?:test|spec)\.tsx?$/;
+const FILE_RE = /^[A-Za-z0-9_./-]+\.(?:test|spec)\.tsx?$/;
+
+function stripInlineComment(raw: string): string {
+  let quote: '"' | "'" | '' = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      return raw.slice(0, i).trim();
+    }
+  }
+  return raw.trim();
+}
+
+function unquoteScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+export function validatePatternEntry(entry: string): string {
+  if (!entry || entry.startsWith('-') || isAbsolute(entry) || entry.includes('\\')) {
+    throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: invalid pattern ${JSON.stringify(entry)}`);
+  }
+  const parts = entry.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..' || p === '.git' || p === 'node_modules')) {
+    throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: unsafe path segment in ${JSON.stringify(entry)}`);
+  }
+  // Wildcards are supported in the filename segment only (no `**` or directory globs).
+  if (parts.slice(0, -1).some((p) => p.includes('*')) || entry.includes('**')) {
+    throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: unsupported glob syntax in ${JSON.stringify(entry)}`);
+  }
+  if (!ENTRY_RE.test(entry)) {
+    throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: entry must be a repo-relative test file or filename glob (${entry})`);
+  }
+  return entry;
+}
+
+export function parseAlwaysRatchetsPolicy(yamlText: string): string[] {
+  let schema: number | null = null;
+  let inTests = false;
+  const patterns: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const stripped = stripInlineComment(rawLine);
+    if (!stripped) continue;
+    if (!/^\s/.test(rawLine)) {
+      const schemaMatch = /^schema:\s*(\d+)$/.exec(stripped);
+      if (schemaMatch) {
+        schema = Number(schemaMatch[1]);
+        inTests = false;
+        continue;
+      }
+      if (stripped === 'tests:') {
+        inTests = true;
+        continue;
+      }
+      inTests = false;
+      continue;
+    }
+    if (inTests) {
+      const itemMatch = /^\s*-\s+(.+)$/.exec(rawLine);
+      if (!itemMatch) {
+        throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: malformed tests entry ${JSON.stringify(rawLine)}`);
+      }
+      const value = validatePatternEntry(unquoteScalar(stripInlineComment(itemMatch[1]!)));
+      if (seen.has(value)) {
+        throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: duplicate pattern ${value}`);
+      }
+      seen.add(value);
+      patterns.push(value);
+    }
+  }
+
+  if (schema !== 1) {
+    throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: expected schema: 1, got ${String(schema)}`);
+  }
+  if (patterns.length === 0) {
+    throw new Error('ALWAYS_RATCHETS_POLICY_INVALID: tests list is empty');
+  }
+  return patterns;
+}
+
+export function loadAlwaysRatchetPatterns(repoRoot: string): string[] {
+  const policyFile = join(repoRoot, ALWAYS_RATCHETS_POLICY_PATH);
+  let text: string;
+  try {
+    text = readFileSync(policyFile, 'utf8');
+  } catch (error) {
+    throw new Error(`ALWAYS_RATCHETS_POLICY_MISSING: ${ALWAYS_RATCHETS_POLICY_PATH} (${error instanceof Error ? error.message : String(error)})`);
+  }
+  return parseAlwaysRatchetsPolicy(text);
+}
+
+function globBaseToRegExp(glob: string): RegExp {
+  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+  return new RegExp(`^${escaped}$`);
+}
+
+function assertRegularFileInsideRoot(repoRootReal: string, relPath: string): void {
+  if (!FILE_RE.test(relPath)) {
+    throw new Error(`ALWAYS_RATCHET_PATH_INVALID: ${relPath}`);
+  }
+  const abs = join(repoRootReal, relPath);
+  const st = lstatSync(abs);
+  if (!st.isFile() || st.isSymbolicLink()) {
+    throw new Error(`ALWAYS_RATCHET_NOT_REGULAR_FILE: ${relPath}`);
+  }
+  const real = realpathSync(abs);
+  if (!real.startsWith(`${repoRootReal}/`)) {
+    throw new Error(`ALWAYS_RATCHET_ESCAPES_REPO: ${relPath}`);
+  }
+}
+
+export function resolveAlwaysRatchetTests(repoRoot: string, patterns?: readonly string[]): string[] {
+  const rootReal = realpathSync(resolve(repoRoot));
+  const specs = patterns ? patterns.map(validatePatternEntry) : loadAlwaysRatchetPatterns(rootReal);
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+
+  for (const spec of specs) {
+    if (!spec.includes('*')) {
+      try {
+        assertRegularFileInsideRoot(rootReal, spec);
+      } catch (error) {
+        throw new Error(`ALWAYS_RATCHET_PATTERN_UNMATCHED:${spec} (${error instanceof Error ? error.message : String(error)})`);
+      }
+      if (!seen.has(spec)) {
+        seen.add(spec);
+        resolved.push(spec);
+      }
+      continue;
+    }
+
+    const dirRel = posix.dirname(spec);
+    const baseGlob = posix.basename(spec);
+    const dirAbs = join(rootReal, dirRel);
+    const matcher = globBaseToRegExp(baseGlob);
+    let entries: string[];
+    try {
+      entries = readdirSync(dirAbs).sort();
+    } catch {
+      throw new Error(`ALWAYS_RATCHET_PATTERN_UNMATCHED:${spec}`);
+    }
+    const matched: string[] = [];
+    for (const name of entries) {
+      if (!matcher.test(name)) continue;
+      const rel = dirRel === '.' ? name : `${dirRel}/${name}`;
+      const abs = join(rootReal, rel);
+      const st = lstatSync(abs);
+      if (!st.isFile() || st.isSymbolicLink()) continue;
+      assertRegularFileInsideRoot(rootReal, rel);
+      matched.push(rel);
+    }
+    if (matched.length === 0) {
+      throw new Error(`ALWAYS_RATCHET_PATTERN_UNMATCHED:${spec}`);
+    }
+    for (const rel of matched) {
+      if (!seen.has(rel)) {
+        seen.add(rel);
+        resolved.push(rel);
+      }
+    }
+  }
+
+  return resolved;
+}
+
+export function runAlwaysRatchetsCli(
+  argv: readonly string[],
+  repoRoot = resolve(import.meta.dir, '../..'),
+  io: { log: (line: string) => void; error: (line: string) => void } = console,
+): number {
+  const mode = argv[0] ?? '--list';
+  try {
+    const patterns = loadAlwaysRatchetPatterns(repoRoot);
+    if (mode === '--patterns') {
+      for (const p of patterns) io.log(p);
+      return 0;
+    }
+    const tests = resolveAlwaysRatchetTests(repoRoot, patterns);
+    if (mode === '--list') {
+      for (const t of tests) io.log(t);
+      return 0;
+    }
+    if (mode === '--json') {
+      io.log(JSON.stringify({ schema: 1, source: ALWAYS_RATCHETS_POLICY_PATH, patterns, tests }, null, 2));
+      return 0;
+    }
+    io.error(`unknown option: ${mode} (expected --list | --patterns | --json)`);
+    return 2;
+  } catch (error) {
+    io.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
+if (import.meta.main) {
+  process.exitCode = runAlwaysRatchetsCli(process.argv.slice(2));
+}

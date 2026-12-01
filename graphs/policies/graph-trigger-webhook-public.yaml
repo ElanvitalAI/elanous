@@ -1,0 +1,10 @@
+schema: 1
+policyId: graph-trigger-webhook-public
+cellId: GRAPH-TRIGGER-WEBHOOK-PUBLIC
+rateLimitWindowMs: 60000
+rateLimitMaxRequests: 60
+idempotencyTtlMs: 3600000
+maxPayloadBytes: 262144
+signatureTimestampSkewMs: 300000
+secretRotationGraceMs: 86400000
+requireIdempotencyKey: true

@@ -1,0 +1,64 @@
+// `eln job` — GATE-DESK's first-class door (내부 문서 `GATE-INTAKE` §7): submit · status · collect · cancel for any
+// requester, dispatch (the gate-desk trigger graph's node) and run (the detached runner the desk launches).
+import type { Command } from 'commander';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { cancel, collect, submit, TERMINAL, type Job } from './index.js';
+import { liveDeskStore, liveDispatch, loadJobKinds, runJobOnce } from './live.js';
+
+const line = (j: Job): string => `${j.key} · ${j.kind} · ${j.status}${j.host ? ` @${j.host}` : ''} · try ${j.attempt} · by ${j.by}${j.result ? ` · rc ${j.result.rc ?? '-'}${j.result.why ? ` (${j.result.why})` : ''}` : ''}${j.result?.receiptPath ? ` · ${j.result.receiptPath}` : ''}`;
+const params = (pairs: readonly string[]): Record<string, string> => Object.fromEntries(pairs.map((p) => {
+  const i = p.indexOf('=');
+  if (i <= 0) throw new Error(`--param ${p}: expected name=value`);
+  return [p.slice(0, i), p.slice(i + 1)];
+}));
+const out = (json: boolean | undefined, value: unknown, text: () => string) => { process.stdout.write(`${json ? JSON.stringify(value) : text()}\n`); };
+
+export function registerJobCommands(program: Command): void {
+  const job = program.command('job').description('GATE-DESK (게이트 접수처) — submit a gate job and collect its receipt later: submit · status · collect · cancel (kinds: graphs/policies/job-kinds.yaml)');
+  job.command('submit').description('Submit a job (idempotent by launchKey — the same request returns the same job) · returns at once')
+    .requiredOption('--kind <kind>').requiredOption('--by <address>').option('--param <name=value>', 'job parameter (repeat)', (v: string, acc: string[]) => [...acc, v], [] as string[]).option('--json')
+    .action((o: { kind: string; by: string; param: string[]; json?: boolean }) => {
+      const r = submit(liveDeskStore(effectiveInstanceRoot()), loadJobKinds(), { kind: o.kind, by: o.by, params: params(o.param) }, Date.now());
+      out(o.json, { ...r.job, reused: r.reused, requeued: r.requeued }, () => `${r.reused ? 'reused' : r.requeued ? 'requeued' : 'queued'} ${line(r.job)}`);
+    });
+  job.command('status [key]').description('One job, or every job (filter --by)').option('--by <address>').option('--json')
+    .action((key: string | undefined, o: { by?: string; json?: boolean }) => {
+      const store = liveDeskStore(effectiveInstanceRoot());
+      const rows = key ? [store.read(key)].filter((j): j is Job => !!j) : store.list().filter((j) => !o.by || j.by === o.by);
+      out(o.json, rows, () => rows.length ? rows.map(line).join('\n') : 'no jobs');
+    });
+  job.command('collect').description('Terminal jobs of this requester not collected yet (marks them · a second collector gets none)').requiredOption('--by <address>').option('--json')
+    .action((o: { by: string; json?: boolean }) => {
+      const rows = collect(liveDeskStore(effectiveInstanceRoot()), o.by);
+      out(o.json, rows, () => rows.length ? rows.map(line).join('\n') : 'nothing to collect');
+    });
+  job.command('cancel <key>').option('--json').action((key: string, o: { json?: boolean }) => {
+    const j = cancel(liveDeskStore(effectiveInstanceRoot()), key, Date.now(), (pid) => { process.kill(pid, 'SIGTERM'); });
+    out(o.json, j, () => (j ? line(j) : `no job ${key}`));
+  });
+  job.command('dispatch').description('One desk pass: reap lost runs · launch queued jobs inside the guardian room (detached) · gc — never waits on a run').option('--json')
+    .action((o: { json?: boolean }) => {
+      const r = liveDispatch(effectiveInstanceRoot());
+      out(o.json, { outcome: 'ok', ...r }, () => `launched ${r.launched.length} · reaped ${r.reaped.length} · running ${r.running} · queued ${Object.entries(r.queued).map(([k, v]) => `${k} ${v.count} (oldest ${v.oldestMin}m)`).join(' · ') || '0'} · room ${Object.entries(r.room).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}`);
+    });
+  // GATE-DESK 2b: the scale contract in one screen — the desk's last demand per lane ⊕ the newest capacity ledger rows
+  job.command('capacity').description('Scale contract (GATE-INTAKE §6): demand per lane (last desk tick) ⊕ the newest request · response · room · cooldown rows')
+    .option('--rows <n>', 'ledger rows to show', '12').option('--json')
+    .action(async (o: { rows: string; json?: boolean }) => {
+      const { readFileSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const { capacityLedgerPath, deskRoot, readCapRows } = await import('./live.js');
+      const root = effectiveInstanceRoot();
+      const last = (() => { try { return JSON.parse(readFileSync(join(deskRoot(root), 'last-scale.json'), 'utf8')) as { at: string; lanes: Array<Record<string, unknown>> }; } catch { return null; } })();
+      const rows = readCapRows(capacityLedgerPath(root)).slice(-Math.max(1, Number(o.rows) || 12));
+      out(o.json, { last, rows }, () => [
+        last ? `desk ${last.at}: ${last.lanes.map((l) => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ')}` : 'desk: no tick yet',
+        ...rows.map((r) => `${r.at.slice(0, 16)} ${r.type} ${r.type === 'request' ? `${r.kind} ${r.lane} ${r.slots}` : r.type === 'response' ? `${r.requestId} ${r.decision} ${r.grantedSlots} ${r.hosts.join(',') || '-'}` : r.type === 'cooldown' ? `${r.host} → ${r.until}` : ''} · ${r.why}`)].join('\n'));
+    });
+  job.command('run <key>').description('(desk-launched runner) run one running job once on its host and finish it').option('--json')
+    .action((key: string, o: { json?: boolean }) => {
+      const j = runJobOnce(effectiveInstanceRoot(), key);
+      out(o.json, j, () => (j ? line(j) : `no job ${key}`));
+      if (j && TERMINAL.has(j.status) && j.status !== 'done') process.exitCode = 1;
+    });
+}

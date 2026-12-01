@@ -99,12 +99,14 @@ function writePwaBuildCache(cacheDir: string, key: string, log: string): void {
 /** A dependency change can invalidate consumers outside the changed-file typecheck scope.
  *  `changedFiles` must be the PR's own delta (PWA-GATE-OWN-DELTA-CACHE ①) — the caller decides that, not this gate.
  *  `cacheDir` turns on the content-addressed PWA build cache (②): a key that already built green is reused. */
-export function runDependencyChangeGate({ cwd, changedFiles, run = defaultRun, cacheDir, git }: {
+export function runDependencyChangeGate({ cwd, changedFiles, run = defaultRun, cacheDir, git, preparePwaDeps }: {
   cwd: string;
   changedFiles: readonly string[];
   run?: Run;
   cacheDir?: string;
   git?: GitRun;
+  /** POD-LEAN-PWA-PROFILE: on-demand hydration of apps/pwa/node_modules when a lean worktree touches PWA. */
+  preparePwaDeps?: () => void;
 }): DependencyChangeGateResult {
   const normalized = changedFiles.map((file) => file.replace(/^\.\//, ''));
   const dependency = normalized.some((file) => ['package.json', 'bun.lock', 'apps/pwa/package.json'].includes(file));
@@ -124,10 +126,11 @@ export function runDependencyChangeGate({ cwd, changedFiles, run = defaultRun, c
     return { ran: false, passed: true, failures: [], skipped: 'no-tsconfig', ...details };
   }
   const pwaPresent = existsSync(join(cwd, 'apps/pwa'));
+  const hasPwaNext = () => ['apps/pwa/node_modules/next/package.json', 'node_modules/next/package.json']
+    .some((path) => existsSync(join(cwd, path)));
   // The build needs `next` resolvable from apps/pwa — its own node_modules or a workspace-hoisted root one.
   // An empty apps/pwa/node_modules is not «installed», and hoisted deps are not «missing».
-  const missingDeps = !['apps/pwa/node_modules/next/package.json', 'node_modules/next/package.json']
-    .some((path) => existsSync(join(cwd, path)));
+  let missingDeps = !hasPwaNext();
   // ② The same inputs already built green ⇒ that build is the measurement. A miss (or no key) builds for real.
   let cacheKey: string | null = null;
   let cacheHit = false;
@@ -138,6 +141,16 @@ export function runDependencyChangeGate({ cwd, changedFiles, run = defaultRun, c
     debug.log('self-implement', 'gate.pwa-build', {
       cache: cacheKey === null ? 'unavailable' : cacheHit ? 'hit' : 'miss', key: cacheKey?.slice(0, 16) ?? null, trigger,
     });
+  }
+  if (pwaPresent && missingDeps && !cacheHit && preparePwaDeps) {
+    try {
+      preparePwaDeps();
+      missingDeps = !hasPwaNext();
+    } catch (error) {
+      debug.log('self-implement', 'gate.pwa-deps-on-demand-failed', {
+        cwd, error: error instanceof Error ? error.message : String(error),
+      }, { level: 'warn' });
+    }
   }
   const cacheDetails = cacheDir && pwaPresent
     ? { pwaBuildCache: cacheKey === null ? 'unavailable' as const : cacheHit ? 'hit' as const : 'miss' as const, ...(cacheKey ? { pwaBuildCacheKey: cacheKey } : {}) }

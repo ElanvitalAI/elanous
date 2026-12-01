@@ -131,10 +131,55 @@
       "greenSince": "GRAPH-WHEN-EVAL (this PR)",
       "reason": "edge when `score >= 50` → yes, else unconditional default → no: seeds 1–5 (scores 37 · 74 · 11 · 48 · 85) route no · yes · no · no · yes on runGraph (graph) and on the production selector device (legacy)"
     },
+    "graph/GRAPH-LLM-JUDGE-PROVIDERS": {
+      "expect": "green",
+      "greenSince": "JEV-AS-LLM-JUDGE-PROVIDER (this PR)",
+      "reason": "one name two providers: cap:llm-judge with provider=jev and provider=solar each judges the same scene to the literal oracle verdicts (seeds 1–5 · runGraph judged→done and dispatchGraphCapability), a failing provider hands off (request-failed → failed) with exactly one call to the selected service, and the default door fails Solar closed (shared-transport-pending) without a transport"
+    },
     "graph/GRAPH-PR-TRIAGE": {
       "expect": "green",
       "greenSince": "PR-TRIAGE #40881",
       "reason": "seed PR mix with every class a–e ⊕ guards: each PR gets its built kind's class (literal oracle) · in-progress cell / held / unreadable board → never closed · head mismatch → stale-head case · conflict → merge-conflict case · run 2 on run 1's world repeats no ready · close · pregate · case mail (seeds 1–5 · runGraph on graphs/triggers/pr-triage.yaml ⊕ the kit)"
+    },
+    "graph/TRIGGER-MCP": {
+      "expect": "green",
+      "greenSince": "TRIGGER-MCP (this PR)",
+      "reason": "bidirectional MCP triggers: inbound graph.event/run (PAT auth fail-closed, read fires once, replay deduplicates, write holds first firing until approved and re-asks on repoint) + subscribed McpClient resources/subscribe & notifications → mcp.notify:<server>/<method> (0 notification-dropped, shared dispatch entrance, external-send first-firing gate) ⊕ 13 registry ledger rows in graph_trigger_mcp_ledger + dispatch lease bindings (seeds 1–5 · both engines)"
+    },
+    "graph/GRAPH-STAB-EDGES-MAP": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GRAPH-STABILITY-GATE (this PR)",
+      "reason": "Runner semantic conformance (1/4): to/on/when edges with fallback + Graph v2 map lowering & per-slot item binding pass across seeds 1-5 on both legacy and graph engines"
+    },
+    "graph/GRAPH-STAB-FANOUT-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GRAPH-STABILITY-GATE (this PR)",
+      "reason": "Runner semantic conformance (2/4): fan-out/join barrier (branches+join+max_parallel_nodes), retry loop (max_visits=3), and timeout predicate pass across seeds 1-5 on both engines"
+    },
+    "graph/GRAPH-STAB-RESUME-CAPS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GRAPH-STABILITY-GATE (this PR)",
+      "reason": "Runner semantic conformance (3/4): crash/fail resume skips completed prefix and completes cleanly + max_visits cycle cap stops fail-closed across seeds 1-5 on both engines"
+    },
+    "graph/GRAPH-STAB-SUPERVISE-TRIGGER": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GRAPH-STABILITY-GATE (this PR)",
+      "reason": "Runner semantic conformance (4/4): supervisors: validation (valid preserved, invalid refused) + real trigger registry structured predicates firing runGraph once per edge across seeds 1-5 on both engines"
+    },
+    "graph/GRAPH-MAP-WF-ITERATION": {
+      "expect": "green",
+      "greenSince": "GRAPH-MAP-GENERAL (this PR)",
+      "reason": "all 9 workflow iteration samples (S1-S9) lower to a graph map (prep -> call: wf2g-iteration-item map -> collect) and runGraph gives the v1 executor's order + output at max_parallel 1 (sequential, same call order) and 2 (peak 2) across seeds 1-5 on both engines"
+    },
+    "graph/GRAPH-MAP-CALL-DYNAMIC": {
+      "expect": "green",
+      "greenSince": "GRAPH-MAP-GENERAL (this PR)",
+      "reason": "graph v2 call: unit map over a dynamic $input list and a filtered $node.result list matches the in-order loop at max_parallel 1 (index-ordered starts) and 2; sequential fail_fast stops after the failing item (rest cancelled) across seeds 1-5 on both engines"
+    },
+    "graph/GRAPH-MAP-FAIL": {
+      "expect": "green",
+      "greenSince": "GRAPH-MAP-GENERAL (this PR)",
+      "reason": "a failing item (non-zero exit or thrown runner) yields the v1 fail-fast output prefix and iteration[i] error text through the lowered map at max_parallel 1 and 2, downstream nodes do not run, and a non-list map source fails the map node closed across seeds 1-5 on both engines"
     }
   }
 }

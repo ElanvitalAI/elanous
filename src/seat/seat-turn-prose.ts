@@ -18,4 +18,6 @@ export const SEAT_NO_CAUSE_CONTINUE =
 export const SEAT_HAND_PULL_LINE =
   '손 자리: 칸이 끝나면(green·done·PR 착지) 또는 맡은 칸이 없으면 `eln work next` 로 다음 칸을 가져가 같은 턴에 바로 시작한다 — 배정을 기다리지 말 것. `eln work next` 가 exit 3 이면 «일감 0» 한 줄로 턴을 닫는다. '
   // GOAL-BLOCK-NOT-HUMAN (rail 31) — a block on another seat is the cell waiting, not «a person is needed».
-  + '내 칸이 다른 자리의 승인·HOLD·결정을 기다리면 사람을 부르거나 기다리지 말고 `eln work block <칸> --on <그 자리> --reason "<한 줄>"` 로 보드에 돌려놓은 뒤 같은 턴에 `eln work next` 를 실행한다(답이 오면 칸이 나에게 먼저 돌아온다).';
+  + '내 칸이 다른 자리의 승인·HOLD·결정을 기다리면 사람을 부르거나 기다리지 말고 `eln work block <칸> --on <그 자리> --reason "<한 줄>"` 로 보드에 돌려놓은 뒤 같은 턴에 `eln work next` 를 실행한다(답이 오면 칸이 나에게 먼저 돌아온다). '
+  // RECIPE-REACH — the recipe book is the first stop when stuck (graphs/recipes · kit/recipe-book).
+  + '막히면 사람을 부르기 전에 `eln recipe find <증상>` 으로 레시피(확인 → 장치 → 손 처치)부터 본다.';

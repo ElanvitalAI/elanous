@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SURFACE-ONE-READ-MODEL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SURFACE-ONE-READ-MODEL (this PR)",
+      "reason": "One canonical Nexus actor read model propagates explicit presence states (working, idle, waiting-human, blocked, stopped) identically across els-sidebar, fed-board, PWA, and Telegram /status with 0 heuristic markers across 5 seeds on legacy+graph engines"
+    }
+  }
+}

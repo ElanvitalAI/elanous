@@ -9,9 +9,11 @@ import { PR_LABEL_NAMES } from '../../github/pr-labels.js';
 import { listRunLedgers } from '../../self-implement/run-ledger.js';
 import { queryRunningRuns } from '../../self-implement/running-runs.js';
 import {
-  defaultGitMergeSeam, defaultLlmResolve, mergeMainWithLlmResolve,
-  type LlmMergeOutcome, type MergeGitSeam,
-} from '../../autopilot/build/llm-conflict-merge.js';
+  defaultSmartMergeLlm,
+  mergeWorktreeThroughKit,
+  type WorktreeMergeOutcome,
+} from '../../kit/smart-merge/index.js';
+import type { GitRun } from '../../git-fs/smart-run.js';
 
 type ResyncVerdict = 'saved' | 'merge-ok-tests-failed' | 'merge-ok-no-tests' | 'unresolved' | 'guard-tripped' | 'push-rejected' | 'error';
 export type ResyncShadowMode = 'shadow' | 'live';
@@ -25,7 +27,7 @@ interface ResyncShadowEntry {
   pushed: boolean;
   labelRemoved: boolean;
   verdict: ResyncVerdict;
-  status: LlmMergeOutcome['status'] | 'error';
+  status: WorktreeMergeOutcome['status'];
   resolvedFiles: string[];
   testFiles: string[];
   failedTests?: string[];
@@ -39,7 +41,7 @@ export interface ResyncShadowDeps {
   runGh?: (args: string[]) => string;
   runGit?: (args: string[]) => void;
   resolve?: (file: string, conflicted: string) => Promise<string>;
-  gitSeam?: MergeGitSeam;
+  git?: GitRun;
   runTests?: (cwd: string, files: string[]) => { ok: boolean; failedTests?: string[]; noTests?: boolean };
   now?: () => Date;
   /** Run ownership is checked before touching a branch; null means the observation failed. */
@@ -248,10 +250,13 @@ export async function runResyncShadow(max = 3, deps: ResyncShadowDeps = {}, mode
       command('git', ['worktree', 'add', '--detach', tmp, `origin/${pr.headRefName}`], repoRoot);
       // Focused tests may import packages from the checkout; worktrees do not contain node_modules.
       if (existsSync(join(repoRoot, 'node_modules'))) symlinkSync(realpathSync(join(repoRoot, 'node_modules')), join(tmp, 'node_modules'), 'dir');
-      const outcome = await mergeMainWithLlmResolve(tmp, 'origin/main', deps.resolve ?? ((file, content) => defaultLlmResolve(file, content, 'origin/main')), deps.gitSeam ?? defaultGitMergeSeam());
+      const outcome = await mergeWorktreeThroughKit(tmp, 'origin/main', {
+        llm: deps.resolve ? (file, content) => deps.resolve!(file, content) : defaultSmartMergeLlm(),
+        ...(deps.git ? { git: deps.git } : {}),
+      });
       entry.status = outcome.status;
-      entry.resolvedFiles = outcome.resolvedFiles ?? [];
-      if (outcome.sizeCollapse?.length || outcome.providerFailure?.length || outcome.testDeclarationLoss?.length) {
+      entry.resolvedFiles = outcome.resolvedFiles;
+      if (outcome.guardTripped) {
         entry.verdict = 'guard-tripped';
       } else if (outcome.status === 'merged' || outcome.status === 'llm-resolved' || outcome.status === 'deterministic-resolved') {
         if (entry.testFiles.length === 0) entry.verdict = 'merge-ok-no-tests';

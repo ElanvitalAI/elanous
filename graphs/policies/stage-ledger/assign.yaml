@@ -25,7 +25,7 @@ door: DSP
 # The paths that ask the door. The first row whose `match` fits a request names its path (`via` = which checklist primitive
 # wrote · `actors` = the requesting seat · `self` = the actor writes itself in). The last row (no match) is the catch-all.
 paths:
-  - { id: dsp, match: { actors: [DSP, HAND-STEWARD, STEWARD-HQ] } }          # DSP pull hint ⊕ claim-for · unclaim
+  - { id: dsp, match: { actors: [DSP, STEWARD-HQ] } }          # DSP pull hint ⊕ claim-for · unclaim
   - { id: cos-auto, match: { actors: [COS, STEWARD-MAIL, BLOCK-CLOCK] } }     # the mail steward's «풀로» answer · block clock release
   - { id: tc-legacy, match: { actors: [TC] } }                                # old TC assignment (TC is out of assignment · DSP-DISPATCHER)
   - { id: op-assign, match: { via: [assign] } }                               # `eln seat assign` (OP / a coordinator · --force)

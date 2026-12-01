@@ -167,7 +167,7 @@ test('live 23:0x: a family ✋ escalated up to CLAUDE-OP (the CEO copy) is still
 // HAND-RAISE-DOMAIN-ROUTING (live 11-27 23:0x): «plan-limit» = the TUI auto-continue cap, not an LLM quota. 5–6 hands sat
 // 38 min at GUARDIAN. The 행정관 resumes it; the third hit within an hour (no commit) is ONE card to the 행정관 itself —
 // PLAN-LIMIT-NO-OP-MAIL (대표 11-30 06:5x): the coordinator (TC · OP) gets no mail for this family.
-test('plan-limit: the 행정관 resumes the first two in an hour; the third without a commit becomes one card to DSP (was HAND-STEWARD), never the leader', () => {
+test('plan-limit: the 행정관 resumes the first two in an hour; the third without a commit becomes one card to DSP, never the leader', () => {
   const store = freshStore();
   setSystemTime(new Date(T0));
   const limit = (block: string): MessageEnvelope => ({ ...hand('TC-H-CX-1', block, 'HUMAN_DECISION', ['cause:plan-limit']),

@@ -1,0 +1,7 @@
+# NOTIFY-INTO-NOTIFICATIONS (0.4.7 P2 · TC): LLM budget alert thresholds & public fallback providers.
+# Consumed by src/notifications/llm-budget-alert.ts (merged from former src/notify/).
+expiry_warn_days: 7
+pace_check_hour: 18
+pace_behind_ratio: 0.5
+public_fallback_providers:
+  - grok

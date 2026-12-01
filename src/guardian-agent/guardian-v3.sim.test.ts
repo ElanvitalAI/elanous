@@ -67,16 +67,16 @@ function harness(opts: { deadSupervisor?: boolean; badSupervisor?: boolean; stal
 const cardsTo = <P extends { key: string; to: string }>(posts: readonly P[], prefix: string): P[] => posts.filter(p => p.key.startsWith(prefix));
 
 describe('V3-LINT — the guardian is one agent.yaml · 8 packages lint clean · detectors must act or escalate', () => {
-  test('every shipped agent.yaml lints ok (9: 8 after LOOP-AGENT-DEMOTE · guardian included · rail-canary ⊕ steward-mail OP-CHIEF-OF-STAFF ⊕ admin ADMIN-STEWARD-LOOP ⊕ review-loop JUD-LOOP-REVIEW = 11) · the guardian declares 7 subs with detectors', () => {
+  test('every shipped agent.yaml lints ok (9: 8 after LOOP-AGENT-DEMOTE · guardian included · rail-canary ⊕ steward-mail OP-CHIEF-OF-STAFF ⊕ admin ADMIN-STEWARD-LOOP ⊕ review-loop JUD-LOOP-REVIEW = 11 · land-steward absorbed into train-manager 12-01 = 10) · the guardian declares 8 subs with detectors (+ 기준선관 STATE-CONVERGE 12-01)', () => {
     const root = join(REPO, 'graphs', 'loop-agents');
     const ids = readdirSync(root).filter(n => existsSync(join(root, n, 'agent.yaml'))).sort();
-    expect(ids).toEqual(['admin', 'guardian', 'hand-steward', 'judge-butler', 'land-steward', 'rail-canary', 'release-rocket', 'review-loop', 'run-doctor', 'steward-mail', 'train-manager']);
+    expect(ids).toEqual(['admin', 'brd', 'dsp', 'guardian', 'judge-butler', 'memory-steward', 'rail-canary', 'release-rocket', 'review-loop', 'run-doctor', 'steward-mail', 'train-manager']); // ⊕ brd (BRD-LOOP-AGENT) ⊕ memory-steward · hand-steward → dsp (DSP-RENAME)
     for (const id of ids) { const r = lintSupervisor(id, root, { parity: true }); expect(`${id}:${r.ok}:${r.errors.join('|')}`).toBe(`${id}:true:`); }
     // LOOP-AGENT-DEMOTE (D18): the guardian owns four demoted graphs ⊕ the hand pool — each names loop:guardian@1 back (the lint checked the pair)
     expect(lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph).slice(0, 5)).toEqual(['watchers-check-agent', 'silence-watch-agent', 'macrophage-agent', 'fed-analyst-agent', 'hand-pool']);
     const def = guardianDef();
     expect(def.source).toBe('agent.yaml');
-    expect(def.subs.map(s => `${s.id}:${s.name}:${s.everyMin}:${s.ttlMin}`)).toEqual(['pulse:맥박:15:5', 'lease:임대관:15:10', 'fuel:연료관:30:5', 'keys:열쇠지기:60:5', 'macrophage:대식세포:15:10', 'patrol:순찰대:30:10', 'post:우체국·레일지기:30:5']);
+    expect(def.subs.map(s => `${s.id}:${s.name}:${s.everyMin}:${s.ttlMin}`)).toEqual(['pulse:맥박:15:5', 'lease:임대관:15:10', 'fuel:연료관:30:5', 'keys:열쇠지기:60:5', 'macrophage:대식세포:15:10', 'patrol:순찰대:30:10', 'post:우체국·레일지기:30:5', 'host-baseline:기준선관:60:10']);
     for (const s of def.subs) for (const d of s.detectors) expect(d.normalize.length > 0 || d.escalate !== null).toBe(true);
     expect(def.subs.find(s => s.id === 'patrol')!.detectors.map(d => `${d.id}@${d.by}`)).toEqual(['zombie-run@run-supervisor', 'run-failed@run-doctor', 'loop-exception@run-doctor', 'unclassified-death@autopsy']);
     expect(def.subs.find(s => s.id === 'post')!.detectors.map(d => `${d.id}@${d.by}`)).toEqual(['mail-sla@silence-watch', 'dormant-recipient@mail-route', 'rail-regression@land-rail-watch']);
@@ -205,7 +205,7 @@ describe('KNOWHOW · RETRO · VOICE — v3 hooks on the guardian pulse', () => {
     expect(guardianDef({ dir: pkg, stateRoot: state, fresh: true }).source).toBe('agent.yaml');
     writeFileSync(join(pkg, 'agent.yaml'), readFileSync(join(pkg, 'agent.yaml'), 'utf8').replace('  scale_ratio: 2 ', '  scale_ratio: two '));
     const lkg = guardianDef({ dir: pkg, stateRoot: state, fresh: true });
-    expect([lkg.source, lkg.policies.scale_ratio, lkg.subs.length]).toEqual(['last-known-good', 2, 7]);
+    expect([lkg.source, lkg.policies.scale_ratio, lkg.subs.length]).toEqual(['last-known-good', 2, 8]);
     expect(lkg.errors.some(e => e.startsWith('policies.scale_ratio'))).toBe(true);
     const none = guardianDef({ dir: pkg, stateRoot: join(root, 'empty'), fresh: true });
     expect(none.source).toBe('none');

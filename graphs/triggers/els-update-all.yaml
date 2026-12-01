@@ -1,0 +1,62 @@
+graph_id: els-update-all
+version: 1
+# UPDATE-ALL-GRAPH (대표 12-01 09:4x «update all 도 그래프러너로 변환해주세요» · 09:5x «REL 이 하게 해주세요»): `els update-all` was one
+# TS command (install catch-up → remote hosts → seat moves at the turn boundary → table · incidents) that lost its waiting seats at
+# the rail's 7 min cap (12-01 09:1x rc 124), refused without an actor, and reported «unknown number of seats» as success. Now it is
+# this graph: the CLI is a thin door that launches it (rail-update-register.sh · release-traffic call the same door), every node
+# writes the wave ledger (<stateRoot>/els/update-all/wave.json), and this trigger resumes a waiting wave on the next tick.
+# R&R: rnr 레일 A = RELEASE-ROCKET (graphs/policies/liaison-map.yaml) — supervisor here, owner of every update-all incident
+# (liaison-map events.els-update-all · subscribers GUARDIAN(C) · OP) and of the recipe L-UPDATEALL-NO-ACTOR.
+supervisors:
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: els update-all — install catch-up · remote hosts · seat moves at the turn boundary (resumable wave)
+  root: 발행국
+  managed_by: trigger-registry
+  description: >-
+    One wave per desired build. actor (rail ledger door — no actor = refused ⊕ rail-actor-missing incident) → install (OP guarded
+    catch-up with the CLI's terminal approval or the standing approval) → enumerate (desired = installed · listing valid · local
+    els owner present · target count known, else failed ⊕ incident) → remote (registered hosts in parallel, each its own rows;
+    a host already updated in the wave is not caught up twice) → migrate (seat-control migrate door, ≤ 4 min slice; seats not
+    yet at their turn boundary stay in the wave ledger as carried waits) → baton (every migrate exit: the automatic OP acting
+    lease goes back once OP is live on the desired build — the els server's own probe does the same without this graph) → report (rows · incidents raise/resolve · rail row
+    closed · lock released). This trigger fires while the wave is waiting and its ledger changed (each tick rewrites it), so the
+    next tick verifies the carried seats without asking them twice. ≥ 20 ticks or 3 h → failed ⊕ incident
+    els-update-all:turn-boundary-wait-exhausted. Single flight: a wave held by a live run → busy.
+  owner: RELEASE-ROCKET
+  trigger:
+    condition:
+      predicate:
+        kind: all
+        of:
+          - { kind: json-field, path: '{stateRoot}/els/update-all/wave.json', field: phase, equals: waiting }
+          - { kind: state-changed, parts: [{ file: '{stateRoot}/els/update-all/wave.json' }] }
+      cooldown_min: 2
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/els/update-all/wave.json'
+  failure:
+    goal_deadline_min: 45
+    max_attempts: 1
+entry_node: actor
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: actor, kind: agent, recipe: 'cmd:els-update-all-actor', max_visits: 1 }
+  - { node_id: install, kind: agent, recipe: 'cmd:els-update-all-install', max_visits: 1 }
+  - { node_id: enumerate, kind: agent, recipe: 'cmd:els-update-all-enumerate', max_visits: 1 }
+  - { node_id: remote, kind: agent, recipe: 'cmd:els-update-all-remote', max_visits: 1 }
+  - { node_id: migrate, kind: agent, recipe: 'cmd:els-update-all-migrate', max_visits: 1 }
+  - { node_id: baton, kind: agent, recipe: 'cmd:els-update-all-baton', max_visits: 1 }
+  - { node_id: report, kind: agent, recipe: 'cmd:els-update-all-report', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: actor, on: outcome, map: { ok: install, busy: done, idle: done, exhausted: report, refused: failed, fail: failed, error: failed } }
+  - { from: install, on: outcome, map: { ok: enumerate, fail: report, error: report } }
+  - { from: enumerate, on: outcome, map: { ok: remote, fail: report, error: report } }
+  - { from: remote, on: outcome, map: { ok: migrate, fail: report, error: report } }
+  # BATON-RETURN-NOT-TIED-TO-UPDATE-ALL (대표 12-01 10:2x): every migrate exit — finished · sliced · failed · crashed (error) — passes
+  # the baton node, so an OP acting lease handed by this wave is checked for return on every path (and by the server probe).
+  - { from: migrate, on: outcome, map: { ok: baton, waiting: baton, fail: baton, error: baton } }
+  - { from: baton, on: outcome, map: { ok: report, fail: report, error: report } }
+  - { from: report, on: outcome, map: { ok: done, waiting: done, fail: failed, error: failed } }

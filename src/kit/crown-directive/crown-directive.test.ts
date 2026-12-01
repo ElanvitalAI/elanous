@@ -1,7 +1,7 @@
 // ELN-OP-CROWN-MEMORY — the pure halves of kit/crown-directive (the full path is the sim scene CROWN-DIRECTIVE-ASSIGN-GUARD).
 // Expectations are independent literals (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { cellMatches, crownCardName, directiveCardOf, directiveLine, directiveRefusal, parseCrownDirectivePolicy, parseDirectiveLine, seatBound } from './index.js';
+import { cellMatches, crownCardName, directiveCardOf, directiveLine, directiveRefusal, evaluateDirective, parseCrownDirectivePolicy, parseDirectiveLine, seatBound } from './index.js';
 
 const POLICY = { defaultExpiryH: 72, guardedActions: ['assign', 'handoff'] };
 const T10 = '2026-11-28T10:00:00.000Z';
@@ -56,5 +56,64 @@ describe('crown directive cards', () => {
     expect(parseCrownDirectivePolicy(ok)).toEqual({ defaultExpiryH: 72, guardedActions: ['assign', 'handoff'], memoryPinned: true, memoryKind: '교정', memoryScope: 'role', memorySeat: 'OP', turnMaxCards: 15, turnMaxChars: 1500, turnCardChars: 70, updateMaxChars: 1500, roleFile: 'ROLE.md', roleSummaryChars: 160 });
     expect(() => parseCrownDirectivePolicy(ok.replace('  default_expiry_h: 72\n', ''))).toThrow('default_expiry_h');
     expect(() => parseCrownDirectivePolicy(ok.replace('  turn_card_chars: 70\n', ''))).toThrow('turn_card_chars');
+  });
+
+  test('E-10 latest-wins conflict resolution: newer directive wins, conflict line surfaced, older card never deleted', () => {
+    const older = directiveCardOf(
+      { source: 'decision:D-OLD', quote: 'MK 는 문서만', scope: 'MK 문서', shape: { seats: ['MK'], only: ['MK-DOCS-*'], never: [] }, recordedAt: T10 },
+      POLICY,
+    );
+    const newer = directiveCardOf(
+      { source: 'decision:D-NEW', quote: 'MK 가 ELN-OP-SELF-HEAL 도 맡는다', scope: 'MK 확장', shape: { seats: ['MK'], only: ['MK-DOCS-*', 'ELN-OP-SELF-HEAL'], never: [] }, recordedAt: T11 },
+      POLICY,
+    );
+    const cards = [older, newer];
+    const at = Date.parse(T12);
+
+    // Newer allows while older would refuse -> allowed + conflict surfaced; input cards untouched.
+    const allowed = evaluateDirective(cards, { seat: 'MK', cellId: 'ELN-OP-SELF-HEAL', action: 'assign' }, at);
+    expect(allowed.refusal).toBeNull();
+    expect(allowed.winner?.id).toBe(newer.id);
+    expect(allowed.conflicts).toHaveLength(1);
+    expect(allowed.conflicts[0]).toMatchObject({ winnerId: newer.id, supersededId: older.id, winnerVerdict: 'allow', supersededVerdict: 'refuse' });
+    expect(allowed.conflictLine).toContain('충돌');
+    expect(allowed.conflictLine).toContain('대체됨');
+    expect(allowed.conflictLine).toContain(older.id);
+    expect(cards).toHaveLength(2);
+
+    // Reverse conflict: newer refuses while older allowed -> refused with conflict notice appended.
+    const forbidNew = directiveCardOf(
+      { source: 'decision:D-FORBID', quote: 'MK 는 이제 MK-DOCS-SECRET 금지', scope: 'MK 제한', shape: { seats: ['MK'], only: [], never: ['MK-DOCS-SECRET'] }, recordedAt: T12 },
+      POLICY,
+    );
+    const refused = evaluateDirective([older, forbidNew], { seat: 'MK', cellId: 'MK-DOCS-SECRET', action: 'assign' }, Date.parse(D30));
+    expect(refused.refusal).not.toBeNull();
+    expect(refused.refusal).toContain(forbidNew.id);
+    expect(refused.refusal).toContain('충돌');
+    expect(refused.refusal).toContain(older.id);
+
+    // Same timestamp tie-break: more specific cell pattern (exact cell / longer prefix) wins.
+    const broad = directiveCardOf(
+      { source: 'decision:D-BROAD', quote: 'MK 는 MK-* 금지', scope: '광역', shape: { seats: ['MK'], only: [], never: ['MK-*'] }, recordedAt: T11 },
+      POLICY,
+    );
+    const specific = directiveCardOf(
+      { source: 'decision:D-SPEC', quote: 'MK-DOCS-HOME 허용', scope: '구체', shape: { seats: ['MK'], only: ['MK-DOCS-HOME'], never: [] }, recordedAt: T11 },
+      POLICY,
+    );
+    const tied = evaluateDirective([broad, specific], { seat: 'MK', cellId: 'MK-DOCS-HOME', action: 'assign' }, at);
+    expect(tied.refusal).toBeNull();
+    expect(tied.winner?.id).toBe(specific.id);
+    expect(tied.conflictLine).toContain(broad.id);
+
+    // Expired older card does NOT trigger a false conflict.
+    const expiredOlder = directiveCardOf(
+      { source: 'decision:D-EXP', quote: '옛 만료 지시', scope: '만료', shape: { seats: ['MK'], only: ['MK-DOCS-*'], never: [], until: T11 }, recordedAt: T10 },
+      POLICY,
+    );
+    const noFalseConflict = evaluateDirective([expiredOlder, newer], { seat: 'MK', cellId: 'ELN-OP-SELF-HEAL', action: 'assign' }, at);
+    expect(noFalseConflict.refusal).toBeNull();
+    expect(noFalseConflict.conflicts).toEqual([]);
+    expect(noFalseConflict.conflictLine).toBeNull();
   });
 });

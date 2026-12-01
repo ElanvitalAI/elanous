@@ -19,6 +19,12 @@ export function topLevelTerminalStatus(graphId: string, terminal: string): 'done
   return terminal === 'done' || terminal === 'failed' ? terminal : undefined;
 }
 
+/** Resolve a top-level terminal node's status, honoring YAML-declared `terminal_status` before legacy loop aliases. */
+function graphTerminalStatus(graph: Pick<GraphTemplateSpec, 'graphId' | 'terminalStatus'>, terminal: string): 'done' | 'failed' | undefined {
+  if (graph.terminalStatus && Object.hasOwn(graph.terminalStatus, terminal)) return graph.terminalStatus[terminal];
+  return topLevelTerminalStatus(graph.graphId, terminal);
+}
+
 /** Shortest declared route (map/to edges only — fallbacks are not a success branch) to a terminal that maps to `done`.
  * Ties keep the first declared outcome, so the plan follows the YAML's own order. A unit call only takes its first
  * declared exit (the same stand-in a plain dry run uses) — its `rework` exit is a shortcut, not the success path. */
@@ -32,7 +38,7 @@ export function planHarnessLoopRoute(graph: GraphTemplateSpec, unitSuccessExit: 
       : Object.entries(edge.map ?? {}).filter(([outcome]) => exit === undefined || outcome === exit).map(([outcome, to]) => ({ outcome, to })));
   }
   const distance = new Map<string, number>();
-  for (const terminal of graph.terminalNodes) if (topLevelTerminalStatus(graph.graphId, terminal) === 'done') distance.set(terminal, 0);
+  for (const terminal of graph.terminalNodes) if (graphTerminalStatus(graph, terminal) === 'done') distance.set(terminal, 0);
   const route = new Map<string, PlannedStep>();
   for (let changed = true; changed;) {
     changed = false;
@@ -158,9 +164,9 @@ export function fanOutGraphSource(source: string, graph: GraphTemplateSpec, bran
   const document = parseYaml(source) as Record<string, unknown>;
   const terminals = graph.terminalNodes;
   const done = graph.unit ? terminals.find((terminal) => terminal === 'done')
-    : terminals.find((terminal) => topLevelTerminalStatus(graph.graphId, terminal) === 'done');
+    : terminals.find((terminal) => graphTerminalStatus(graph, terminal) === 'done');
   const failed = graph.unit ? terminals.find((terminal) => terminal === 'failed')
-    : terminals.find((terminal) => topLevelTerminalStatus(graph.graphId, terminal) === 'failed');
+    : terminals.find((terminal) => graphTerminalStatus(graph, terminal) === 'failed');
   if (!done || !failed) throw new Error(`fan-out requires declared success and failure terminals: ${graph.graphId}`);
   if (document.apiVersion === 'elanous.dev/graph/v2') {
     const idMatch = /^(.*)__map_(\d+)$/.exec(branchNode);

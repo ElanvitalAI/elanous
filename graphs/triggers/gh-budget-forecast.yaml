@@ -1,0 +1,55 @@
+# TRIGGER-PREDICATES-V2 (C · forecast exhaustion) — replaces ad-hoc GitHub API quota polling scripts.
+# One structured condition instead: linear burn slope on gh-governor hourly usage projects hitting cap within 20 min.
+# No usage snapshot = unmeasured = never fires; flat or decreasing burn = never fires.
+graph_id: gh-budget-forecast
+version: 1
+# KPI-OWNERS (D18): the one supervisor accountable for what this detector sees — GitHub 예산 예측 고갈 — 수호자 연료(fuel).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: gh API budget exhaustion forecast — linear burn projects hitting hourly cap within 20 min (forecast)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `forecast`: watches gh-governor hourly API usage against the cap (5000/h) with a 20-minute horizon.
+    Fires once per rising-burn episode before exhaustion so guardian fuel can throttle polling early; steady usage,
+    quota reset, or an unreadable snapshot never fires. Done-when = the absent/mismatch/forecast receipt ledger has this window's line.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: forecast
+        name: gh-api-budget
+        series: { json: '{stateRoot}/gh-governor/usage.json', field: used }
+        cap: 5000
+        horizon_min: 20
+        max_gap_min: 30
+      cooldown_min: 30
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/gh-budget-forecast'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-forecast
+      to: RES
+      kind: alert
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '[예측 고갈 · gh API 예산 20분 이내 상한 도달 예측] gh-governor 소비 기울기가 급증했다 — 반복 REST 폴링 중단 및 미러 우선 전환 확인(why 의 slope·remaining).'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

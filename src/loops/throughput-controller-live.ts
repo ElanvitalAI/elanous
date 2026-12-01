@@ -22,11 +22,12 @@ import { dirname, join } from 'node:path';
 import { readHolds } from '../hold-ledger/hold-ledger.js';
 import { namedByHold } from '../judge-butler/body.js';
 import { ageMin, HOUR_MS, inWindow } from '../kit/kpi/index.js';
-import { boardLine, decideThroughput, executeThroughput, FROZEN_MIN, renderThroughputBlock,
-  type ThroughputActuators, type ThroughputSnapshot, type TpOpenPr, type TpReceipt, type TpRefusal } from './throughput-controller.js';
+import { boardLine, classifyRepairOwner, classifyVerdictDecision, decideThroughput, evaluateJudgeCandidateVerdicts, executeThroughput, FROZEN_MIN, renderThroughputBlock,
+  type JudgeVerdictLedgerState, type JudgeVerdictRecord, type ThroughputActuators, type ThroughputSnapshot, type TpOpenPr, type TpReceipt, type TpRefusal } from './throughput-controller.js';
 import { hostsFor } from '../kit/resource-facts/index.js';
 import { liveLandSlots, liveThroughputTargets } from '../kit/stage-slots/live.js';
 import { headCommitTimes, livePrAgingPolicy, splitSupply } from '../kit/pr-aging/index.js';
+import { pregateLaneDir, scanRecentPregateReceipts } from '../kit/receipt/index.js';
 
 const HOUR = HOUR_MS;
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/gu, ' ').slice(0, 80);
@@ -38,6 +39,139 @@ const SENT_WINDOW_MS = 6 * HOUR;
 export interface TpRoots { stateRoot: string; seatState: string }
 
 export const throughputLedgerPath = (stateRoot: string) => join(stateRoot, 'loops', 'throughput-controller.jsonl');
+
+export const judgeVerdictLedgerPath = (stateRoot: string) => join(stateRoot, 'judge-verdicts', 'ledger.jsonl');
+
+function strOrNull(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
+
+function normalizeRemainingList(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map(item => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim()) return [raw.trim()];
+  return [];
+}
+
+function extractSingleVerdict(
+  entry: Record<string, unknown>,
+  defaults: { version: string | null; recordedAt: string | null; source: string },
+): JudgeVerdictRecord | null {
+  const cell = strOrNull(entry.id ?? entry.cell);
+  const rawDecision = entry.decision ?? entry.judgment ?? entry.verdict;
+  if (!cell || rawDecision === undefined || rawDecision === null) return null;
+  const repairOwnerRaw = strOrNull(entry.repair_owner ?? entry.repairOwner ?? entry.owner_repair);
+  const { owner: repairOwner } = classifyRepairOwner(repairOwnerRaw);
+  const remaining = normalizeRemainingList(entry.remaining ?? entry.remaining_items ?? entry.basis);
+  return {
+    version: strOrNull(entry.version) ?? defaults.version,
+    cell,
+    head: strOrNull(entry.head ?? entry.pr_head ?? entry.prHead),
+    decision: classifyVerdictDecision(rawDecision),
+    remaining,
+    repairOwner,
+    repairOwnerRaw,
+    recordedAt: strOrNull(entry.recorded_at ?? entry.recordedAt ?? entry.at) ?? defaults.recordedAt,
+    source: defaults.source,
+  };
+}
+
+/** Parse a JUD verdict JSON document (cells[], cell_corrections[], or single row) into normalized records. */
+export function parseJudgeVerdictPayload(raw: unknown, source: string): JudgeVerdictRecord[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const doc = raw as Record<string, unknown>;
+  const defaults = {
+    version: strOrNull(doc.version),
+    recordedAt: strOrNull(doc.recorded_at ?? doc.recordedAt ?? doc.at ?? doc.deadline_kst),
+    source,
+  };
+  const out: JudgeVerdictRecord[] = [];
+  for (const listKey of ['cells', 'cell_corrections'] as const) {
+    const list = doc[listKey];
+    if (!Array.isArray(list)) continue;
+    for (const row of list) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const rec = extractSingleVerdict(row as Record<string, unknown>, defaults);
+      if (rec) out.push(rec);
+    }
+  }
+  if (out.length === 0) {
+    const single = extractSingleVerdict(doc, defaults);
+    if (single) out.push(single);
+  }
+  return out;
+}
+
+/**
+ * PULSE-LEVER-RESPECTS-VERDICT: read JUD verdicts from `{seatState}/JUD/evidence/<YYYYMMDD>/*.json`
+ * and `{stateRoot}/judge-verdicts/ledger.jsonl`. Fail-closed: any read/parse error returns `read-error`;
+ * no files returns `absent` (never assumed signable).
+ */
+export function readJudgeVerdictLedger(roots: TpRoots): {
+  readonly status: 'loaded' | 'absent' | 'read-error';
+  readonly records: readonly JudgeVerdictRecord[];
+  readonly error?: string;
+} {
+  const records: JudgeVerdictRecord[] = [];
+  let sourcesFound = 0;
+
+  const evidenceDir = join(roots.seatState, 'JUD', 'evidence');
+  if (existsSync(evidenceDir)) {
+    let entries: string[];
+    try {
+      entries = readdirSync(evidenceDir);
+    } catch (e) {
+      return { status: 'read-error', records: [], error: `JUD/evidence: ${short(e)}` };
+    }
+    const datedDirs = entries.filter(name => /^\d{8}$/u.test(name)).sort().slice(-14);
+    for (const day of datedDirs) {
+      const dayPath = join(evidenceDir, day);
+      let files: string[];
+      try {
+        files = readdirSync(dayPath)
+          .filter(name => name.endsWith('.json') && !name.endsWith('.DRAFT.json'))
+          .sort();
+      } catch (e) {
+        return { status: 'read-error', records: [], error: `JUD/evidence/${day}: ${short(e)}` };
+      }
+      for (const file of files) {
+        sourcesFound += 1;
+        const full = join(dayPath, file);
+        try {
+          const parsed = JSON.parse(readFileSync(full, 'utf8')) as unknown;
+          records.push(...parseJudgeVerdictPayload(parsed, full));
+        } catch (e) {
+          return { status: 'read-error', records: [], error: `${file}: ${short(e)}` };
+        }
+      }
+    }
+  }
+
+  const ledgerFile = judgeVerdictLedgerPath(roots.stateRoot);
+  if (existsSync(ledgerFile)) {
+    sourcesFound += 1;
+    let rawText: string;
+    try {
+      rawText = readFileSync(ledgerFile, 'utf8');
+    } catch (e) {
+      return { status: 'read-error', records: [], error: `judge-verdicts/ledger.jsonl: ${short(e)}` };
+    }
+    for (const line of rawText.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        records.push(...parseJudgeVerdictPayload(parsed, ledgerFile));
+      } catch (e) {
+        return { status: 'read-error', records: [], error: `judge-verdicts/ledger.jsonl: ${short(e)}` };
+      }
+    }
+  }
+
+  if (sourcesFound === 0) return { status: 'absent', records: [] };
+  return { status: 'loaded', records };
+}
 
 /** Earliest timestamp of each key's successful card-send ledger row, without an age window. */
 export function throughputFirstSentAt(stateRoot: string): Map<string, number> {
@@ -54,7 +188,7 @@ export function throughputFirstSentAt(stateRoot: string): Map<string, number> {
 
 export const throughputNowPath = (seatState: string) => join(seatState, 'OP', 'pulse', 'THROUGHPUT-NOW.md');
 
-type LandRow = { at?: string; pr?: number; head?: string; event?: string; action?: string; cls?: string; synthetic?: boolean };
+type LandRow = { at?: string; pr?: number; head?: string; event?: string; action?: string; cls?: string; synthetic?: boolean; autoMerge?: boolean; result?: string };
 
 function readJsonl<T>(path: string): T[] {
   try { return readFileSync(path, 'utf8').split('\n').flatMap(l => { if (!l.trim()) return []; try { return [JSON.parse(l) as T]; } catch { return []; } }); } catch { return []; }
@@ -75,6 +209,13 @@ function landConfig(): { slots: number | null; authors: Record<string, string> }
   } catch { return { slots: null, authors: {} }; }
 }
 
+/** LAND-TICK-CEILING: last-tick.json `phases` → { name, min } of the longest phase (null when the tick predates phases). */
+export function longestPhaseOf(p: { longest?: string; decideMs?: number; landMs?: number; finisherMs?: number; postMs?: number } | undefined): { name: string; min: number } | null {
+  if (!p || typeof p.longest !== 'string') return null;
+  const ms = (p as Record<string, unknown>)[`${p.longest}Ms`];
+  return typeof ms === 'number' && Number.isFinite(ms) ? { name: p.longest, min: Math.round(ms / 6000) / 10 } : null;
+}
+
 /** Land-graph readings from its ledger: graph lands/h · churn refusals (2 h) · PRs waiting for a receipt · tick spacing. */
 export function readLandLedger(stateRoot: string, nowMs: number, openHeads: ReadonlyMap<number, string> | null): {
   graphLands: number; churn: Array<{ pr: number; cls: string; at: string }>; awaiting: Array<{ pr: number; sinceMin: number }> | null; avgTickMin: number | null;
@@ -82,7 +223,9 @@ export function readLandLedger(stateRoot: string, nowMs: number, openHeads: Read
   const rows = readJsonl<LandRow>(join(stateRoot, 'land-graph', 'ledger.jsonl')).filter(r => !r.synthetic && typeof r.pr === 'number' && typeof r.at === 'string');
   const t = (r: LandRow) => Date.parse(r.at!);
   const graphLands = rows.filter(r => r.event === 'landed' && inWindow(r.at, nowMs, HOUR)).length;
-  const churn = rows.filter(r => r.event === 'refused' && r.cls && inWindow(r.at, nowMs, 2 * HOUR)).map(r => ({ pr: r.pr!, cls: r.cls!, at: r.at! }));
+  // ④ LAND-SMART-MERGE-NOT-REFUSE: a refusal handed to smart-merge is not churn · a smart-merge semantic conflict is (as merge-conflict).
+  const churn = rows.filter(r => inWindow(r.at, nowMs, 2 * HOUR) && ((r.event === 'refused' && r.cls && (!r.autoMerge || !rows.some(x => x.event === 'smart-merge' && x.pr === r.pr && x.head === r.head))) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')))
+    .map(r => ({ pr: r.pr!, cls: r.event === 'smart-merge' ? 'merge-conflict' : r.cls!, at: r.at! }));
   let awaiting: Array<{ pr: number; sinceMin: number }> | null = null;
   if (openHeads) {
     awaiting = [];
@@ -178,17 +321,40 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
     landsWithoutCell = [...landed].filter(pr => !cited.has(pr)).length;
   }
   let judgeReady: ThroughputSnapshot['judgeReady'] = null;
+  let judgeVerdicts: JudgeVerdictLedgerState | undefined;
   try {
     if (version && items) {
       const { createDiskReceiptProbe, PREGATE_GREEN_DIR, readGreenTriageSources, triageGreen } = await import('../release-loop/green-triage.js');
       const lanes = existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : [];
-      const receiptProbe = createDiskReceiptProbe(PREGATE_GREEN_DIR);
-      const candidates = triageGreen(version, items, readGreenTriageSources({ greenLanes: () => lanes, receiptProbe })).rows.judge.map(r => ({
-        cell: r.id,
-        prs: r.mergedPrs,
-        ...(r.readiness ? { readiness: r.readiness } : {}),
-        ...(r.readinessDetail ? { readinessDetail: r.readinessDetail } : {}),
-      }));
+      const baseProbe = createDiskReceiptProbe(PREGATE_GREEN_DIR);
+      const probedHeads = new Map<string, string>();
+      const receiptProbe: typeof baseProbe = (pr, receiptPath) => {
+        const probe = baseProbe(pr, receiptPath);
+        if (probe.receiptHead) probedHeads.set(`${pr}:${receiptPath}`, probe.receiptHead);
+        return probe;
+      };
+      const headByCell = new Map<string, string | null>();
+      const candidates = triageGreen(version, items, readGreenTriageSources({ greenLanes: () => lanes, receiptProbe })).rows.judge.map(r => {
+        const explicitHead = (r as { head?: unknown }).head;
+        let probedHead: string | undefined;
+        if (r.receipt) {
+          for (const pr of r.mergedPrs) {
+            const found = probedHeads.get(`${pr}:${r.receipt}`);
+            if (found) { probedHead = found; break; }
+          }
+        }
+        const laneHead = r.receipt ? /PREGATE-GREEN\/\d+-([0-9a-f]{7,40})-/iu.exec(r.receipt)?.[1] : undefined;
+        const resolvedHead = typeof explicitHead === 'string' && explicitHead.trim()
+          ? explicitHead.trim()
+          : probedHead ?? laneHead ?? null;
+        headByCell.set(r.id, resolvedHead);
+        return {
+          cell: r.id,
+          prs: r.mergedPrs,
+          ...(r.readiness ? { readiness: r.readiness } : {}),
+          ...(r.readinessDetail ? { readinessDetail: r.readinessDetail } : {}),
+        };
+      });
       try {
         const holds = readHolds(roots.stateRoot, now);
         judgeReady = candidates.filter(candidate => !namedByHold(holds, candidate.cell, now));
@@ -196,6 +362,14 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
         judgeReady = candidates;
         unmeasured.push('holds');
       }
+      const verdictLedger = readJudgeVerdictLedger(roots);
+      judgeVerdicts = evaluateJudgeCandidateVerdicts({
+        version,
+        candidates: judgeReady.map(c => ({ cell: c.cell, prs: c.prs, head: headByCell.get(c.cell) ?? null })),
+        ledger: verdictLedger,
+      });
+      if (verdictLedger.status === 'read-error') unmeasured.push(`judge-verdicts(${verdictLedger.error ?? 'read-error'})`);
+      else if (verdictLedger.status === 'absent') unmeasured.push('judge-verdicts(absent)');
     }
   } catch (e) { unmeasured.push(`green-triage(${short(e)})`); }
 
@@ -218,7 +392,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   const supply = openPrs ? splitSupply(openPrs, repo ? headCommitTimes(cwd, openPrs.map(p => p.head)) : new Map(), aging, nowMs) : null;
   const openHeads = supply ? supply.heads : null;
   const ledger = readLandLedger(roots.stateRoot, nowMs, openHeads);
-  type LastTick = { at?: string; mode?: string; readyNotLanded?: number };
+  type LastTick = { at?: string; mode?: string; readyNotLanded?: number; phases?: { longest?: string; decideMs?: number; landMs?: number; finisherMs?: number; postMs?: number } };
   const tick: LastTick | null = (() => { try { return JSON.parse(readFileSync(join(roots.stateRoot, 'land-graph', 'last-tick.json'), 'utf8')) as LastTick; } catch { unmeasured.push('land last-tick'); return null; } })();
   const filesOf = new Map<number, readonly string[]>((openPrs ?? []).map(p => [p.pr, p.files] as const));
   const merged = repo ? mergedFiles(cwd, nowMs) : new Map<number, string[]>();
@@ -226,21 +400,14 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
 
   let receipts: TpReceipt[] | null = null;
   try {
-    const root = join(roots.seatState, 'RES', 'evidence', 'PREGATE-GREEN');
+    const root = pregateLaneDir('PREGATE-GREEN', roots.seatState);
     const authorOf = new Map((openPrs ?? []).map(p => [p.pr, p.author] as const));
-    receipts = [];
-    for (const name of existsSync(root) ? readdirSync(root) : []) {
-      const f = join(root, name, 'receipt.json');
-      let mtime: number; try { mtime = statSync(f).mtimeMs; } catch { continue; }
-      if (nowMs - mtime > 2 * HOUR) continue;
-      try {
-        const r = JSON.parse(readFileSync(f, 'utf8')) as { pr?: number; head?: string; host?: string; steps?: Array<{ name?: string; exit?: number | null }> };
-        const tsc = (r.steps ?? []).find(s => /tsc/u.test(s.name ?? ''));
-        if (typeof r.pr !== 'number' || !tsc) continue; // no tsc step = nothing to judge here
+    receipts = scanRecentPregateReceipts(root, { nowMs, maxAgeMs: 2 * HOUR })
+      .filter(r => r.hasTscStep)
+      .map(r => {
         const author = authorOf.get(r.pr);
-        receipts.push({ pr: r.pr, head: r.head ?? '', host: r.host ?? '?', at: new Date(mtime).toISOString(), tscExit: typeof tsc.exit === 'number' ? tsc.exit : null, ...(author ? { author } : {}) });
-      } catch { /* unreadable receipt — skip */ }
-    }
+        return { pr: r.pr, head: r.head, host: r.host, at: new Date(r.atMs).toISOString(), tscExit: r.tscExit, ...(author ? { author } : {}) };
+      });
   } catch (e) { unmeasured.push(`receipts(${short(e)})`); }
 
   let hands: ThroughputSnapshot['hands'] = null;
@@ -257,16 +424,21 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
     judgesIdle = (await defaultConditionProbes().idleSeats()).map(x => x.seat.toUpperCase()).filter(isJudgeHand).sort();
   } catch (e) { unmeasured.push(`judges-idle(${short(e)})`); }
   let frozen: ThroughputSnapshot['frozen'] = null;
+  let blockedHands: ThroughputSnapshot['blockedHands'] = null;
   try {
     const { openMsgStoreReadOnly } = await import('../msg/msg-store.js');
     const ladder = await import('../msg/hand-raise-ladder.js');
     const store = openMsgStoreReadOnly();
     try {
+      const openAll = ladder.openHands(store, { now: nowMs }).sort((a, b) => b.waitedMs - a.waitedMs);
       const seen = new Set<string>();
-      frozen = ladder.openHands(store, { now: nowMs }).filter(h => h.waitedMs >= FROZEN_MIN * 60_000)
-        .sort((a, b) => b.waitedMs - a.waitedMs)
+      frozen = openAll.filter(h => h.waitedMs >= FROZEN_MIN * 60_000)
         .filter(h => { const k = h.blockedSeat.toUpperCase(); if (seen.has(k)) return false; seen.add(k); return true; })
         .map(h => ({ seat: h.blockedSeat, to: h.receiver, ageMin: Math.round(h.waitedMs / 60_000), msgId: h.id }));
+      const seenBlocked = new Set<string>();
+      blockedHands = openAll
+        .filter(h => { const k = h.blockedSeat.toUpperCase(); if (seenBlocked.has(k)) return false; seenBlocked.add(k); return true; })
+        .map(h => ({ seat: h.blockedSeat, waitingOn: h.receiver, ageMin: Math.max(0, Math.round(h.waitedMs / 60_000)), reason: h.reason, msgId: h.id }));
     } finally { store.close(); }
   } catch (e) { unmeasured.push(`frozen(${short(e)})`); }
   // WORK-NEXT-AFTER-CUT — supply = the board hands work on: after the current board's cut, the next scheduled one (greens
@@ -294,10 +466,10 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date): Promise
   return {
     throughputCards: (await liveStewardCaps())?.throughputCards ?? null,
     now: now.toISOString(), version, targets: { landsPerH: targets.landsPerHour, greensPerH: targets.greensPerHour },
-    landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.graphLands, greensLastHour, judgeReady, landsWithoutCell,
+    landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.graphLands, greensLastHour, judgeReady, ...(judgeVerdicts ? { judgeVerdicts } : {}), landsWithoutCell,
     land: { readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: liveLandSlots()?.cap ?? cfg.slots, mode: tick?.mode ?? null,
-      lastTickAgeMin: tick?.at ? Math.max(0, Math.round((nowMs - Date.parse(tick.at)) / 60_000)) : null, avgTickMin: ledger.avgTickMin },
-    churn, openPrs, awaitingPregate: ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, judgesIdle, frozen, readyCells, ...(supplyVersion ? { supplyVersion } : {}), unmeasured,
+      lastTickAgeMin: tick?.at ? Math.max(0, Math.round((nowMs - Date.parse(tick.at)) / 60_000)) : null, avgTickMin: ledger.avgTickMin, longestPhase: longestPhaseOf(tick?.phases) },
+    churn, openPrs, awaitingPregate: ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, judgesIdle, frozen, blockedHands, readyCells, ...(supplyVersion ? { supplyVersion } : {}), unmeasured,
   };
 }
 
@@ -337,8 +509,11 @@ export async function runThroughputLive(roots: TpRoots, now: Date, stage: string
   const did = await executeThroughput(verdict, actuators, stage);
   const line = boardLine(verdict);
   // LIAISON-MAP (C): the one situation file every coordinator · loop · OP turn reads (same numbers, one source) — every run
-  try { (await import('../kit/liaison/live.js')).writeSituation(roots.stateRoot, snap); } catch { /* fail-open: turns read the previous file */ }
+  let situation: Awaited<ReturnType<typeof import('../kit/liaison/live.js')['writeSituation']>> = null;
+  try { situation = (await import('../kit/liaison/live.js')).writeSituation(roots.stateRoot, snap); } catch { /* fail-open: turns read the previous file */ }
   if (stage === 'live') {
+    // WIP-GUARD-AUTOPARK «손 전환 지연» — a hand still not switched past the DSP threshold = one incident per hand (owner DSP)
+    try { if (situation?.handSwitch) (await import('../kit/work-pull/hand-switch-live.js')).syncHandSwitchSlow(roots.stateRoot, situation.handSwitch, now); } catch { /* fail-open */ }
     // LIAISON-MAP (B): land graph silent with PRs ready = the land-stall incident (owner + liaison-map subscribers hear it)
     try { const dead = verdict.active.find(a => a.kind === 'land-dead'); (await import('../kit/liaison/live.js')).syncLandStall(roots.stateRoot, dead ? { signal: dead.signal } : null, now); } catch { /* fail-open */ }
     const p = throughputNowPath(roots.seatState); mkdirSync(dirname(p), { recursive: true });

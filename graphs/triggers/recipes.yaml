@@ -57,6 +57,19 @@ res-run-fail:
 res-run-stop:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" run-stop'
   timeout_ms: 660000 # cloud-vm.sh stop + receipt.
+# CLOUD-VM-ROSTER (0.4.2) — vm-roster graph steps (src/res-graphs/vm-roster.ts · policy graphs/policies/vm-roster.yaml).
+res-roster-collect:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-collect'
+  timeout_ms: 600000 # three cloud CLIs (≤ 240 s) + one ssh signal per live VM (≤ 30 s each).
+res-roster-judge:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-judge'
+  timeout_ms: 30000 # two JSON reads, two writes.
+res-roster-stop:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-stop'
+  timeout_ms: 1900000 # cloud-vm.sh stop waits for the instance state (≤ 600 s per host).
+res-roster-report:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" roster-report'
+  timeout_ms: 60000 # one samples read, two writes, ≤ 1 incident raise.
 res-lease-route:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" lease-route'
   timeout_ms: 30000 # Reads leases.json.
@@ -101,6 +114,13 @@ dev-review-post-impl-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" work review scan --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" work review scan --dry-run --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 900000 # ≤ 3 PRs a tick × (gh pr view ≤ 30 s + judge decomposition ⊕ judgment ≤ 3 × 90 s).
+# GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): one desk pass — reap · launch detached runners · gc (never waits on a run)
+gate-desk-dispatch:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" job dispatch --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 120000 # one pass: the ledger read · the guardian room read · N detached spawns (no run is awaited)
+gate-desk-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent gate-desk tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 120000 # GATE-DESK 2b v4 main tick: ledger ⊕ room reads → request rows (tick_budget_sec 30 · no run, no lease)
 land-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land graph tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 2700000 # Live: up to 2 lands × op-direct-land-v2 preflight (~20 min each on minim5).
@@ -135,9 +155,13 @@ train-manager-agent-tick:
 release-rocket-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent release-rocket tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
-hand-steward-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent hand-steward tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+dsp-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent dsp tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
+# TC-SUPER-AGENT-TICK (대표 12-01 18:4x): the shared v3 door for the TC super agent (shadow · graphs/loop-agents/tc-super-agent)
+tc-super-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent tc-super-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 600000 # one v3 tick: observe + ≤max_per_tick (5) shadow records · shadow level = 실행 0.
 # LOOP-AGENT-DEMOTE: run-supervisor is a supervised graph body (graphs/triggers/run-supervisor-agent.yaml body: · no identity) — the shared door
 run-supervisor-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body run-supervisor-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -149,7 +173,7 @@ run-doctor-agent-tick:
 autopsy-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body autopsy-agent tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe + ≤max_per_tick actions + ≤5 mail voice turns (≤120 s each).
-# HAND-TAB-NORMALIZE: hand tab health is a supervised graph body (graphs/triggers/hand-tab-health.yaml · kind tab-health.observe · owner hand-steward) — the shared door
+# HAND-TAB-NORMALIZE: hand tab health is a supervised graph body (graphs/triggers/hand-tab-health.yaml · kind tab-health.observe · owner dsp) — the shared door
 hand-tab-health-graph-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop body hand-tab-health tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 420000 # one tick: fed sources (els ls · logs · transcripts · mail) + ≤3 same-session restarts (seat-control ≤25 s · els new ≤60 s) + wakes.
@@ -179,9 +203,15 @@ rail-canary-agent-tick:
 admin-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent admin tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 120000 # one v2 tick: observe (instance setting ⊕ one ledger read ⊕ link) + ≤12 cards (local mail only · LLM 0).
+memory-steward-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent memory-steward tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 180000 # one v2 tick: observe (pack + seat memory hygiene) + ≤8 seat consolidations + canary recall quiz (LLM 0).
 review-loop-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent review-loop tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 300000 # one v2 tick: observe (land ledger tail ⊕ slot ledger ⊕ review-mix decision · ≤1 Claude fuel probe per account) + ≤8 acts (detached review spawn · slot release · one mail).
+brd-agent-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent brd tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 600000 # one v2 tick: observe (situation.json ⊕ rights table) + ≤1 rights turn (2 context reads ≤ 60 s · one LLM call ≤ 120 s · ≤6 eln commands ≤ 60 s each) + own-inbox pass.
 # WORLD-REGISTRY (src/resource-ledger/world-*.ts) — the guardian's world-ledger sweep (LLM 0 · writes as loop:guardian).
 world-sweep-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" world sweep --by loop:guardian --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
@@ -202,3 +232,37 @@ hand-pool-tick:
 stage-slots-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-slots/node.ts"'
   timeout_ms: 120000 # three local ledger reads (signals · RES leases · gh-governor) + the registry facts + ≤ one incident write per lane host.
+# UPDATE-ALL-GRAPH (graphs/triggers/els-update-all.yaml · src/els/update-all-graph-node.ts <step>): each node prints its own
+# {"outcome": …} line from the wave ledger (<stateRoot>/els/update-all/wave.json) · no LLM.
+els-update-all-actor:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" actor'
+  timeout_ms: 30000 # wave read + one rail ledger request row (or a refused row ⊕ one incident).
+els-update-all-install:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" install'
+  timeout_ms: 900000 # the guarded OP catch-up (download · verify · install) — ticks skip it.
+els-update-all-enumerate:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" enumerate'
+  timeout_ms: 60000 # target identity + one federation listing (remote hosts ≤ 10 s each).
+els-update-all-remote:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" remote'
+  timeout_ms: 2100000 # registered hosts in parallel — each SSH catch-up ⊕ its local update-all (≤ 31 min remote deadline).
+els-update-all-migrate:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" migrate'
+  timeout_ms: 600000 # one 4 min turn-boundary slice + OP baton extension (≤ 2/3 slice); the rest is carried to the next tick.
+els-update-all-baton:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" baton'
+  timeout_ms: 30000 # one baton status + one auto-return request to the els socket + one pty manifest read.
+els-update-all-report:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" report'
+  timeout_ms: 60000 # incident raise/resolve + one rail result row + the wave write.
+# REPAIR-THROUGHPUT ④ landing-repair (event entrance of the repair lane · src/land-graph/repair-run.ts).
+land-repair-run:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land repair run --json'
+  timeout_ms: 3600000 # ≤ per_tick_max 12 ÷ parallel 6 = 2 rounds × (worktree merge ⊕ remote focused ≤ 900 s) · the lock keeps one run
+# OP-PHASE-LEDGER: RES-PLANNER (graphs/triggers/res-planner.yaml · owner guardian) and the COS calibration tick (graphs/triggers/op-phase-calibrate.yaml · owner steward-mail) — LLM 0 · each prints its own outcome line.
+op-phase-res-plan-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" phase resource-plan --json | tail -1 | grep -q "\"outcome\":\"ok\"" && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 60000 # one ledger read + one row append
+op-phase-cos-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" phase cos-tick --json | tail -1 | grep -q "\"outcome\":\"ok\"" && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 60000 # v4: never the sim — collect · watch · submit (the job is a detached process)

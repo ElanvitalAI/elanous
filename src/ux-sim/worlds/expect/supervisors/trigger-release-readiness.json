@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIG-RELEASE-READINESS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 TRIGGER-RELEASE-READINESS (this PR)",
+      "reason": "Trigger 6 release readiness: holds on partial STAGE_CONDITIONS or clock constraint, arms exactly 1 run per stage (cut/gate/publish) under release:<v>:<stage>, and concurrent two-door call produces duplicate=1 sharing one runId (5 seeds · legacy+graph)"
+    }
+  }
+}

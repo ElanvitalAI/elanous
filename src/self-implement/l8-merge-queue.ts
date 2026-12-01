@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NEXT_MD_PATH, resolveNextMdConflict } from '../release-loop/next-md-merge.js';
-import { defaultLlmResolve, mergeMainWithLlmResolve, type MergeGitSeam } from '../autopilot/build/llm-conflict-merge.js';
+import { defaultSmartMergeLlm, resolveStoppedWorktree } from '../kit/smart-merge/index.js';
 import { getDefaultLogStore } from '../mss/logging/log-store.js';
 import { debug } from '../debug/log.js';
 import { integrateTrain, runTrain, type TrainCandidate, type TrainDeferred, type TrainGit, type TrainIntegration, type TrainProgressEvent } from './merge-train.js';
@@ -526,7 +526,7 @@ export async function runL8ShadowQueue(cwd: string, deps: L8ShadowQueueDeps = {}
       const files = diff.split('\0').filter(Boolean);
       if (changed.some((file) => file.startsWith('-') || file.startsWith('/') || file.split('/').includes('..') || file.includes('\\'))) throw new Error('unsafe changed-file path');
       verdict.tests = files.filter((file) => /(?:^|\/)[^/]+\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(file));
-      const merge = execute('git', ['-c', 'user.name=elanous shadow', '-c', 'user.email=shadow@localhost', 'merge', '--no-ff', '--no-edit', item.head], temp);
+      const merge = execute('git', ['-c', 'user.name=elanous shadow', '-c', 'user.email=shadow@localhost', '-c', 'merge.conflictStyle=diff3', 'merge', '--no-ff', '--no-edit', item.head], temp);
       let integrated = merge.status === 0;
       let resolvedNextMd = false;
       if (merge.status !== 0) {
@@ -581,34 +581,23 @@ export async function runL8ShadowQueue(cwd: string, deps: L8ShadowQueueDeps = {}
             verdict.verdict = 'conflict';
             verdict.detail = nextMd === null ? 'release/next.md conflict is not append-only' : unresolved.join('\n');
           } else {
-            const git = (args: string[]) => execute('git', args, temp!);
-            const mergeGit: MergeGitSeam = {
-              isConfiguredRemote: () => false, // item.head is the fetched, pinned commit, not a remote branch.
-              fetch: () => false,
-              merge: () => ({ ok: false, conflict: true, stdout: merge.stdout, errorDetail: merge.stderr.trim() }),
-              conflictedFiles: () => run('git', ['diff', '--name-only', '--diff-filter=U'], temp!).split('\n').filter(Boolean),
-              readIndexStage: (_wt, stage, file) => {
-                const result = git(['show', `:${stage}:${file}`]);
-                if (result.status !== 0) throw new Error(`index stage ${stage} unavailable: ${file}`);
-                return result.stdout;
+            const git = (args: readonly string[]) => execute('git', args, temp!);
+            const resolved = await resolveStoppedWorktree(temp, {
+              git,
+              identityArgs: ['-c', 'user.name=elanous shadow', '-c', 'user.email=shadow@localhost'],
+              commitMessage: 'Integrate PR for L8 shadow evaluation',
+              preResolve: (file) => {
+                if (file !== NEXT_MD_PATH) return undefined;
+                const s1 = staged(1, file);
+                const s2 = staged(2, file);
+                const s3 = staged(3, file);
+                const next = s1 !== null && s2 !== null && s3 !== null ? resolveNextMdConflict(s1, s2, s3) : null;
+                return next === null ? { refuse: 'release/next.md conflict is not append-only' } : { resolved: next };
               },
-              readFile: (file) => readFileSync(file, 'utf8'),
-              writeFile: (file, content) => writeFileSync(file, content),
-              add: (_wt, file) => { run('git', ['add', '--', file], temp!); },
-              commit: () => {
-                const result = git(['-c', 'user.name=elanous shadow', '-c', 'user.email=shadow@localhost', 'commit', '-m', 'Integrate PR for L8 shadow evaluation']);
-                return { ok: result.status === 0, errorDetail: result.stderr.trim() };
-              },
-              abort: () => { run('git', ['merge', '--abort'], temp!); },
-            };
-            const resolved = await mergeMainWithLlmResolve(temp, item.head, async (file, conflicted) => {
-              if (file === NEXT_MD_PATH) {
-                const next = resolveNextMdConflict(mergeGit.readIndexStage(temp!, 1, file), mergeGit.readIndexStage(temp!, 2, file), mergeGit.readIndexStage(temp!, 3, file));
-                if (next === null) throw new Error('release/next.md conflict is not append-only');
-                return next;
-              }
-              return (deps.resolveConflict ?? ((path, content, target, worktree) => defaultLlmResolve(path, content, target, { worktreePath: worktree, mode: 'on' })))(file, conflicted, item.head, temp!);
-            }, mergeGit);
+              llm: deps.resolveConflict
+                ? (file, conflicted) => deps.resolveConflict!(file, conflicted, item.head, temp!)
+                : defaultSmartMergeLlm(),
+            });
             if (resolved.status === 'conflict-unresolved') {
               verdict.verdict = 'conflict';
               verdict.detail = resolved.failedFile === NEXT_MD_PATH ? 'release/next.md conflict is not append-only'
@@ -616,8 +605,8 @@ export async function runL8ShadowQueue(cwd: string, deps: L8ShadowQueueDeps = {}
             } else if (resolved.status === 'error') {
               throw new Error(`git merge failed: ${resolved.errorStep}: ${resolved.errorDetail ?? 'unknown error'}`);
             }
-            integrated = resolved.status === 'llm-resolved';
-            resolvedNextMd = integrated && resolved.resolvedFiles?.includes(NEXT_MD_PATH) === true;
+            integrated = resolved.status === 'llm-resolved' || resolved.status === 'deterministic-resolved';
+            resolvedNextMd = integrated && resolved.resolvedFiles.includes(NEXT_MD_PATH);
           }
         }
       }

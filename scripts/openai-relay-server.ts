@@ -13,6 +13,7 @@
  *   ELANOUS_OPENAI_RELAY_PORT           바인딩 포트. 기본 31420
  */
 import { OPENAI_RELAY_PATH, tryHandleOpenAiRelay } from '../src/nexus/api/openai-relay.js';
+import { logOpenAiRelayRequest } from '../src/nexus/api/openai-relay-request-log.js';
 import { resolveGrokCredential } from '../src/grok/credential.js';
 import { debug } from '../src/debug/log.js';
 import { getOpenAiRelaySharedSecret, hydrateEnvFromKeyCache } from '../src/config.js';
@@ -106,7 +107,10 @@ async function handleModels(req: Request): Promise<Response> {
 }
 
 /** 비스트리밍 응답만 `model` 을 되돌린다 — 스트리밍은 SSE 프레이밍을 깨지 않게 그대로 흘린다. */
-async function relayWithModelEcho(req: Request, url: URL): Promise<Response | undefined> {
+async function relayWithModelEcho(
+  req: Request,
+  url: URL,
+): Promise<{ response: Response | undefined; requestedModel?: string; streaming: boolean }> {
   let requestedModel: string | undefined;
   let streaming = false;
   try {
@@ -116,14 +120,22 @@ async function relayWithModelEcho(req: Request, url: URL): Promise<Response | un
   } catch { /* 본문을 못 읽으면 그대로 흘린다 — 판정은 상류가 한다. */ }
 
   const relayed = await tryHandleOpenAiRelay(req, url);
-  if (!relayed || streaming || !relayed.ok || !requestedModel) return relayed;
+  if (!relayed || streaming || !relayed.ok || !requestedModel) {
+    return { response: relayed, requestedModel, streaming };
+  }
   const contentType = relayed.headers.get('content-type') ?? '';
-  if (!contentType.includes('application/json')) return relayed;
+  if (!contentType.includes('application/json')) {
+    return { response: relayed, requestedModel, streaming };
+  }
   try {
     const payload = await relayed.json();
-    return json(alignModelEcho(payload, requestedModel), relayed.status);
+    return {
+      response: json(alignModelEcho(payload, requestedModel), relayed.status),
+      requestedModel,
+      streaming,
+    };
   } catch {
-    return relayed;
+    return { response: relayed, requestedModel, streaming };
   }
 }
 
@@ -131,13 +143,36 @@ const server = Bun.serve({
   hostname: host,
   port,
   idleTimeout: 255,
-  async fetch(req) {
+  async fetch(req, srv) {
+    const startedAtMs = Date.now();
     const url = new URL(req.url);
-    if (url.pathname === HEALTH_PATH) return json({ ok: true, path: OPENAI_RELAY_PATH }, 200);
-    if (url.pathname === MODELS_PATH && req.method === 'GET') return handleModels(req);
-    const relayed = await relayWithModelEcho(req, url);
-    if (relayed) return relayed;
-    return json({ error: 'not-found' }, 404);
+    const peerAddress = srv.requestIP(req)?.address ?? null;
+    let model: string | null = null;
+    let stream = false;
+    let response: Response;
+
+    if (url.pathname === HEALTH_PATH) {
+      response = json({ ok: true, path: OPENAI_RELAY_PATH }, 200);
+    } else if (url.pathname === MODELS_PATH && req.method === 'GET') {
+      response = await handleModels(req);
+    } else {
+      const relayed = await relayWithModelEcho(req, url);
+      model = relayed.requestedModel ?? null;
+      stream = relayed.streaming;
+      response = relayed.response ?? json({ error: 'not-found' }, 404);
+    }
+
+    logOpenAiRelayRequest({
+      peerAddress,
+      headers: req.headers,
+      method: req.method,
+      pathname: url.pathname,
+      model,
+      stream,
+      status: response.status,
+      startedAtMs,
+    });
+    return response;
   },
 });
 

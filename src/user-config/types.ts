@@ -715,6 +715,8 @@ export interface SelfImplementToolConfig {
   draftSweepCloseCap?: unknown;
   /** RUN-TTL sweep step: `shadow` (default) only logs; `live` sends the resync memo / adds `elanous:needs-rebase`. Cap absent or invalid = 30. */
   runTtl?: { mode: 'shadow' | 'live'; cap?: number };
+  /** TA-GRAPH-1124 PR-3: self-implement pipeline driver (`'legacy'` default, `'graph'` runs `si-pipeline.yaml`). */
+  engine?: 'legacy' | 'graph';
   /** STOP-AUTOHEAL: `shadow` (default) only records what the stop dispatcher would do (`event='autoheal'`); `live` runs the injected heal seams once per run per stop class. */
   autoheal?: { mode: 'shadow' | 'live' };
   /** 사용자 자식 모델 선호. 없으면 해석기가 auto + fallbackChain 으로 만든다.
@@ -1744,8 +1746,10 @@ export interface HqConfig {
   standby?: string;
   /** Lease TTL in seconds (default 1500 = 25 min). */
   ttlSeconds?: number;
-  /** Arbiter silence threshold (default 3); applying promotion requires explicit opt-in. */
+  /** Arbiter silence threshold (default 3) · emergency partial promotion is on unless enabled=false (CEO 12-01). */
   autoPromote?: { enabled?: boolean; streak?: number };
+  /** Oldest node-b mirror a promotion accepts, in seconds (default planned 1800 · emergency 86400). */
+  mirrorMaxAgeSeconds?: { planned?: number; emergency?: number };
   /** Roles that may still run when this host is fenced only for lack of quorum (never when a newer generation exists). Absent = none. */
   failOpenRoles?: HqFenceRole[];
   /** Per-host nexus health URL over the tailnet (default https://<host>.<tailnetDomain>:31415/v1/health). */

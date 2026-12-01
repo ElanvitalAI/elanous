@@ -15,6 +15,26 @@ import type { Actor, LiaisonMap } from './index.js';
 
 export type RnrKind = 'stage' | 'resource' | 'ops';
 export interface RnrDecision { readonly decision: string; readonly by: readonly string[]; readonly irreversible: boolean }
+/**
+ * RNR-ACTION-RIGHTS: declarative inventory of an accountable actor's (A) means of action in a domain.
+ * Strictly declarative — never grants, elevates, or widens existing approval/security boundaries.
+ */
+export interface RnrActionRights {
+  readonly declared: boolean;
+  readonly commands: readonly string[];
+  readonly ledgers: readonly string[];
+  readonly policies: readonly string[];
+  readonly nonExecuting: boolean;
+  readonly nonExecutingReason: string | null;
+}
+export const EMPTY_ACTION_RIGHTS: RnrActionRights = {
+  declared: false,
+  commands: [],
+  ledgers: [],
+  policies: [],
+  nonExecuting: false,
+  nonExecutingReason: null,
+};
 export interface RnrDomain {
   readonly id: string; readonly kind: RnrKind;
   /** As written (lint wants exactly one). */
@@ -26,6 +46,10 @@ export interface RnrDomain {
   readonly undecided: readonly string[];
   readonly C: readonly string[]; readonly I: readonly string[];
   readonly duty: string | null; readonly space: string | null; readonly kpis: readonly string[]; readonly note: string;
+  /** Declared action rights for A (declarative only — never grants or widens permissions). */
+  readonly actionRights: RnrActionRights;
+  /** RNR-ACTION-RIGHTS: the policy keys the A acts through (a pack path · `file#key`) — its 행동권. Empty = none declared. */
+  readonly rights: readonly string[];
 }
 export interface Rnr { readonly groups: ReadonlyMap<string, string>; readonly domains: ReadonlyMap<string, RnrDomain> }
 export const EMPTY_RNR: Rnr = { groups: new Map(), domains: new Map() };
@@ -36,6 +60,61 @@ const parties = (v: unknown): string[] => (typeof v === 'string' ? [up(v)].filte
 const uniq = <T>(xs: readonly T[]): T[] => [...new Set(xs)];
 /** The deciders who may take an irreversible decision (대표 «D 결정 — 되돌리기 어려운 것만 OP/대표»). */
 export const IRREVERSIBLE_DECIDERS: readonly string[] = ['OP', 'CROWN'];
+
+/** Keys forbidden inside action_rights because action_rights is declarative only and must never grant/bypass permissions. */
+const FORBIDDEN_ACTION_RIGHTS_KEYS: readonly string[] = [
+  'grant', 'grants', 'grant_permission', 'grant_permissions',
+  'bypass_approval', 'bypass_security', 'override_approval', 'override_security',
+  'elevate', 'escalate_rights', 'allow_merge', 'skip_review',
+];
+
+/** Command patterns that would expand approval/security boundaries if declared as an actor's action right. */
+const FORBIDDEN_COMMAND_PATTERNS: readonly { readonly re: RegExp; readonly label: string }[] = [
+  { re: /\bgh\s+pr\s+merge\b/i, label: 'gh pr merge (direct merge bypasses land gate)' },
+  { re: /\bgit\s+push\b.*(?:--force(?:-with-lease)?\b|-f\b)/i, label: 'git push --force' },
+  { re: /--no-verify\b/i, label: '--no-verify (hook/gate bypass)' },
+  { re: /\b(?:pkill|killall|sudo)\b/i, label: 'privileged process/system command' },
+  { re: /\b(?:bypass|override)[-_]?(?:approval|security|gate|review|veto)\b/i, label: 'approval/security boundary override' },
+  { re: /\bself[-_]?green\b/i, label: 'self-green (maker ≠ judge violation)' },
+];
+
+function parseStringList(raw: unknown, fieldPath: string, errors: string[]): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) { errors.push(`${fieldPath}: must be a list of strings`); return []; }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim()) { errors.push(`${fieldPath}: every entry must be a non-empty string`); continue; }
+    out.push(item.trim());
+  }
+  return uniq(out);
+}
+
+function parseActionRights(raw: unknown, domainId: string, errors: string[]): RnrActionRights {
+  if (raw === undefined || raw === null) return EMPTY_ACTION_RIGHTS;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    errors.push(`rnr.domains.${domainId}.action_rights: must be an object`);
+    return EMPTY_ACTION_RIGHTS;
+  }
+  const ar = raw as Record<string, unknown>;
+  for (const key of Object.keys(ar)) {
+    if (FORBIDDEN_ACTION_RIGHTS_KEYS.includes(key.toLowerCase())) {
+      errors.push(`rnr.domains.${domainId}.action_rights: declarative only — forbidden key «${key}» cannot grant permissions or widen approval/security boundaries`);
+    }
+  }
+  if ('non_executing' in ar && typeof ar.non_executing !== 'boolean') {
+    errors.push(`rnr.domains.${domainId}.action_rights.non_executing: must be a boolean`);
+  }
+  const nonExecuting = ar.non_executing === true;
+  const rawReason = 'reason' in ar ? ar.reason : ar.non_executing_reason;
+  if (rawReason !== undefined && rawReason !== null && typeof rawReason !== 'string') {
+    errors.push(`rnr.domains.${domainId}.action_rights.reason: must be a string`);
+  }
+  const nonExecutingReason = typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : null;
+  const commands = parseStringList(ar.commands, `rnr.domains.${domainId}.action_rights.commands`, errors);
+  const ledgers = parseStringList(ar.ledgers, `rnr.domains.${domainId}.action_rights.ledgers`, errors);
+  const policies = parseStringList(ar.policies, `rnr.domains.${domainId}.action_rights.policies`, errors);
+  return { declared: true, commands, ledgers, policies, nonExecuting, nonExecutingReason };
+}
 
 /** Parse the `rnr:` section. Structural errors go to `errors` (the map is refused) · meaning errors are lintRnr's. */
 export function parseRnr(raw: unknown, errors: string[]): Rnr {
@@ -49,9 +128,11 @@ export function parseRnr(raw: unknown, errors: string[]): Rnr {
     const irreversible = Array.isArray(d.irreversible) ? d.irreversible.map(String) : [];
     const D = Object.entries(obj(d.D)).map(([decision, by]) => ({ decision, by: parties(by), irreversible: irreversible.includes(decision) }));
     const A = parties(d.A);
+    const actionRights = parseActionRights(d.action_rights, id, errors);
     domains.set(id, { id, kind, A, R: 'R' in d ? parties(d.R) : A, D, undecided: irreversible.filter(x => !D.some(r => r.decision === x)),
       C: parties(d.C), I: parties(d.I), duty: typeof d.duty === 'string' ? d.duty : null, space: typeof d.space === 'string' ? d.space : null,
-      kpis: Array.isArray(d.kpis) ? d.kpis.map(String) : [], note: typeof d.note === 'string' ? d.note : '' });
+      kpis: Array.isArray(d.kpis) ? d.kpis.map(String) : [], note: typeof d.note === 'string' ? d.note : '', actionRights,
+      rights: Array.isArray(d.rights) ? d.rights.map(String) : typeof d.rights === 'string' ? [d.rights] : [] });
   }
   return { groups, domains };
 }
@@ -121,7 +202,44 @@ export function lintRnr(i: RnrLintInput): RnrFinding[] {
       const leader = i.org.spaces[d.space]?.leader;
       if (up(leader) !== a) err('rnr-space', `${at}: org space ${d.space} leader ${leader ?? '(none)'} but A is ${a}`);
     }
+    // STATE-CONVERGE (대표 12-01 10:1x «플러그인 내의 정의로써»): a right may also be a file inside the A's own plugin (graphs/loop-agents/<id>/…)
+    for (const r of d.rights) if (!/^graphs\/policies\/[\w./-]+(#[\w.-]+)?$/u.test(r) && !/^graphs\/loop-agents\/[\w-]+\/[\w.-]+\.ya?ml(#[\w.-]+)?$/u.test(r)) err('rnr-rights-path', `${at}.rights: ${r} is not a policy key (graphs/policies/<file or pack>[#key] · graphs/loop-agents/<id>/<file>.yaml)`);
     if (a) for (const k of d.kpis) if (!kpisOf(a).includes(k)) err('rnr-domain-kpi', `${at}: KPI ${k} is not ${a}'s (agent.yaml kpis / actors.${a}.kpis)`);
+    // RNR-ACTION-RIGHTS: every domain with an A must declare A's action_rights (commands·ledgers·policies) or explicit non_executing + reason.
+    // Declarative only — never grants permissions or widens existing approval/security boundaries.
+    if (d.A.length >= 1) {
+      const ar = d.actionRights;
+      const aLabel = d.A.join(' · ');
+      if (!ar.declared) {
+        err('rnr-action-rights-missing', `${at}: A ${aLabel} has no action_rights (commands·ledgers·policies) — 행동권 없는 A 는 병목이다(비실행 역할은 non_executing: true + reason 명시)`);
+      } else if (ar.nonExecuting) {
+        if (!ar.nonExecutingReason) {
+          err('rnr-action-rights-non-executing-reason', `${at}: action_rights.non_executing=true requires reason — 명시적 비실행 역할은 이유를 표시해야 한다`);
+        }
+      } else if (ar.commands.length === 0 && ar.ledgers.length === 0 && ar.policies.length === 0) {
+        err('rnr-action-rights-missing', `${at}: A ${aLabel} has empty action_rights — 허용 명령·원장·정책키를 선언하거나 non_executing: true + reason 을 명시하라`);
+      } else {
+        const missingKinds: string[] = [];
+        if (ar.commands.length === 0) missingKinds.push('commands');
+        if (ar.ledgers.length === 0) missingKinds.push('ledgers');
+        if (ar.policies.length === 0) missingKinds.push('policies');
+        if (missingKinds.length) {
+          warn('rnr-action-rights-partial', `${at}: A ${aLabel} action_rights missing ${missingKinds.join(' · ')} — 빠진 실행 수단 확인`);
+        }
+      }
+      for (const cmd of ar.commands) {
+        for (const pat of FORBIDDEN_COMMAND_PATTERNS) {
+          if (pat.re.test(cmd)) {
+            err('rnr-action-rights-boundary', `${at}: action_rights.commands «${cmd}» violates approval/security boundary (${pat.label}) — 선언은 기존 승인·보안 경계를 확장하거나 권한을 부여할 수 없다`);
+          }
+        }
+      }
+      for (const pol of ar.policies) {
+        if (pol === '*' || pol === '**' || pol.toLowerCase() === 'all' || pol.startsWith('/etc/') || pol.startsWith('~/')) {
+          err('rnr-action-rights-boundary', `${at}: action_rights.policies «${pol}» is outside repo policy boundary — 구체적 정책 파일·키만 선언`);
+        }
+      }
+    }
   }
   // KPI tree — the stage owner is the stage's A · only A (or R, measuring for A) may hold the stage KPI
   for (const st of map.kpiTree.stages) {
@@ -165,6 +283,59 @@ const dash = (xs: readonly string[]): string => (xs.length ? xs.join(' · ') : '
 function stageKpi(map: LiaisonMap, domain: string): string | null { return map.kpiTree.stages.find(s => s.stage === domain)?.kpi || null; }
 function domainKpis(map: LiaisonMap, d: RnrDomain): string[] { const k = stageKpi(map, d.id); return [...(k ? [k] : []), ...d.kpis]; }
 
+/** Render one domain's declared action rights (declarative only — never grants permissions). */
+export function formatActionRights(ar: RnrActionRights): string {
+  if (!ar.declared) return '결손(미선언 · lint 빨강)';
+  if (ar.nonExecuting) {
+    const reason = ar.nonExecutingReason ?? '사유 미기재 · lint 빨강';
+    const extra: string[] = [];
+    if (ar.commands.length) extra.push(`명령 ${ar.commands.join(' · ')}`);
+    if (ar.ledgers.length) extra.push(`원장 ${ar.ledgers.join(' · ')}`);
+    if (ar.policies.length) extra.push(`정책 ${ar.policies.join(' · ')}`);
+    return extra.length ? `비실행(${reason}) · 참고 ${extra.join(' · ')}` : `비실행(${reason})`;
+  }
+  if (ar.commands.length === 0 && ar.ledgers.length === 0 && ar.policies.length === 0) return '결손(빈 선언 · lint 빨강)';
+  return `명령 ${dash(ar.commands)} · 원장 ${dash(ar.ledgers)} · 정책 ${dash(ar.policies)}`;
+}
+
+function isActionRightsMissing(ar: RnrActionRights): boolean {
+  if (!ar.declared) return true;
+  if (ar.nonExecuting) return !ar.nonExecutingReason;
+  return ar.commands.length === 0 && ar.ledgers.length === 0 && ar.policies.length === 0;
+}
+
+function actorActionRightsLine(aOf: readonly RnrDomain[]): string {
+  if (!aOf.length) return '행동권(선언) —';
+  const cmds: string[] = [];
+  const ledgers: string[] = [];
+  const policies: string[] = [];
+  const nonExecs: string[] = [];
+  const deficits: string[] = [];
+  for (const d of aOf) {
+    const ar = d.actionRights;
+    if (!ar.declared) { deficits.push(`${d.id}(미선언)`); continue; }
+    if (ar.nonExecuting) {
+      if (!ar.nonExecutingReason) deficits.push(`${d.id}(비실행 사유 미기재)`);
+      else nonExecs.push(`${d.id}(${ar.nonExecutingReason})`);
+      continue;
+    }
+    if (ar.commands.length === 0 && ar.ledgers.length === 0 && ar.policies.length === 0) {
+      deficits.push(`${d.id}(빈 선언)`);
+      continue;
+    }
+    cmds.push(...ar.commands);
+    ledgers.push(...ar.ledgers);
+    policies.push(...ar.policies);
+  }
+  const parts: string[] = [];
+  if (cmds.length || ledgers.length || policies.length) {
+    parts.push(`명령 ${dash(uniq(cmds))} · 원장 ${dash(uniq(ledgers))} · 정책 ${dash(uniq(policies))}`);
+  }
+  if (nonExecs.length) parts.push(`비실행 ${nonExecs.join(' · ')}`);
+  if (deficits.length) parts.push(`결손 ${deficits.join(' · ')} (lint 빨강)`);
+  return `행동권(선언) ${parts.length ? parts.join(' | ') : '—'}`;
+}
+
 /** One domain's card lines. */
 export function domainCard(map: LiaisonMap, id: string): string[] | null {
   const d = map.rnr.domains.get(id);
@@ -173,15 +344,17 @@ export function domainCard(map: LiaisonMap, id: string): string[] | null {
   return [
     `R&R · ${d.id} (${d.kind === 'stage' ? '단계' : d.kind === 'ops' ? '운영' : '자원'})${d.note ? ` · ${d.note}` : ''}`,
     `${ROLE_KO.A} ${dash(d.A)}${domainKpis(map, d).length ? ` · KPI ${domainKpis(map, d).join(' · ')}` : ''}`,
+    `행동권(선언) ${formatActionRights(d.actionRights)}`,
     `${ROLE_KO.R} ${dash(d.R)}`,
     `${ROLE_KO.D} ${d.D.length ? d.D.map(r => `${r.decision} = ${r.by.join('/')}${r.irreversible ? '(비가역)' : ''}`).join(' · ') : '—'}`,
     `${ROLE_KO.C} ${dash(d.C)}`,
     `${ROLE_KO.I} ${dash(d.I)}`,
+    ...(d.rights.length ? [`행동권 ${d.rights.join(' · ')} (A 가 이 정책 키로 행동)`] : []),
     `사건 ${evs.length ? evs.join(' · ') : '—'}`,
   ];
 }
 
-/** One actor's card: A 인 영역 ⊕ KPI · R · D 권한 · C · I · 받는 사건. */
+/** One actor's card: A 인 영역 ⊕ 행동권(선언) ⊕ KPI · R · D 권한 · C · I · 받는 사건. */
 export function actorCard(map: LiaisonMap, address: string): string[] | null {
   const me = up(address);
   const actor = map.actors.get(me); const group = map.rnr.groups.get(me);
@@ -196,17 +369,28 @@ export function actorCard(map: LiaisonMap, address: string): string[] | null {
   return [
     head,
     `${ROLE_KO.A} ${dash(aOf.map(d => d.id))}`,
+    actorActionRightsLine(aOf),
     `KPI ${dash(kpi)}`,
     `${ROLE_KO.R} ${dash(ds.filter(d => d.R.includes(me) && !d.A.includes(me)).map(d => d.id))}`,
     `${ROLE_KO.D} ${dash(ds.flatMap(d => d.D.filter(r => r.by.includes(me)).map(r => `${r.decision}(${d.id}${r.irreversible ? ' · 비가역' : ''})`)))}`,
     `${ROLE_KO.C} ${dash(ds.filter(d => d.C.includes(me)).map(d => d.id))}`,
     `${ROLE_KO.I} ${dash(ds.filter(d => d.I.includes(me)).map(d => d.id))}`,
+    ...(aOf.some(d => d.rights.length) ? [`행동권 ${aOf.filter(d => d.rights.length).map(d => `${d.rights.join(' · ')}(${d.id})`).join(' · ')}`] : []),
     `받는 사건 ${dash(recv)}`,
   ];
 }
 
-/** `eln rnr show [영역|자리]` — no target = every domain on one line (A · D) · a domain id · an actor/group address. */
+/** `eln rnr show [영역|자리]` — no target = every domain on one line (A · R · D · 행동권) · a domain id · an actor/group address. */
 export function rnrCard(map: LiaisonMap, target?: string | null): string[] | null {
-  if (!target) return [...map.rnr.domains.values()].map(d => `${d.id} — A ${dash(d.A)} · R ${dash(d.R)} · D ${d.D.length ? d.D.map(r => `${r.decision}=${r.by.join('/')}${r.irreversible ? '!' : ''}`).join(' ') : '—'}`);
+  if (!target) {
+    return [...map.rnr.domains.values()].map(d => {
+      const arTag = isActionRightsMissing(d.actionRights)
+        ? '결손!'
+        : d.actionRights.nonExecuting
+          ? `비실행(${d.actionRights.nonExecutingReason})`
+          : `명령 ${d.actionRights.commands.length}·원장 ${d.actionRights.ledgers.length}·정책 ${d.actionRights.policies.length}`;
+      return `${d.id} — A ${dash(d.A)} · R ${dash(d.R)} · D ${d.D.length ? d.D.map(r => `${r.decision}=${r.by.join('/')}${r.irreversible ? '!' : ''}`).join(' ') : '—'} · 행동권 ${arTag}`;
+    });
+  }
   return domainCard(map, target) ?? actorCard(map, target);
 }

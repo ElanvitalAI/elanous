@@ -5,6 +5,9 @@
 //                 (<state>/review-mix/claude-fuel.json · re-read by one cheap `claude -p … --output-format stream-json` per
 //                 logged-in account when older than claude_pool.probe_max_age_min)
 //   grok        : the cached grok usage (readCachedGrokQuota · weekly cap of llm-accounts.yaml) — unknown = not usable
+//   gemini-acp  : agy installed with its login home (~/.gemini/antigravity-cli) ⊕ no usage-limit block in force
+//                 (<state>/review-mix/gemini-block.json — written by recordReviewerFailure when an agy review fails on its
+//                 quota/limit or login; until = the stated reset, else blocked.gemini-acp.usage_limit_block_min)
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -55,6 +58,42 @@ export interface LiveSignalDeps {
   readonly loggedIn?: (home: string, isDefault: boolean) => boolean;
   readonly codexLevel?: () => CodexLevel | null;
   readonly grokUsable?: () => boolean;
+  readonly geminiBlocked?: () => string | null;
+}
+
+export const geminiBlockPath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'gemini-block.json');
+
+/** agy present (binary ⊕ its login home) — the same probe the provider detector uses for agy (src/llm/provider-detect.ts). */
+export function agyInstalled(userHome = homedir()): boolean {
+  const bin = ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', join(userHome, '.local', 'bin', 'agy')].some((p) => existsSync(p));
+  return bin && existsSync(join(userHome, '.gemini', 'antigravity-cli'));
+}
+
+/** Why gemini-acp cannot review now (null = usable): no agy · a usage-limit / login block still in force. */
+export function liveGeminiBlocked(stateRoot: string, now = Date.now(), installed = agyInstalled): string | null {
+  if (!installed()) return 'agy not installed or no login home';
+  try {
+    const d = JSON.parse(readFileSync(geminiBlockPath(stateRoot), 'utf8')) as { until?: number; reason?: string };
+    if (typeof d.until === 'number' && d.until > now) return `${d.reason ?? 'blocked'} until ${new Date(d.until).toISOString()}`;
+  } catch { /* no block */ }
+  return null;
+}
+
+/** A review lane on an ACP reviewer failed: a quota/limit or login failure of gemini-acp blocks it until the stated reset
+ *  (else the policy's usage_limit_block_min) so the next decision moves its PRs to the other half. Other failures: no block. */
+export function recordReviewerFailure(input: { stateRoot: string; reviewer: string; message: string; now?: number; policy?: ReviewMixPolicy }): string | null {
+  if (input.reviewer !== 'gemini-acp') return null;
+  const now = input.now ?? Date.now();
+  const { classifyHandFailure } = require('../../acp/acp-hand-event-adapter.js') as typeof import('../../acp/acp-hand-event-adapter.js');
+  const f = classifyHandFailure(new Error(input.message), () => new Date(now));
+  if (f.class !== 'usage_limit' && f.class !== 'auth') return null;
+  const policy = input.policy ?? loadReviewMixPolicy();
+  const reset = f.resetAt ? Date.parse(f.resetAt) : NaN;
+  const until = Number.isFinite(reset) && reset > now ? reset : now + policy.geminiUsageBlockMin * 60_000;
+  const reason = f.class === 'usage_limit' ? 'agy usage limit' : 'agy login';
+  const path = geminiBlockPath(input.stateRoot);
+  try { mkdirSync(dirname(path), { recursive: true }); const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, `${JSON.stringify({ until, reason, at: now })}\n`); renameSync(tmp, path); } catch { /* fail-open */ }
+  return `${reason} until ${new Date(until).toISOString()}`;
 }
 
 /** The lowest level across codex accounts (= is there any codex account with room); null = no decision available. */
@@ -92,12 +131,13 @@ export function liveClaudeAccounts(deps: LiveSignalDeps, policy: ReviewMixPolicy
 }
 
 /** The ONE live review decision every caller uses. */
-export function liveReviewDecision(pr: number, deps: LiveSignalDeps): ReviewDecision {
+export function liveReviewDecision(pr: number, deps: LiveSignalDeps & { readonly authorFamilies?: readonly string[] }): ReviewDecision {
   const now = deps.now ?? Date.now();
   const policy = deps.policy ?? loadReviewMixPolicy();
   const hands = deps.hands ?? loadClaudeHandsPolicy();
   const accounts = liveClaudeAccounts(deps, policy, hands, now);
   const claude = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: hands.fuel.sampleMaxAgeMin, now });
-  return decideReviewer({ pr, policy, defaultHome: accountHome('default', hands),
-    signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? liveGrokUsable)() } });
+  return decideReviewer({ pr, policy, defaultHome: accountHome('default', hands), ...(deps.authorFamilies !== undefined ? { authorFamilies: deps.authorFamilies } : {}),
+    signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? liveGrokUsable)(),
+      geminiBlocked: (deps.geminiBlocked ?? (() => liveGeminiBlocked(deps.stateRoot, now)))() } });
 }

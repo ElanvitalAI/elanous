@@ -1,0 +1,4 @@
+# SCHEDULE-REPAIR policy SSOT (SCHED-RC-RED-REPAIR).
+# Stagger interval (minutes) used when separating enabled cron jobs that collide on the same minute.
+version: 1
+stagger_step_min: 10

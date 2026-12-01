@@ -15,6 +15,7 @@ import { buildOverlapMap, loadOverlapPolicy, overlapPeersOf, type FeatureNode, t
 import { commitTimeMs, fetchPrHead, hasCommit, headSymbols, localPrDiffFiles, localPrRefHead, mergeTreeConflicts, spawnGit, worktreeDiff, type GitRunner } from './git.js';
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../gh-governor/index.js';
 import { assessLocalGitLatest, type LocalGitFreshness, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
+import { pregateLaneDir } from '../receipt/index.js';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const req = <T>(p: string): T => require(p) as T;
@@ -161,7 +162,7 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   try { ledger = req<typeof import('../../land-graph/land-graph.js')>('../../land-graph/land-graph.js').readLedger(stateRoot).filter(r => !r.synthetic); } catch (e) { miss('land-ledger', e); }
   const lastDecision = new Map<number, import('../../land-graph/land-graph.js').LedgerRow>();
   for (const r of ledger) if (r.event === 'decision') lastDecision.set(r.pr, r);
-  const greenRoot = join(seatStateRoot, 'RES', 'evidence', 'PREGATE-GREEN');
+  const greenRoot = pregateLaneDir('PREGATE-GREEN', seatStateRoot);
   let greens: string[] = [];
   try { greens = existsSync(greenRoot) ? readdirSync(greenRoot) : []; } catch (e) { miss('receipts', e); }
   const cellOf = (body: string): string | null => { try { return req<typeof import('../../pr-tool/census.js')>('../../pr-tool/census.js').cellIdFromBody(body); } catch { return null; } };
@@ -232,5 +233,30 @@ export function liveOverlapActPorts(o: { stateRoot: string; version: string | nu
         return r.outcome === 'swapped' ? { ok: true } : { ok: false, error: `${r.outcome}:owner=${r.owner ?? 'none'}` };
       } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
     },
+  };
+}
+
+/** HOT-FILE-SPLIT-FROM-OVERLAP: the live io of hot-split.ts — the heat ledger on the state root · the release checklist cell door
+ *  (addItem · an id already on the board = already registered, never a second cell) · green = the split event · logs.db receipts.
+ *  `map` = this tick's map, or the error that kept it from being read (→ a judgment-failed receipt). */
+export function liveHotSplitIo(o: { stateRoot: string; version: string | null; map: OverlapMap | Error }): import('./hot-split.js').HotSplitIo {
+  const hs = req<typeof import('./hot-split.js')>('./hot-split.js');
+  const cl = () => req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
+  return {
+    readMap() { if (o.map instanceof Error) throw o.map; return o.map; },
+    readRows: () => hs.readHotSplitRows(o.stateRoot),
+    append: (row) => hs.appendHotSplitRow(o.stateRoot, row),
+    addCell(cell) {
+      if (!o.version) throw new Error('no release in play');
+      if (cl().listChecklist(o.version).items.some(i => i.id === cell.id)) return;
+      // the writer is the process's ELANOUS_TRACK (the train-manager tick) · the generator is named on the cell door (origin)
+      cl().addItem(o.version, { ...cell, doneProof: { ...cell.doneProof }, origin: { ...cell.origin } });
+    },
+    cellDone(cell) {
+      if (!o.version) return null;
+      const s = cl().listChecklist(o.version).items.find(i => i.id === cell)?.status;
+      return s === undefined ? null : s === 'green' || s === 'done';
+    },
+    log: (event, data) => { req<typeof import('../../debug/log.js')>('../../debug/log.js').debug.log(hs.HOT_SPLIT_LOG, event, data); },
   };
 }

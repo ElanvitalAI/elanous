@@ -1,0 +1,37 @@
+# HAND-RAISE-ZERO-BY-DESIGN (0.4.5 P0) — resolved hand-raise autopsy policy.
+# Every resolved hand-raise is classified into one of 5 structural root causes from its structured fields
+# (`reasons`, `answerText`, `cell`). 3 repeats within `cell_window_days` open ONE upstream repair cell.
+version: 1
+kpi:
+  hands_per_land_max: 0.1
+root_causes:
+  - id: ambiguous-criterion
+    label: 기준 모호
+    upstream_target: cell-review
+    upstream_path: src/kit/dev-review/
+    reason_keywords: [ambiguous, unclear-criterion, criterion, done-when, spec-gap, 기준 모호, 모호, 완료 기준, 판정식]
+    answer_keywords: [cell-review, done-when, clarify criterion, 기준을 명확, 완료 기준 보강, 판정식 확정]
+  - id: rule-conflict
+    label: 규칙 충돌
+    upstream_target: judging.yaml restrictions
+    upstream_path: graphs/policies/judging.yaml
+    reason_keywords: [rule-conflict, conflict, contradiction, restriction, 규칙 충돌, 충돌, 상충, 모순]
+    answer_keywords: [judging.yaml, restrictions, precedence, 우선 규칙, 규칙 정리, 충돌 해소]
+  - id: data-access
+    label: 자료 접근
+    upstream_target: 칸 자료 포인터
+    upstream_path: src/release-loop/checklist.ts
+    reason_keywords: [data-access, missing-ref, missing-doc, pointer, no-source, 자료 접근, 자료 없음, 포인터, 근거 누락, 경로 불명]
+    answer_keywords: [refs, pointer, attachment, 자료 포인터, 근거 문서, 경로 첨부]
+  - id: unclear-authority
+    label: 권한 불명
+    upstream_target: authority
+    upstream_path: graphs/loop-agents/
+    reason_keywords: [authority, permission, approval, owner-unclear, scope, 권한 불명, 권한, 승인 주체, 담당 불명]
+    answer_keywords: [authority, agent.yaml, ladder, 권한 명시, 위임 범위, 승인 경로]
+  - id: policy-limit
+    label: 상한
+    upstream_target: 정책 키
+    upstream_path: graphs/policies/
+    reason_keywords: [limit, cap, quota, budget, max, threshold, rate-limit, 상한, 한도, 초과, cap 도달]
+    answer_keywords: [policy, yaml, increase cap, raise limit, 정책 키, 상한 조정, 한도 상향]

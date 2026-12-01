@@ -1,20 +1,24 @@
-// WORKER-UNIFY (0.3.35) — 한 레지스트리: eln · shell · pod · mission 작업자를
-// 한 목록(els 탭)으로 조회하고, 한 문으로 중지하고, 완료 사건을 한 형식으로 수신한다.
+// WORKER-UNIFY-E2E-ONE-REGISTRY — 한 레지스트리 투영(독자 상태 0):
+// eln · shell · pod · mission 작업자를 Nexus WorkerRegistryStore(SQLite WAL) 위에 투영해
+// 한 목록(els 탭)으로 조회하고, 한 문(stop)으로 중지하고, 완료 사건을 한 형식으로 수신한다.
 // 완료 경계 코드 = 내부 문서 `WORKER-UNIFY` §4-2(계약)·§4-7(탭)·§4-8(place).
 //
-// 최소 확장: 상태 어휘는 기존 통합 레지스트리(src/nexus/worker-registry/types.ts)와
-// 같은 여섯 개를 그대로 쓴다 — 새 계층을 얹지 않는다. 각 장치(els 원장 · ShellRegistry ·
-// Pod Job · agent-mission)는 이 앞면 뒤에서 자기 등록부를 그대로 지키며,
-// 이 모듈은 조회(list)·중지(stop)·완료 수신(onCompletion)의 앞면 하나만 추가한다.
+// 독자 상태 0: 작업자 행·상태·watch 원장의 유일한 진실원은 Nexus WorkerRegistryStore 다.
+// 이 모듈은 장치별 live stop 핸들과 완료 구독자만 들고, list()/size()/state/badge/watch 는
+// 전부 WorkerRegistryStore 에서 직접 읽고 쓴다(읽기·쓰기 실패 시 fail-closed).
+
+import { workerStateBadge, type WorkerBadgeProjection } from '../nexus/worker-registry/els-report.js';
+import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import type { WorkerKind, WorkerRow, WorkerWatchEvent } from '../nexus/worker-registry/types.js';
+import type { WorkerState } from '../worker/contract.js';
 
 /** 장치 4종 — WORKER-UNIFY §1 지도의 이 호스트 작업자 곁가지. */
 export const WORKER_SOURCE_KINDS = ['eln', 'shell', 'pod', 'mission'] as const;
 export type WorkerSourceKind = (typeof WORKER_SOURCE_KINDS)[number];
 
 /** §4-2 상태는 공통 계약을 정본으로 사용한다. */
-import type { WorkerState } from '../worker/contract';
-export { WORKER_STATES } from '../worker/contract';
-export type { WorkerState } from '../worker/contract';
+export { WORKER_STATES } from '../worker/contract.js';
+export type { WorkerState } from '../worker/contract.js';
 
 /** 완료 사건 결과 — done(자연 완료) · failed(실패) · stopped(한 문 중지). */
 export const WORKER_COMPLETION_OUTCOMES = ['done', 'failed', 'stopped'] as const;
@@ -49,7 +53,7 @@ export interface WorkerCompletionEvent {
   readonly at: string;
 }
 
-/** 한 목록의 행 — els 탭이 그리는 대상. */
+/** 한 목록의 행 — els 탭이 그리는 대상 (Nexus WorkerRegistryStore 투영). */
 export interface WorkerListRow {
   readonly id: string;
   readonly kind: WorkerSourceKind;
@@ -67,55 +71,185 @@ export interface UnifiedWorkerRegistry {
   onCompletion(cb: (event: WorkerCompletionEvent) => void): { dispose(): void };
   size(): number;
   dispose(): void;
+  /** Nexus 원장 상태 갱신(실패 시 throw — fail-closed). */
+  updateState?(id: string, state: WorkerState): boolean;
+  /** Nexus watch 원장 조회. */
+  watchEvents?(sinceSeq?: number): readonly WorkerWatchEvent[];
+  /** 하이브리드 자리 배지 투영. */
+  badgeFor?(id: string): WorkerBadgeProjection | null;
 }
 
 export interface UnifiedWorkerRegistryOpts {
   /** 주입 시계 — 시험 결정성. */
-  now?: () => Date;
+  readonly now?: () => Date;
+  /** 공유 Nexus WorkerRegistryStore — 지정 시 해당 원장의 순수 투영으로 동작(독자 상태 0). */
+  readonly store?: WorkerRegistryStore;
+  /** 미등록 호스트를 원장에 자동 upsert 할지 여부(내부 기본 store 는 true, 외부 store 는 기본 false). */
+  readonly autoRegisterHosts?: boolean;
 }
+
+const SOURCE_TO_NEXUS_KIND: Readonly<Record<WorkerSourceKind, WorkerKind>> = {
+  eln: 'pane-agent',
+  shell: 'shell',
+  pod: 'cli',
+  mission: 'inline-agent',
+};
+
+const NEXUS_TO_SOURCE_KIND: Readonly<Record<WorkerKind, WorkerSourceKind>> = {
+  'pane-agent': 'eln',
+  'shell': 'shell',
+  'cli': 'pod',
+  'inline-agent': 'mission',
+};
 
 export function isWorkerSourceKind(value: string): value is WorkerSourceKind {
   return (WORKER_SOURCE_KINDS as readonly string[]).includes(value);
 }
 
+export function mapSourceKindToNexus(kind: WorkerSourceKind): WorkerKind {
+  return SOURCE_TO_NEXUS_KIND[kind];
+}
+
+export function mapNexusKindToSource(kind: WorkerKind): WorkerSourceKind {
+  return NEXUS_TO_SOURCE_KIND[kind];
+}
+
+function encodePlace(place: Readonly<WorkerPlace> | undefined): string | undefined {
+  if (!place) return undefined;
+  return JSON.stringify(place);
+}
+
+function decodePlace(isolation: string | null): Readonly<WorkerPlace> | null {
+  if (!isolation) return null;
+  try {
+    const parsed = JSON.parse(isolation) as { runtime?: unknown; host?: unknown };
+    if (parsed && (parsed.runtime === 'pod' || parsed.runtime === 'process')) {
+      return typeof parsed.host === 'string'
+        ? { runtime: parsed.runtime, host: parsed.host }
+        : { runtime: parsed.runtime };
+    }
+  } catch {
+    if (isolation === 'pod' || isolation === 'process') return { runtime: isolation };
+  }
+  return null;
+}
+
+function projectRow(row: WorkerRow): WorkerListRow {
+  return {
+    id: row.id,
+    kind: mapNexusKindToSource(row.kind),
+    title: row.goal ?? row.command ?? row.id,
+    host: row.host,
+    place: decodePlace(row.isolation),
+    state: row.actualState,
+  };
+}
+
+/** Nexus WorkerRegistryStore 위의 순수 투영 레지스트리(독자 상태 0). */
 export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}): UnifiedWorkerRegistry {
   const now = opts.now ?? (() => new Date());
-  const workers = new Map<string, UnifiedWorker>();
+  const ownsStore = !opts.store;
+  const store = opts.store ?? new WorkerRegistryStore(':memory:', now);
+  const autoRegisterHosts = opts.autoRegisterHosts ?? ownsStore;
+
+  // Live adapter callbacks only — zero independent worker state or row map.
+  const stopHandles = new Map<string, (reason?: string) => void>();
+  const completionDisposers = new Map<string, () => void>();
+  const ownedIds = new Set<string>();
   const subs = new Set<(event: WorkerCompletionEvent) => void>();
-  const emit = (worker: UnifiedWorker, outcome: WorkerCompletionOutcome, reason: string | null): void => {
-    const event: WorkerCompletionEvent = { workerId: worker.id, kind: worker.kind, outcome, reason, at: now().toISOString() };
+
+  const emit = (workerId: string, kind: WorkerSourceKind, outcome: WorkerCompletionOutcome, reason: string | null): void => {
+    const event: WorkerCompletionEvent = { workerId, kind, outcome, reason, at: now().toISOString() };
     for (const cb of subs) {
       try { cb(event); } catch { /* 한 구독자가 사건 흐름을 끊지 않는다 */ }
     }
   };
+
   return {
     register(worker) {
       if (!worker || typeof worker.id !== 'string' || !worker.id) throw new Error('worker id is required');
       if (!isWorkerSourceKind(worker.kind)) throw new Error(`worker kind must be one of ${WORKER_SOURCE_KINDS.join('|')}`);
-      if (workers.has(worker.id)) throw new Error(`worker ${worker.id} is already registered`);
-      workers.set(worker.id, worker);
-      // 장치의 완료 신호를 한 형식으로 정규화해 붙인다(§6-5 COMPLETION-EVENT-ONE).
-      worker.onCompletion((outcome, reason) => emit(worker, outcome, reason));
-    },
-    list() {
-      const rows: WorkerListRow[] = [];
-      for (const worker of workers.values()) {
-        rows.push({ id: worker.id, kind: worker.kind, title: worker.title, host: worker.host, place: worker.place ?? null, state: worker.state });
+      if (store.getWorker(worker.id)) throw new Error(`worker ${worker.id} is already registered`);
+      if (worker.host && autoRegisterHosts && !store.getHost(worker.host)) {
+        store.upsertHost({ name: worker.host });
       }
-      return rows;
+      store.registerWorker({
+        id: worker.id,
+        kind: mapSourceKindToNexus(worker.kind),
+        goal: worker.title,
+        host: worker.host ?? undefined,
+        isolation: encodePlace(worker.place),
+        paneId: worker.kind === 'eln' ? worker.id : undefined,
+      });
+      if (worker.state !== 'working') {
+        store.setActualState(worker.id, worker.state);
+      }
+      ownedIds.add(worker.id);
+      stopHandles.set(worker.id, (reason) => worker.stop(reason));
+      const sub = worker.onCompletion((outcome, reason) => {
+        const terminalState: WorkerState = outcome === 'done' ? 'done' : 'failed';
+        try {
+          if (store.getWorker(worker.id)) {
+            store.setActualState(worker.id, terminalState);
+          }
+        } catch {
+          // If the backing store is closed/unavailable during late callback, still deliver the event.
+        }
+        emit(worker.id, worker.kind, outcome, reason);
+      });
+      completionDisposers.set(worker.id, () => sub.dispose());
     },
+
+    list() {
+      // Read 100% from Nexus WorkerRegistryStore (zero shadow state; throws on read failure).
+      return store.listWorkers().map(projectRow);
+    },
+
     stop(id, reason) {
-      const worker = workers.get(id);
-      if (!worker) return false;
-      worker.stop(reason);
-      emit(worker, 'stopped', reason ?? null);
+      const row = store.getWorker(id);
+      if (!row) return false;
+      const stopFn = stopHandles.get(id);
+      if (stopFn) stopFn(reason);
+      store.setActualState(id, 'failed');
+      emit(id, mapNexusKindToSource(row.kind), 'stopped', reason ?? null);
       return true;
     },
+
+    updateState(id, state) {
+      return store.setActualState(id, state) !== undefined;
+    },
+
+    watchEvents(sinceSeq = 0) {
+      return store.eventsSince(sinceSeq);
+    },
+
+    badgeFor(id) {
+      const row = store.getWorker(id);
+      return row ? workerStateBadge(row.actualState) : null;
+    },
+
     onCompletion(cb) {
       subs.add(cb);
       return { dispose: () => { subs.delete(cb); } };
     },
-    size() { return workers.size; },
-    dispose() { workers.clear(); subs.clear(); },
+
+    size() {
+      return store.listWorkers().length;
+    },
+
+    dispose() {
+      for (const disposeSub of completionDisposers.values()) {
+        try { disposeSub(); } catch { /* ignore */ }
+      }
+      completionDisposers.clear();
+      stopHandles.clear();
+      subs.clear();
+      if (ownsStore) {
+        for (const id of ownedIds) {
+          try { store.deleteWorker(id); } catch { /* ignore */ }
+        }
+      }
+      ownedIds.clear();
+    },
   };
 }

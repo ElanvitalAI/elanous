@@ -18,7 +18,7 @@ function seeded(seed: number): () => number {
 }
 
 test('the scene list is literal', () => {
-  expect(simWorldScenarios.map(s => s.id)).toEqual(['MEM-RECALL-JEV-LIVE', 'MEM-RECALL-JEV-DOWN', 'MEM-RECALL-LEGACY-SHADOW']);
+  expect(simWorldScenarios.map(s => s.id)).toEqual(['MEM-RECALL-JEV-LIVE', 'MEM-RECALL-JEV-DOWN', 'MEM-RECALL-LEGACY-SHADOW', 'MEM-RECALL-QUALITY-LIVE']);
 });
 
 for (const scene of simWorldScenarios) {

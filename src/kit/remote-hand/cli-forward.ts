@@ -35,3 +35,55 @@ export function runRemoteHandCliForward(argv: readonly string[]): number {
   if (r.error) { process.stderr.write(`eln: remote hand HQ wrapper ${argv[0]} failed: ${r.error.message} — nothing ran on this host\n`); return 1; }
   return r.status ?? 1;
 }
+
+// REMOTE-HAND-HQ-LEDGER-VIEW (0.4.3 P0 · 대표 12-01 «손 스턱 · 원격 손 일감 0») — the mark without the tab command.
+//
+// S: 12-01 21:0x ten remote hands (two hosts) read `work next` «board 0» · `checklist status` items [] · inbox 0 for 30 min+
+//    while each held WIP cells on HQ. Their seat folders HAD the hand door's `.hq-bin/eln` wrapper (it reached HQ when run).
+// C: the tabs had been reopened with the journal's plain TUI command (`elanous --provider … --resume …` — a loop-stall restart,
+//    a move between hosts, a reboot recovery): no ELANOUS_HQ_ELN and no `.hq-bin` on PATH, so every in-process ledger tool, the
+//    idle knock and every nested `eln` ran on the remote host's own empty stores.
+// A: the wrapper in the seat folder IS the mark. A process that starts inside `<…>/seats/<SEAT>[/…]` whose seat folder holds an
+//    executable `.hq-bin/eln` adopts it as ELANOUS_HQ_ELN (and ELANOUS_TRACK when unset) — whatever command opened the tab.
+//    The same guards as the mark: never on HQ's side of the wrapper (ELANOUS_REMOTE_HOST) or inside a forwarded call, never in
+//    an isolated universe. HQ's own seat folders carry no `.hq-bin` (the door writes it on the remote host only).
+// 세 얼굴: 관측 = the adopted env (child processes inherit it) ⊕ HQ-side `ops-ledger call` rows under the seat ·
+//          판단 근거 = the wrapper file in the seat folder (a fact on disk, no host list) · 수복과 인계 = no wrapper = unchanged.
+
+/** The innermost `seats/<SEAT>` folder of `cwd` → { seat, dir }, or null (pure). */
+export function seatFolderOf(cwd: string): { seat: string; dir: string } | null {
+  const parts = cwd.split('/');
+  for (let i = parts.length - 2; i >= 0; i--) {
+    if (parts[i] !== 'seats') continue;
+    const seat = (parts[i + 1] ?? '').toUpperCase();
+    if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat)) return null;
+    return { seat, dir: parts.slice(0, i + 2).join('/') };
+  }
+  return null;
+}
+
+/**
+ * The remote-hand wrapper this process should adopt, or null (pure · `isExecutable` = the disk check). Null when the mark is
+ * already set, on HQ's side of a wrapper call, inside a forwarded call, in an isolated universe, or outside a seat folder.
+ */
+export function discoverRemoteHandWrapper(env: RemoteHandEnv, cwd: string, isExecutable: (path: string) => boolean,
+  home: string = env.HOME?.trim() || homedir()): { hqEln: string; seat: string } | null {
+  if (env.ELANOUS_HQ_ELN?.trim() || env.ELANOUS_REMOTE_HOST?.trim() || env.ELANOUS_HQ_FORWARDED === '1') return null;
+  if (isolatedStamp(env, home)) return null;
+  const folder = seatFolderOf(cwd);
+  if (!folder) return null;
+  const hqEln = `${folder.dir}/.hq-bin/eln`;
+  return isExecutable(hqEln) ? { hqEln, seat: folder.seat } : null;
+}
+
+/** Adopt the seat folder's wrapper into `env` (mutates · returns what it adopted). Never throws. */
+export function adoptRemoteHandMark(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): { hqEln: string; seat: string } | null {
+  try {
+    const { accessSync, constants, statSync } = require('node:fs') as typeof import('node:fs');
+    const found = discoverRemoteHandWrapper(env, cwd, (p) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile(); } catch { return false; } });
+    if (!found) return null;
+    env.ELANOUS_HQ_ELN = found.hqEln;
+    if (!env.ELANOUS_TRACK?.trim()) env.ELANOUS_TRACK = found.seat;
+    return found;
+  } catch { return null; }
+}

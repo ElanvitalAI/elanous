@@ -22,16 +22,28 @@ import { createProcCwdReader } from './proc-cwd.js';
 import { isAbsolute } from 'node:path';
 import { addPane, addTab, findPane, findWorkspace, journalIds, patchPane, upsertWorkspace } from './journal.js';
 import { createSeatStatusClock, seatStatusOf, type ReportedSeat } from './seat-status.js';
+import { boundTileScreen, loadTileFpsConfig } from './tile-fps.js';
 import { emptyJournal, paneAddress, type Pane, type PaneState, type SpaceJournal, type Tab, type Workspace } from './space.js';
 import { paneStatus } from './pane-status.js';
 import { tabBadge } from './tab-badge.js';
 import type { Foreground } from './foreground.js';
 import type { AgentEventFrame } from '../agent-events/protocol.js';
+import { resolveHandWorkRoots } from '../instance/work-root.js';
 import type { SpawnParent } from './server-auth.js';
 import type { WheelRoute } from '../pty-shell/registry.js';
 import { grepScreens, type GrepHit } from './pane-grep.js';
 import { readUnreadMailBadges, type UnreadMailBadge } from '../msg/msg-store.js';
+import { masterRank, masterSortKey, readMasterTabsPolicy } from './master-tabs.js';
 import { ELN_BUSY_SCREEN, elnApprovalPending } from './runtime-adapters/eln.js';
+import { mapAgentEventToWorkerState, type ElsWorkerRegistryReporter } from '../nexus/worker-registry/els-report.js';
+import type { UnifiedWorkerRegistry } from './worker-registry.js';
+import {
+  createPodTabUnifiedWorker,
+  extractPodRunId,
+  type PodTabStopHandler,
+  type PodTabWorkerHandle,
+  type PodWorkerRegistryMirror,
+} from './pod-tab-worker.js';
 
 export type QueueAudit = (result: 'queued' | 'delivering' | 'delivered' | 'delivery-failed' | 'discarded', reason?: string) => boolean;
 
@@ -65,6 +77,10 @@ export interface ElsPty {
   exitInfo?(): { readonly code: number | null; readonly reason: string };
   /** PTY 출력 구독 — 등록부 어댑터 경유 (src/els/server.ts registryPty). */
   onOutput?(cb: (data: string) => void): { dispose(): void };
+  /** Raw unmodified PTY output bytes before UTF-8 string decoding (preserves arbitrary byte sequences). */
+  onRawOutput?(cb: (data: Buffer) => void): { dispose(): void };
+  /** Fired when the backing PTY/holder cannot guarantee lossless raw byte delivery (e.g. legacy holder). */
+  onRawGap?(cb: (reason: string) => void): { dispose(): void };
   /** Holder handshake has verified the process and supplied its PID. */
   onCwdReady?(cb: () => void): { dispose(): void };
   kill(): void;
@@ -120,6 +136,16 @@ export interface ElsCoreDeps {
   readonly isCwdDirectory?: (path: string) => Promise<boolean>;
   /** Asynchronous shell PID fallback; injectable for deterministic race tests. */
   readonly procCwdReader?: { read(pid: number): Promise<string | undefined>; dispose(): void };
+  /** ELS-POD-TAB: unified worker registry where Pod tabs (place.runtime=pod) register on open. */
+  readonly workerRegistry?: UnifiedWorkerRegistry;
+  /** ELS-POD-TAB: optional nexus WorkerRegistryStore mirror for Pod tabs. */
+  readonly workerRegistryMirror?: PodWorkerRegistryMirror;
+  /** ELS-POD-TAB: owner stop handler (routes verified runIds to harness stop) fired when a Pod tab stops/closes. */
+  readonly onPodStop?: PodTabStopHandler;
+  /** WORKER-UNIFY-E2E-ONE-REGISTRY: report pane spawn & state changes to Nexus /v1/workers (els-report path). */
+  readonly workerReporter?: ElsWorkerRegistryReporter;
+  /** Observable hook when workerReporter spawn/state write fails (fail-visible). */
+  readonly onWorkerReportError?: (op: 'spawn' | 'state', paneId: string, error: Error) => void;
 }
 
 export interface ElsNewInput {
@@ -200,6 +226,24 @@ export function createElsCore(deps: ElsCoreDeps) {
   const randomId = deps.randomId ?? ((prefix: string) => `${prefix}${randomBytes(4).toString('hex')}`);
   let journal: SpaceJournal = emptyJournal();
   const ptys = new Map<string, ElsPty>();
+  const podWorkers = new Map<string, PodTabWorkerHandle>();
+  const stoppedPodPanes = new Set<string>();
+  const invokePodStop = (pane: Pane, reason?: string): void => {
+    if (pane.place?.runtime !== 'pod' || stoppedPodPanes.has(pane.id)) return;
+    stoppedPodPanes.add(pane.id);
+    if (!deps.onPodStop) return;
+    const podPlace = { host: pane.place.host, runtime: 'pod' as const };
+    try {
+      void Promise.resolve(deps.onPodStop({
+        paneId: pane.id,
+        runId: extractPodRunId(pane.command),
+        command: pane.command,
+        place: podPlace,
+        ...(reason !== undefined ? { reason } : {}),
+      })).catch(() => { /* pod stop hook failure must not break pane close */ });
+    } catch { /* pod stop hook failure must not break pane close */ }
+  };
+  let closePaneRef: ((ref: string, reason?: string) => ElsResult) | undefined;
   // Recomputed only at restore, never on the input or listing paths.
   const unavailableCwds = new Map<string, string>();
   const unavailableScreen = (pane: Pane): string => {
@@ -224,6 +268,22 @@ export function createElsCore(deps: ElsCoreDeps) {
   const queues = new Map<string, { from: string; text: string; typed?: boolean; audit?: QueueAudit; validate?: () => Promise<boolean> }[]>();
   const lastDelivery = new Map<string, number>();
   const rawInputVersion = new Map<string, number>();
+  // ELS-TILE-FPS-SOAK: bounded per-pane tile-frame cache + in-flight deduplication so 12-pane 1 MB/s bursts stay
+  // within the ELS-LIGHTWEIGHT CPU (<5%) and RSS (≤50MB) budgets; entries are deleted on pane exit/close.
+  const tileFpsPolicy = loadTileFpsConfig().tileFps;
+  const tileFrameCache = new Map<string, { screen: string; renderedAt: number; outputAt: number | undefined }>();
+  const tileFrameInFlight = new Map<string, Promise<ElsResult>>();
+  const dropTileCache = (paneId: string): void => {
+    tileFrameCache.delete(paneId);
+    tileFrameInFlight.delete(paneId);
+  };
+  // LOOP-TAB-TALK (대표 12-01 09:5x «루프 에이전트를 표시하는 탭에서 발화»): who wrote the pane's newest bytes — the owner's
+  // attach stream (a person at the keyboard · `personInput`) or any machine lane (send · do · send-keys · a pane-credential
+  // attach). `status` reports both clocks, so a program in the pane (the loop-agent view) can tell a person's Enter from a
+  // machine's before it speaks for the person. Memory only: a restart starts both at «never».
+  const personKeyAt = new Map<string, number>();
+  const machineInputAt = new Map<string, number>();
+  const markMachine = (paneId: string): void => { machineInputAt.set(paneId, now()); };
   // A screen can change while the final authorization performs asynchronous OS checks.
   const finalAuthorization = async (pty: ElsPty, validate?: () => Promise<boolean>) => {
     let changed = false;
@@ -504,10 +564,35 @@ export function createElsCore(deps: ElsCoreDeps) {
   };
 
   /** The pane's PTY ended: record `exited` now (once). Returns false when this exit is not the pane's live PTY. */
+  const reportWorkerSpawnSafe = (pane: Pane, ws: Workspace): void => {
+    if (!deps.workerReporter) return;
+    try {
+      deps.workerReporter.reportSpawn({
+        paneId: pane.id,
+        eventId: null,
+        kind: pane.place?.runtime === 'pod' ? 'cli' : 'pane-agent',
+        goal: pane.title,
+        host: ws.host && ws.host !== 'local' ? ws.host : null,
+        owner: pane.ownerSeat ?? pane.seatIdentity ?? null,
+      });
+    } catch (error) {
+      deps.onWorkerReportError?.('spawn', pane.id, error instanceof Error ? error : new Error(String(error)));
+    }
+  };
+  const reportWorkerStateSafe = (paneId: string, eventId: string | null, state: string): void => {
+    if (!deps.workerReporter) return;
+    try {
+      deps.workerReporter.reportState({ paneId, eventId, state });
+    } catch (error) {
+      deps.onWorkerReportError?.('state', paneId, error instanceof Error ? error : new Error(String(error)));
+    }
+  };
+
   const recordExit = (paneId: string, ptyId: string, pty: ElsPty): boolean => {
     if (ptys.get(paneId) !== pty) return false;
     cwdSubscriptions.get(paneId)?.end();
     ptys.delete(paneId);
+    dropTileCache(paneId);
     builds.delete(paneId);
     discardQueue(paneId, 'pane exited');
     const pane = journal.panes.find((row) => row.id === paneId);
@@ -517,6 +602,7 @@ export function createElsCore(deps: ElsCoreDeps) {
     const saveError = persist(patchPane(journal, paneId, { state: 'exited', ptyId: '', exitedAt: now(),
       ...(info ? { exitCode: info.code, exitReason: info.reason } : {}) }));
     if (saveError) process.stderr.write(`els: exit of ${paneId} not saved yet: ${saveError}\n`);
+    reportWorkerStateSafe(paneId, null, info?.code != null && info.code !== 0 ? 'failed' : 'done');
     return true;
   };
   /** The final screen of an exited pane, once rendered. A failed render keeps the saved scrollback. */
@@ -562,6 +648,7 @@ export function createElsCore(deps: ElsCoreDeps) {
     try { pty.write(machinePaste(pane, pty, `⇢ ${from} · ${text}`, true)); }
     catch (error) { return { exitCode: 1, message: `els do: ${message(error)}` }; }
     lastDelivery.set(pane.id, now());
+    markMachine(pane.id);
     const saveError = patchLive(pane.id, pty.id, { state: 'working' });
     return { exitCode: 0, message: `els do: ${pane.id} delivered ${text.length} chars from ${from}${saveError ? ` (state not saved: ${saveError})` : ''}` };
   };
@@ -571,6 +658,7 @@ export function createElsCore(deps: ElsCoreDeps) {
     try { pty.write(machinePaste(pane, pty, text, true)); }
     catch (error) { return { exitCode: 1, message: `els input: ${message(error)}` }; }
     lastDelivery.set(pane.id, now());
+    markMachine(pane.id);
     const saveError = patchLive(pane.id, pty.id, { state: 'working' });
     return { exitCode: 0, message: `els input: ${pane.id} typed ${text.length} chars${saveError ? ` (state not saved: ${saveError})` : ''}` };
   };
@@ -639,7 +727,7 @@ export function createElsCore(deps: ElsCoreDeps) {
     ?? journal.workspaces.find(ws => /(?:^|\/)seats\/OP\/?$/.test(ws.rootCwd))
     ?? journal.workspaces.find(ws => ws.name === 'OP');
 
-  return {
+  const coreApi = {
     /**
      * Load the journal once. A pane whose PTY an outside holder still owns is adopted as it is (D1a); the panes
      * without one lose their PTY: ptyId is cleared and a live state becomes idle (exited stays exited); cwd,
@@ -766,14 +854,16 @@ export function createElsCore(deps: ElsCoreDeps) {
       // Its own mail identity (never its parent's): «<parent seat>-<pane id>», and the seat it reports to.
       const parentRow = input.parentPane ? journal.panes.find((pane) => pane.id === input.parentPane) : undefined;
       const parentSeat = parentRow ? parentRow.seatIdentity ?? parentRow.ownerSeat : undefined;
+      const workRoots = resolveHandWorkRoots({ seat: seatEnv ?? parentSeat, cwd: input.cwd });
+      const spawnCwd = workRoots ? workRoots.effectiveCwd : input.cwd;
       const workerEnv = input.parentPane ? { ELANOUS_ELS_PARENT_PANE: input.parentPane, ELANOUS_ELS_WORKER_ID: `${parentSeat ?? 'WORKER'}-${paneId.toUpperCase()}`,
         ...(parentSeat ? { ELANOUS_ELS_PARENT_SEAT: parentSeat } : {}) } : {};
-      try { pty = deps.spawn(input.command, input.cwd, label, { ELANOUS_ELS_WS: ws.name, ELANOUS_ELS_PANE: paneId, ...(seatEnv ? { ELANOUS_TRACK: seatEnv } : {}), ...workerEnv }, input.parent); }
+      try { pty = deps.spawn(input.command, spawnCwd, label, { ELANOUS_ELS_WS: ws.name, ELANOUS_ELS_PANE: paneId, ...(seatEnv ? { ELANOUS_TRACK: seatEnv } : {}), ...(workRoots ? workRoots.env : {}), ...workerEnv }, input.parent); }
       catch (error) { return { exitCode: 1, message: `els new: failed to spawn: ${message(error)}` }; }
       let address = '';
       try {
         const tab: Tab = { id: tabId, workspaceId: ws.id, label, focusPaneId: paneId };
-        const pane: Pane = { id: paneId, tabId, kind: 'pty', title: label, cwd: input.cwd, command: input.command,
+        const pane: Pane = { id: paneId, tabId, kind: 'pty', title: label, cwd: spawnCwd, command: input.command,
           state: 'working', restore: 'cwd', ptyId: pty.id, scrollback: '', ...(input.ownerSeat ? { ownerSeat: input.ownerSeat } : {}),
           ...(input.seatIdentity ? { seatIdentity: input.seatIdentity } : {}),
           ...(input.parentPane ? { parentPane: input.parentPane } : {}),
@@ -781,6 +871,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         address = paneAddress(ws, tab, pane);
         firstSeen.set(pane.id, now());
         commit(addPane(addTab(existing ? journal : upsertWorkspace(journal, ws), tab), pane));
+        reportWorkerSpawnSafe(pane, ws);
       } catch (error) {
         // Nothing records this PTY: stop it rather than leave an unlisted process.
         try { pty.kill(); } catch { /* already gone */ }
@@ -788,13 +879,36 @@ export function createElsCore(deps: ElsCoreDeps) {
       }
       ptys.set(paneId, pty);
       watchCwd(paneId, pty);
+      const createdPane = journal.panes.find((row) => row.id === paneId);
+      if (createdPane?.place?.runtime === 'pod') {
+        const podPlace = { host: createdPane.place.host, runtime: 'pod' as const };
+        const podHandle = createPodTabUnifiedWorker({
+          paneId,
+          title: label,
+          place: podPlace,
+          command: input.command,
+          stopPane: (reason) => { closePaneRef?.(paneId, reason); },
+          ...(deps.workerRegistryMirror ? { registryMirror: deps.workerRegistryMirror } : {}),
+        });
+        podWorkers.set(paneId, podHandle);
+        if (deps.workerRegistry) {
+          try { deps.workerRegistry.register(podHandle.worker); }
+          catch { /* registry collision must not drop an already-saved pane */ }
+        }
+      }
       const ptyId = pty.id;
       pty.onExit(() => {
         if (!recordExit(paneId, ptyId, pty)) return;
+        const podHandle = podWorkers.get(paneId);
+        if (podHandle) {
+          podWorkers.delete(paneId);
+          const info = pty.exitInfo?.();
+          podHandle.notifyExit(info?.code === 0 ? 'done' : 'failed', info?.reason ?? null);
+        }
         try { deps.onPaneRelease?.(paneId); } catch { /* release hook must not break exit recording */ }
         void pty.renderScreen().then((screen) => recordFinalScreen(paneId, screen), () => { /* keep the saved scrollback */ });
       });
-      return { exitCode: 0, message: JSON.stringify({ address, pane: paneId, ptyId, cwd: input.cwd }) };
+      return { exitCode: 0, message: JSON.stringify({ address, pane: paneId, ptyId, cwd: spawnCwd }) };
     },
 
     reportBuild(paneId: string, sha: string, version?: string, stamp?: string): ElsResult {
@@ -896,9 +1010,13 @@ export function createElsCore(deps: ElsCoreDeps) {
         const matches = journal.panes.filter(pane => pane.kind === 'pty' && paneSeat(pane) === seat);
         return matches.length === 1 && matches[0]!.tabId === tab.id;
       };
+      const masterPolicy = readMasterTabsPolicy();
+      const masterOf = (tab: Tab, pane: Pane): number | undefined => masterRank({ label: tab.label, seat: paneSeat(pane), parentPane: pane.parentPane ?? null }, masterPolicy);
       const ordered = journal.panes.map((pane, index) => ({ pane, index, tab: journal.tabs.find((row) => row.id === pane.tabId) }))
         .filter((row): row is { pane: Pane; index: number; tab: Tab } => row.tab !== undefined)
-        .sort((a, b) => wsAt(a.tab.workspaceId) - wsAt(b.tab.workspaceId) || Number(isSpaceCoordinatorTab(b.tab)) - Number(isSpaceCoordinatorTab(a.tab)) || tabAt(a.tab.id) - tabAt(b.tab.id) || a.index - b.index);
+        // ELS-MASTER-TABS (대표 12-01 13:0x): the master tabs (OP · CLAUDE-OP) lead their space in policy order, before the
+        // space coordinator — derived on every listing, so a restart or a new tab never pushes them back.
+        .sort((a, b) => wsAt(a.tab.workspaceId) - wsAt(b.tab.workspaceId) || masterSortKey(masterOf(a.tab, a.pane)) - masterSortKey(masterOf(b.tab, b.pane)) || Number(isSpaceCoordinatorTab(b.tab)) - Number(isSpaceCoordinatorTab(a.tab)) || tabAt(a.tab.id) - tabAt(b.tab.id) || a.index - b.index);
       const desired = desiredSha();
       // JUD #39000 FU: the mail ledger is read once per listing for all seats (not once per pane), with a short wait.
       // ELS-SERVER-MAINLOOP-STARVATION: in the server this is the cached answer of the badge worker (no ledger read here).
@@ -955,13 +1073,24 @@ export function createElsCore(deps: ElsCoreDeps) {
           size: sizes.get(pane.id) ?? { cols: DEFAULT_PANE_COLS, rows: DEFAULT_PANE_ROWS },
           ptyId: live ? pane.ptyId : '', ...(live?.pid ? { pid: live.pid } : {}), restore: pane.restore, seat, unreadMail,
           ...(ws.coordinatorSeat && paneSeat(pane) === ws.coordinatorSeat && isSpaceCoordinatorTab(tab) ? { spaceCoordinator: true } : {}),
+          ...(masterOf(tab, pane) !== undefined ? { master: true } : {}),
           ...(live && foregrounds.has(pane.id) ? { kind: foregrounds.get(pane.id)!.kind, fgCommand: foregrounds.get(pane.id)!.command } : {}),
           ...(pane.place ? { place: pane.place } : {}),
           ...(pane.state === 'exited' && pane.exitReason !== undefined ? { exit: { code: pane.exitCode ?? null, reason: pane.exitReason, tail: pane.exitTail ?? [] } } : {}),
           ...(pane.parentPane ? { parentPane: pane.parentPane, turnsDone: reported?.turnsDone ?? 0 } : {}),
           ...(pane.inbox?.length ? { inbox: pane.inbox } : {}) }];
       });
-      return { exitCode: 0, message: JSON.stringify({ workspaces, tabs: journal.tabs, panes, ...(journal.lastFocus ? { lastFocus: journal.lastFocus } : {}), ...(journal.hqCoordinatorSeat ? { hqCoordinatorSeat: journal.hqCoordinatorSeat } : {}), ...(journal.hqAuthorityLocation ? { hqAuthorityLocation: journal.hqAuthorityLocation } : {}) }, null, 2) };
+      // ELS-MASTER-TABS: the tab array follows the same order (a client drawing from `tabs` sees the masters first too).
+      // Each workspace's tabs are re-ordered inside the slots that workspace already holds — other rows keep their places.
+      const tabRank = (tab: Tab): number => Math.min(Number.MAX_SAFE_INTEGER, ...journal.panes.filter((pane) => pane.tabId === tab.id).map((pane) => masterSortKey(masterOf(tab, pane))));
+      const tabs: Array<Tab & { master?: true }> = [...journal.tabs];
+      for (const wsId of new Set(journal.tabs.map((tab) => tab.workspaceId))) {
+        const slots = journal.tabs.flatMap((tab, index) => tab.workspaceId === wsId ? [index] : []);
+        const sorted = slots.map((index) => journal.tabs[index]!).map((tab, at) => ({ tab, at, rank: tabRank(tab) }))
+          .sort((a, b) => a.rank - b.rank || a.at - b.at);
+        slots.forEach((slot, i) => { const { tab, rank } = sorted[i]!; tabs[slot] = rank < Number.MAX_SAFE_INTEGER ? { ...tab, master: true } : tab; });
+      }
+      return { exitCode: 0, message: JSON.stringify({ workspaces, tabs, panes, ...(journal.lastFocus ? { lastFocus: journal.lastFocus } : {}), ...(journal.hqCoordinatorSeat ? { hqCoordinatorSeat: journal.hqCoordinatorSeat } : {}), ...(journal.hqAuthorityLocation ? { hqAuthorityLocation: journal.hqAuthorityLocation } : {}) }, null, 2) };
     },
 
     /**
@@ -1055,6 +1184,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         queues.delete(pane.id);
         if (pty) { try { pty.kill(); } catch { /* already gone */ } }
         deps.onPaneClosed?.(pane.id); // OP #128343: 발급 토큰 회수
+        reportWorkerStateSafe(pane.id, null, 'failed');
       }
       const saveError = persist({ ...journal, tabs: journal.tabs.filter((row) => row.id !== tab.id),
         panes: journal.panes.filter((row) => row.tabId !== tab.id) });
@@ -1073,7 +1203,18 @@ export function createElsCore(deps: ElsCoreDeps) {
       try { pty.write(bytes); } catch (error) { return { exitCode: 1, message: `els input: ${message(error)}` }; }
       rawInputVersion.set(hit.pane.id, (rawInputVersion.get(hit.pane.id) ?? 0) + 1);
       lastDelivery.set(hit.pane.id, now());
+      markMachine(hit.pane.id);
       return { exitCode: 0, message: '' };
+    },
+
+    /** LOOP-TAB-TALK: the owner's attach stream (the person at the keyboard · server.ts serveAttach with the owner credential) —
+     *  the same write as `input`, but the pane's newest bytes are then the person's (`status` personKeyAt). Only the server's
+     *  owner-attach branch calls this; every other caller of `input` is a machine lane. */
+    personInput(ref: string, bytes: string): ElsResult {
+      const done = this.input(ref, bytes);
+      const paneId = done.exitCode === 0 ? resolve(ref)?.pane.id : undefined;
+      if (paneId) { personKeyAt.set(paneId, now()); machineInputAt.delete(paneId); }
+      return done;
     },
 
     /** The attached client's terminal size → the pane's PTY (the last client to ask wins; stage 2 has one view). */
@@ -1100,6 +1241,46 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (!pty) return { exitCode: 0, message: unavailableScreen(hit.pane) };
       try { return { exitCode: 0, message: await pty.renderScreen({ ansi: true, ...(scrollBack > 0 ? { scrollBack } : {}) }) }; }
       catch (error) { return { exitCode: 1, message: `els attach: cannot render ${hit.pane.id}: ${message(error)}` }; }
+    },
+
+    /** ELS-TILE-FPS-SOAK: coalesced, bounded tile-grid frame read — deduplicates concurrent callers, skips re-renders
+     *  when output has not advanced or within the short burst TTL, and bounds cached screen size for flat RSS. */
+    async tileFrame(ref: string): Promise<ElsResult> {
+      const hit = resolve(ref);
+      if (!hit) return { exitCode: 1, message: `els tile: unknown pane ${ref}` };
+      const paneId = hit.pane.id;
+      const pty = livePty(hit.pane);
+      if (!pty) {
+        dropTileCache(paneId);
+        return { exitCode: 0, message: boundTileScreen(unavailableScreen(hit.pane), tileFpsPolicy.maxScreenBytes, tileFpsPolicy.maxScreenLines) };
+      }
+      const at = now();
+      const outputAt = (() => { try { return pty.lastOutputAt?.(); } catch { return undefined; } })();
+      const cached = tileFrameCache.get(paneId);
+      if (cached) {
+        const unchanged = outputAt !== undefined && cached.outputAt !== undefined && outputAt === cached.outputAt;
+        const freshBurst = at - cached.renderedAt < tileFpsPolicy.serverFrameTtlMs;
+        if (unchanged || freshBurst) return { exitCode: 0, message: cached.screen };
+      }
+      const existing = tileFrameInFlight.get(paneId);
+      if (existing) return existing;
+      const task = (async (): Promise<ElsResult> => {
+        try {
+          const raw = await pty.renderScreen({ ansi: true });
+          const screen = boundTileScreen(raw, tileFpsPolicy.maxScreenBytes, tileFpsPolicy.maxScreenLines);
+          const renderedOutputAt = (() => { try { return pty.lastOutputAt?.(); } catch { return outputAt; } })();
+          if (ptys.get(paneId) === pty) {
+            tileFrameCache.set(paneId, { screen, renderedAt: now(), outputAt: renderedOutputAt });
+          }
+          return { exitCode: 0, message: screen };
+        } catch (error) {
+          return { exitCode: 1, message: `els tile: cannot render ${paneId}: ${message(error)}` };
+        } finally {
+          tileFrameInFlight.delete(paneId);
+        }
+      })();
+      tileFrameInFlight.set(paneId, task);
+      return task;
     },
 
     /** ELS-TYPING-LATENCY: true while the pane's program has bracketed paste on (DECSET 2004) — the attach keeps a
@@ -1210,7 +1391,10 @@ export function createElsCore(deps: ElsCoreDeps) {
       const status = paneStatus({ pane: hit.pane.id, alive: pty !== undefined, exited: hit.pane.state === 'exited',
         screen, lastOutputAt: pty?.lastOutputAt?.(), now: now(), ...(fg ? { kind: fg.kind } : {}) });
       const reason = unavailableCwds.get(hit.pane.id);
-      return { exitCode: 0, message: JSON.stringify(fg ? { ...status, kind: fg.kind, pid: fg.pid } : reason ? { ...status, reason } : status) };
+      // LOOP-TAB-TALK: who wrote the newest bytes (epoch ms · absent = never since this server started)
+      const person = personKeyAt.get(hit.pane.id); const machine = machineInputAt.get(hit.pane.id);
+      const keys = { ...(person === undefined ? {} : { personKeyAt: person }), ...(machine === undefined ? {} : { machineInputAt: machine }) };
+      return { exitCode: 0, message: JSON.stringify(fg ? { ...status, kind: fg.kind, pid: fg.pid, ...keys } : reason ? { ...status, reason, ...keys } : { ...status, ...keys }) };
     },
 
     /** A live holder binding for the server-issued pane identity, never a client-supplied PID. */
@@ -1272,6 +1456,8 @@ export function createElsCore(deps: ElsCoreDeps) {
       const turnEnded = event.kind === 'turn' && event.phase !== 'start' && sameSender && prior?.turnId === event.id;
       const turnsDone = (prior?.turnsDone ?? 0) + (turnEnded ? 1 : 0);
       agentTurns.set(pane, { sid: frame.sid, seq: frame.seq, state, turnId, old, ...(seat ? { seat } : {}), ...(waitingInput ? { waitingInput } : {}), ...(model ? { model } : {}), ...(turnsDone > 0 ? { turnsDone } : {}) });
+      const reportedState = mapAgentEventToWorkerState(event);
+      if (reportedState) reportWorkerStateSafe(pane, `${frame.sid}:${frame.seq}`, reportedState);
       if (event.kind === 'meta' && event.title) applySelfTitle(pane, event.title);
       notifyChange();
       return { exitCode: 0, message: 'event: accepted' };
@@ -1294,7 +1480,9 @@ export function createElsCore(deps: ElsCoreDeps) {
         if (turnStarted(before)) return { exitCode: 1, message: `els send: ${hit.pane.id} is already running, not sent` };
         if (requireEmpty) {
           const view = paneStatus({ pane: hit.pane.id, alive: true, exited: false, screen: before, lastOutputAt: pty.lastOutputAt?.(), now: now() });
-          if (view.state !== 'idle' || view.inputEmpty !== true) return { exitCode: 1, message: `els send: pane not idle with empty input; not sent (${view.reason})` };
+          // STUCK-HAND-DETECTION ②: a blocked pane (✋ · question) is exactly the one an answer is sent to — its empty prompt takes it ·
+          // an approval menu never (typed text ⊕ Enter would approve whatever it asks)
+          if ((view.state !== 'idle' && !(view.state === 'blocked' && view.waitsFor !== 'approval')) || view.inputEmpty !== true) return { exitCode: 1, message: `els send: pane not idle with empty input; not sent (${view.reason})` };
         }
         if (!livePty(hit.pane)) return { exitCode: 1, message: `els send: ${hit.pane.id} exited, not sent` };
         const pasteMode = pty.bracketedPasteEnabled?.() === true;
@@ -1345,6 +1533,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         const text = clean(rawText);
         try { pty.write(machinePaste(current.pane, pty, text, false)); }
         catch (error) { return { exitCode: 1, message: `els send: ${message(error)}` }; }
+        markMachine(current.pane.id);
         const saveError = patchLive(current.pane.id, pty.id, { state: 'working' });
         return { exitCode: 0, message: `els send: ${current.pane.id} ${text.length} chars${saveError ? ` (state not saved: ${saveError})` : ''}` };
       });
@@ -1371,6 +1560,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       try { pty.write(bytes); } catch (error) { return { exitCode: 1, message: `els input: ${message(error)}` }; }
       rawInputVersion.set(hit.pane.id, (rawInputVersion.get(hit.pane.id) ?? 0) + 1);
       lastDelivery.set(hit.pane.id, now());
+      markMachine(hit.pane.id);
       return { exitCode: 0, message: '' };
     },
 
@@ -1581,7 +1771,7 @@ export function createElsCore(deps: ElsCoreDeps) {
      * `close`: stop the pane's PTY (if live) and remove the pane — and its tab when it was the tab's last pane — from
      * the journal. The workspace stays (close it with `closeWorkspace`). A failed save is reported; memory keeps the change.
      */
-    close(ref: string): ElsResult {
+    close(ref: string, reason?: string): ElsResult {
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els close: unknown pane ${ref}` };
       const paneId = hit.pane.id;
@@ -1589,9 +1779,17 @@ export function createElsCore(deps: ElsCoreDeps) {
       unwatchCwd(paneId);
       unavailableCwds.delete(paneId);
       ptys.delete(paneId);
+      dropTileCache(paneId);
       discardQueue(paneId, 'pane closed');
+      invokePodStop(hit.pane, reason);
+      const podHandle = podWorkers.get(paneId);
+      if (podHandle) {
+        podWorkers.delete(paneId);
+        podHandle.markStopped(reason ?? 'pane closed');
+      }
       if (pty) { try { pty.kill(); } catch { /* already gone */ } }
       deps.onPaneClosed?.(paneId); // OP #128343: 발급 토큰 회수
+      reportWorkerStateSafe(paneId, null, 'failed');
       const panes = journal.panes.filter((row) => row.id !== paneId);
       const tabs = panes.some((row) => row.tabId === hit.tab.id) ? journal.tabs : journal.tabs.filter((row) => row.id !== hit.tab.id);
       const saveError = persist({ ...journal, panes, tabs });
@@ -1609,9 +1807,17 @@ export function createElsCore(deps: ElsCoreDeps) {
         unwatchCwd(pane.id);
         unavailableCwds.delete(pane.id);
         ptys.delete(pane.id);
+        dropTileCache(pane.id);
         discardQueue(pane.id, 'workspace closed');
+        invokePodStop(pane, 'workspace closed');
+        const podHandle = podWorkers.get(pane.id);
+        if (podHandle) {
+          podWorkers.delete(pane.id);
+          podHandle.markStopped('workspace closed');
+        }
         if (pty) { try { pty.kill(); } catch { /* already gone */ } }
         deps.onPaneClosed?.(pane.id); // OP #128343: 발급 토큰 회수
+        reportWorkerStateSafe(pane.id, null, 'failed');
       }
       const saveError = persist({ ...journal, workspaces: journal.workspaces.filter((row) => row.id !== ws.id),
         tabs: journal.tabs.filter((tab) => tab.workspaceId !== ws.id), panes: journal.panes.filter((pane) => !tabIds.has(pane.tabId)) });
@@ -1687,6 +1893,8 @@ export function createElsCore(deps: ElsCoreDeps) {
       }
     },
   };
+  closePaneRef = (ref: string, reason?: string) => coreApi.close(ref, reason);
+  return coreApi;
 }
 
 export type ElsCore = ReturnType<typeof createElsCore>;
@@ -1731,4 +1939,95 @@ function seatOf(cwd: string): string | null {
 /** Unread mail badges (미ack 수 + 최장 대기) for the listed seats — one ledger read; absent/locked ledger → none, never throws (ls must not fail on badge lookup). */
 function mailBadgesOf(seats: readonly string[]): ReadonlyMap<string, { count: number; oldestCreatedAt: string | null } | null> {
   try { return readUnreadMailBadges(seats); } catch { return new Map(); }
+}
+
+// ── HQ-SEAT-REOPEN-LAZY (0.4.3 P2 · HQ-STANDBY-SWITCH §8) ────────────────────
+
+export interface LazySeatDescriptor {
+  readonly seatId: string;
+  readonly kind: 'coordinator' | 'loop' | 'hand';
+  readonly space: string;
+  readonly host: string;
+  readonly openCostSeconds?: number;
+}
+
+export interface LazyReopenPlan {
+  readonly immediate: readonly LazySeatDescriptor[];
+  readonly deferred: readonly LazySeatDescriptor[];
+  readonly eagerEstimatedSeconds: number;
+  readonly lazyEstimatedSeconds: number;
+}
+
+/**
+ * Partition seat tabs during HQ promotion so only coordinators and loop view tabs reopen immediately
+ * while unassigned hand tabs are deferred until work assignment — keeping full promotion RTO ≤ 15m.
+ */
+export function planLazySeatReopen(
+  seats: readonly LazySeatDescriptor[],
+  opts: { readonly perTabOpenSeconds?: number; readonly assignedHands?: ReadonlySet<string> } = {},
+): LazyReopenPlan {
+  const defaultCost = opts.perTabOpenSeconds ?? 15; // 출처: 내부 문서 `HQ-STANDBY-SWITCH` §8 (~60 tabs eager = 15-25m)
+  const assignedUpper = new Set([...(opts.assignedHands ?? [])].map((s) => s.trim().toUpperCase()));
+  const immediate: LazySeatDescriptor[] = [];
+  const deferred: LazySeatDescriptor[] = [];
+  let eagerEstimatedSeconds = 0;
+  let lazyEstimatedSeconds = 0;
+
+  for (const seat of seats) {
+    const cost = seat.openCostSeconds ?? defaultCost;
+    eagerEstimatedSeconds += cost;
+    const isImmediate = seat.kind !== 'hand' || assignedUpper.has(seat.seatId.trim().toUpperCase());
+    if (isImmediate) {
+      immediate.push(seat);
+      lazyEstimatedSeconds += cost;
+    } else {
+      deferred.push(seat);
+    }
+  }
+  return { immediate, deferred, eagerEstimatedSeconds, lazyEstimatedSeconds };
+}
+
+/** Tracks deferred hand tabs after HQ promotion and opens each hand lazily on its first assignment. */
+export class LazySeatReopenRegistry {
+  private readonly deferredById = new Map<string, LazySeatDescriptor>();
+  private readonly openedIds = new Set<string>();
+
+  registerDeferred(seats: readonly LazySeatDescriptor[]): void {
+    for (const s of seats) {
+      const key = s.seatId.trim().toUpperCase();
+      if (!this.openedIds.has(key)) this.deferredById.set(key, s);
+    }
+  }
+
+  markOpened(seatId: string): void {
+    const key = seatId.trim().toUpperCase();
+    this.deferredById.delete(key);
+    this.openedIds.add(key);
+  }
+
+  isDeferred(seatId: string): boolean {
+    return this.deferredById.has(seatId.trim().toUpperCase());
+  }
+
+  isOpened(seatId: string): boolean {
+    return this.openedIds.has(seatId.trim().toUpperCase());
+  }
+
+  pendingCount(): number {
+    return this.deferredById.size;
+  }
+
+  async ensureOpenOnAssign<T>(
+    seatId: string,
+    openSeat: (seat: LazySeatDescriptor) => Promise<T> | T,
+  ): Promise<{ readonly opened: boolean; readonly alreadyOpen: boolean; readonly result?: T }> {
+    const key = seatId.trim().toUpperCase();
+    if (this.openedIds.has(key)) return { opened: false, alreadyOpen: true };
+    const descriptor = this.deferredById.get(key);
+    if (!descriptor) return { opened: false, alreadyOpen: false };
+    const result = await openSeat(descriptor);
+    this.deferredById.delete(key);
+    this.openedIds.add(key);
+    return { opened: true, alreadyOpen: false, result };
+  }
 }

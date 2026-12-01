@@ -1,0 +1,29 @@
+{
+  "id": "sim-world-memory-myelin",
+  "name": "Memory sim world: myelin usage-statistics device (recall and hit counts to m0-m4 grade)",
+  "audience": "internal",
+  "checklistCells": [
+    "SIM-WORLD-MEMORY"
+  ],
+  "implementation": [
+    "src/ux-sim/sim-world/memory/lifecycle-devices.ts"
+  ],
+  "tests": [
+    "src/ux-sim/sim-world/memory/lifecycle-devices.test.ts"
+  ],
+  "target": "Counts recalls through the production recall counter and asks the product for an m0-m4 grade and a failure path; reports the missing product API as a red reason (M14, M15).",
+  "inputs": [
+    "Recall hits per memory",
+    "Failure report"
+  ],
+  "observations": [
+    "recall_count",
+    "grade or no-grade-API"
+  ],
+  "entryCommands": [
+    "bun test src/ux-sim/sim-world/memory/lifecycle-devices.test.ts"
+  ],
+  "logsRecorded": "no",
+  "eventNames": [],
+  "recentUse": null
+}

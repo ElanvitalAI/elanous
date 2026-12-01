@@ -80,3 +80,41 @@ export function traceMemoryRecall(t: MemoryRecallTrace): void {
     });
   } catch { /* fail-soft */ }
 }
+
+/** One recall attempt as the quality row reads it: which cards entered the prompt, and how many of them were superseded. */
+export interface MemoryRecallQualityTurn {
+  readonly ids: readonly string[];
+  readonly stale: number;
+}
+
+/** RECALL-QUALITY-LIVE — hit ratio (attempts that recalled a card) ⊕ stale ratio (recalled cards a newer card superseded). */
+export interface MemoryRecallQuality {
+  store: MemoryTraceStore;
+  via: MemoryRecallVia;
+  seat?: string | null;
+  turns: number;
+  hitTurns: number;
+  hitRatio: number;
+  recalled: number;
+  stale: number;
+  staleRatio: number;
+}
+
+export function memoryRecallQuality(
+  input: { store: MemoryTraceStore; via: MemoryRecallVia; seat?: string | null; turns: readonly MemoryRecallQualityTurn[] },
+): MemoryRecallQuality {
+  const turns = input.turns.length;
+  const hitTurns = input.turns.filter(t => t.ids.length > 0).length;
+  const recalled = input.turns.reduce((n, t) => n + t.ids.length, 0);
+  const stale = input.turns.reduce((n, t) => n + t.stale, 0);
+  return {
+    store: input.store, via: input.via, ...(input.seat !== undefined ? { seat: input.seat } : {}),
+    turns, hitTurns, hitRatio: turns > 0 ? hitTurns / turns : 0,
+    recalled, stale, staleRatio: recalled > 0 ? stale / recalled : 0,
+  };
+}
+
+/** One `memory.recall quality` row over a batch of recall attempts (counts and ratios only, never names or bodies). Fail-soft. */
+export function traceMemoryRecallQuality(q: MemoryRecallQuality): void {
+  try { debug.log('memory.recall', 'quality', { ...q }, { level: 'info' }); } catch { /* fail-soft */ }
+}

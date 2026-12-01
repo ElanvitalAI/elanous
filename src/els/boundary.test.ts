@@ -103,6 +103,8 @@ const ELN_TO_ELS_BASELINE: Record<string, number> = {
   // src/cli/els-cli.ts — 유입 출처: #39452(핀 SSH 원격 호스트 갱신) · #39417(턴 경계 로컬 좌석탭 마이그레이션)
   'src/cli/els-cli.ts|../els/remote-update.js|static': 1,
   'src/cli/els-cli.ts|../els/update-all.js|static': 1,
+  // src/cli/els-cli.ts — UPDATE-ALL-GRAPH(대표 12-01): `els update-all` = 얇은 문 → graphs/triggers/els-update-all.yaml (엔진 직접 호출을 대체)
+  'src/cli/els-cli.ts|../els/update-all-graph-door.js|dynamic': 1,
   // src/dashboard/index.ts — 유입 출처: 11-18 기준선(SIDETAB-ONE-SPACE «지금의 경계»)
   'src/dashboard/index.ts|../els/child-producer.js|static': 1,
   'src/dashboard/index.ts|../els/server.js|static': 1,

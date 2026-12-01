@@ -1,0 +1,130 @@
+{
+  "id": "elanous-mail",
+  "name": "Elanous Mail",
+  "version": "1.0.0",
+  "description": "Shared seat-mail MCP inbox (mail_inbox, mail_ack, mail_reply, mail_post) and delta-only CLI hooks for agy, Claude Code, and codex with HMAC seat-token verification.",
+  "activationEvents": ["onRoute"],
+  "contributes": {
+    "aiTools": [
+      {
+        "name": "mail_inbox",
+        "description": "Read unread seat mail for the verified seat; auto-consumes informational messages and returns pending request items.",
+        "handler": "mcp:elanous-mail/mail_inbox",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "after": { "type": "integer", "minimum": 0 },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "kind": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "route": {
+          "triggers": ["받은편지함", "우편 확인", "mail inbox", "check mail"],
+          "examples": ["내 자리 미확인 우편 보여줘", "check unread seat mail"],
+          "sideEffects": "read-only",
+          "risk": "low",
+          "cost": "cheap",
+          "requiresConfirm": false
+        }
+      },
+      {
+        "name": "mail_ack",
+        "description": "Acknowledge a pending seat mail message and record a consumption receipt.",
+        "handler": "mcp:elanous-mail/mail_ack",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "messageId": { "type": "integer", "minimum": 1 },
+            "state": { "type": "string", "enum": ["accepted", "done", "rejected"] },
+            "reason": { "type": "string" }
+          },
+          "required": ["messageId"],
+          "additionalProperties": false
+        },
+        "route": {
+          "triggers": ["우편 확인 완료", "mail ack", "ack message"],
+          "examples": ["우편 #123 확인 처리해줘"],
+          "sideEffects": "mutating",
+          "risk": "low",
+          "cost": "cheap",
+          "requiresConfirm": false
+        }
+      },
+      {
+        "name": "mail_reply",
+        "description": "Reply to a received seat mail message and mark the original request done.",
+        "handler": "mcp:elanous-mail/mail_reply",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "replyTo": { "type": "integer", "minimum": 1 },
+            "body": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string" },
+            "done": { "type": "boolean" }
+          },
+          "required": ["replyTo", "body"],
+          "additionalProperties": false
+        },
+        "route": {
+          "triggers": ["우편 답장", "mail reply"],
+          "examples": ["우편 #123 에 완료 답장 보내줘"],
+          "sideEffects": "mutating",
+          "risk": "low",
+          "cost": "cheap",
+          "requiresConfirm": false
+        }
+      },
+      {
+        "name": "mail_post",
+        "description": "Post a new message from the verified seat to another seat.",
+        "handler": "mcp:elanous-mail/mail_post",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "to": { "type": "string", "minLength": 1 },
+            "body": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string" },
+            "intent": { "type": "string", "enum": ["request", "decision", "info", "alert"] },
+            "refs": { "type": "array", "items": { "type": "string" } },
+            "correlationId": { "type": "string" },
+            "replyTo": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["to", "body"],
+          "additionalProperties": false
+        },
+        "route": {
+          "triggers": ["우편 보내기", "mail post"],
+          "examples": ["DSP 에게 진행 보고 우편 보내줘"],
+          "sideEffects": "mutating",
+          "risk": "low",
+          "cost": "cheap",
+          "requiresConfirm": false
+        }
+      }
+    ]
+  },
+  "hooks": {
+    "PreInvocation": {
+      "runtime": "agy",
+      "action": "injectSteps.systemMessage",
+      "deltaOnly": true
+    },
+    "SessionStart": {
+      "runtime": ["claude-code", "codex"],
+      "action": "additionalContext",
+      "deltaOnly": true
+    },
+    "UserPromptSubmit": {
+      "runtime": ["claude-code", "codex"],
+      "action": "additionalContext",
+      "deltaOnly": true
+    },
+    "Stop": {
+      "runtime": ["agy", "claude-code", "codex"],
+      "action": "block-if-pending-request",
+      "repeatGuard": true
+    }
+  },
+  "capabilities": []
+}

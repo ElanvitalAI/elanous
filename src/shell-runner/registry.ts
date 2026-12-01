@@ -4,7 +4,7 @@
 // automatic policies:
 //
 //   1. auto-bg — a 'running' handle that is still alive after
-//      `backgroundAfterMs` (default 15_000, claude-code rule) flips
+//      `backgroundAfterMs` (default = the shell budget, SHELL-CLOCK-ONE) flips
 //      to 'backgrounded'. Surface managers subscribe and relocate
 //      the surface accordingly; the engine keeps running.
 //
@@ -41,9 +41,12 @@ import {
   type TerminalExposureSnapshot,
 } from '../terminal/posture.js';
 import { debug } from '../debug/log.js';
+import { createShellClockPolicy } from '../core-turn/capsule-policy.js';
+import { readUserConfigObject } from '../user-config/read.js';
+import { userConfigPath } from '../user-config.js';
 
 export interface ShellRegistryOpts {
-  /** Foreground → background auto-flip delay. Default 15_000ms. */
+  /** Foreground → background auto-flip delay. Default = the shell budget (graphs/policies/background-budget.yaml). */
   backgroundAfterMs?: number;
   /** Background handle hard-kill TTL. Default 300_000ms (5 min). */
   bgTtlMs?: number;
@@ -114,7 +117,11 @@ export interface ShellRegistry extends IShellRegistry {
 }
 
 export function createShellRegistry(opts: ShellRegistryOpts = {}): ShellRegistry {
-  const backgroundAfterMs = opts.backgroundAfterMs ?? DEFAULT_BACKGROUND_AFTER_MS;
+  // SHELL-CLOCK-ONE — the flip delay is the shell budget (graphs/policies/background-budget.yaml · `turn.shellSyncCapMs`),
+  // not a registry-owned 15s. Capsule-owned handles never arm this timer (the capsule is their one clock).
+  const backgroundAfterMs = opts.backgroundAfterMs ?? createShellClockPolicy(
+    () => readUserConfigObject(userConfigPath())?.turn, DEFAULT_BACKGROUND_AFTER_MS, undefined, () => {},
+  ).decide({ tool: 'RunShell', kind: 'shell' }).syncCapMs;
   const bgTtlMs = opts.bgTtlMs ?? DEFAULT_TIMEOUTS.bg;
   const settledTtlMs = opts.settledTtlMs ?? DEFAULT_SETTLED_TTL_MS;
   const now = opts.now ?? (() => Date.now());
@@ -198,7 +205,7 @@ export function createShellRegistry(opts: ShellRegistryOpts = {}): ShellRegistry
     entry.bgTtlTimer = null;
   };
 
-  const register = (handle: ShellHandle): void => {
+  const register = (handle: ShellHandle, registerOptions?: { capsuleOwnsBackground?: boolean }): void => {
     if (entries.has(handle.id)) return;
     const entry: Entry = {
       handle,
@@ -211,8 +218,9 @@ export function createShellRegistry(opts: ShellRegistryOpts = {}): ShellRegistry
     entries.set(handle.id, entry);
 
     // Foreground → bg auto-flip (skip bg/modal/vw modes that are
-    // already non-blocking UX-wise).
-    if (handle.mode === 'inline') {
+    // already non-blocking UX-wise). SHELL-CLOCK-ONE legacy fallback — expiry row in
+    // (graphs/policies/background-budget.yaml `legacy_fallbacks`): only inline handles no capsule owns.
+    if (handle.mode === 'inline' && !registerOptions?.capsuleOwnsBackground && Number.isFinite(backgroundAfterMs)) {
       entry.autoBgTimer = sched.setTimeout(() => {
         if (handle.status === 'running') {
           handle.background();

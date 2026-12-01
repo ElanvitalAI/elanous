@@ -64,31 +64,6 @@ export const ACP_BACKENDS: Record<string, AcpBackendSpec> = {
     // This adapter pins @agentclientprotocol/sdk@1.5.0; match our SDK pin.
     npmVersion: '0.81.2',
   },
-  gemini: {
-    id: 'gemini',
-    label: 'Google Gemini',
-    // Gemini's CLI serves dual-purpose (interactive chat + ACP
-    // agent) — the --experimental-acp flag toggles ACP mode on
-    // stdio, matching zed's invocation (agent_servers/src/acp.rs
-    // strips the flag during auth terminal spawns).
-    command: 'gemini',
-    args: ['--experimental-acp'],
-    npmPackage: '@google/gemini-cli',
-    npmVersion: '0.38.0',
-    // ⛔⭐ 2026-08-19 라이브 «확증» — 이 문면은 더 이상 「관측」이 아니라 «재현되는 사실»이다.
-    //   `gemini -p "…"` ⇒ IneligibleTierError · ineligibleTiers=[{ reasonCode:'UNSUPPORTED_CLIENT',
-    //     tierId:'free-tier', tierName:'Gemini Code Assist for individuals' }]
-    //   ⚠️ 그런데 «인증만» 보면 산다 — cloudcode-pa.googleapis.com:loadCodeAssist 가 HTTP 200.
-    //     ⇒ 200 을 보고 「된다」고 읽지 마라. 「인증이 산다」와 「쓸 수 있다」는 다른 값이다.
-    //   ⛔ 그리고 Antigravity CLI(`agy`)는 ACP 를 «안 낸다»(바이너리 문자열 0건) — 그래서 이 자리를
-    //     agy 로 «바꿀 수도 없다». PTY backend 쪽만 agy 로 옮겼다(agent-mission/driver.ts).
-    //   🔵 재개 조건: zed ACP 레지스트리에 Antigravity 가 등재되면 이 항목을 다시 연다.
-    //   📄 내부 문서 `RFC-gemini-to-antigravity-cli-migration-2026-08-18` §2b·§4e-0
-    unsupportedReason:
-      'Confirmed live 2026-08-19 (first observed 2026-08-12): gemini-cli is rejected with '
-      + 'IneligibleTierError (free-tier UNSUPPORTED_CLIENT). Antigravity CLI (agy) replaces it but does '
-      + 'NOT speak ACP, so this ACP entry has no successor yet — use the PTY backend (--backend gemini) instead.',
-  },
   'codex-app-server': {
     id: 'codex-app-server',
     label: 'OpenAI Codex (app-server RPC)',
@@ -158,7 +133,6 @@ export const ACP_BACKEND_ALIASES: Readonly<Record<string, string>> = {
   codex: 'codex-app-server',
   cx: 'codex-app-server',
   cas: 'codex-app-server',
-  gm: 'gemini',
 };
 
 /** Resolve a friendly alias to the canonical backend id (id-through when

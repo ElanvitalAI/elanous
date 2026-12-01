@@ -1,0 +1,21 @@
+# Tick shim for the loop agent gate-desk (GATE-DESK 2b · LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6). The trigger — wake
+# (condition: the desk's events ⊕ capacity ledger change, at least every minute) · failure · owner (OP) · goal (last-tick.json) — is
+# defined ONLY in graphs/loop-agents/gate-desk/agent.yaml `wake:`; the trigger registry builds it from there (src/loop-agent/v3/
+# agent-trigger.ts). This file only names the agent and runs one tick through the shared door (`eln loop agent gate-desk tick` →
+# node kind gate-desk.scale: demand → scale request rows only). The job dispatch stays graphs/triggers/gate-desk.yaml. Do not add
+# loop.trigger here.
+graph_id: gate-desk-agent
+version: 1
+loop:
+  from_agent: gate-desk
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:gate-desk-agent-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

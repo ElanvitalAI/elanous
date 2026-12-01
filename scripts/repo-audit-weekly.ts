@@ -20,9 +20,17 @@ export type ChildRunner = (path: string, args: readonly string[]) => ChildResult
 
 const ROOT = join(import.meta.dir, '..');
 export function today(clock = new Date()): string { return clock.toISOString().slice(0, 10); }
-export function runChild(path: string, args: readonly string[]): ChildResult {
-  const child = spawnSync(process.execPath, [join(ROOT, path), ...args], { cwd: ROOT, encoding: 'utf8' });
+export function runChildInRepo(path: string, args: readonly string[], repoRoot: string): ChildResult {
+  const child = spawnSync(process.execPath, [join(repoRoot, path), ...args], { cwd: repoRoot, encoding: 'utf8' });
   return { status: child.status, signal: child.signal, stdout: child.stdout ?? '', stderr: child.stderr ?? '', ...(child.error ? { error: child.error.message } : {}) };
+}
+export function runChild(path: string, args: readonly string[]): ChildResult {
+  return runChildInRepo(path, args, ROOT);
+}
+export function parseRepoRootArg(argv: readonly string[], fallback: string = ROOT): string {
+  const idx = argv.indexOf('--repo');
+  const candidate = idx >= 0 ? argv[idx + 1]?.trim() : undefined;
+  return candidate ? candidate : fallback;
 }
 function compact(value: string): string { return value.replace(/\s+/g, ' ').trim(); }
 
@@ -101,4 +109,12 @@ export function selfCheck(write: (line: string) => void = console.log): number {
   return pass ? 0 : 1;
 }
 
-if (import.meta.main) process.exit(process.argv.includes('--self-check') ? selfCheck() : (runWeeklyAudit().some(result => result.failed) ? 1 : 0));
+if (import.meta.main) {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--self-check')) {
+    process.exit(selfCheck());
+  }
+  const repoRoot = parseRepoRootArg(argv);
+  const summaries = runWeeklyAudit((path, args) => runChildInRepo(path, args, repoRoot));
+  process.exit(summaries.some(result => result.failed) ? 1 : 0);
+}

@@ -10,7 +10,7 @@
 // A: nodes = in-progress features (a claimed cell · a hand's worktree · an open PR · a ready head · a queued head), each with
 //    the file set of the strongest evidence it has reached; edges = what two nodes share (concept < file < symbol < real
 //    conflict) weighted by both stages × the kind × both nodes' liveness (kit/pin-liveness). Levels and actions come from
-//    policy.yaml; every action has one owner (hand steward · train manager). Nothing is stored: the map is recomputed from
+//    policy.yaml; every action has one owner (DSP · train manager). Nothing is stored: the map is recomputed from
 //    the ledgers on every call (`buildOverlapMap` is pure · src/kit/feature-overlap/live.ts reads the ledgers and git).
 //
 // 세 얼굴: 관측 = `eln land overlap` (pair · stages · weight · basis · next action) ⊕ the fed snapshot line «강한 겹침 N 쌍» ⊕ the
@@ -37,6 +37,12 @@ export interface OverlapPolicy {
   readonly levelMin: Readonly<Record<Level, number>>;
   readonly noticeSeverity: string; readonly clashSeverity: string; readonly noticeClockMin: number;
   readonly maxNodes: number; readonly mergeTreePairsMax: number; readonly symbolHeadsMax: number; readonly fetchHeadsMax: number; readonly gitTimeoutMs: number;
+  /** HOT-FILE-SPLIT-FROM-OVERLAP (hot-split.ts) — when a file hot day after day becomes a split refactor cell */
+  readonly hotFileSplit: HotFileSplitPolicy;
+}
+export interface HotFileSplitPolicy {
+  readonly windowDays: number; readonly levels: readonly Level[]; readonly minWeightSum: number; readonly minDays: number; readonly minPairs: number;
+  readonly owner: string; readonly priority: 'P0' | 'P1' | 'P2'; readonly maxCellsPerTick: number;
 }
 export const OVERLAP_POLICY_PATH = join(import.meta.dir, 'policy.yaml');
 
@@ -56,6 +62,22 @@ export function parseOverlapPolicy(text: string): OverlapPolicy {
     noticeSeverity: word(y.notice_severity, 'notice_severity'), clashSeverity: word(y.clash_severity, 'clash_severity'), noticeClockMin: pos(y.notice_clock_min, 'notice_clock_min'),
     maxNodes: pos(y.max_nodes, 'max_nodes'), mergeTreePairsMax: pos(y.merge_tree_pairs_max, 'merge_tree_pairs_max'), symbolHeadsMax: pos(y.symbol_heads_max, 'symbol_heads_max'),
     fetchHeadsMax: pos(y.fetch_heads_max, 'fetch_heads_max'), gitTimeoutMs: pos(y.git_timeout_ms, 'git_timeout_ms'),
+    hotFileSplit: parseHotFileSplit(y.hot_file_split, pos, word),
+  };
+}
+function parseHotFileSplit(v: unknown, pos: (v: unknown, k: string) => number, word: (v: unknown, k: string) => string): HotFileSplitPolicy {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('feature-overlap policy: hot_file_split required');
+  const h = v as Record<string, unknown>;
+  const k = (x: string) => `hot_file_split.${x}`;
+  const int = (x: unknown, key: string): number => { const n = pos(x, key); if (!Number.isInteger(n)) throw new Error(`feature-overlap policy: ${key} must be a whole number`); return n; };
+  const levels = h.levels;
+  if (!Array.isArray(levels) || !levels.length || levels.some(l => l !== 'medium' && l !== 'strong')) throw new Error(`feature-overlap policy: ${k('levels')} must list medium and/or strong`);
+  const priority = word(h.priority, k('priority'));
+  if (priority !== 'P0' && priority !== 'P1' && priority !== 'P2') throw new Error(`feature-overlap policy: ${k('priority')} must be P0|P1|P2`);
+  return {
+    windowDays: int(h.window_days, k('window_days')), levels: [...new Set(levels as Level[])], minWeightSum: pos(h.min_weight_sum, k('min_weight_sum')),
+    minDays: int(h.min_days, k('min_days')), minPairs: int(h.min_pairs, k('min_pairs')), owner: word(h.owner, k('owner')), priority,
+    maxCellsPerTick: int(h.max_cells_per_tick, k('max_cells_per_tick')),
   };
 }
 export function loadOverlapPolicy(path = OVERLAP_POLICY_PATH): OverlapPolicy { return parseOverlapPolicy(readFileSync(path, 'utf8')); }
@@ -115,8 +137,8 @@ export function mergeNodes(nodes: readonly FeatureNode[]): FeatureNode[] {
  *  해결될 일 아님»: the structural moves (claim bundling · WIP limit per hot area · early smart merge · coupling refactor cells)
  *  come in the next PRs. */
 export type NextAction = 'bundle-at-claim' | 'record-only' | 'serialize' | 'clash-card';
-export const ACTION_OWNER: Readonly<Record<NextAction | 'abandon', 'hand-steward' | 'train-manager'>> = {
-  'bundle-at-claim': 'hand-steward', 'record-only': 'train-manager', serialize: 'train-manager', 'clash-card': 'train-manager', abandon: 'train-manager',
+export const ACTION_OWNER: Readonly<Record<NextAction | 'abandon', 'dsp' | 'train-manager'>> = {
+  'bundle-at-claim': 'dsp', 'record-only': 'train-manager', serialize: 'train-manager', 'clash-card': 'train-manager', abandon: 'train-manager',
 };
 
 export interface OverlapEdge {
@@ -200,7 +222,7 @@ export function buildOverlapMap(input: readonly FeatureNode[], policy: OverlapPo
   return { at: new Date(nowMs).toISOString(), nodes: kept, edges, suspects, ended };
 }
 
-// ── readers (the hand steward · kit/feature-map · fed snapshot) ────────────────────────────────────────────────────────
+// ── readers (DSP · kit/feature-map · fed snapshot) ────────────────────────────────────────────────────────
 
 /** The PR numbers that overlap `pr` (any level), strongest first — the seam kit/feature-map's `overlapPeers(pr)` reads. */
 export function overlapPeersOf(map: OverlapMap, pr: number): number[] {
@@ -215,7 +237,7 @@ export function overlapPeersOf(map: OverlapMap, pr: number): number[] {
   return out;
 }
 
-/** The weak edges a claim of `cell` would join — FEATURE-OVERLAP-AT-CLAIM (the hand steward bundles or orders them · next PR). */
+/** The weak edges a claim of `cell` would join — FEATURE-OVERLAP-AT-CLAIM (DSP bundles or orders them · next PR). */
 export function claimOverlaps(map: OverlapMap, cell: string): OverlapEdge[] {
   const ids = new Set(map.nodes.filter(n => n.cell === cell).map(n => n.id));
   return map.edges.filter(e => ids.has(e.a) || ids.has(e.b));

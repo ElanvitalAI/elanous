@@ -3,9 +3,9 @@
 // daily budget binds (credit level L2 → safety credits_deny), and the credit-pace ledger the rotation reads moves.
 // Live 11-27 19:40: «no guardian state yet (all L0 · normal)» and credit-pace todaySpent 0 while ~1000 credit calls ran.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { resetLlmAccountPackCache } from '../kit/resource-facts/llm-accounts.js';
 import { latestState, llmAccountDecision, readLlmPolicyEvents, resetAppliedBeats, resetLlmDecisionCache } from '../kit/resource-facts/llm-decide.js';
 import { creditPaceStatus } from '../budget/codex-credit-pace.js';
@@ -14,8 +14,10 @@ import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView } from './body.js';
 import { livePulseDeps, runResidentPulse, type PulseDeps } from './pulse.js';
 import type { FuelPhasePorts } from './fuel-phase-run.js';
+import { llmAccountsViewYaml } from '../kit/resource-facts/llm-pack.js';
 
-const REPO_PACK = resolve(import.meta.dir, '../../graphs/policies/llm-accounts.yaml');
+// LLM-ROUTING-POLICY-PACK: the repo pack = graphs/policies/llm/ — its llm-accounts view as one scratch file
+const REPO_PACK_TEXT = (): string => llmAccountsViewYaml();
 const ENV = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_STATE_DIR'] as const;
 const saved: Record<string, string | undefined> = {};
 let dir = '';
@@ -25,7 +27,7 @@ function rng(seed: number): () => number { let a = seed >>> 0; return () => { a 
 beforeEach(() => {
   for (const k of ENV) saved[k] = process.env[k];
   dir = mkdtempSync(join(tmpdir(), 'fuel-pulse-metering-'));
-  copyFileSync(REPO_PACK, join(dir, 'pack.yaml'));
+  writeFileSync(join(dir, 'pack.yaml'), REPO_PACK_TEXT());
   process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'pack.yaml');
   process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(dir, 'overlay.yaml');
   process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');

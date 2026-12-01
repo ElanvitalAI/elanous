@@ -24,22 +24,19 @@ printf 'ELS_UPDATE_ALL_RESULT={"ok":true,"desired":"aaaaaaaaaaaaaaaaaaaaaaaaaaaa
     const fixture = join(dir, 'fixture.ts');
     const source = join(import.meta.dir, 'els-cli.ts');
     const hosts = join(import.meta.dir, '../els/hosts.ts');
-    const update = join(import.meta.dir, '../els/update-all.ts');
     writeFileSync(fixture, `
 import { mock } from 'bun:test';
 import { Command } from ${JSON.stringify(join(import.meta.dir, '../../node_modules/commander/index.js'))};
 const host = { name: 'fixture', baseUrl: 'http://127.0.0.1:18793', update: { sshTarget: 'test@127.0.0.1', knownHostsFile: ${JSON.stringify(known)}, catchUpSeat: 'TC' } };
 const originalHosts = await import(${JSON.stringify(hosts)});
 mock.module(${JSON.stringify(hosts)}, () => ({ ...originalHosts, loadHostRegistry: () => ({ hosts: [host], rejected: [] }), registeredHostAtExecution: () => host }));
-mock.module(${JSON.stringify(update)}, () => ({ updateResultsTable: () => 'fixture table', updateSummary: () => 'fixture summary', updateInstallProgress: () => 'fixture install', updatePreview: () => 'fixture preview', updateAllElsTabs: async (deps) => {
-  try { await deps.list(); } catch {} // list sets the registry snapshot; no live host is needed.
-  const result = await deps.remoteUpdate(host, [], 'a'.repeat(40));
-  return { ok: true, rows: result.panes };
-} }));
-const { registerElsCommands } = await import(${JSON.stringify(source)});
-const program = new Command();
-registerElsCommands(program);
-await program.parseAsync(['node', 'test', 'side', 'update-all']);
+// UPDATE-ALL-GRAPH: «side update-all» is now a door to the graph; the remote transport lives in the live engine ports the
+// graph's remote node uses (buildUpdateAllDeps) — this fixture drives exactly that port.
+const { buildUpdateAllDeps } = await import(${JSON.stringify(source)});
+const deps = buildUpdateAllDeps({ sender: () => 'OP', progress: () => {} });
+try { await deps.list(); } catch {} // list sets the registry snapshot; no live host is needed.
+try { await deps.remoteUpdate(host, [], 'a'.repeat(40)); }
+catch (error) { process.stderr.write('els update-all: ' + (error instanceof Error ? error.message : String(error)) + '\\n'); process.exitCode = 1; }
 `);
     const result = spawnSync(process.execPath, [fixture], {
       cwd: join(import.meta.dir, '../..'), encoding: 'utf8', timeout: 15000,

@@ -3,8 +3,12 @@
 // pure `pickHost` (least load/ncpu, local before paid). Lease availability: a host whose active host slot leases reached
 // its RES capacity row is treated as reserved. A host marked unhealthy / reserved / declared off / paid-not-approved in the
 // registry or the policy file disappears from every caller without a code change.
-import { pickHost as guardianPick, probeHost, type HostProbe } from '../../guardian-agent/hosts.js';
+import { probeHost, type HostProbe } from '../../guardian-agent/hosts.js';
 import { resourceFacts } from './facts.js';
+import {
+  liveHostSpreadPolicy, liveHostSpreadState, pickHostWithSpread, recordHostDispatch,
+  type HostSpreadCandidate, type SpreadPolicy,
+} from './host-spread.js';
 import type { HostFact, HostRole, ResourceFacts } from './types.js';
 
 export const ROUTE_PURPOSES = ['pregate', 'full-gate', 'tsc', 'test-run', 'ta-launch', 'hand-placement', 'review', 'burst'] as const;
@@ -67,6 +71,18 @@ export interface PickOptions {
   readonly probe?: (host: string) => HostProbe;
   /** Lease-full hosts override; default = live ledger read. */
   readonly leaseFull?: ReadonlySet<string>;
+  /** PREGATE-HOST-SPREAD: active/in-flight job counts per host (override for tests; default = live RES + dispatch ledger). */
+  readonly inflight?: Readonly<Record<string, number>>;
+  /** PREGATE-HOST-SPREAD: measured per-host slot capacities (override for tests; default = live RES ledger). */
+  readonly capacities?: Readonly<Record<string, number>>;
+  /** PREGATE-HOST-SPREAD: spread policy override (default = graphs/policies/pregate-host-spread.yaml). */
+  readonly spreadPolicy?: SpreadPolicy;
+  /** State root for burst dispatch ledger (default = effectiveInstanceRoot when live). */
+  readonly stateRoot?: string;
+  /** Record chosen host into burst dispatch ledger so concurrent picks spread (default = true when live). */
+  readonly recordDispatch?: boolean;
+  /** Clock override (tests). */
+  readonly nowMs?: number;
 }
 
 export interface PickResult {
@@ -79,7 +95,7 @@ export interface PickResult {
   readonly warnings: readonly string[];
 }
 
-/** Pick one host for a purpose: facts → candidates → live probe → guardian pick. Never throws. */
+/** Pick one host for a purpose: facts → candidates → live probe → load/capacity/in-flight spread. Never throws. */
 export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickResult {
   const facts = opts.facts ?? resourceFacts();
   const ex = new Set((opts.exclude ?? []).map(h => h.toLowerCase()));
@@ -90,9 +106,21 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
     const e = eligibility(f, purpose);
     if (e.ok) cands.push(f); else skipped.push({ host: f.host, why: e.why });
   }
-  const leaseFull = opts.leaseFull ?? leaseFullHosts();
+  const policy = opts.spreadPolicy ?? liveHostSpreadPolicy();
+  const isLive = !opts.probe || opts.stateRoot !== undefined;
+  const liveState = isLive
+    ? liveHostSpreadState({
+        ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}),
+        purpose,
+        windowSec: policy.dispatchWindowSec,
+        ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+      })
+    : { capacities: {}, inflight: {}, leaseFull: new Set<string>() };
+  const leaseFull = opts.leaseFull ?? (isLive ? liveState.leaseFull : leaseFullHosts());
+  const inflightMap = opts.inflight ?? liveState.inflight;
+  const capMap = opts.capacities ?? liveState.capacities;
   const probe = opts.probe ?? probeHost;
-  const probes: HostProbe[] = cands.map(f => {
+  const spreadCandidates: HostSpreadCandidate[] = cands.map(f => {
     let p: HostProbe;
     try { p = probe(f.host); } catch (e) { p = { host: f.host, reachable: false, load1: null, ncpu: null, why: (e as Error).message }; }
     const ncpu = p.ncpu ?? f.ncpu;
@@ -100,14 +128,31 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
     if (tooSmall) skipped.push({ host: f.host, why: `free cpu ${(ncpu! - p.load1!).toFixed(1)} < need ${opts.needCpu}` });
     if (leaseFull.has(f.host)) skipped.push({ host: f.host, why: 'host leases at capacity' });
     if (!p.reachable) skipped.push({ host: f.host, why: `unreachable${p.why ? ` (${p.why})` : ''}` });
-    return { ...p, ncpu, paid: f.paid, reserved: tooSmall || leaseFull.has(f.host) };
+    return {
+      host: f.host,
+      roles: f.roles,
+      paid: f.paid,
+      hq: f.hq,
+      reachable: p.reachable,
+      reserved: tooSmall || leaseFull.has(f.host),
+      load1: p.load1,
+      ncpu,
+      inflight: inflightMap[f.host] ?? 0,
+      capacity: capMap[f.host] ?? null,
+      priority: f.priority,
+    };
   });
-  // Priority breaks ties: guardianPick keeps candidate order among equal ratios, and cands are already priority-sorted.
-  // Paid approval was decided by `eligibility` above (an approved VM is a candidate); guardianPick still ranks local first.
-  const g = guardianPick(probes, { allowPaid: true });
+  const g = pickHostWithSpread(spreadCandidates, purpose, policy);
+  const shouldRecord = opts.recordDispatch ?? isLive;
+  if (g.host && shouldRecord) {
+    recordHostDispatch(g.host, purpose, {
+      ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}),
+      ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+    });
+  }
   return {
     purpose, host: g.host, why: g.host ? g.why : `no host for ${purpose}: ${skipped.map(s => `${s.host}:${s.why}`).join(' · ') || 'no candidates'}`,
-    candidates: cands.map(f => f.host), skipped, ranked: g.ranked, warnings: facts.warnings,
+    candidates: cands.map(f => f.host), skipped, ranked: g.ranked.map(x => ({ host: x.host, ratio: x.ratio })), warnings: facts.warnings,
   };
 }
 

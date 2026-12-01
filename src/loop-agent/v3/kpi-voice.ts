@@ -77,6 +77,8 @@ export interface KpiVoiceIn {
   readonly router?: Router | null;
   channel(line: string): void;
   report?(key: string, to: string, body: string): void;
+  /** RECIPE-REACH — the recipe line for a breach text ('' = none) · rides the L0 card (kit/recipe-book/live · absent = no line). */
+  recipe?(text: string): string;
 }
 export interface KpiVoiceChoice { key: string; action: string; to: string; why: string; judgedBy: Choice['judgedBy']; fallback?: string }
 export interface KpiVoiceOut { readonly breaches: KpiBreach[]; readonly posted: string[]; readonly choices: KpiVoiceChoice[]; readonly cursor: Record<string, string> }
@@ -95,7 +97,9 @@ export async function runKpiVoice(i: KpiVoiceIn): Promise<KpiVoiceOut> {
     const row = { intent: `breach:${b.key}`, key: `${b.key}:${at}`, kpi: b.kpi, base: b.value };
     if (ch) choices.push({ key: b.key, action, to: ch.to, why: ch.why, judgedBy: ch.judgedBy, ...(ch.fallback ? { fallback: ch.fallback } : {}) });
     if (action === 'l0-card') {
-      const body = fillTemplate(i.voice.l0Card ?? '{breach}', { ...i.metrics, breach: b.line, to: ch!.to, why: ch!.why, time: at.slice(11, 16) });
+      const card = fillTemplate(i.voice.l0Card ?? '{breach}', { ...i.metrics, breach: b.line, to: ch!.to, why: ch!.why, time: at.slice(11, 16) });
+      let recipe = ''; try { recipe = i.recipe?.(`${b.kpi} ${b.line}`) ?? ''; } catch { recipe = ''; }
+      const body = recipe ? `${card}\n${recipe}` : card;
       try { i.report?.(`${i.agent}-v3:${b.key}:${at.slice(0, 13)}`, ch!.to, body); } catch { /* fail-open */ }
       i.smart!.record({ ...row, action, to: ch!.to });
       continue;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-LAYOUT-API": {
+      "expect": "green",
+      "greenSince": "2026-12-01 ELS-LAYOUT-API (this PR)",
+      "reason": "Declarative YAML/JSON 3-region split + floating overlay layout controlled via external MCP calls (apply, resizeSplit, moveResizeOverlay, snapshot) renders exact PTY frame snapshots across 5 seeds on legacy+graph engines"
+    }
+  }
+}

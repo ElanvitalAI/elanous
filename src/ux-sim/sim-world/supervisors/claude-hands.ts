@@ -11,9 +11,7 @@
 //                       no sample → 1 · under pace → +1 · over pace → −1 · near the limit → 0 · overage → 0 · window full → 0 ·
 //                       five_hour hold · stale → hold (0 → resample) · a stop whose window reset → resample · max 4
 // Literal expectations (OPS-RULES 11) · placeholder seats only · LLM 0 · no ssh · no mail. Seeds move only noise, never a verdict.
-import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import type { Fact } from '../../../fed-state/ledger.js';
 import { claimUsage, handUsageEvents, workEventFact } from '../../../fed-state/work-event.js';
 import {
@@ -22,10 +20,11 @@ import {
 } from '../../../kit/claude-hands/index.js';
 import { loadSeatRoles, seatRuleOf } from '../../../kit/seat-area/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { llmPackView } from '../../../kit/resource-facts/llm-pack.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
-export const policy: ClaudeHandsPolicy = parseClaudeHandsPolicy(parse(readFileSync(join(repo, 'graphs/policies/claude-hands.yaml'), 'utf8')));
+export const policy: ClaudeHandsPolicy = parseClaudeHandsPolicy(llmPackView('claude-hands'));
 const MIN = 60_000; // not-policy: one minute in ms (scenario clock unit)
 const H = 60 * MIN; // not-policy: one hour in ms (scenario clock unit)
 

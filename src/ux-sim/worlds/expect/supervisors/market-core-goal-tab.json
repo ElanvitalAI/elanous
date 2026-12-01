@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MARKET-CORE-GOAL-TAB-FIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MARKET-CORE-GOAL-TAB",
+      "reason": "Member space Goal tab compiles one-line goals to TA graphs for all 5 deliverables (pr, doc, research, ops-action, content), emits evidence and approval cards, and completes pilot runs with 0 external effects across 5 seeds x legacy+graph"
+    }
+  }
+}

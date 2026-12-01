@@ -11,7 +11,7 @@
 //    RES; idle hands > 4 h → propose scale-down; no local headroom → escalate a paid VM start to OP (never started here).
 import { pickHost, ratio, isPaid, type HostProbe } from './hosts.js';
 import { gp } from './def.js';
-import { planReap, type Proc, type ReapCandidate, type Registration } from './reaper.js';
+import { planReap, type Proc, type ReapCandidate, type Registration } from '../kit/reap/index.js';
 import { fixed, kpiBreached, type KpiTarget } from '../kit/kpi/index.js';
 import type { ButlerLevel, ButlerMemory, Case } from '../judge-butler/memory.js';
 

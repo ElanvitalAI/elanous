@@ -38,7 +38,7 @@ describe('policy file', () => {
   });
   test('a refused table turns the door off', () => {
     expect(upwardMailPolicyFrom({ version: 2 })).toBeNull();
-    expect(upwardMailPolicyFrom({ version: 1, hq: 'OP', hands: { fallback: 'HAND-STEWARD' }, sub_coordinator: { status_kinds: ['status'] } })).toBeNull();
+    expect(upwardMailPolicyFrom({ version: 1, hq: 'OP', hands: { fallback: 'DSP' }, sub_coordinator: { status_kinds: ['status'] } })).toBeNull();
   });
 });
 
@@ -53,7 +53,7 @@ describe('① a hand to the HQ', () => {
     expect(upwardRoute(policy, { from: 'TC-H-1', to: 'OP', body: 'done', kind: 'info' }, look())).toMatchObject({ action: 'coordinator', to: 'TC' });
     expect(upwardRoute(policy, { from: 'JUD-1', to: 'OP', body: 'verdict', kind: 'report' }, look())).toMatchObject({ action: 'coordinator', to: 'JUD' });
   });
-  test('a shared-pool hand without a cell goes to DSP (the dispatcher · was HAND-STEWARD)', () => {
+  test('a shared-pool hand without a cell goes to DSP (the dispatcher)', () => {
     expect(upwardRoute(policy, { from: 'HAND-13', to: 'OP', body: 'idle', kind: 'status' }, look())).toMatchObject({ action: 'coordinator', to: 'DSP' });
   });
   test('urgent mail and an answer to the HQ go straight up', () => {

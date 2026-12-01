@@ -1,0 +1,45 @@
+graph_id: vm-roster
+version: 1
+# CLOUD-VM-ROSTER (0.4.2 · 대표 12-01 07:1x) — gcp3 ran 153 h with 0 work (~$206) because nobody looked at «running VM without a lease».
+# KPI-OWNERS: 수호자 임대관(lease) — its agent.yaml supervises: names this graph back.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Cloud VM roster watch — ownerless 15m · lease expired · idle 30m → stop
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every running non-protected cloud VM must hold a lease in RES/graph-state/leases.json (the res-burst-lease ledger).
+    No lease and no work for ownerless_min, an expired lease, or idle_min without a work signal stops it through the RES
+    actuator (cloud-vm.sh --apply · meter ledger · PROTECT refused) and raises one guardian incident (kit/incident).
+    No lease but work = warn only. A VM outside the host table = warn only. Exceptions only as a lease
+    (eln res lease adopt <host> --ends-at … --reason "keep: …"). Every number lives in graphs/policies/vm-roster.yaml.
+    Report = «클라우드 오늘 $N (VM별)» from 10-minute samples · over the daily cap = one incident a day.
+  owner: OP
+  trigger:
+    cron: '*/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/vm-roster/last-report.json'
+  failure:
+    goal_deadline_min: 35
+    max_attempts: 1
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/vm-roster'
+  cutover_after: 0
+entry_node: collect
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: collect, kind: agent, recipe: 'cmd:res-roster-collect', max_visits: 1 }
+  - { node_id: judge, kind: agent, recipe: 'cmd:res-roster-judge', max_visits: 1 }
+  - { node_id: stop, kind: agent, recipe: 'cmd:res-roster-stop', max_visits: 1 }
+  - { node_id: report, kind: agent, recipe: 'cmd:res-roster-report', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: collect, on: outcome, map: { ok: judge, fail: failed, error: failed } }
+  - { from: judge, on: outcome, map: { stop: stop, none: report, fail: failed, error: failed } }
+  - { from: stop, on: outcome, map: { ok: report, shadow: report, fail: report, error: report } }
+  - { from: report, on: outcome, map: { ok: done, fail: failed, error: failed } }

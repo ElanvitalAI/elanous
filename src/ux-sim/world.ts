@@ -1,4 +1,5 @@
-import { accessSync, chmodSync, constants as fsConstants, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants as fsConstants, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
@@ -48,7 +49,7 @@ import { createAppActions, handleAppActionRequest } from '../nexus/apps/app-acti
 import { loadNexusAppHost } from '../nexus/apps/app-host.js';
 import { runWorldChaosSchedule, type WorldChaosAction, type WorldChaosRun, type WorldChaosScheduledEvent } from './world-chaos-runtime.js';
 import { createWorldHostChaosController } from './world-host-chaos.js';
-import { createSimWorld, destroySimWorld, listSimWorlds } from './world-store.js';
+import { createSimWorld, destroySimWorld, listSimWorlds, resolvePhysicalTestRoot } from './world-store.js';
 import { applyDeviceFidelity } from './device-fidelity.js';
 import { recordSimWorldCoverage } from './sim-coverage.js';
 import { createPodReuseResidueFaultFixture } from './fault-pod-reuse-residue.js';
@@ -762,7 +763,7 @@ export function parseSimWorld(source: string): SimWorldSpec {
 export async function createWorld(worldFile: string): Promise<SimWorld> {
   const testRoot = getTestStateRoot();
   if (!testRoot) throw new Error('sim worlds require an explicit --test universe');
-  const physicalTestRoot = realpathSync(resolve(testRoot));
+  const physicalTestRoot = resolvePhysicalTestRoot(resolve(testRoot), true)!;
   const spec = parseSimWorld(readFileSync(resolve(worldFile), 'utf8'));
   assembleWorld({ spec });
   const simRoot = join(physicalTestRoot, 'sim');
@@ -2210,9 +2211,30 @@ function linuxNetworkSandbox(testRoot: string, cwd: string): { command: string; 
   throw new Error('network-zero simulation requires a usable Linux unshare -rn or bwrap --unshare-net; refusing to execute without OS network isolation');
 }
 
+// ELN-TUI-ELSCONTROL-TOOL — a sim-world fake device that must be a real unix-socket server (the els control door: the
+// product dials <dir>/ctl.sock itself) binds it in a dir made by simWorldUnixSocketDir(). On darwin `(deny network*)` also
+// denies unix-socket bind/connect, so `sim world run els` reported such scenes infra-error while the inline test passed.
+// The darwin profile re-allows unix sockets under those dirs only — IP stays denied and every other host socket
+// (the live els / daemon sockets) stays unreachable.
+export const SIM_WORLD_UNIX_SOCKET_DIR_PREFIX = 'elanous-simsock-';
+
+/** A fresh dir for a sim-world fake device's unix socket(s), reachable from inside the darwin network-zero sandbox. */
+export function simWorldUnixSocketDir(label: string): string {
+  return mkdtempSync(join(tmpdir(), `${SIM_WORLD_UNIX_SOCKET_DIR_PREFIX}${label}-`));
+}
+
+/** The darwin sandbox-exec profile: network-zero except unix sockets under simWorldUnixSocketDir() dirs. */
+export function darwinNetworkZeroProfile(osTmpdir: string = tmpdir()): string {
+  let root = osTmpdir;
+  try { root = realpathSync(osTmpdir); } catch { /* keep the given path; the allowance then simply matches nothing */ }
+  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/"/g, '\\"');
+  const dirs = `(regex #"^${escaped}/${SIM_WORLD_UNIX_SOCKET_DIR_PREFIX}[^/]+/")`;
+  return `(version 1)(allow default)(deny network*)(allow network-bind network-inbound (local unix-socket ${dirs}))(allow network-outbound (remote unix-socket ${dirs}))`;
+}
+
 /** OS network-zero wrapper for scripts/sim-world-runner.ts; the caller appends the runner path. Shared with the sim-world kernel. */
 export function sandboxedRunnerCommand(testRoot: string, cwd: string): { command: string; args: string[] } {
-  if (process.platform === 'darwin') return { command: '/usr/bin/sandbox-exec', args: ['-p', '(version 1)(allow default)(deny network*)', process.execPath] };
+  if (process.platform === 'darwin') return { command: '/usr/bin/sandbox-exec', args: ['-p', darwinNetworkZeroProfile(), process.execPath] };
   if (process.platform === 'linux') return linuxNetworkSandbox(testRoot, cwd);
   throw new Error(`network-zero simulation has no supported OS sandbox for ${process.platform}; refusing to execute without network isolation`);
 }

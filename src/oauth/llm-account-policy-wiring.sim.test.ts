@@ -2,9 +2,9 @@
 // fallback chain · child chain) read the ONE decision of the policy pack and keep their legacy path without a pack.
 // Expectations are literals (rule 11): account names, ranks and phase names are spelled here, not imported from the product.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { loadLlmAccountPack, resetLlmAccountPackCache } from '../kit/resource-facts/llm-accounts.js';
 import { decidedCodexQuotaPolicy, llmAccountDecision, resetAppliedBeats, resetLlmDecisionCache } from '../kit/resource-facts/llm-decide.js';
 import { setOverride } from '../kit/resource-facts/llm-override.js';
@@ -12,8 +12,10 @@ import { recordLlmPolicyEvent } from '../resource-ledger/resource-ledger.js';
 import { readCodexCreditAccounts } from './codex-credit-accounts.js';
 import { resolveCodexQuotaPolicy } from './codex-quota-policy.js';
 import { accountPolicyVeto } from '../llm-route/route-store.js';
+import { llmAccountsViewYaml } from '../kit/resource-facts/llm-pack.js';
 
-const REPO_PACK = resolve(import.meta.dir, '../../graphs/policies/llm-accounts.yaml');
+// LLM-ROUTING-POLICY-PACK: the repo pack = graphs/policies/llm/ — its llm-accounts view as one scratch file
+const REPO_PACK_TEXT = (): string => llmAccountsViewYaml();
 let dir = '';
 const saved: Record<string, string | undefined> = {};
 const ENV = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_CODEX_QUOTA_POLICY', 'ELANOUS_STATE_DIR'] as const;
@@ -29,7 +31,7 @@ function state(phase: string, levels: Record<string, string>, at = new Date().to
 beforeEach(() => {
   for (const k of ENV) saved[k] = process.env[k];
   dir = mkdtempSync(join(tmpdir(), 'llm-wiring-sim-'));
-  copyFileSync(REPO_PACK, join(dir, 'pack.yaml'));
+  writeFileSync(join(dir, 'pack.yaml'), REPO_PACK_TEXT());
   process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'pack.yaml');
   process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(dir, 'overlay.yaml');
   process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');

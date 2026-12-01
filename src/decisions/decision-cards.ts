@@ -179,6 +179,18 @@ export class DecisionCardService {
       debug.log('decisions.telegram', 'ledger-unreadable', { platform, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
       return { sent, closed, reminded };
     }
+    // The decision ledger is the durable outbox: replay approvals even after a crash
+    // between recording the choice and publishing. Bus source keys make replay safe.
+    for (const entry of all) {
+      if (entry.status !== 'decided' || entry.choice !== 'a' || !entry.refs?.some(ref => ref.startsWith('crown-digest-v1:'))) continue;
+      try {
+        const { publishCrownDigest } = await import('../op-context-bus/crown-digest-approval.js');
+        const payload = JSON.parse(entry.pendingQuestion!) as { space: string; items: import('../op-context-bus/crown-digest-card.js').CrownDigestItem[] };
+        publishCrownDigest(dirname(dirname(this.ledger.path)), entry.id, payload.items, payload.space);
+      } catch (error) {
+        debug.log('decisions.telegram', 'crown-publish-retry-failed', { id: entry.id, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
+      }
+    }
     let dirty = false;
     if (!state.since) { state.since = this.now().toISOString(); dirty = true; debug.log('decisions.telegram', 'baseline', { platform, since: state.since }); }
     // Same state root as the ledger — the H2 answer writer delivers under the ledger's stateDir, so the questions are read there too.
@@ -340,6 +352,19 @@ export class DecisionCardService {
       try { const now = this.ledger.show(entry.id); if (now.status !== 'open') return { kind: 'closed', view: renderCard(now), toast: '이미 정해진 결정입니다' }; } catch { /* fall through */ }
       return { kind: 'unknown' };
     }
+    // Only a persisted, cryptographically verified exact crown draft may reach the bus.
+    // A failure is surfaced to the owner; never fall back to an unsigned publication.
+    let crownPublishFailed = false;
+    if (ref?.startsWith('crown-digest-v1:') && decided.choice === 'a') {
+      try {
+        const { publishCrownDigest } = await import('../op-context-bus/crown-digest-approval.js');
+        const payload = JSON.parse(decided.pendingQuestion!) as { space: string; items: import('../op-context-bus/crown-digest-card.js').CrownDigestItem[] };
+        publishCrownDigest(dirname(dirname(this.ledger.path)), decided.id, payload.items, payload.space);
+      } catch (error) {
+        crownPublishFailed = true;
+        debug.log('decisions.telegram', 'crown-publish-failed', { id: decided.id, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
+      }
+    }
     const view = renderCard(decided);
     if (card) {
       for (const ref of card.refs) await this.opts.transport.edit(ref, view).catch(() => undefined);
@@ -350,7 +375,9 @@ export class DecisionCardService {
     await this.opts.replyToRaiser?.(decided, platform).catch((error: unknown) => {
       debug.log('decisions.telegram', 'reply-failed', { platform, id: decided.id, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
     });
-    return { kind: 'decided', view, toast: answerDelivery && !answerDelivery.ok
+    return { kind: 'decided', view, toast: crownPublishFailed
+      ? `결정은 기록됐지만 CEO 소화 게시 실패 — ${decided.id} 확인 필요`
+      : answerDelivery && !answerDelivery.ok
       ? `결정은 기록됐지만 런 답 전달 실패 — decisions retry-answer ${decided.id}`
       : `결정했습니다: ${decided.choice?.toUpperCase()}${ref && this.signer ? (proof ? ` · 발행 승인 서명 ✓ ${proof.keyId}` : ' · 서명 증명 없음 — 발행은 OP 위임') : ''}` };
   }

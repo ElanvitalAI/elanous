@@ -18,7 +18,7 @@ describe('LOOP-AGENTS-AS-PLUGINS P3 — a loop agent is a plugin', () => {
   test('plugin.yaml loopAgent compiles id · name · version · description from the agent.yaml manifest', () => {
     const j = JSON.parse(compilePluginYaml(join(REPO, 'plugins', 'guardian'))) as { id: string; name: string; version: string; extensions: Record<string, { graphs: string[] }> };
     expect([j.id, j.name, j.version, j.extensions['ai.elanous']!.graphs.length]).toEqual(['guardian', 'guardian', '1.0.0', 0]);
-    expect(manifestLoopAgents(join(REPO, 'plugins', 'guardian'))).toEqual([{ id: 'guardian', agent: '../../graphs/loop-agents/guardian/agent.yaml', trigger: '../../graphs/triggers/guardian.yaml', kpis: ['unnormalized_cases', 'host_load_per_cpu', 'orphans_over_2h', 'hand_utilization', 'hand_ready_per_idle', 'hand_first_turn_fail_rate'] }]);
+    expect(manifestLoopAgents(join(REPO, 'plugins', 'guardian'))).toEqual([{ id: 'guardian', agent: '../../graphs/loop-agents/guardian/agent.yaml', trigger: '../../graphs/triggers/guardian.yaml', kpis: ['unnormalized_cases', 'host_load_per_cpu', 'orphans_over_2h', 'hand_utilization', 'hand_ready_per_idle', 'hand_first_turn_fail_rate', 'land_slot_wait_p50', 'host_baseline_drift'] }]);
   });
 
   test('a plugin.yaml repeating name next to loopAgent is refused', () => {

@@ -6,7 +6,7 @@
 //   HAND-POOL-SCALE   ready 100+ · hands 10 → +4 at the first 5-min tick that covers the 12-min sustain window (15), one
 //                     step per window · cells gone → close after the ritual,
 //                     floor min_hands · day budget → blocked budget · no first turn → quarantined · the graph names the
-//                     guardian primary (the hand steward = demand rows) · the registry's graph validation passes · no legacy block (live from register) · edges through the real applyHandPoolPlan: the seat
+//                     guardian primary (DSP = demand rows) · the registry's graph validation passes · no legacy block (live from register) · edges through the real applyHandPoolPlan: the seat
 //                     door fails → retried next tick · a close fails → retried · one incident per window · the budget near
 //                     its end · max_hands 30
 // Literal expectations (OPS-RULES 11) · placeholder seats only · LLM 0 · no ssh · no mail.
@@ -48,7 +48,7 @@ export class HandPoolWorld {
   }
   demand(ready: number) {
     const live = [...this.hands.values()].filter((h) => h.state !== 'no-pane');
-    this.facts.push({ ts: iso(this.now), type: 'hand', state: 'demand', ready, idle: live.filter((h) => h.state === 'idle').length, hands: live.length, source: 'hand-steward' });
+    this.facts.push({ ts: iso(this.now), type: 'hand', state: 'demand', ready, idle: live.filter((h) => h.state === 'idle').length, hands: live.length, source: 'dsp' });
   }
   last: PoolTick | null = null;
   /** The product's own fold (tickFrom — the same as the live measure) over this world's ledger and pool. */
@@ -90,7 +90,7 @@ export class HandPoolWorld {
 
 async function handPoolScale(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const extra = Math.floor(ctx.random() * 40); // seeded: the ready count varies, the outcome must not
-  // G — the shipped graph: the registry accepts it, the guardian is primary, the hand steward observes.
+  // G — the shipped graph: the registry accepts it, the guardian is primary, DSP observes.
   const decl = readTriggerDecl(join('graphs', 'triggers', 'hand-pool.yaml'), repo);
   const graph = parse(readFileSync(join(repo, 'graphs', 'triggers', 'hand-pool.yaml'), 'utf8')) as { supervisors: Array<{ ref: string; role: string }> };
   const sup = graph.supervisors.map(s => `${s.ref} ${s.role}`).join(' · ');

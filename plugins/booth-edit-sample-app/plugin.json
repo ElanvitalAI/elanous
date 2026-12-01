@@ -1,0 +1,40 @@
+{
+  "id": "booth-edit-sample-app",
+  "name": "Exhibition Booth Editor",
+  "version": "1.0.0",
+  "description": "Drag-and-drop exhibition booth photo inpainting, BYOK AI proxy edit, 3D GLB preview, and enterprise bucket sharing.",
+  "license": "MIT",
+  "activationEvents": ["onEnterpriseApp:booth-edit-sample-app"],
+  "capabilities": [
+    { "kind": "project.files:read" },
+    { "kind": "project.files:write" },
+    { "kind": "org.bucket:write" },
+    { "kind": "ai.proxy:higgsfield" },
+    { "kind": "preview:image" },
+    { "kind": "preview:glb" }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "name": "booth-edit.open",
+        "description": "Open Exhibition Booth Editor in an Elanous Desktop app tab"
+      }
+    ]
+  },
+  "extensions": {
+    "ai.elanous": {
+      "category": "app-template",
+      "visibility": "internal",
+      "listingStatus": "listed",
+      "noticeFile": "NOTICE",
+      "desktopBridgePermissions": [
+        "project.files:read",
+        "project.files:write",
+        "org.bucket:write",
+        "ai.proxy:higgsfield",
+        "preview:image",
+        "preview:glb"
+      ]
+    }
+  }
+}

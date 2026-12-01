@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-UI-BIND": {
+      "expect": "green",
+      "greenSince": "ELS-UI-BIND (this PR)",
+      "reason": "6 read-only structured binding sources (bus, ledger, run, kg, ind, hitl) with event-driven server push (0 polling timers), missing-source em-dash fallback, and act-human decide guard verified across 5 seeds on legacy+graph engines"
+    }
+  }
+}

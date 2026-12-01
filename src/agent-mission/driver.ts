@@ -43,6 +43,14 @@ import { handoffMission, waitForHumanLogin, type HandoffOperations } from './han
 import { dispatchOpenPullRequest } from '../tool-runtime/git-pr-runtime.js';
 import { runClaudeHeadless } from './claude-headless.js';
 import { runCodexExec } from './codex-exec.js';
+import type { WorkerEvent, WorkerState } from '../worker/contract.js';
+import {
+  classifyMissionPtyScreenState,
+  createMissionWorkerRegistrySink,
+  emitMissionWorkerResultEvents,
+  type MissionWorkerEventSink,
+  type MissionWorkerRegistryPort,
+} from './mission-worker-events.js';
 import { installPluginInsideAgent, type PluginRequest, type PluginDeps } from './in-agent-plugin.js';
 import { planMissionResources, type ResourceLadderDeps, type ResourcePlan } from './resource-ladder.js';
 import type { InProcessHandler, InProcessHandlerContext } from '../graph-runner/in-process-registry.js';
@@ -176,7 +184,7 @@ export type EvidenceMode =
 //   elanous 이 PTY 로 모는 코딩 에이전트를 교체 가능하게 추상화. 지금은 codex, 이후 claude/gemini/grok 확장.
 //   (폴더/개념이 codex-mission 이던 것을 agent-mission 으로 일반화 — driver 는 backend 만 바꾸면 된다.)
 export interface AgentBackend {
-  name: 'codex' | 'claude' | 'gemini' | 'grok' | 'aside' | 'openclaw' | 'hermes';
+  name: 'codex' | 'claude' | 'gemini' | 'agy' | 'grok' | 'aside' | 'openclaw' | 'hermes';
   /** PTY 실행 커맨드/인자. */
   cmd: string;
   args: string[];
@@ -345,7 +353,7 @@ export const asideBackend: AgentBackend = {
 const AGENT_BACKENDS: Record<string, AgentBackend> = {
   codex: codexBackend,
   claude: claudeBackend,
-  gemini: geminiBackend,
+  agy: { ...geminiBackend, name: 'agy' },
   grok: grokBackend,
   aside: asideBackend,
   openclaw: openclawBackend,
@@ -758,6 +766,12 @@ export interface AgentMissionDeps {
   pluginDeps?: PluginDeps;
   resourceLadder?: ResourceLadderDeps;
   planMissionResources?: typeof planMissionResources;
+  /** MISSION-NAME-ONE: neutral worker-contract event sink (`state`, `output`, `tool`, `result`). */
+  emitWorkerEvent?: MissionWorkerEventSink;
+  /** MISSION-NAME-ONE: optional WorkerRegistryStore projection for this agent-mission worker. */
+  workerRegistry?: MissionWorkerRegistryPort;
+  /** Explicit worker id when projecting into `workerRegistry` (defaults to the mission runId). */
+  workerId?: string;
 }
 
 const DEFAULT_OMNI = `${process.env.HOME}/.claude/skills/omni-crawl/scripts/main.ts`;
@@ -1563,6 +1577,33 @@ export async function runAgentMission(spec: AgentMissionSpec, deps: AgentMission
     }
   };
   emitContext('task-claimed', 'claimed');
+  const missionWorkerId = deps.workerId ?? resultRunId;
+  const registryBridge = contextOwner && deps.workerRegistry
+    ? createMissionWorkerRegistrySink(deps.workerRegistry, {
+      workerId: missionWorkerId,
+      kind: 'pane-agent',
+      goal: spec.mission.split(/\r?\n/, 1)[0],
+      paneId: spec.branch ? `mission-${spec.branch}` : missionWorkerId,
+      bindings: ['pty'],
+    })
+    : undefined;
+  const emitWorker: MissionWorkerEventSink = (event: WorkerEvent): void => {
+    try { deps.emitWorkerEvent?.(event); } catch { /* fail-soft: worker event sink must not break mission */ }
+    try { registryBridge?.sink(event); } catch { /* fail-soft: worker registry projection must not break mission */ }
+    try {
+      debug.log('agent-mission', 'worker-event', {
+        runId: resultRunId,
+        workerId: missionWorkerId,
+        kind: event.kind,
+        ...(event.kind === 'state' ? { state: event.state, ...(event.message ? { message: event.message } : {}) } : {}),
+        ...(event.kind === 'result' ? { ok: event.ok } : {}),
+      });
+    } catch { /* fail-soft */ }
+  };
+  if (contextOwner) {
+    try { registryBridge?.ensureRegistered(); } catch { /* fail-soft */ }
+    emitWorker({ kind: 'state', state: 'working' });
+  }
   let result: AgentMissionResult | undefined;
   try {
   const initialFiles = workdir && spec.evidence.kind === 'doc' ? initialEvidenceFiles(workdir, spec.evidence) : undefined;
@@ -1600,7 +1641,7 @@ export async function runAgentMission(spec: AgentMissionSpec, deps: AgentMission
   if (signal?.aborted) abort();
   try {
     if (cancelled) await aborted;
-    const body = runAgentMissionBody(spec, { ...deps, contextEventRun: true, onMissionPrNumber: (number) => {
+    const body = runAgentMissionBody(spec, { ...deps, contextEventRun: true, emitWorkerEvent: emitWorker, workerRegistry: undefined, onMissionPrNumber: (number) => {
       contextPrNumber = number;
       try { deps.onMissionPrNumber?.(number); } catch { /* context propagation never changes a mission result */ }
     }, onControlActive: (pending) => {
@@ -1680,6 +1721,9 @@ export async function runAgentMission(spec: AgentMissionSpec, deps: AgentMission
     if (result?.reason === 'aborted') {
       try { debug.log('agent-mission', 'result', { runId: resultRunId, ok: false, reason: 'aborted', rounds: result.rounds, committed: false }); }
       catch { /* a result receipt must not mask the cancellation result */ }
+    }
+    if (contextOwner) {
+      emitMissionWorkerResultEvents(emitWorker, result ?? { ok: false, reason: 'error' });
     }
     emitContext('task-done', result?.ok ? 'completed' : 'ended');
   }
@@ -2056,10 +2100,23 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   if (deps.isMissionAborted?.()) throw new Error('MISSION_ABORTED');
   let screen = await (deps.awaitMission ? deps.awaitMission(capture('ready')) : capture('ready'));
   if (deps.isMissionAborted?.()) throw new Error('MISSION_ABORTED');
+  const emitBodyWorkerEvent: MissionWorkerEventSink = (event) => {
+    try { deps.emitWorkerEvent?.(event); } catch { /* fail-soft */ }
+  };
+  let observedWorkerState: WorkerState = 'working';
+  const emitWorkerStateIfChanged = (next: WorkerState, message?: string): void => {
+    if (observedWorkerState === next) return;
+    observedWorkerState = next;
+    emitBodyWorkerEvent({ kind: 'state', state: next, ...(message ? { message } : {}) });
+  };
+
   // A trust menu can need more than one key (claude: ↓ to «Yes», then Enter) — answer until it is gone, at most 3 times.
   //   🩸 09-29: one pass sent only ↓, the mission text went into the menu and its Enter confirmed «Yes» instead of
   //   submitting the mission, which then sat unsent in the input box.
+  let sawStartupTrust = false;
   for (let pass = 0; pass < 3 && backend.handleTrust?.(screen, (s) => {
+    sawStartupTrust = true;
+    emitWorkerStateIfChanged('needs-approval', 'folder trust prompt');
     drive(s);
     // Moving the selection is only input; the trust question is answered when the choice is confirmed.
     if (s === '\r') decisionEvent({ step: 'answer', text: 'Answered folder trust prompt', detail: { question: 'Trust this folder?', answer: 'Confirm selected choice' } });
@@ -2068,6 +2125,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     const trusted = (async () => { await waitForQuiet(h, missionTiming.readyQuietMs, 15000); return capture('trusted'); })();
     screen = await (deps.awaitMission ? deps.awaitMission(trusted) : trusted);
   }
+  if (sawStartupTrust) emitWorkerStateIfChanged('working');
 
   let resourcePlan: ResourcePlan | undefined;
   // Only an explicit `on` runs the ladder (the CLI passes `on` by default). Library callers and fake-PTY
@@ -2191,7 +2249,14 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     handoffEnabled: true,
     recoverAfterMs: spec.recoverAfterMs,
     initialCommand: submittedCommand,
-    onRecover: (blocked, action) => { decisionEvent({ step: 'recover', text: action, detail: { blocked, action } }); },
+    onRecover: (blocked, action) => {
+      if (/\b(?:approval|permission|trust|human|login)\b|승인|권한|사람/i.test(blocked)) {
+        emitWorkerStateIfChanged('needs-approval', blocked);
+      } else {
+        emitWorkerStateIfChanged('stalled', blocked);
+      }
+      decisionEvent({ step: 'recover', text: action, detail: { blocked, action } });
+    },
     onSummary: (summary) => { controllerSummary = summary; },
     onDecision: (text, reply) => {
       pendingAnswer = reply ? { text: `${reply.answer || 'continue'}\r`, ...reply } : undefined;
@@ -2217,12 +2282,21 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       pendingAnswer = undefined;
       let answer: string | undefined;
       if (backend.handleTrust?.(obs.screen, (bytes) => { answer = bytes; }) && answer !== undefined) {
+        emitWorkerStateIfChanged('needs-approval', 'trust prompt');
         debug.log('agent-mission', 'trust', { agent: backend.name, action: 'handled-in-loop', step: obs.step });
         decisionEvent({ step: 'judge', text: `step ${obs.step}: trust prompt` });
         // Only the confirming Enter answers the trust question; a navigation key stays an input event.
         if (answer === '\r') pendingAnswer = { text: answer, question: 'Trust this folder?', answer: 'Confirm selected choice' };
         emitDecision({ kind: 'ROUTE', what: `${backend.name} 폴더 신뢰 화면 → 계속`, reason: '시작 뒤 늦게 뜬 신뢰 확인', purpose: '미션을 이어 간다', target: backend.name, phase: 'implement' });
         return { action: 'input', text: answer };
+      }
+      const classified = classifyMissionPtyScreenState(obs.screen, obs.state);
+      if (classified) {
+        if (classified.state === 'needs-approval' || classified.state === 'stalled') {
+          emitWorkerStateIfChanged(classified.state, classified.message);
+        } else if (observedWorkerState === 'needs-approval' || observedWorkerState === 'stalled') {
+          emitWorkerStateIfChanged('working');
+        }
       }
       return brain.decide(obs, signal);
     },
@@ -2355,6 +2429,9 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       // ★ U5 — 제어스텝 관측: 프레임 버스 발행(PTY 감독 계열 통일 합류·headless #5379 와 동일 seam) + 화면 전사.
       //   발행 먼저·내부 fail-soft(관측이 미션 안 깸)·capture 는 예외 전파(원 semantics). 배선=makeMissionObserveStep.
       onStep: async (obs, decision) => {
+        const lastLine = classifierFrameLines(obs.screen).at(-1);
+        if (lastLine) emitBodyWorkerEvent({ kind: 'output', stream: 'stdout', text: redactSecretText(lastLine) });
+        if (decision.action === 'ask-human') emitWorkerStateIfChanged('needs-approval', decision.reason);
         await observeStep(obs, decision);
         if (backend.name === 'claude') {
           // Keep only review findings, not authentication screens or a raw PTY transcript.
@@ -2384,7 +2461,9 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       },
       askHuman: async (decision) => {
         try {
+          emitWorkerStateIfChanged('needs-approval', decision.reason);
           await waitForHumanLogin(decision, handoffOps);
+          emitWorkerStateIfChanged('working');
           decisionEvent({ step: 'answer', text: 'Human login question resolved', detail: { question: decision.reason, answer: 'Login completed' } });
         } catch (error) {
           transitionFailure = error instanceof Error ? error.message : String(error);
@@ -2399,6 +2478,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   );
   deps.onControlPending?.(controlRun);
   const control = await (deps.awaitMission ? deps.awaitMission(controlRun) : controlRun);
+  if (control.termination.kind === 'stuck') emitWorkerStateIfChanged('stalled', control.termination.reason);
   if (deps.isMissionAborted?.()) throw new Error('MISSION_ABORTED');
   if (control.termination.kind === 'success' && !control.handoff && spec.chain && spec.chain.length > 1) {
     const to = spec.chain[1]!;

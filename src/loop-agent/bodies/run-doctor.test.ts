@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseKnowhowItems } from '../../seat-loop/seat-knowhow.js';
 import { loadCard } from '../card.js';
+import { lintAgentDir } from '../v3/agent-yaml.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, diagnoseRed, type DiagnosisRow, type FailedRun, type RedGate, type RetryRow, type RunDoctorDeps } from './run-doctor.js';
@@ -63,7 +64,13 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
   test('card loads with L0 TC and a ratio KPI', () => {
     const c = loadCard('run-doctor');
     expect(c).toMatchObject({ id: 'run-doctor', address: 'RUN-DOCTOR', supervisor: 'TC', kpi: { name: 're_success_ratio', target: 0.5, dir: 'at_least' } });
-    expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'retry-loop', 'card-loop-owner']);
+    const compiled = lintAgentDir(resolve(import.meta.dir, '../../../graphs/loop-agents/run-doctor')).compiled!;
+    expect(compiled.kpis.map(k => [k.name, k.dir, k.fromFile, k.from])).toEqual([
+      ['re_success_ratio', 'at_least', undefined, undefined],
+      ['hand_stall_p50_min', 'at_most', 'hand-stall-kpi.json', 'p50Min'],
+      ['stalled_hands_over_10m', 'at_most', 'hand-stall-kpi.json', 'over10'],
+    ]);
+    expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall']);
   });
   test('knowhow seed parses', () => {
     const t = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/run-doctor/knowhow.md'), 'utf8');

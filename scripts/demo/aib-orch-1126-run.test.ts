@@ -161,6 +161,19 @@ describe('briefs — 3막 위임봉투 3(부작용 0)', () => {
   });
 });
 
+describe('ta-worker — 2막 리포트 단계 TA 그래프 1(부작용 0)', () => {
+  test('작업 봉투 → build/test/deploy 그래프·노드 → 결과 봉투 회신 계획', () => {
+    const r = run(['--phase', 'ta-worker', '--dry-run']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('⎔ demo-act2-report');
+    expect(r.stdout).toContain('correlationId=demo-act2-ta-report');
+    expect(r.stdout).toContain('graph-node: build → test → deploy');
+    expect(r.stdout).toContain('TaskResultEnvelope(state=done)');
+    expect(r.stdout).toContain('workers=1');
+    expect(r.stdout).toContain('DEMO1126_TA_WORKER_PLANNED');
+  });
+});
+
 describe('check · capture', () => {
   test('check dry-run: /app/ 헬스 계획', () => {
     const r = run(['--phase', 'check', '--dry-run']);

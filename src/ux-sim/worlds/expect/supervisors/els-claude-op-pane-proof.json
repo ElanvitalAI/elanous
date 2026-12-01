@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-CLAUDE-OP-PANE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-01 ELS-CLAUDE-OP-PANE-PROOF (this PR)",
+      "reason": "Claude OP outside els panes executes close-tab, rename, and input-line with OP parity via proxy grant or explicit control-allow CLAUDE-OP principal, while unverified callers keep pane-token refusal (5 seeds · legacy+graph)"
+    }
+  }
+}

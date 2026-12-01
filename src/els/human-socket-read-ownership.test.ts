@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { elsSocketPath, startElsServer } from './server.js';
 import { processIdentity } from './peer-seat.js';
 
-test.skipIf(process.env.ELS_READ_OWNER_TTY === '1' || !!process.stdin.isTTY)('unverifiable non-tty caller cannot grep (read/status = local operator, CEO 11-24)', async () => {
+test.skipIf(process.env.ELS_READ_OWNER_TTY === '1' || !!process.stdin.isTTY)('unverifiable non-tty caller may grep (read/status/grep = local operator, CEO 11-24 · TRUST-RELAX 12-01)', async () => {
   const root = mkdtempSync('/tmp/els-unverified-read-');
   const server = await startElsServer({ stateRoot: root, stall: false, spawn: () => ({
     id: 'fixture', isAlive: () => true, write: () => {}, renderScreen: async () => 'private screen', onExit: () => {}, kill: () => {},
@@ -22,9 +22,8 @@ test.skipIf(process.env.ELS_READ_OWNER_TTY === '1' || !!process.stdin.isTTY)('un
     const results = out.trim().split('\n').map(line => JSON.parse(line));
     expect(results).toHaveLength(1);
     for (const result of results) {
-      expect(result.exitCode).toBe(1);
-      expect(result.message).toContain('신원 확인 불가');
-      expect(result.message).not.toContain('private screen');
+      expect(result.exitCode).toBe(0);
+      expect(result.message).toContain('private screen');
     }
   } finally { await server.close(); rmSync(root, { recursive: true, force: true }); }
 }, 60000);
@@ -116,6 +115,8 @@ test.skipIf(process.platform !== 'darwin')('pane credential on human socket cann
     expect(listing.message).toContain(other);
     expect(listing.message).not.toContain('screen-1');
     expect(listing.message).not.toContain('screen-2');
+    // Review MF1 (#41260): this process is bound as HAND-A's pane shell — a hand pane process presenting a fake token is
+    // NOT the same-uid local operator (TRUST-RELAX fallback is only for callers outside any non-OP pane): still refused.
     for (const op of ['read', 'status', 'grep', 'attach']) {
       const invalid = await ask(other, op, 'invalid');
       expect(invalid.exitCode).toBe(1);

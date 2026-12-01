@@ -49,6 +49,9 @@ export interface ChecklistItem {
   ceoDate?: string;
   /** 다른 칸의 처리량을 올리는 칸(자율성·효율성·동시성). 없으면 가속 등급이 아니다. */
   accelerator?: true;
+  /** CHECKLIST-RESERVE-MARKER — 예비 칸: `eln work next` 는 로스터 칸이 하나도 집을 수 없을 때만 준다. 없으면 로스터 칸
+   *  (근거 첫 줄 «[예비 …]» 는 이 필드 전의 표시 — kit/work-pull 이 대체로 읽는다). */
+  reserve?: true;
   /** 이 칸이 근거로 삼는 문서(저장소 상대 경로, 선택적으로 `#절`). 없으면 칸에 실리지 않는다. */
   refs?: string[];
   evidence?: string;
@@ -216,16 +219,29 @@ function federationOwnerSeats(): ReadonlySet<string> {
   } catch { /* an unreadable registry declares nothing */ }
   try {
     const { effectiveInstanceRoot, prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
-    const { readWorkspaceFile } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
+    const { readWorkspaceFile, dynamicHandSeatIds } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
     const root = effectiveInstanceRoot();
     // The test universe never reads the operator's HOME declaration (same rule as seat-mail trust).
     const decl = readWorkspaceFile(process.cwd(), root === prodInstanceRoot() ? homedir() : root);
     if (decl.path && decl.config) {
       for (const id of Object.keys(decl.config.seats)) seats.add(id.toUpperCase());
       for (const space of Object.values(decl.config.spaces)) for (const id of space.seats) seats.add(id.toUpperCase());
+      // FEDERATION-DYNAMIC-HANDS (#41642) moved hands out of `seats:` — the live hands at the last export are declared seats too.
+      for (const id of dynamicHandSeatIds(decl.config)) seats.add(id);
     }
   } catch { /* an unreadable declaration declares nothing */ }
   return seats;
+}
+
+/** A hand id matching the federation's `dynamic.hands.match` globs is a declared seat even before the next export. */
+function federationDynamicHand(seat: string): boolean {
+  try {
+    const { effectiveInstanceRoot, prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    const { readWorkspaceFile, isDynamicHandSeat } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
+    const root = effectiveInstanceRoot();
+    const decl = readWorkspaceFile(process.cwd(), root === prodInstanceRoot() ? homedir() : root);
+    return !!(decl.path && decl.config && isDynamicHandSeat(decl.config, seat));
+  } catch { return false; }
 }
 
 export function parseOwner(value: string): { seat: string; sub?: string } {
@@ -235,7 +251,7 @@ export function parseOwner(value: string): { seat: string; sub?: string } {
   const legacySeat = seat !== undefined && /^[A-Z]{2,8}(?:-[0-9]{1,8})?$/.test(seat);
   const manualSeat = seat !== undefined && MANUAL_CHECKLIST_SEATS.has(seat);
   const declaredAddress = seat !== undefined && !legacySeat && !manualSeat &&
-    (messageRouteFor(seat) !== null || runtimeMessageSeats().has(seat) || federationOwnerSeats().has(seat));
+    (messageRouteFor(seat) !== null || runtimeMessageSeats().has(seat) || federationOwnerSeats().has(seat) || federationDynamicHand(seat));
   if (!match || match[0] !== value || (!legacySeat && !manualSeat && !declaredAddress))
     throw new CliUserError(`잘못된 담당: ${value}`, '자리 이름(예: TC-1, MVP-D, MVP-*, GATE-G) 또는 자리/하위자리(예: TC/rel)');
   return match[2] ? { seat: seat!, sub: match[2] } : { seat: seat! };
@@ -683,7 +699,7 @@ function assertNoOuterWhitespaceCellId(id: string): void {
   if (id !== id.trim()) throw new CliUserError('checklist id must not carry leading or trailing whitespace', '칸 id 앞뒤 공백을 직접 없애 준다 — 자동 손질은 조용한 별칭(aliasing)이 된다');
 }
 
-export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; source?: string;
+export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; source?: string;
   /** PRINCIPLES-LINT — who writes the cell. A generator names itself and the cell's purpose (edge-fu · e4-paper are refused
    *  at the cell door); absent = a hand at the CLI. Not stored: it is the door's input. */
   origin?: CellOrigin };
@@ -723,6 +739,7 @@ function validateAddInput(input: ChecklistAddInput, door = true): string[] | und
   if (input.predecessors !== undefined && (!Array.isArray(input.predecessors) || input.predecessors.some((p) => typeof p !== 'string' || !p.trim() || p === input.id))) throw new CliUserError('잘못된 선행 칸');
   if (input.deadlineVersion !== undefined) store.validateVersion(input.deadlineVersion);
   if (input.accelerator !== undefined && input.accelerator !== true) throw new CliUserError('가속 등급은 true 이거나 생략한다');
+  if (input.reserve !== undefined && input.reserve !== true) throw new CliUserError('예비 표시는 true 이거나 생략한다');
   if (input.refs !== undefined && (!Array.isArray(input.refs) || input.refs.some((ref) => typeof ref !== 'string'))) throw new CliUserError('잘못된 근거 문서 목록');
   contentText(input.body, 'body'); contentText(input.doneCriterion, 'done'); contentText(input.source, 'source');
   validateCeoLoad(input);
@@ -733,7 +750,7 @@ function validateAddInput(input: ChecklistAddInput, door = true): string[] | und
 
 function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by: string, at: string): ChecklistItem {
   const body = contentText(input.body, 'body'), doneCriterion = contentText(input.doneCriterion, 'done'), source = contentText(input.source, 'source');
-  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
+  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
 }
 
 export function addItem(v: string, input: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
@@ -777,7 +794,7 @@ export function rolloverYellowAtCut(from: string, to: string): string[] {
         id: item.id, title: item.title, owner: item.owner, priority: item.priority,
         kind: item.kind, dispatchKind: item.dispatchKind, predecessors: item.predecessors,
         deadlineVersion: item.deadlineVersion, ceoMinutes: item.ceoMinutes, ceoDate: item.ceoDate,
-        accelerator: item.accelerator, refs: item.refs, doneCriterion: item.doneCriterion, doneProof: item.doneProof,
+        accelerator: item.accelerator, reserve: item.reserve, refs: item.refs, doneCriterion: item.doneCriterion, doneProof: item.doneProof,
         source: `${marker}\n${item.source ?? ''}`,
         body: [item.body, item.evidence ? `이전 판 ${from} 근거 (참고):\n${item.evidence}` : undefined].filter(Boolean).join('\n\n') || undefined,
       };
@@ -958,7 +975,7 @@ function parseBulkMarkdown(lines: string[]): ChecklistAddInput[] {
   });
 }
 
-export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null }, by: string): Checklist {
+export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null }, by: string): Checklist {
   const out = setItemGuarded(v, id, patch, by);
   recordCellFacts(v, [id], patch, by);
   return out;
@@ -1109,6 +1126,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       assertPredecessorsExist(patch.predecessors, data, otherItems);
       if (patch.deadlineVersion !== undefined) store.validateVersion(patch.deadlineVersion);
       if (patch.accelerator !== undefined && patch.accelerator !== true && patch.accelerator !== null) throw new CliUserError('가속 등급은 true(부여) 또는 null(해제)이다');
+      if (patch.reserve !== undefined && patch.reserve !== true && patch.reserve !== null) throw new CliUserError('예비 표시는 true(부여) 또는 null(해제)이다');
       if (patch.provenance !== undefined && !validateProvenance(patch.provenance)) throw new CliUserError('잘못된 근거 출처 꼬리표');
       const evidenceWasProvided = patch.evidence !== undefined;
       if (patch.provenance !== undefined && patch.evidence === undefined) patch = { ...patch, evidence: item.evidence ?? '' };
@@ -1139,6 +1157,12 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       // --ref 는 «더하기»다 — 기존 참조 뒤에 붙이고 중복을 지운다.
       if (patch.refs !== undefined) patch = { ...patch, refs: normalizeRefs([...(item.refs ?? []), ...patch.refs]) };
       if (patch.owner !== undefined) {
+        if (!patch.owner.trim()) {
+          throw new CliUserError(
+            '빈 문자열 --owner 로는 칸 담당을 해제할 수 없다',
+            '담당 해제: eln release checklist unassign <id> --reason <사유> (또는 감사 기록 해제: eln seat veto <id> --reason <사유>)',
+          );
+        }
         parseOwner(patch.owner);
         if (item.owner && patch.owner !== item.owner) {
           throw new CliUserError(`지금 주인: ${item.owner} — --force 로만 바꾼다`, 'release checklist claim <id> --by <자리> --force');
@@ -1150,14 +1174,14 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         const proof = patch.doneProof === null ? undefined : patch.doneProof ?? item.doneProof;
         cellDoor({ id, ...(patch.owner !== undefined ? { owner: patch.owner } : {}), kind: patch.kind ?? item.kind, dispatchKind: patch.dispatchKind ?? item.dispatchKind, ...(proof ? { doneProof: proof } : {}) });
       }
-      const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
+      const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'reserve', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
       if (fields.length === 0) continue;
       changed = true;
       const at = new Date().toISOString();
       for (const field of fields) {
         const from = item[field];
         const to = patch[field]!;
-        if ((field === 'accelerator' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'doneProof' || field === 'source') && to === null) delete (item as unknown as Record<string, unknown>)[field];
+        if ((field === 'accelerator' || field === 'reserve' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'doneProof' || field === 'source') && to === null) delete (item as unknown as Record<string, unknown>)[field];
         else (item as unknown as Record<string, unknown>)[field] = to;
         item.updatedAt = at;
         item.updatedBy = by;
@@ -1166,6 +1190,48 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
     }
     return changed;
   });
+}
+
+export interface UnassignItemResult {
+  readonly outcome: 'unassigned' | 'already-unassigned';
+  readonly id: string;
+  readonly version: string;
+  readonly previousOwner: string | null;
+  readonly owner: null;
+  readonly checklist: Checklist;
+}
+
+/**
+ * CELL-OWNER-RELEASE-VERB — explicit audited verb to clear a cell's owner (replacing empty `--owner ""`).
+ * Idempotent when the cell already has no owner; throws and preserves the existing owner if the ledger write fails.
+ */
+export function unassignItem(v: string, id: string, options: { actor?: string; reason?: string } = {}): UnassignItemResult {
+  assertNoOuterWhitespaceCellId(id);
+  const actor = (options.actor ?? process.env.ELANOUS_TRACK ?? '').trim() || 'cli';
+  const reason = options.reason?.trim() || 'explicit unassign';
+  const state: { outcome: 'unassigned' | 'already-unassigned'; previousOwner: string | null } = { outcome: 'already-unassigned', previousOwner: null };
+  const checklist = mutate(v, (data) => {
+    const item = data.items.find((i) => i.id === id);
+    if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
+    if (!item.owner) {
+      state.outcome = 'already-unassigned';
+      state.previousOwner = null;
+      return false;
+    }
+    state.previousOwner = item.owner;
+    const at = new Date().toISOString();
+    delete item.owner;
+    item.updatedAt = at;
+    item.updatedBy = actor;
+    data.history.push({ at, by: actor, id, field: 'claim', from: state.previousOwner, to: null, reason, released: data.released, dev: data.dev });
+    state.outcome = 'unassigned';
+    return true;
+  });
+  if (state.outcome === 'unassigned') {
+    debug.log('release-loop.checklist', 'unassign', { version: v, id, from: state.previousOwner, actor, reason });
+    recordFact({ type: 'cell', cell: id, state: 'release', seat: actor, ref: v, source: 'checklist' });
+  }
+  return { outcome: state.outcome, id, version: v, previousOwner: state.previousOwner, owner: null, checklist };
 }
 
 export function claimItem(v: string, id: string, by: string, options: { force?: boolean; actor?: string; reason?: string } = {}): Checklist {

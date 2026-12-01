@@ -110,7 +110,7 @@ interface RotationInput {
   readonly balanceKey?: string;
   readonly accountWeights?: Readonly<Record<string, number>>;
   /** «먼저 쓸» 계정 순서(설정 `llm.codexAccountOrder`). 없으면 이름 코드포인트 순.
-   *  ⛔ 여기 없는 계정은 버리지 않는다 — 뒤로 가서 이름순으로 붙는다. */
+   *  CODEX-ACCOUNT-EXCLUDE-DEFAULT: 비어 있지 않은 순서 목록이 주어지면 목록에 없는 계정은 제외한다. */
   readonly accountOrder?: readonly string[];
   /** `llm.codexCreditsAllowed` — 참이면 갈 곳이 없을 때 «no-candidate» 대신 «credits-allowed» 로 머문다. */
   readonly creditsAllowed?: boolean;
@@ -165,9 +165,11 @@ function codexAccountRotationThresholdPercent(value: unknown): number {
 }
 
 /** ⭐ 계정별 임계 덮어쓰기. ⛔ 2026-09-23 에 «열었다» — 핀 탈출구가 같은 자를 써야 하기 때문이다
- *  (store 가 자기 임계 계산을 «다시 지으면» 판정과 핀이 서로 다른 자를 쓴다). */
+ *  (store 가 자기 임계 계산을 «다시 지으면» 판정과 핀이 서로 다른 자를 쓴다).
+ *  CODEX-ACCOUNT-EXCLUDE-DEFAULT: 계정별 임계 `0` 은 유효값이며 «이 계정 사용 안 함»(제외)을 뜻한다. */
 export function codexAccountRotationThresholdOverridePercent(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 1 && value <= 100
+  // Source: percentage scale bounds (0 = excluded account, 100 = full quota).
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0 && value <= 100
     ? value
     : fallback;
 }
@@ -212,32 +214,36 @@ export function decideCodexRotation(input: RotationInput): RotationDecision {
     const threshold = accountThreshold(account.name, input);
     const usedPercent = account.usedPercent;
     const status = account.reached === true ? 'reached'
+      : threshold.thresholdPercent === 0 ? 'threshold-reached'
       : typeof usedPercent !== 'number' || !Number.isFinite(usedPercent) ? 'unknown'
       : usedPercent >= threshold.thresholdPercent ? 'threshold-reached' : 'below-threshold';
     return { name: account.name, ...threshold, usedPercent, status } as const;
   });
   if (input.explicit) return { reason: 'explicit', candidateCount, accountThresholds };
   if (!input.enabled) return { reason: 'disabled', candidateCount, accountThresholds, ...(input.disabledProvenance ? { disabledProvenance: input.disabledProvenance } : {}) };
+  const order = input.accountOrder ?? [];
+  const excludedByOrder = (name: string): boolean => order.length > 0 && !order.includes(name);
+  const excludedByThreshold = (name: string): boolean =>
+    accountThresholds.some((row) => row.name === name && row.thresholdPercent === 0);
+  const accountExcluded = (name: string): boolean => excludedByOrder(name) || excludedByThreshold(name);
+  const currentExcluded = accountExcluded(input.current.name);
   const currentCandidate = input.candidates.find((candidate) => candidate.name === input.current.name);
   const currentUsageUnknown = input.currentReached === undefined && input.currentUsedPercent == null;
-  if (!input.balanceKey && currentCandidate?.unhealthy !== true && input.currentReached !== true
+  if (!input.balanceKey && !currentExcluded && currentCandidate?.unhealthy !== true && input.currentReached !== true
     && !currentUsageUnknown && accountThresholds[0]?.status !== 'threshold-reached') {
     return { reason: 'not-reached', candidateCount, accountThresholds };
   }
   const resetCreditUnknown = input.resetCreditAvailability === 'unknown';
+  const eligibleOtherCandidates = otherCandidates.filter((candidate) => !accountExcluded(candidate.name));
   const candidateStatuses = otherCandidates
-    .map((candidate, index) => ({ candidate, status: accountThresholds[index + 1]?.status }));
+    .map((candidate, index) => ({ candidate, status: accountThresholds[index + 1]?.status }))
+    .filter(({ candidate }) => !accountExcluded(candidate.name));
 
-    // ⛔⭐ 순서는 ***설정이 이기고, 없으면 이름 코드포인트***다.
-    //   🩸 2026-09-24(대표 지시): 「third 부터 소진하고 그다음 team」 — 이름순(default<new<third)으로는
-    //     그 순서를 못 만든다. ⇒ `llm.codexAccountOrder` 로 «먼저 쓸 순서»를 값으로 준다.
-    //   ⛔ 목록에 «없는» 계정은 버리지 않는다 — 뒤로 가서 이름순으로 붙는다.
-    //   ⛔ 이 줄은 «고르는 기준»만 바꾼다 — 임계·도달 판정은 그대로다.
-    const order = input.accountOrder ?? [];
-    const rank = (name: string): number => {
-      const i = order.indexOf(name);
-      return i >= 0 ? i : order.length;
-    };
+  // CODEX-ACCOUNT-EXCLUDE-DEFAULT: 설정된 `accountOrder` 가 비어 있지 않으면 목록 안 계정만 후보로 인정한다.
+  const rank = (name: string): number => {
+    const i = order.indexOf(name);
+    return i >= 0 ? i : order.length;
+  };
   const usable = candidateStatuses
     .filter(({ candidate, status }) => candidate.home.length > 0
       && candidate.unhealthy !== true
@@ -248,14 +254,14 @@ export function decideCodexRotation(input: RotationInput): RotationDecision {
       if (ra !== rb) return ra - rb;
       return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;   // ⛔ 코드포인트 비교 — localeCompare 는 ICU/로케일에 따라 답이 갈린다
     });
-  const currentHealthy = input.balanceKey
+  const currentHealthy = !currentExcluded && (input.balanceKey
     ? currentCandidate !== undefined && currentCandidate.unhealthy !== true
-    : currentCandidate?.unhealthy !== true;
+    : currentCandidate?.unhealthy !== true);
   if (input.balanceKey) {
     const self = input.candidates.find((candidate) => candidate.name === input.current.name)
       ?? (input.current.home ? { name: input.current.name, storeKey: input.current.storeKey, home: input.current.home,
         reached: input.currentReached, usedPercent: input.currentUsedPercent } : undefined);
-    const selfHealthy = self && !self.unhealthy && accountThresholds[0]?.status === 'below-threshold';
+    const selfHealthy = !currentExcluded && self && !self.unhealthy && accountThresholds[0]?.status === 'below-threshold';
     const measured = usable.filter((candidate) => accountThresholds.find((row) => row.name === candidate.name)?.status === 'below-threshold');
     const selected = balancedCandidate(selfHealthy ? [...measured, self] : measured, input.balanceKey, input.accountWeights);
     if (selected?.name === input.current.name) return { reason: 'not-reached', candidateCount, accountThresholds };
@@ -267,19 +273,19 @@ export function decideCodexRotation(input: RotationInput): RotationDecision {
   const to = usable[0];
   if (!to) {
     if (currentHealthy && input.resetCreditAvailability === 'available') return { reason: 'reset-credit-available', candidateCount, accountThresholds };
-    const resetCreditAccount = otherCandidates
+    const resetCreditAccount = eligibleOtherCandidates
       .filter((candidate) => candidate.home.trim() && candidate.resetCreditAvailability === 'available')
       .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)[0]?.name;
     if (resetCreditAccount) return { reason: 'reset-credit-available', candidateCount, accountThresholds, resetCreditAccount };
     if (input.creditPace?.active) {
       const self = input.candidates.find((candidate) => candidate.name === input.current.name);
       const eligible = (name: string, balance: number | undefined, hasCredits: boolean | undefined, home: string | undefined): boolean =>
-        codexCreditAccountAllowed(name, input.creditAccounts) && !!home?.trim() && typeof balance === 'number' && Number.isFinite(balance) && balance > 0
+        !accountExcluded(name) && codexCreditAccountAllowed(name, input.creditAccounts) && !!home?.trim() && typeof balance === 'number' && Number.isFinite(balance) && balance > 0
         && hasCredits !== false && accountThresholds.some((row) => row.name === name
           && (row.status === 'reached' || row.status === 'threshold-reached'));
       const currentBalance = input.currentCreditBalance ?? self?.creditBalance;
       const currentHas = input.currentHasCredits ?? self?.hasCredits;
-      const richest = otherCandidates.filter((candidate) => eligible(candidate.name, candidate.creditBalance, candidate.hasCredits, candidate.home))
+      const richest = eligibleOtherCandidates.filter((candidate) => eligible(candidate.name, candidate.creditBalance, candidate.hasCredits, candidate.home))
         .sort((a, b) => (b.creditBalance! - a.creditBalance!) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))[0];
       if (currentHealthy && eligible(input.current.name, currentBalance, currentHas, self?.home ?? input.current.home)) {
         return { reason: 'credit-pace', candidateCount, accountThresholds };
@@ -296,8 +302,8 @@ export function decideCodexRotation(input: RotationInput): RotationDecision {
         ? input.creditReserve : undefined;
       const floor = reserve ?? 0;
       // CODEX-CREDIT-ACCOUNTS — 목록 밖 계정은 크레딧 후보가 아니다(구독 전용).
-      const allowed = (name: string): boolean => codexCreditAccountAllowed(name, input.creditAccounts);
-      const richest = otherCandidates
+      const allowed = (name: string): boolean => !accountExcluded(name) && codexCreditAccountAllowed(name, input.creditAccounts);
+      const richest = eligibleOtherCandidates
         .filter((c) => allowed(c.name) && c.home.length > 0 && c.hasCredits !== false && typeof c.creditBalance === 'number' && c.creditBalance > floor)
         .sort((a, b) => (b.creditBalance! - a.creditBalance!) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))[0];
       // 지금 계정 신호를 귀속할 수 없을 때(기본 계정 `source=default`)는 후보 목록의 같은 이름 줄을 쓴다 —

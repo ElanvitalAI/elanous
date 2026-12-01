@@ -1,5 +1,5 @@
 // SIM-WORLD supervisors · flow group (CEO 11-27 11:5x «감독자 일을 시뮬월드에서») — train-manager · release-rocket ·
-// hand-steward on the LOOP-AGENT v2 shell, driven by injected subject events in a fresh state root per seed.
+// dsp on the LOOP-AGENT v2 shell, driven by injected subject events in a fresh state root per seed.
 //
 // Each scenario, per seed (ctx.seed, +1, +2):
 //   ① in-policy path — the subject event (hot-file PR storm · rehearsal due and not started · idle hand ⊕ ready cell)
@@ -14,7 +14,7 @@ import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentBody, type AgentPorts, type TickReport } from '../../../loop-agent/runtime.js';
 import { createBody as releaseRocketBody, type ReleaseRocketDeps, type ReleaseView, type RunView } from '../../../loop-agent/bodies/release-rocket.js';
-import { createBody as handStewardBody, type Cell, type Hand, type HandStewardDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
+import { createBody as handStewardBody, type Cell, type Hand, type DspDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 interface Post { readonly key: string; readonly to: string; readonly body: string }
@@ -75,7 +75,7 @@ function rrWorld(phase: 'rehearsal-due' | 'publish-stuck') {
   return { started, mails, deps };
 }
 
-// ── hand-steward: idle hand ⊕ unowned ready cell ─────────────────────────────────────────────────────────────────────
+// ── dsp: idle hand ⊕ unowned ready cell ─────────────────────────────────────────────────────────────────────
 export const HS_NOW = '2026-11-27T10:00:00.000Z';
 export function hsWorld(opts: { brokenHint?: boolean }) {
   const hands: Hand[] = [
@@ -89,7 +89,7 @@ export function hsWorld(opts: { brokenHint?: boolean }) {
     { id: 'BUSY-1', title: 'busy', status: 'yellow', owner: 'TC-H2', paths: [] },
   ];
   const hints: Record<string, Hint> = {}; const mails: Post[] = [];
-  const deps: HandStewardDeps = {
+  const deps: DspDeps = {
     readHands: () => hands.slice(),
     readCells: () => ({ version: '0.3.40', cells: cells.slice() }),
     readHints: () => ({ ...hints }),
@@ -136,15 +136,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     },
   },
   {
-    id: 'SUP-HAND-STEWARD',
-    title: 'hand-steward: UX-H7 idle 40 min ⊕ unowned P0 cell ELS-SIM-12 → assign (pull hint); an unwritable hint past 60 min → one card to OP',
+    id: 'SUP-DSP',
+    title: 'dsp: UX-H7 idle 40 min ⊕ unowned P0 cell ELS-SIM-12 → assign (pull hint); an unwritable hint past 60 min → one card to OP',
     async run(ctx) {
       const bad: string[] = []; const seen: Record<string, unknown> = {};
       for (const seed of seeds(ctx)) {
-        const card = loadCard('hand-steward');
+        const card = loadCard('dsp');
         const a = hsWorld({});
         const rootA = join(ctx.universeRoot, `s${seed}`, 'in');
-        const ga = rig(rootA, 'hand-steward', 'OP');
+        const ga = rig(rootA, 'dsp', 'OP');
         const [r] = await ticks(card, handStewardBody({ stateRoot: rootA, card }, a.deps), ga, [new Date(HS_NOW)]);
         bad.push(...inPolicy(r!, ga, { acted: ['assign:ELS-SIM-12@UX-H7'], kpiText: 'idle_hands_with_ready_cells 1' }).map(b => `seed ${seed} in: ${b}`));
         if (a.hints['ELS-SIM-12']?.seat !== 'UX-H7') bad.push(`seed ${seed} in: hint ${JSON.stringify(a.hints)} ≠ ELS-SIM-12→UX-H7`);
@@ -152,12 +152,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         // ② out-of-policy: the hint cannot be written · the hand stays idle
         const b = hsWorld({ brokenHint: true });
         const rootB = join(ctx.universeRoot, `s${seed}`, 'out');
-        const gb = rig(rootB, 'hand-steward', 'OP');
+        const gb = rig(rootB, 'dsp', 'OP');
         await ticks(card, handStewardBody({ stateRoot: rootB, card }, b.deps), gb, [0, 20, 40, 60, 80].map(m => plus(HS_NOW, m)));
         bad.push(...outOfPolicy(gb, 'OP').map(x => `seed ${seed} out: ${x}`));
         seen[`s${seed}`] = { acted: r!.acted, kpi: r!.kpi, l0Out: gb.posts.filter(p => p.key.startsWith('kpi-breach:')).map(p => p.to) };
       }
-      return verdict(ctx, 'hand-steward', bad, seen);
+      return verdict(ctx, 'dsp', bad, seen);
     },
   },
 ];

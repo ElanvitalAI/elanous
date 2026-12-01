@@ -1,0 +1,32 @@
+# RES-READY-POOL — ready-state resource pool policy pack (SSOT, 내부 문서 `FEDERATION-SHARED-STATE` §3a).
+# Image build & pinning stay in CLOUD-VM-IMAGE; this pack governs ready-pool sizing, readiness checks,
+# VM role lint, virtual-clock boot SLA (pregate host + 2 hand tabs <= 10 min), cost cap, and idle shutdown.
+schema: 1
+
+pool:
+  min_ready: 0
+  max_ready: 4
+  target_burst_ready: 3
+  idle_stop_min: 30
+  no_work_warn_min: 15
+  boot_ready_sla_min: 10
+  required_hand_tabs: 2
+  max_hourly_cost_usd: 12
+
+demand_weights:
+  ready_pr_per_unit: 3
+  idle_hand_deficit_per_unit: 2
+  review_waiting_per_unit: 4
+  pre_cut_bonus_units: 2
+
+readiness:
+  require_build_sha_match: true
+  require_fresh_credentials: true
+  require_warm_cache: true
+  require_approval_for_vm: true
+
+vm_roles:
+  allowed_roles: [pregate-host, hand-worker, release-runner, standby-core]
+  require_owner: true
+  require_wake_sleep: true
+  protect_from_unauthorized_stop: true

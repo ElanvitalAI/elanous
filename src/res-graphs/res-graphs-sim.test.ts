@@ -161,6 +161,22 @@ describe('burst lease', () => {
     expect(calls).toContain('stop:aws1');
   });
 
+  test('VM-START-APPLY: a dry-run start (cloud-vm.sh without --apply, exit 0) fails the activation; the actuator passes --apply', () => {
+    requestLease(root(), { host: 'hostv', ttlMin: 60, reason: 'sim', requester: 'OP' }, clock);
+    const d = deps(); const inner = d.actuate!;
+    d.actuate = (s, h, l) => s === 'start'
+      ? { status: 0, stdout: '[cloud-vm] hostv start dry-run: state=stopped target=running provider=aws; VM 조작·미터 원장 없음\n', stderr: '' }
+      : inner(s, h, l);
+    expect(runNode('lease-route', ctx('res-burst-lease', 'dr1'), d).outcome).toBe('activate');
+    const out = runNode('lease-start', ctx('res-burst-lease', 'dr1'), d);
+    expect(out.outcome).toBe('fail');
+    expect(String(out.error)).toContain('dry run');
+    expect(loadLeases(root())[0]!.state).toBe('failed');
+    const act = readFileSync(join(import.meta.dir, '..', '..', 'scripts', 'res', 'res-actuator.sh'), 'utf8');
+    expect(act).toMatch(/^  start\) exec "\$SS\/OP\/tools\/cloud-vm\.sh" start "\$host" --apply /m);
+    expect(act).toMatch(/^  stop\)  exec "\$SS\/OP\/tools\/cloud-vm\.sh" stop "\$host" --apply /m);
+  });
+
   test("adopted hand lease (tonight's aws1): active until ends-at, permit issued, drained by the graph at ends-at", () => {
     const l = adoptLease(root(), { host: 'aws1', startedAt: '2026-11-25T13:09:11Z', endsAt: '2026-11-25T17:09:11Z', reason: 'CEO 4h', requester: 'OP' }, clock);
     expect(l.state).toBe('active');

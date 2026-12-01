@@ -26,6 +26,8 @@ import { EXECUTOR, EXECUTOR_TAG, INSTALLED_KITS, SUB_KINDS, nodeKind } from './n
 import type { SmartAction } from './smart.js';
 import { parseKpiRollup, type RollupSpec } from '../../kit/kpi/rollup.js';
 import { parseResourceCheck, type ResourceCheckSpec } from './resource-check.js';
+import { resolveAgentRights } from '../../kit/agent-rights/profile.js';
+import { parseStateConverge, type ConvergeSpec } from './state-converge.js';
 
 export const AGENT_API_VERSION = 'elanous/loop-agent@3';
 export const AGENT_FILE = 'agent.yaml';
@@ -101,6 +103,8 @@ export interface AgentSub {
   readonly kind?: string | null;
   /** `kind: resource-check` params (src/loop-agent/v3/resource-check.ts) */
   readonly resourceCheck?: ResourceCheckSpec | null;
+  /** `kind: state-converge` params (src/loop-agent/v3/state-converge.ts · spec ⊕ rights files inside the plugin dir) */
+  readonly stateConverge?: ConvergeSpec | null;
   /** what the spawn line leases: the local hosts (heavy view) or nothing beyond this host */
   readonly resource?: 'hosts' | 'local';
 }
@@ -122,7 +126,9 @@ export interface CompiledAgent {
   readonly body: { readonly entry: string; readonly terminal: readonly string[]; readonly nodes: readonly AgentNode[]; readonly edges: readonly AgentEdge[] };
   readonly voice: { readonly channel: string; readonly speakOn: readonly string[]; readonly breachLineEveryMin: number | null; readonly mail: string; readonly terminalOwner: boolean; readonly perHourMax: number;
     /** kpi-voice kind: the channel line around one breach · the L0 decision card when the plan escalates (templates). */
-    readonly line?: string; readonly l0Card?: string };
+    readonly line?: string; readonly l0Card?: string;
+    /** LOOP-VOICE-MODEL (대표 12-01 11:4x): a resource-facts route id (e.g. `grok` · `glm-openrouter`) — this agent's voice only. */
+    readonly model?: string };
   readonly subs: readonly AgentSub[];
   readonly budget: { readonly llmTurnsPerHour: number };
   readonly levels: { readonly start: string; readonly values: readonly string[] };
@@ -141,6 +147,24 @@ export interface CompiledAgent {
   /** LOOP-AGENT-DEMOTE (D18): the graphs this supervisor owns and the KPI it keeps for each — each graph's `supervisors:` names
    *  `loop:<id>@<major>` back (lint checks the pair). Empty = it supervises no declared graph. */
   readonly supervises?: readonly AgentSupervises[];
+  /** LOOP-AGENT-SCALE-OUT: declarative horizontal scale-out policy (queue_age_target_min · max_parallel · per_host · shard_by · lease_ttl_min). */
+  readonly scale?: AgentScalePolicy | null;
+  /** LOOP-AGENT-MEMORY v3.4: 5-layer memory contract (subscribe_roles · lesson_to_policy_after · effect_window). */
+  readonly memory?: AgentMemoryConfig | null;
+}
+export interface AgentMemoryConfig {
+  readonly subscribeRoles: readonly string[];
+  readonly lessonToPolicyAfter: number;
+  readonly effectWindow: number;
+}
+export const SCALE_SHARD_KEYS = ['cell+head', 'cell', 'pr+head', 'item'] as const;
+export type ScaleShardBy = (typeof SCALE_SHARD_KEYS)[number];
+export interface AgentScalePolicy {
+  readonly queueAgeTargetMin: number;
+  readonly maxParallel: number;
+  readonly perHost: number;
+  readonly shardBy: ScaleShardBy;
+  readonly leaseTtlMin: number;
 }
 /** One `supervises:` row: the graph id (graphs/triggers/<graph>.yaml unless `file:` names another graphs/ path) ⊕ the KPIs kept. */
 export interface AgentSupervises { readonly graph: string; readonly file: string | null; readonly kpis: readonly string[] }
@@ -233,6 +257,11 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   // ── space (membership · optional) — an els space name (OP · SUP · HND …), never a host or path ──
   const space = j.space === undefined || j.space === null ? null : str(j.space).toUpperCase();
   if (space !== null && !SEAT_RE.test(space)) errors.push(`space ${JSON.stringify(j.space)} is not an els space name (${SEAT_RE})`);
+
+  // ── rights (COORDINATOR-RIGHTS-PROFILE · optional) — the shared rights profile ⊕ this agent's own rows (kit/agent-rights/profile) ──
+  if (j.rights !== undefined && j.rights !== null) {
+    for (const e of resolveAgentRights(j.rights, dir).errors) errors.push(e);
+  }
 
   // ── policies (the only numbers) ──
   const policies: Record<string, number> = {};
@@ -381,7 +410,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   //    escalation path — a detector that only «sees» is refused (DETECT-TO-ACTION).
   const ESC_TO_RE = /^(owner|l0|[A-Z][A-Z0-9_-]{0,63})$/u;
   const subFull = (s: Record<string, unknown>, at: string): Omit<Partial<AgentSub>, 'id' | 'node' | 'knowhow'> => {
-    const rich = ['name', 'duty', 'absorbs', 'actions', 'policies', 'kpi', 'every_min', 'ttl_min', 'events', 'detectors', 'kpi_rollup', 'peer_watch', 'kind', 'resource_check', 'resource'].some(k => s[k] !== undefined);
+    const rich = ['name', 'duty', 'absorbs', 'actions', 'policies', 'kpi', 'every_min', 'ttl_min', 'events', 'detectors', 'kpi_rollup', 'peer_watch', 'kind', 'resource_check', 'state_converge', 'resource'].some(k => s[k] !== undefined);
     if (!rich) return {};
     const duty = str(s.duty);
     if (!duty) errors.push(`${at}.duty is required (what this sub is responsible for)`);
@@ -444,11 +473,14 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     const rc = s.resource_check === undefined ? null
       : parseResourceCheck(s.resource_check, (v, a) => resolve(v, a)?.n ?? null, { actions: subActions, detectors: detectors.map(d => d.id) }, `${at}.resource_check`);
     if (rc) errors.push(...rc.errors);
+    const sc = s.state_converge === undefined ? null
+      : parseStateConverge(s.state_converge, dir, (v, a) => resolve(v, a)?.n ?? null, { actions: subActions, detectors: detectors.map(d => d.id) }, `${at}.state_converge`);
+    if (sc) errors.push(...sc.errors);
     const resource = s.resource === undefined ? 'local' : str(s.resource);
     if (resource !== 'hosts' && resource !== 'local') errors.push(`${at}.resource must be hosts | local`);
     return { name: str(s.name) || null, duty, absorbs: strs(s.absorbs), actions: subActions, policies: pols, kpi,
       everyMin: every?.n ?? null, ttlMin: ttl?.n ?? null, events, detectors, kpiRollup: pw?.spec ?? null,
-      kind, resourceCheck: rc?.spec ?? null, resource: resource === 'hosts' ? 'hosts' : 'local' };
+      kind, resourceCheck: rc?.spec ?? null, stateConverge: sc?.spec ?? null, resource: resource === 'hosts' ? 'hosts' : 'local' };
   };
   const subs = (Array.isArray(j.subs) ? j.subs : []).flatMap((raw, i) => {
     const s = isObj(raw) ? raw : {}; const sid = str(s.id); const node = str(s.node);
@@ -534,12 +566,46 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     authority = { executes, undo, limits, respectHold: au.respect_hold !== false };
   }
 
+  // ── scale (LOOP-AGENT-SCALE-OUT): agent 1 plans/dispatches, leased worker capsules execute bounded by queue_age_target_min · max_parallel · per_host · shard_by ──
+  let scale: AgentScalePolicy | null = null;
+  if (j.scale !== undefined) {
+    const sc = isObj(j.scale) ? j.scale : null;
+    if (!sc) {
+      errors.push('scale: must be an object { queue_age_target_min, max_parallel, per_host, shard_by, lease_ttl_min? }');
+    } else {
+      const qTarget = sc.queue_age_target_min === undefined ? null : resolve(sc.queue_age_target_min, 'scale.queue_age_target_min');
+      const maxPar = sc.max_parallel === undefined ? null : resolve(sc.max_parallel, 'scale.max_parallel');
+      const perHost = sc.per_host === undefined ? null : resolve(sc.per_host, 'scale.per_host');
+      const leaseTtl = sc.lease_ttl_min === undefined ? null : resolve(sc.lease_ttl_min, 'scale.lease_ttl_min');
+      const shardRaw = str(sc.shard_by);
+      if (!qTarget || !(qTarget.n > 0)) errors.push('scale.queue_age_target_min must be a positive number or $policies.<name>');
+      if (!maxPar || !Number.isInteger(maxPar.n) || maxPar.n < 1) errors.push('scale.max_parallel must be a positive integer or $policies.<name>');
+      if (!perHost || !Number.isInteger(perHost.n) || perHost.n < 1) errors.push('scale.per_host must be a positive integer or $policies.<name>');
+      if (maxPar && perHost && perHost.n > maxPar.n) errors.push(`scale.per_host (${perHost.n}) cannot exceed scale.max_parallel (${maxPar.n})`);
+      if (!(SCALE_SHARD_KEYS as readonly string[]).includes(shardRaw)) {
+        errors.push(`scale.shard_by must be one of ${SCALE_SHARD_KEYS.join('|')} (got ${shardRaw || '—'})`);
+      }
+      if (sc.lease_ttl_min !== undefined && (!leaseTtl || !(leaseTtl.n > 0))) {
+        errors.push('scale.lease_ttl_min must be a positive number or $policies.<name>');
+      }
+      if (qTarget && qTarget.n > 0 && maxPar && Number.isInteger(maxPar.n) && maxPar.n >= 1 && perHost && Number.isInteger(perHost.n) && perHost.n >= 1 && perHost.n <= maxPar.n && (SCALE_SHARD_KEYS as readonly string[]).includes(shardRaw)) {
+        scale = {
+          queueAgeTargetMin: qTarget.n,
+          maxParallel: maxPar.n,
+          perHost: perHost.n,
+          shardBy: shardRaw as ScaleShardBy,
+          leaseTtlMin: leaseTtl && leaseTtl.n > 0 ? leaseTtl.n : qTarget.n,
+        };
+      }
+    }
+  }
+
   // ── voice · memory · budget · levels ──
   const v = isObj(j.voice) ? j.voice : {};
   const ble = v.breach_line_every_min === undefined ? null : resolve(v.breach_line_every_min, 'voice.breach_line_every_min');
   const voice = { channel: str(v.channel) || `loop:${id}`, speakOn: strs(v.speak_on), breachLineEveryMin: ble?.n ?? null, mail: str(v.mail) || 'l0-only',
     terminalOwner: v.terminal_owner === true, perHourMax: typeof v.per_hour_max === 'number' ? v.per_hour_max : 0,
-    ...(str(v.line) ? { line: str(v.line) } : {}), ...(str(v.l0_card) ? { l0Card: str(v.l0_card) } : {}) };
+    ...(str(v.line) ? { line: str(v.line) } : {}), ...(str(v.l0_card) ? { l0Card: str(v.l0_card) } : {}), ...(str(v.model) ? { model: str(v.model) } : {}) };
   // CODE-BODY-TO-KIND: the kpi-voice kind speaks only what the YAML says — every KPI needs from · key · breach, the voice a line
   if (nodes.some(n => n.kind === 'kpi-voice')) {
     for (const k of kpis) if (!k.from || !k.key || !k.breach) errors.push(`kpis ${k.name}: the kpi-voice node needs from · key · breach (the breach line template)`);
@@ -563,6 +629,42 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (!soul.serves.length) errors.push('soul.serves needs at least one seat / duty it serves');
   }
   const knowhowText = readRef(dir, str(mem.knowhow), 'memory.knowhow', errors);
+  // ── memory v3.4 (LOOP-AGENT-MEMORY): subscribe_roles · lesson_to_policy_after · effect_window ──
+  let memoryConfig: AgentMemoryConfig | null = null;
+  if (
+    mem.subscribe_roles !== undefined ||
+    mem.lesson_to_policy_after !== undefined ||
+    mem.effect_window !== undefined
+  ) {
+    const rolesRaw = mem.subscribe_roles;
+    const subscribeRoles =
+      rolesRaw === undefined
+        ? []
+        : Array.isArray(rolesRaw) && rolesRaw.every((x) => typeof x === 'string' && x.trim())
+          ? (rolesRaw as string[]).map((x) => x.trim())
+          : (errors.push('memory.subscribe_roles must be a list of non-empty role names'), []);
+    const ltp =
+      mem.lesson_to_policy_after === undefined
+        ? { n: 3 } // 출처: src/loop-agent/memory.ts (PATTERN_REPEAT)
+        : resolve(mem.lesson_to_policy_after, 'memory.lesson_to_policy_after');
+    const ew =
+      mem.effect_window === undefined
+        ? { n: 20 } // 출처: LOOP-AGENT-MEMORY v3.4 default sliding window
+        : resolve(mem.effect_window, 'memory.effect_window');
+    if (!ltp || !Number.isInteger(ltp.n) || ltp.n < 1) {
+      errors.push('memory.lesson_to_policy_after must be a positive integer or $policies.<name>');
+    }
+    if (!ew || !Number.isInteger(ew.n) || ew.n < 1) {
+      errors.push('memory.effect_window must be a positive integer or $policies.<name>');
+    }
+    if (ltp && Number.isInteger(ltp.n) && ltp.n >= 1 && ew && Number.isInteger(ew.n) && ew.n >= 1) {
+      memoryConfig = {
+        subscribeRoles,
+        lessonToPolicyAfter: ltp.n,
+        effectWindow: ew.n,
+      };
+    }
+  }
   const bud = isObj(j.budget) ? j.budget : {};
   const lv = isObj(j.levels) ? j.levels : {};
   const levelValues = strs(lv.values).length ? strs(lv.values) : ['live', 'shadow', 'off'];
@@ -606,7 +708,8 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     id, address, name: name || id, version, description: str(man.description), rank: str(ident.rank), supervisor, space, goal: str(j.goal),
     policies, kpis, doneWhen: strs(j.done_when), neverAuto: strs(j.never_auto), wake,
     body: { entry, terminal, nodes, edges }, voice, subs, budget: { llmTurnsPerHour: typeof bud.llm_turns_per_hour === 'number' ? bud.llm_turns_per_hour : 0 },
-    levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority, supervises,
+    levels: { start, values: levelValues }, actions, soulText, soul, knowhowText, card, bus, authority, supervises, scale,
+    ...(memoryConfig ? { memory: memoryConfig } : {}),
   } : null;
   return { ok: ok && !!compiled, id: id || null, errors, warnings, compiled };
 }

@@ -4,20 +4,8 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildGeneration } from '../../scripts/hq/standby-snapshot.js';
-import { defaultPromoteRunner, formatPromote, promoteHq, promoteLockAcquire, promoteLockRelease, type PromoteRunner } from './promote.js';
-
-function verifiedHostRunner(home: string): PromoteRunner {
-  const { runner } = hostRunner();
-  return { ...runner, run(host, script) {
-    if (script.includes('standby-verify.ts')) return { status: 0, stderr: '', stdout: JSON.stringify({ ok: true, tiers: ['core', 'big'].map(tier => {
-      const manifest = readFileSync(join(home, '.elanous-standby', tier, '20261004Z', 'MANIFEST.json'));
-      return { tier, generation: '20261004Z', manifestSha256: createHash('sha256').update(manifest).digest('hex'),
-        entries: JSON.parse(manifest.toString()).entries.length, checked: JSON.parse(manifest.toString()).entries.length };
-    }) }) };
-    return runner.run(host, script);
-  } };
-}
+import { Database } from 'bun:sqlite';
+import { defaultPromoteRunner, mirrorAgeLimits, formatPromote, promoteHq, promoteLockAcquire, promoteLockRelease, type PromoteRunner } from './promote.js';
 
 function hostRunner(holder: string | null = 'MacStudioB1') {
   const calls: string[] = [];
@@ -26,12 +14,10 @@ function hostRunner(holder: string | null = 'MacStudioB1') {
     run(_host, script) {
       calls.push(script);
       if (script.includes('s.bind(("127.0.0.1", 31416))') && !script.includes('nexus run')) return { status: 0, stdout: 'port=31416 available\n', stderr: '' };
-      if (script.includes('standby-verify.ts')) return { status: 0, stdout: JSON.stringify({ ok: true, tiers: [
-        { tier: 'core', generation: '20261004Z', manifestSha256: 'a'.repeat(64), checked: 2, entries: 2 },
-        { tier: 'big', generation: '20261004Z', manifestSha256: 'b'.repeat(64), checked: 1, entries: 1 },
-      ] }), stderr: '' };
+      if (script.includes('HQ_PROMOTE_MAX_AGE_SECONDS=')) return { status: 0, stdout: JSON.stringify({ ok: true, tag: '20261201-063109',
+        ageSeconds: 120, stale: false, dbs: 5, dbsOk: 5, bad: [], lint: 0 }), stderr: '' };
       return { status: 0, stdout: script.includes('hq promote --help') ? 'host=MacStudioB1'
-        : script.includes('HQ_PROMOTE_CORE=') ? 'promotion files=3 bytes=12B'
+        : script.includes('HQ_PROMOTE_MIRROR_TAG=') ? 'promotion files=3 bytes=12B mirror=20261201-063109'
         : script.includes("config['hq'] = hq") ? 'hq.hostName=MacStudioB1'
         : script.includes('nexus run') ? 'health=200 port=31416 pid=42 listener_pid=42'
         : script.includes('steward mode rescue') ? '{"mode":"rescue"}' : 'OK', stderr: '' };
@@ -48,7 +34,7 @@ test('dry-run reports six numbered steps and three preflights but never calls a 
   expect(result.lines.filter(l => l.step.startsWith('preflight'))).toHaveLength(3);
   expect(result.lines.slice(4).map(l => l.status)).toEqual(['done', 'ready', 'ready', 'ready', 'ready']);
   expect(calls).toHaveLength(4); // three read-only preflights and MK's read-only checksum verifier
-  expect(calls.every(s => !/HQ_PROMOTE_CORE=|mkdtemp|mode rescue|nexus run|os\.replace/.test(s))).toBe(true);
+  expect(calls.every(s => !/HQ_PROMOTE_MIRROR_TAG=|mkdtemp|mode rescue|nexus run|os\.replace/.test(s))).toBe(true);
   expect(formatPromote(result)).toContain('dry-run');
   expect(formatPromote(result)).toContain('no writes');
 });
@@ -95,18 +81,18 @@ test('apply executes ordered steps, confirms values and stops when checksum veri
   const result = promoteHq('node-b', true, runner);
   expect(result.ok).toBe(true);
   expect(result.lines.slice(3).map(l => l.status)).toEqual(['done', 'done', 'done', 'done', 'done', 'done']);
-  expect(calls.slice(3)[0]).toContain('standby-verify.ts');
+  expect(calls.slice(3)[0]).toContain('HQ_PROMOTE_MAX_AGE_SECONDS=1800');
   expect(calls.slice(3)[1]).toContain('s.bind(("127.0.0.1", 31416))');
-  expect(calls.slice(3)[2]).toContain('HQ_PROMOTE_CORE=20261004Z HQ_PROMOTE_BIG=20261004Z');
+  expect(calls.slice(3)[2]).toContain('HQ_PROMOTE_MIRROR_TAG=20261201-063109');
   expect(calls.slice(3)[3]).toContain("config['hq'] = hq");
   expect(calls.slice(3)[4]).toContain('--no-mcp');
   expect(calls.slice(3)[5]).toContain('steward mode rescue');
   const broken: PromoteRunner = { ...runner, run(host, script) {
-    if (script.includes('standby-verify.ts')) return { status: 0, stdout: '{"ok":false,"tiers":[]}', stderr: '' };
+    if (script.includes('HQ_PROMOTE_MAX_AGE_SECONDS=')) return { status: 0, stdout: '{"ok":false,"error":"mirror missing: ~/.elanous-hqstate-mirror"}', stderr: '' };
     return runner.run(host, script);
   } };
   const failed = promoteHq('node-b', true, broken);
-  expect(failed.lines.at(-1)).toMatchObject({ step: '② standby checksums', status: 'failed' });
+  expect(failed.lines.at(-1)).toMatchObject({ step: '② mirror freshness', status: 'failed' });
   expect(failed.lines.some(l => l.step.startsWith('③'))).toBe(false);
 });
 
@@ -157,129 +143,124 @@ test('host config mismatch and unhealthy nexus fail closed', () => {
   expect(failed.lines.some(l => l.step.startsWith('⑥'))).toBe(false);
 });
 
-test('copy pins the verified generations even after latest changes and replaces stale HQ files', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hq-promote-copy-'));
+const MIRROR_TAG = '20261201-063109';
+const STANDBY = 'node-b';
+/** A node-b-shaped home: ~/.elanous-hqstate-mirror as apply_mirror leaves it (real SQLite · stamp · federation.yaml) and a fake lint. */
+function mirrorHome(stampAgeSeconds = 60) {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-promote-mirror-'));
+  const mirror = join(dir, '.elanous-hqstate-mirror');
+  mkdirSync(join(mirror, 'release'), { recursive: true });
+  mkdirSync(join(mirror, 'msg'), { recursive: true });
+  for (const [path, table] of [['release/features.sqlite', 'features'], ['msg/messages.db', 'msg_messages']] as const) {
+    const db = new Database(join(mirror, path));
+    db.run(`create table ${table} (id integer primary key, body text)`);
+    db.run(`insert into ${table} (body) values ('mirror-row')`);
+    db.close();
+  }
+  writeFileSync(join(mirror, 'federation.yaml'), 'version: 1\n');
+  writeFileSync(join(mirror, 'config.redacted.json'), '{"redacted":true}\n');
+  writeFileSync(join(mirror, '.mirror-applied'), `${Math.floor(Date.now() / 1000) - stampAgeSeconds} ${MIRROR_TAG}\n`);
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'elanous'), '#!/bin/sh\ncase "$*" in "federation lint --file "*) exit "${HQ_FAKE_LINT_RC:-0}";; esac\nexit 9\n');
+  chmodSync(join(bin, 'elanous'), 0o700);
+  return { dir, mirror, env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } as Record<string, string> };
+}
+
+function realMirrorRunner(env: Record<string, string>, onCopy?: (script: string) => void): PromoteRunner {
+  const { runner } = hostRunner();
+  const sh = (script: string) => {
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env, timeout: 60_000 });
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  };
+  return { ...runner, run(host, script) {
+    if (script.includes('HQ_PROMOTE_MAX_AGE_SECONDS=')) return sh(script);
+    if (script.includes('HQ_PROMOTE_MIRROR_TAG=')) { onCopy?.(script); return sh(script); }
+    return runner.run(host, script);
+  } };
+}
+
+test('mirror freshness runs the real check: a fresh mirror pins its tag, a mirror older than 30 minutes is refused with a final-sync request', () => {
+  const home = mirrorHome(60);
   try {
-    const standby = join(dir, '.elanous-standby');
-    for (const tier of ['core', 'big']) {
-      for (const generation of ['20261004Z', '20261005Z']) {
-        const root = join(standby, tier, generation);
-        mkdirSync(root, { recursive: true });
-        const files = tier === 'core'
-          ? { 'release/features.sqlite': generation, 'config.json': JSON.stringify({ theme: generation }) }
-          : { 'knowledge.db': generation };
-        for (const [name, data] of Object.entries(files)) {
-          mkdirSync(join(root, name, '..'), { recursive: true });
-          writeFileSync(join(root, name), data);
-        }
-        const entries = Object.entries(files).map(([path, data]) => ({ path, sha256: createHash('sha256').update(data).digest('hex') }));
-        writeFileSync(join(root, 'MANIFEST.json'), JSON.stringify({ tier, generation, entries }));
-        writeFileSync(join(root, 'SHA256SUMS'), entries.map(e => `${e.sha256}  ${e.path}`).join('\n') + '\n');
-      }
-      symlinkSync('20261004Z', join(standby, tier, 'latest'));
-    }
-    mkdirSync(join(dir, '.elanous'));
-    writeFileSync(join(dir, '.elanous', 'config.json'), 'live sentinel');
-    const target = join(dir, '.elanous-hqstate');
-    mkdirSync(target);
-    writeFileSync(join(target, 'obsolete.db'), 'old generation');
-    const runner = verifiedHostRunner(dir);
-    let copy = '';
-    const capture: PromoteRunner = { ...runner, run(host, script) {
-      if (script.includes('HQ_PROMOTE_CORE=')) {
-        copy = script;
-        for (const tier of ['core', 'big']) {
-          unlinkSync(join(standby, tier, 'latest'));
-          symlinkSync('20261005Z', join(standby, tier, 'latest'));
-        }
-        return { status: 0, stdout: 'promotion files=3 bytes=12B', stderr: '' };
-      }
-      return runner.run(host, script);
-    } };
-    expect(promoteHq('node-b', true, capture).ok).toBe(true);
-    const runCopy = () => spawnSync('bash', ['-c', copy], { encoding: 'utf8', env: { ...process.env, HOME: dir } });
-    let actual = runCopy();
-    expect(actual.status, actual.stderr).toBe(0);
-    expect(actual.stdout).toMatch(/promotion files=\d+ bytes=\d+B/);
-    expect(readFileSync(join(target, 'release/features.sqlite'), 'utf8')).toBe('20261004Z');
-    expect(readFileSync(join(target, 'knowledge.db'), 'utf8')).toBe('20261004Z');
-    expect(existsSync(join(target, 'obsolete.db'))).toBe(false);
-    writeFileSync(join(target, 'obsolete.db'), 'new stale file');
-    actual = runCopy();
-    expect(actual.status, actual.stderr).toBe(0);
-    expect(existsSync(join(target, 'obsolete.db'))).toBe(false);
-    expect(readFileSync(join(dir, '.elanous', 'config.json'), 'utf8')).toBe('live sentinel');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    const fresh = promoteHq(STANDBY, false, realMirrorRunner(home.env));
+    expect(fresh.ok).toBe(true);
+    expect(fresh.lines.find(l => l.step === '② mirror freshness')?.status).toBe('done');
+    expect(fresh.lines.find(l => l.step === '② mirror freshness')?.measurement).toMatch(/^mirror tag=20261201-063109 age=\d+s≤1800s dbs=2\/2 lint=0$/);
+    writeFileSync(join(home.mirror, '.mirror-applied'), `${Math.floor(Date.now() / 1000) - 3600} ${MIRROR_TAG}\n`);
+    const stale = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(stale.ok).toBe(false);
+    expect(stale.lines.at(-1)).toMatchObject({ step: '② mirror freshness', status: 'failed' });
+    expect(stale.lines.at(-1)?.measurement).toContain('mirror too old');
+    expect(stale.lines.at(-1)?.measurement).toContain('hq-survival-backup.sh t1 --event promote');
+    expect(stale.lines.some(l => l.step.startsWith('③'))).toBe(false);
+    expect(existsSync(join(home.dir, '.elanous-hqstate'))).toBe(false);
+    const emergency = promoteHq(STANDBY, false, realMirrorRunner(home.env), { maxMirrorAgeSeconds: mirrorAgeLimits({}).emergency });
+    expect(emergency.lines.find(l => l.step === '② mirror freshness')?.status).toBe('done');
+    expect(emergency.lines.find(l => l.step === '② mirror freshness')?.measurement).toContain('≤86400s');
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });
 
-test('copy refuses changed snapshot contents without replacing the previous HQ universe', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hq-promote-tamper-'));
+test('mirror freshness fails closed on a corrupt database, a lint failure, or a missing mirror', () => {
+  const home = mirrorHome(60);
   try {
-    const target = join(dir, '.elanous-hqstate');
-    mkdirSync(target);
-    writeFileSync(join(target, 'sentinel'), 'keep');
-    for (const tier of ['core', 'big']) {
-      const root = join(dir, '.elanous-standby', tier, '20261004Z');
-      mkdirSync(root, { recursive: true });
-      const name = tier === 'core' ? 'release/features.sqlite' : 'knowledge.db';
-      mkdirSync(join(root, name, '..'), { recursive: true });
-      writeFileSync(join(root, name), 'modified after verification');
-      writeFileSync(join(root, 'MANIFEST.json'), JSON.stringify({ tier, generation: '20261004Z', entries: [
-        { path: name, sha256: createHash('sha256').update('verified bytes').digest('hex') },
-      ] }));
-    }
-    const runner = verifiedHostRunner(dir);
-    let script = '';
-    const capture: PromoteRunner = { ...runner, run(host, command) {
-      if (command.includes('HQ_PROMOTE_CORE=')) { script = command; return { status: 0, stdout: 'promotion files=2 bytes=20B', stderr: '' }; }
-      return runner.run(host, command);
-    } };
-    expect(promoteHq('node-b', true, capture).ok).toBe(true);
-    const actual = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, HOME: dir } });
-    expect(actual.status).not.toBe(0);
-    expect(actual.stderr).toContain('checksum changed during copy');
-    expect(readFileSync(join(target, 'sentinel'), 'utf8')).toBe('keep');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    writeFileSync(join(home.mirror, 'msg', 'broken.db'), 'not a database');
+    const corrupt = promoteHq(STANDBY, false, realMirrorRunner(home.env));
+    expect(corrupt.ok).toBe(false);
+    expect(corrupt.lines.at(-1)).toMatchObject({ step: '② mirror freshness', status: 'failed' });
+    expect(corrupt.lines.at(-1)?.measurement).toContain('bad=msg/broken.db');
+    unlinkSync(join(home.mirror, 'msg', 'broken.db'));
+    const lint = promoteHq(STANDBY, false, realMirrorRunner({ ...home.env, HQ_FAKE_LINT_RC: '1' }));
+    expect(lint.lines.at(-1)?.measurement).toContain('lint=1');
+    rmSync(home.mirror, { recursive: true, force: true });
+    const missing = promoteHq(STANDBY, false, realMirrorRunner(home.env));
+    expect(missing.lines.at(-1)?.measurement).toContain('mirror missing');
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });
 
-test('copy rejects a file and MANIFEST.json changed together after ②, preserving the old universe', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hq-promote-manifest-race-'));
+test('copy installs the pinned mirror (rows · host config for the redacted one · stale files gone) and the old standby tree is never read', () => {
+  const home = mirrorHome(60);
   try {
-    const target = join(dir, '.elanous-hqstate');
+    mkdirSync(join(home.dir, '.elanous'));
+    writeFileSync(join(home.dir, '.elanous', 'config.json'), '{"host":"node-b"}');
+    mkdirSync(join(home.dir, '.elanous-standby', 'core'), { recursive: true });
+    writeFileSync(join(home.dir, '.elanous-standby', 'core', 'stale-20-days'), 'must not be read');
+    const target = join(home.dir, '.elanous-hqstate');
     mkdirSync(target);
-    writeFileSync(join(target, 'sentinel'), 'keep');
-    for (const tier of ['core', 'big']) {
-      const root = join(dir, '.elanous-standby', tier, '20261004Z');
-      mkdirSync(root, { recursive: true });
-      const files = tier === 'core' ? { 'release/features.sqlite': 'original', 'config.json': '{}' } : { 'knowledge.db': 'original' };
-      const entries = Object.entries(files).map(([path, text]) => {
-        mkdirSync(join(root, path, '..'), { recursive: true });
-        writeFileSync(join(root, path), text);
-        return { path, sha256: createHash('sha256').update(text).digest('hex') };
-      });
-      writeFileSync(join(root, 'MANIFEST.json'), JSON.stringify({ tier, generation: '20261004Z', entries }));
-    }
-    const runner = verifiedHostRunner(dir);
-    const capture: PromoteRunner = { ...runner, run(host, command) {
-      if (command.includes('HQ_PROMOTE_CORE=')) {
-        const root = join(dir, '.elanous-standby', 'core', '20261004Z');
-        const manifestPath = join(root, 'MANIFEST.json');
-        const changed = JSON.parse(readFileSync(manifestPath, 'utf8'));
-        writeFileSync(join(root, 'config.json'), '{"unverified":true}');
-        changed.entries.find((entry: { path: string }) => entry.path === 'config.json').sha256 = createHash('sha256').update('{"unverified":true}').digest('hex');
-        writeFileSync(manifestPath, JSON.stringify(changed));
-        const res = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, HOME: dir } });
-        return { status: res.status, stdout: res.stdout, stderr: res.stderr };
-      }
-      return runner.run(host, command);
-    } };
-    const result = promoteHq('node-b', true, capture);
-    expect(result.ok).toBe(false);
-    expect(result.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
-    expect(result.lines.at(-1)?.measurement).toContain('verified manifest changed: core');
-    expect(readFileSync(join(target, 'sentinel'), 'utf8')).toBe('keep');
-    expect(existsSync(join(target, 'config.json'))).toBe(false);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    writeFileSync(join(target, 'obsolete.db'), 'previous universe');
+    const scripts: string[] = [];
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env, (script) => scripts.push(script)));
+    expect(result.ok, formatPromote(result)).toBe(true);
+    expect(result.lines.find(l => l.step === '③ copy to promotion universe')?.measurement).toMatch(/^promotion files=\d+ bytes=\d+B mirror=20261201-063109$/);
+    expect(scripts.join('\n')).not.toContain('.elanous-standby');
+    const db = new Database(join(target, 'msg', 'messages.db'), { readonly: true });
+    try { expect(db.query('select body from msg_messages').all()).toEqual([{ body: 'mirror-row' }]); } finally { db.close(); }
+    expect(existsSync(join(target, 'obsolete.db'))).toBe(false);
+    expect(existsSync(join(target, 'stale-20-days'))).toBe(false);
+    expect(readFileSync(join(target, 'config.json'), 'utf8')).toBe('{"host":"node-b"}');
+    expect(statSync(join(target, 'config.json')).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(target, '.mirror-applied'), 'utf8')).toContain(MIRROR_TAG);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
+test('a mirror replaced after the freshness check, or a symlinked mirror entry, is refused and the previous HQ universe is kept', () => {
+  for (const tamper of ['replaced', 'symlink'] as const) {
+    const home = mirrorHome(60);
+    try {
+      const target = join(home.dir, '.elanous-hqstate');
+      mkdirSync(target);
+      writeFileSync(join(target, 'sentinel'), 'keep');
+      const result = promoteHq(STANDBY, true, realMirrorRunner(home.env, () => {
+        if (tamper === 'replaced') writeFileSync(join(home.mirror, '.mirror-applied'), `${Math.floor(Date.now() / 1000)} 20261201-070000\n`);
+        else symlinkSync('/etc/hosts', join(home.mirror, 'msg', 'escape'));
+      }));
+      expect(result.ok).toBe(false);
+      expect(result.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
+      expect(result.lines.at(-1)?.measurement).toContain(tamper === 'replaced' ? 'mirror changed after freshness check' : 'symlinked mirror entry');
+      expect(readFileSync(join(target, 'sentinel'), 'utf8')).toBe('keep');
+      expect(result.lines.some(l => l.step.startsWith('④'))).toBe(false);
+    } finally { rmSync(home.dir, { recursive: true, force: true }); }
+  }
 });
 
 test('occupied or unreadable promotion port stops before replacing the existing universe', () => {
@@ -301,7 +282,7 @@ test('occupied or unreadable promotion port stops before replacing the existing 
       expect(result.ok).toBe(false);
       expect(result.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
       expect(result.lines.at(-1)?.measurement).toContain(failure);
-      expect(calls.some(s => s.includes('HQ_PROMOTE_CORE='))).toBe(false);
+      expect(calls.some(s => s.includes('HQ_PROMOTE_MIRROR_TAG='))).toBe(false);
       expect(readFileSync(join(target, 'sentinel'), 'utf8')).toBe('previous universe');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
@@ -349,7 +330,7 @@ test('lsof silently returning 1 on every port fails the control listener before 
     const result = promoteHq('node-b', true, remote);
     expect(result.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
     expect(result.lines.at(-1)?.measurement).toContain('lsof control listener unreadable');
-    expect(calls.some(s => s.includes('HQ_PROMOTE_CORE='))).toBe(false);
+    expect(calls.some(s => s.includes('HQ_PROMOTE_MIRROR_TAG='))).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -428,7 +409,7 @@ test('a surviving new process cannot claim an existing process health=200 after 
     expect(result.lines.at(-1)).toMatchObject({ step: '⑤ nexus health', status: 'failed' });
     expect(result.lines.some(line => line.step.startsWith('⑥'))).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+}, 30_000); // the fake nexus sleeps 3 s and the health loop sleeps 2 s per probe: wall clock, not a bound under test
 
 test('nexus health accepts only a 200 from the spawned listener PID', () => {
   const { runner } = hostRunner();
@@ -481,51 +462,6 @@ test('target hq update executes against a temporary home, leaving live config un
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('MK checksum verification runs against a real generated standby snapshot before any copy', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hq-promote-verify-'));
-  try {
-    const source = join(dir, 'source');
-    const standby = join(dir, '.elanous-standby');
-    mkdirSync(source);
-    writeFileSync(join(source, 'config.json'), JSON.stringify({ theme: 'blue' }));
-    const now = new Date();
-    const generation = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-    const core = join(standby, 'core', generation);
-    buildGeneration({ root: source, out: core, tier: 'core', host: 'mbp', now });
-    symlinkSync(generation, join(standby, 'core', 'latest'));
-    const big = join(standby, 'big', generation);
-    mkdirSync(big, { recursive: true });
-    writeFileSync(join(big, 'knowledge.db'), 'big snapshot');
-    const digest = createHash('sha256').update('big snapshot').digest('hex');
-    writeFileSync(join(big, 'SHA256SUMS'), `${digest}  knowledge.db\n`);
-    writeFileSync(join(big, 'MANIFEST.json'), JSON.stringify({ tier: 'big', host: 'mbp', generation, createdAt: now.toISOString(), entries: [{ path: 'knowledge.db', sha256: digest }] }));
-    symlinkSync(generation, join(standby, 'big', 'latest'));
-    const { runner } = hostRunner();
-    const actual: PromoteRunner = { ...runner, run(host, script) {
-      if (script.includes('standby-verify.ts')) {
-        const command = script.replace('cd "$HOME/.local/share/elanous/current/node_modules/elanous"', `cd '${join(import.meta.dir, '../..')}'`);
-        const res = spawnSync('sh', ['-c', command], { encoding: 'utf8', env: { ...process.env, HOME: dir }, timeout: 60_000 });
-        return { status: res.status, stdout: res.stdout, stderr: res.stderr };
-      }
-      return runner.run(host, script);
-    } };
-    expect(promoteHq('node-b', false, actual).lines.find(line => line.step.startsWith('②'))).toMatchObject({ status: 'done' });
-    const next = '20261005Z';
-    mkdirSync(join(standby, 'core', next));
-    unlinkSync(join(standby, 'core', 'latest'));
-    symlinkSync(next, join(standby, 'core', 'latest'));
-    const pinned = await import('../../scripts/hq/standby-verify.js');
-    const stillVerified = await pinned.verifyStandby({ root: standby, tiers: ['core'], generations: { core: generation } });
-    expect(stillVerified.ok).toBe(true);
-    writeFileSync(join(standby, 'core', generation, 'config.json'), 'damaged');
-    unlinkSync(join(standby, 'core', 'latest'));
-    symlinkSync(generation, join(standby, 'core', 'latest'));
-    const failed = promoteHq('node-b', false, actual);
-    expect(failed.ok).toBe(false);
-    expect(failed.lines.at(-1)).toMatchObject({ step: '② standby checksums', status: 'failed' });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 120_000);
-
 test('real CLI accepts mshq for the Joosungui-MacStudio host without invoking remote writes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'hq-promote-cli-'));
   try {
@@ -534,7 +470,7 @@ test('real CLI accepts mshq for the Joosungui-MacStudio host without invoking re
     const configDir = join(dir, 'config');
     mkdirSync(configDir);
     writeFileSync(join(configDir, 'config.json'), JSON.stringify({ hq: { arbiter: 'cloud-vm' } }));
-    writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$HQ_FAKE_LOG"\ncase "$*" in\n *'date +%s && echo ----'*) printf '1000000\\n----\\n{"holder":"Joosungui-MacStudio","generation":7,"acquiredAt":999000,"renewedAt":999999,"ttlSeconds":1500}\\n';;\n *'standby-verify.ts'*) printf '%s\\n' '{"ok":true,"tiers":[{"tier":"core","generation":"core-gen","manifestSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","checked":1,"entries":1},{"tier":"big","generation":"big-gen","manifestSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","checked":1,"entries":1}]}';;\n *'hq promote --help'*) echo host=Joosungui-MacStudio;;\n *) echo OK;;\nesac\n`);
+    writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$HQ_FAKE_LOG"\ncase "$*" in\n *'date +%s && echo ----'*) printf '1000000\\n----\\n{"holder":"Joosungui-MacStudio","generation":7,"acquiredAt":999000,"renewedAt":999999,"ttlSeconds":1500}\\n';;\n *'HQ_PROMOTE_MAX_AGE_SECONDS='*) printf '%s\\n' '{"ok":true,"tag":"20261201-063109","ageSeconds":60,"maxAgeSeconds":1800,"stale":false,"dbs":1,"dbsOk":1,"bad":[],"lint":0}';;\n *'hq promote --help'*) echo host=Joosungui-MacStudio;;\n *) echo OK;;\nesac\n`);
     chmodSync(fake, 0o700);
     const cli = spawnSync('bun', [join(import.meta.dir, '../../bin/elanous.mjs'), '--test', '--config-dir', configDir, 'hq', 'promote', '--to', 'mshq', '--json'], {
       encoding: 'utf8', timeout: 60_000, env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}`, HQ_FAKE_LOG: log },
@@ -543,7 +479,7 @@ test('real CLI accepts mshq for the Joosungui-MacStudio host without invoking re
     const report = JSON.parse(cli.stdout.trim().split('\n').at(-1)!);
     expect(report.lines.map((line: { step: string }) => line.step[0]).filter((step: string) => '①②③④⑤⑥'.includes(step)))
       .toEqual(['①', '②', '③', '④', '⑤', '⑥']);
-    expect(readFileSync(log, 'utf8')).not.toMatch(/HQ_PROMOTE_CORE=|mkdtemp|nexus run|steward mode rescue/);
+    expect(readFileSync(log, 'utf8')).not.toMatch(/HQ_PROMOTE_MIRROR_TAG=|mkdtemp|nexus run|steward mode rescue/);
     expect(report.apply).toBe(false);
     const absent = join(dir, 'absent');
     writeFileSync(fake, readFileSync(fake, 'utf8').replace('"holder":"Joosungui-MacStudio"', '"holder":"MacBookProM5"'));
@@ -552,7 +488,7 @@ test('real CLI accepts mshq for the Joosungui-MacStudio host without invoking re
     });
     expect(denied.status).toBe(1);
     expect(JSON.parse(denied.stdout.trim().split('\n').at(-1)!).lines.at(-1)).toMatchObject({ step: '① lease', status: 'failed' });
-    expect(readFileSync(absent, 'utf8')).not.toMatch(/HQ_PROMOTE_CORE=|mkdtemp|nexus run|steward mode rescue/);
+    expect(readFileSync(absent, 'utf8')).not.toMatch(/HQ_PROMOTE_MIRROR_TAG=|mkdtemp|nexus run|steward mode rescue/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);
 
@@ -590,7 +526,7 @@ test('a second --apply on the same host is refused before copy, and a finished a
   expect(refused.ok).toBe(false);
   expect(refused.lines.at(-1)).toMatchObject({ step: '③ copy to promotion universe', status: 'failed' });
   expect(refused.lines.at(-1)?.measurement).toContain('promote lock held');
-  expect(calls.some(c => c.includes('HQ_PROMOTE_CORE='))).toBe(false);
+  expect(calls.some(c => c.includes('HQ_PROMOTE_MIRROR_TAG='))).toBe(false);
   expect(calls).not.toContain(promoteLockRelease); // the other apply still owns it
 });
 

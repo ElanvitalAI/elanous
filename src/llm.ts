@@ -4230,6 +4230,8 @@ function providerDecisionCandidates(): Array<LLMProvider & { name: ProviderDecis
 
 /** Exported (OB1) so onboarding and `setup` judge «is there a usable ChatGPT/Codex login» exactly as the runtime does. */
 export function codexOAuthAvailable(): boolean {
+  // SIM-RUN-NO-ACCOUNT-ROTATION: sim / fake-LLM runs never probe host Codex mirrors or trigger real account rotation.
+  if (process.env.ELANOUS_LLM_MODE !== 'real' && testFakeLlmFencesInjectedProvider(process.env)) return false;
   if (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1' || codexAccountReadStorePath(authStorePath()) !== authStorePath()) {
     try {
       readCodexOwnerMirrorForRun();
@@ -5336,7 +5338,7 @@ async function streamLLMCore(
       ...providerFailureEvidence(err),
       ...(isAuthRejectionError(err) ? { authRejected: true } : {}),
     }, { level: opts.signal?.aborted ? 'info' : 'error' });
-    if (opts.provider) {
+    if (opts.provider || activeProvider.name === 'test-fake-llm' || forcedFake) {
       debug.log('llm', 'outcome', { provider: activeProvider.name, status: 'error', kind: 'streamLLM', durationMs: Date.now() - started });
       throw err;
     }
@@ -8689,6 +8691,7 @@ export function logAgentTurnUsage(model: string, usage: LLMUsage | 'unmeasured',
       ?? getAmbientSessionId() ?? undefined;
     const billing = billingRouteForProvider(providerName, model);
     const values = usage === 'unmeasured' ? undefined : usage;
+    const costFields = values ? llmUsageCostFields(model, values, undefined, billing) : null;
     debug.log('llm.usage', 'llm-usage', {
       site,
       ...(role !== undefined ? { role } : {}),
@@ -8706,11 +8709,33 @@ export function logAgentTurnUsage(model: string, usage: LLMUsage | 'unmeasured',
       ...(values?.estimated ? { estimated: true } : {}),
       ...(values?.cacheReadInputTokens !== undefined && { cacheReadInputTokens: values.cacheReadInputTokens }),
       ...(values?.cacheCreationInputTokens !== undefined && { cacheCreationInputTokens: values.cacheCreationInputTokens }),
-      ...(values ? llmUsageCostFields(model, values, undefined, billing)
-        : { measured: false, missingReason: (typeof providerNameOrOptions === 'string' ? undefined : providerNameOrOptions?.missingReason) ?? 'provider-usage-absent', cost: { kind: 'unknown', model } }),
+      ...(costFields ?? { measured: false, missingReason: (typeof providerNameOrOptions === 'string' ? undefined : providerNameOrOptions?.missingReason) ?? 'provider-usage-absent', cost: { kind: 'unknown', model } }),
       // ⭐ 모델 오케스트레이션 코어 — 호출마다 {등급·계기}(토큰·비용·계정은 위 칸). 문면 0 · 사다리에 없으면 칸 없음.
       ...(() => { try { return modelOrchestrationCore().callFields({ provider: providerName, model }); } catch { return {}; } })(),
     });
+    const rawCost = costFields?.cost as { kind?: string; usd?: number | null; apiEquivalentUsd?: number } | undefined;
+    if (values && (values.inputTokens !== undefined || values.outputTokens !== undefined || typeof rawCost?.usd === 'number')) {
+      try {
+        const { meterLlmCallSpend } = require('./kit/alloc/index.js') as typeof import('./kit/alloc/index.js');
+        const allocBilling = rawCost?.kind === 'included' ? 'subscription' as const
+          : rawCost?.kind === 'credit' || rawCost?.kind === 'actual' || rawCost?.kind === 'estimated' || rawCost?.kind === 'byok-actual' || rawCost?.kind === 'byok-partial' ? 'paid' as const
+          : 'unknown' as const;
+        const usd = typeof rawCost?.usd === 'number' ? rawCost.usd : (typeof rawCost?.apiEquivalentUsd === 'number' ? rawCost.apiEquivalentUsd : 0);
+        const provider = (providerName?.replace(/^auto:/, '') || values.provider || 'unknown');
+        meterLlmCallSpend({
+          provider,
+          model,
+          ...(values.inputTokens !== undefined ? { inputTokens: values.inputTokens } : {}),
+          ...(values.outputTokens !== undefined ? { outputTokens: values.outputTokens } : {}),
+          usd,
+          billing: allocBilling,
+          site,
+          ...(role !== undefined ? { role } : {}),
+          ...(jobKind !== undefined ? { jobKind } : {}),
+          ...(seatStamp ? { seatHint: seatStamp } : {}),
+        });
+      } catch { /* spend metering is fail-soft and never interrupts an LLM turn */ }
+    }
     if (values?.stopReason !== undefined) debug.log('llm.request', 'completed', {
       model, provider: providerName ?? values.provider ?? null, site, stopReason: values.stopReason,
     });
@@ -10026,7 +10051,7 @@ export async function streamLLMWithTools(
         }
         // 명시 provider 선택만 폴백 대상이 아니다 — `streamLLM` 과 같은 계약으로
         // «원본 오류»를 그대로 올린다. 모델만 전달된 호출은 다음 provider의 기본 모델로 재시도한다.
-        if (opts.provider) throw err;
+        if (opts.provider || activeProvider.name === 'test-fake-llm' || forcedFake) throw err;
         if (evCount > 0) {
           debug.log('llm.router', 'fallback-candidates', {
             turn, failedProvider: activeProvider.name, candidates: [], skipped: [], outputEmitted: true, evCount, pendingCalls: pendingCalls.length,

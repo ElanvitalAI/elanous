@@ -47,6 +47,8 @@ export interface MinimalPty {
   kill(signal?: string): void;
   resize(cols: number, rows: number): void;
   onData(cb: (data: string) => void): { dispose(): void };
+  /** Raw unmodified bytes emitted by the PTY before UTF-8 string decoding (preserves non-UTF-8 sequences like 0xff 0xfe). */
+  onRawData?(cb: (data: Buffer) => void): { dispose(): void };
   /** ⭐ `exitCode` is `number | null` — null means "the child exited but we
    *  could not learn the code". ⛔ Never treat null as 0; use the fact that
    *  this callback fired at all as the liveness answer. */
@@ -176,6 +178,7 @@ export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts 
     throw new Error('bunSpawnPty called without Bun.spawn — gate on bunNativePtyAvailable()');
   }
   const dataListeners = new Set<(d: string) => void>();
+  const rawDataListeners = new Set<(d: Buffer) => void>();
   const exitListeners = new Set<(e: { exitCode: number | null; signal?: number }) => void>();
   // Streaming decode so a multibyte UTF-8 sequence split across two PTY
   // chunks isn't mangled (node-pty already hands us decoded strings).
@@ -189,6 +192,10 @@ export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts 
       rows: opts.rows ?? 24,
       name: opts.name ?? 'xterm-256color',
       data(_t: unknown, chunk: Uint8Array) {
+        if (rawDataListeners.size > 0 && chunk.byteLength > 0) {
+          const raw = Buffer.from(chunk);
+          for (const cb of rawDataListeners) cb(raw);
+        }
         const s = decoder.decode(chunk, { stream: true });
         if (s.length === 0) return;
         for (const cb of dataListeners) cb(s);
@@ -261,6 +268,14 @@ export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts 
       return {
         dispose(): void {
           dataListeners.delete(cb);
+        },
+      };
+    },
+    onRawData(cb: (data: Buffer) => void): { dispose(): void } {
+      rawDataListeners.add(cb);
+      return {
+        dispose(): void {
+          rawDataListeners.delete(cb);
         },
       };
     },

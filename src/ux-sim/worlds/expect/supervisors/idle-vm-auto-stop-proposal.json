@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-IDLE-VM-AUTO-STOP-PROPOSAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Idle VM stop proposals exclude protected VMs/roles, require OP one-line approval before stopping, and automatically log stops and restarts to the durable ledger"
+    }
+  }
+}

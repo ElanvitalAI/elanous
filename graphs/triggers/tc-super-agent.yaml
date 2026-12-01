@@ -1,0 +1,21 @@
+# Tick shim for the loop agent tc-super-agent (TC-SUPER-AGENT-TICK · 대표 12-01 18:4x «TC SUPER AGENT 는 지금 어떻게 결과물을 내고
+# 있나요» — 실측: 틱 0 · 트리거 0). The trigger — wake (condition: land-graph ledger ⊕ release features change, at least every
+# 10 min) · failure · owner (TC) · goal (last-tick.json) — is defined ONLY in graphs/loop-agents/tc-super-agent/agent.yaml `wake:`;
+# the trigger registry builds it from there (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs one tick
+# through the shared v3 door (`eln loop agent tc-super-agent tick`). shadow level = judgment mirror only (실행 0). Do not add
+# loop.trigger here.
+graph_id: tc-super-agent
+version: 1
+loop:
+  from_agent: tc-super-agent
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:tc-super-agent-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

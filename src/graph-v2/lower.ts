@@ -2,12 +2,69 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { join } from 'node:path';
 import { parseGraphTemplateYaml, type GraphExtensionMap, type GraphNodeSpec, type GraphTemplateSpec, type GraphV2Declaration } from '../self-implement/graph-yaml.js';
 import { graphVersionHash } from '../self-implement/graph-yaml.js';
-import { HARNESS_CORE_KINDS } from '../graph-kinds/registry.js';
+import { HARNESS_CORE_KINDS, getNodeKind } from '../graph-kinds/registry.js';
 import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import { validateGraphV2MapWhere, type GraphV2MapWhere } from './map-where.js';
+import {
+  BUILTIN_CAPABILITIES,
+  BUILTIN_OUTCOMES,
+  BUILTIN_VERBS,
+  GraphVocabRegistry,
+  computePinnedVocabDigest,
+  loadGraphVocabPolicy,
+  lookupPinnedVocab,
+  verifyGraphVocabProposal,
+  verifyPinnedVocabSnapshot,
+  type GraphVocabContract,
+  type GraphVocabKind,
+  type GraphVocabLedgerRow,
+  type GraphVocabPolicy,
+  type GraphVocabProposal,
+  type GraphVocabProposer,
+  type GraphVocabRegistrationResult,
+  type GraphVocabRegistryDeps,
+  type GraphVocabTestCase,
+  type GraphVocabTestSummary,
+  type PinnedGraphVocabSnapshot,
+  type RegisteredGraphVocabEntry,
+} from './vocab-registry.js';
+
+export {
+  BUILTIN_CAPABILITIES,
+  BUILTIN_OUTCOMES,
+  BUILTIN_VERBS,
+  GraphVocabRegistry,
+  computePinnedVocabDigest,
+  loadGraphVocabPolicy,
+  lookupPinnedVocab,
+  verifyGraphVocabProposal,
+  verifyPinnedVocabSnapshot,
+  type GraphVocabContract,
+  type GraphVocabKind,
+  type GraphVocabLedgerRow,
+  type GraphVocabPolicy,
+  type GraphVocabProposal,
+  type GraphVocabProposer,
+  type GraphVocabRegistrationResult,
+  type GraphVocabRegistryDeps,
+  type GraphVocabTestCase,
+  type GraphVocabTestSummary,
+  type PinnedGraphVocabSnapshot,
+  type RegisteredGraphVocabEntry,
+};
 
 export interface GraphV2Issue { readonly path: string; readonly message: string }
-export interface LowerGraphV2Options { readonly label?: string; readonly bundleExt?: GraphExtensionMap; readonly sourceNamespace?: string }
+export interface LowerGraphV2Options {
+  readonly label?: string;
+  readonly bundleExt?: GraphExtensionMap;
+  readonly sourceNamespace?: string;
+  /** GRAPH-VOCAB-DYNAMIC-REGISTER: version-pinned dynamic vocabulary snapshot (capabilities · verbs · outcomes). */
+  readonly vocabSnapshot?: PinnedGraphVocabSnapshot;
+  /** Optional ledger sink to record honest `unregistered-read` failures when lowering rejects unknown vocabulary. */
+  readonly vocabRegistry?: Pick<GraphVocabRegistry, 'recordUnregisteredRead'>;
+  /** Enforce outcome names in edge.map against builtin ∪ pinned outcomes (auto-enabled when vocabSnapshot is supplied). */
+  readonly enforceOutcomeVocab?: boolean;
+}
 export interface GraphV2ExtensionLedger { readonly bundle?: GraphExtensionMap; readonly graph?: GraphExtensionMap;
   readonly nodes: Readonly<Record<string, GraphExtensionMap>>;
   readonly edges: readonly { readonly index: number; readonly from: string; readonly ext?: GraphExtensionMap }[];
@@ -69,7 +126,6 @@ export function evaluateGraphV2LoopStopWhen(
   return unknown ? 'unknown' : 'continue';
 }
 
-const VERBS = new Set(['research', 'watch', 'decide', 'make', 'execute', 'remember', 'verify']);
 function inferredUnitStepLimit(call: string): number | undefined {
   try {
     const unit = resolveGraphUnit(call, join(process.cwd(), 'graph-v2-lower.yaml'));
@@ -79,7 +135,6 @@ function inferredUnitStepLimit(call: string): number | undefined {
     return Number.isSafeInteger(upperBound) && upperBound > 0 ? upperBound : undefined;
   } catch { return undefined; }
 }
-const CAPABILITIES = new Set(['store', 'extract', 'stt', 'ocr', 'market-data', 'notify', 'app-publish', 'cloud-resource', 'llm-judge']);
 function inferredCapabilityContract(type: string | undefined, withPayload: Record<string, unknown> | undefined): string | undefined {
   if (type === 'store') {
     const operation = withPayload?.op;
@@ -89,6 +144,8 @@ function inferredCapabilityContract(type: string | undefined, withPayload: Recor
   if (type === 'extract') return 'extract.item@1';
   if (type === 'notify') return 'notify.channel@1';
   if (type === 'app-publish') return 'app-publish.action@1';
+  if (type === 'hand-mission') return 'hand.turn@1';
+  if (type === 'hand-handoff') return 'hand.handoff@1';
   return undefined;
 }
 const EXT_KEY = /^[a-z][a-z0-9-]*\.[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -233,6 +290,10 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   const label = options.label ?? '<graph-v2>';
   const errors: GraphV2Issue[] = [];
   const warnings: GraphV2Issue[] = [];
+  const vocabSnapshot = options.vocabSnapshot;
+  if (vocabSnapshot && !verifyPinnedVocabSnapshot(vocabSnapshot)) {
+    return { errors: [{ path: `${label}/vocabSnapshot`, message: `판 고정 어휘 digest 불일치 (${vocabSnapshot.version})` }], warnings };
+  }
   let raw: unknown;
   try { raw = parseYaml(source); }
   catch (error) { return { errors: [{ path: label, message: `YAML 파싱 실패: ${error instanceof Error ? error.message : String(error)}` }], warnings }; }
@@ -268,8 +329,8 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 1))
       errors.push({ path: `${label}/loop/budget/${key}`, message: `${key} 는 1 이상의 안전한 정수여야 한다` });
   }
-  if (loopBudget?.wall !== undefined && (typeof loopBudget.wall !== 'string' || !/^\d+(?:ms|s|m|h|d)$/.test(loopBudget.wall)))
-    errors.push({ path: `${label}/loop/budget/wall`, message: 'wall 은 양의 시간량 문자열이어야 한다' });
+  if (loopBudget?.wall !== undefined && (typeof loopBudget.wall !== 'string' || !/^[1-9]\d*(?:ms|s|m|h|d)$/.test(loopBudget.wall)))
+    errors.push({ path: `${label}/loop/budget/wall`, message: 'wall 은 0보다 큰 양의 시간량 문자열이어야 한다' });
   const stopWhen = loopRaw?.stop_when === undefined ? undefined
     : typeof loopRaw.stop_when === 'string' ? [loopRaw.stop_when]
     : Array.isArray(loopRaw.stop_when) && loopRaw.stop_when.every(item => typeof item === 'string') ? loopRaw.stop_when as string[] : undefined;
@@ -323,21 +384,30 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     nodeExtById.set(node.id, ext);
     const map = record(node.map);
     const isObserveFilterMap = node.type === 'observe' && !!map && map.where !== undefined
-      && map.max_parallel === undefined && map.partial === undefined;
+      && map.max_parallel === undefined && map.partial === undefined && map.child_runs === undefined && map.fail_fast === undefined;
+    const isSubgraphMapNode = typeof node.call === 'string' || (typeof node.type === 'string' && BUILTIN_VERBS.has(node.type));
+    const isChildRunsMap = !!map && !isObserveFilterMap && (map.child_runs === true || isSubgraphMapNode);
     const mapWhere = map && map.where !== undefined
       ? validateGraphV2MapWhere(map.where, typeof map.as === 'string' ? map.as : '') : undefined;
     if (map && map.where !== undefined && !mapWhere) {
       errors.push({ path: path + '/map/where', message: 'map.where 는 두 항 비교({ left, op, right })만 허용한다' });
     }
     if (node.map !== undefined && (!map
-      || Object.keys(map).some(key => !['over', 'as', 'max_parallel', 'partial', 'where'].includes(key))
+      || Object.keys(map).some(key => !['over', 'as', 'max_parallel', 'partial', 'where', 'child_runs', 'fail_fast'].includes(key))
+      || (map.child_runs !== undefined && typeof map.child_runs !== 'boolean')
+      // GRAPH-MAP-GENERAL — fail_fast (stop launching after the first failed child) is a dynamic child-run map option only.
+      || (map.fail_fast !== undefined && (typeof map.fail_fast !== 'boolean' || !isChildRunsMap))
       || typeof map.as !== 'string'
       || (isObserveFilterMap
         ? (typeof map.over !== 'string' && !Array.isArray(map.over))
-        : (typeof map.over !== 'string' || !Number.isSafeInteger(map.max_parallel) ||
-          (map.max_parallel as number) < 2 || (map.max_parallel as number) > 32 ||
-          (map.partial !== undefined && map.partial !== 'accept-with-gaps')))))
-      errors.push({ path: path + '/map', message: 'P0 map 은 이전 노드 result.items·as·2..32 정적 max_parallel·선택적 accept-with-gaps 및 두 항 where 만 지원한다' });
+        : isChildRunsMap
+          ? (typeof map.over !== 'string'
+            || (map.max_parallel !== undefined && (!Number.isSafeInteger(map.max_parallel) || (map.max_parallel as number) < 1))
+            || (map.partial !== undefined && map.partial !== 'accept-with-gaps'))
+          : (typeof map.over !== 'string' || !Number.isSafeInteger(map.max_parallel) ||
+            (map.max_parallel as number) < 2 || (map.max_parallel as number) > 32 ||
+            (map.partial !== undefined && map.partial !== 'accept-with-gaps')))))
+      errors.push({ path: path + '/map', message: 'P0 map 은 이전 노드 result.items·as·정적 2..32 또는 동적 child_runs max_parallel·선택적 accept-with-gaps 및 두 항 where 만 지원한다' });
     if (node.call !== undefined && typeof node.call !== 'string') errors.push({ path: `${path}/call`, message: 'call 은 문자열이어야 한다' });
     if (node.call_entry !== undefined && (typeof node.call_entry !== 'string' || !node.call_entry.trim()))
       errors.push({ path: `${path}/call_entry`, message: 'call_entry 는 비어 있지 않은 노드 id 여야 한다' });
@@ -382,15 +452,15 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     if (requires === undefined && node.requires === undefined) requires = inferredCapabilityContract(type, withPayload);
     if (map && typeof map.as === 'string') {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(map.as)) errors.push({ path: path + '/map/as', message: 'map.as 는 유효한 식별자여야 한다' });
-      if (isObserveFilterMap) {
+      if (isObserveFilterMap || isChildRunsMap) {
         if (typeof map.over === 'string') {
           const isInputRef = /^\$input(?:\.[A-Za-z0-9_-]+)*$/.test(map.over);
-          const resultRef = /^\$([A-Za-z0-9][A-Za-z0-9._-]*)\.result(?:\.[A-Za-z0-9_-]+)*$/.exec(map.over);
+          const resultRef = /^\$([A-Za-z0-9][A-Za-z0-9._-]*)\.result(?:\.[A-Za-z0-9._-]+)*$/.exec(map.over);
           const matchedPrior = resultRef
             ? [...seenNodeIds].some(id => map.over === `$${id}.result` || (map.over as string).startsWith(`$${id}.result.`))
             : false;
           if (!isInputRef && !matchedPrior) {
-            errors.push({ path: path + '/map/over', message: 'observe map.over 는 $input·앞선 노드의 $<node>.result 또는 배열이어야 한다' });
+            errors.push({ path: path + '/map/over', message: 'map.over 는 $input·앞선 노드의 $<node>.result 경로여야 한다' });
           }
         }
       } else if (typeof map.over === 'string' && Number.isSafeInteger(map.max_parallel)) {
@@ -413,8 +483,18 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
         errors.push({ path: `${path}/hitl/options`, message: '현재 HITL 계약은 y 승인과 기본 N 거절만 지원한다' });
     }
     const call = typeof node.call === 'string' ? node.call : undefined;
-    const isVerb = type !== undefined && VERBS.has(type);
-    const isCapability = type !== undefined && CAPABILITIES.has(type);
+    const dynVerb = type !== undefined ? vocabSnapshot?.verbs[type] : undefined;
+    const dynCap = type !== undefined ? vocabSnapshot?.capabilities[type] : undefined;
+    const isVerb = type !== undefined && (BUILTIN_VERBS.has(type) || Boolean(dynVerb));
+    const isCapability = type !== undefined && (BUILTIN_CAPABILITIES.has(type) || Boolean(dynCap));
+    if (dynCap && requires === undefined && node.requires === undefined) {
+      requires = dynCap.contract.contractId ?? `${dynCap.name}.run@1`;
+    }
+    const dynEntry = dynCap ?? dynVerb;
+    if (dynEntry?.contract.postconditions.length) {
+      const mergedPost = [...new Set([...(post ?? []), ...dynEntry.contract.postconditions])];
+      nodePostById.set(node.id, mergedPost);
+    }
     let kind: string;
     let recipe: string;
     let loweredCall = call;
@@ -425,22 +505,56 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     else if (memoryAction && ['read', 'write', 'promote'].includes(memoryAction)) { kind = 'memory'; recipe = 'none'; }
     else if (isCapability) { kind = 'capability'; recipe = 'none'; }
     else if (type && (HARNESS_CORE_KINDS as readonly string[]).includes(type)) { kind = type; recipe = 'none'; }
-    else { errors.push({ path: `${path}/type`, message: `type 을 낮출 수 없다: ${String(type)}` }); continue; }
+    else if (type && getNodeKind('harness', type)?.run !== undefined) { kind = type; recipe = 'none'; }
+    else {
+      const message = `type 을 낮출 수 없다: ${String(type)}`;
+      errors.push({ path: `${path}/type`, message });
+      options.vocabRegistry?.recordUnregisteredRead({
+        version: vocabSnapshot?.version ?? (semver || 'unpinned'),
+        kind: 'capability',
+        name: String(type ?? ''),
+        source: `${path}/type`,
+        reason: message,
+      });
+      continue;
+    }
     if (map && !isObserveFilterMap) {
-      if (!isCapability) errors.push({ path: path + '/map', message: 'P0 정적 map 은 capability 노드에서만 허용된다' });
-      if (typeof map.over === 'string' && typeof map.as === 'string' && Number.isSafeInteger(map.max_parallel)) {
-        staticMapSpecs.push({ nodeId: node.id, over: map.over, as: map.as, maxParallel: map.max_parallel as number, ...(typeof map.partial === 'string' ? { partial: map.partial } : {}), ...(mapWhere ? { where: mapWhere } : {}) });
-        maxParallel.push(map.max_parallel as number);
+      if (isChildRunsMap) {
+        if (kind !== 'subgraph' && !isCapability) {
+          errors.push({ path: path + '/map', message: '동적 child_runs map 은 unit call(verb)·capability 노드에서만 허용된다' });
+        }
+        if (withPayload && Object.hasOwn(withPayload, '__graphV2MapChildRuns')) {
+          errors.push({ path: path + '/with/__graphV2MapChildRuns', message: '동적 map 예약 키를 덮어써 안전 거부한다' });
+        }
+      } else {
+        if (!isCapability) errors.push({ path: path + '/map', message: 'P0 정적 map 은 capability 노드에서만 허용된다' });
+        if (typeof map.over === 'string' && typeof map.as === 'string' && Number.isSafeInteger(map.max_parallel)) {
+          staticMapSpecs.push({ nodeId: node.id, over: map.over, as: map.as, maxParallel: map.max_parallel as number, ...(typeof map.partial === 'string' ? { partial: map.partial } : {}), ...(mapWhere ? { where: mapWhere } : {}) });
+          maxParallel.push(map.max_parallel as number);
+        }
       }
     }
     const mappedWithKeys = ['type', 'skill', 'uses', 'packs', 'map', 'post', 'hitl'];
     for (const key of mappedWithKeys) if (node[key] !== undefined && withPayload && Object.hasOwn(withPayload, key))
       errors.push({ path: `${path}/with/` + key, message: 'with.' + key + ' 와 node.' + key + ' 가 충돌해 안전 거부한다' });
+    const childRunsMetadata = isChildRunsMap && typeof map?.over === 'string' && typeof map?.as === 'string'
+      ? {
+        over: map.over,
+        as: map.as,
+        ...(Number.isSafeInteger(map.max_parallel) ? { maxParallel: map.max_parallel as number } : {}),
+        ...(typeof map.partial === 'string' ? { partial: map.partial } : {}),
+        ...(mapWhere ? { where: mapWhere } : {}),
+        ...(loweredCall ? { call: loweredCall } : {}),
+        ...(typeof node.call_entry === 'string' ? { callEntry: node.call_entry } : {}),
+        ...(map.fail_fast === true ? { failFast: true } : {}),
+      }
+      : undefined;
     const v1Input: Record<string, unknown> = { ...(withPayload ?? {}),
       ...(type ? { type } : {}), ...(typeof node.skill === 'string' ? { skill: node.skill } : {}),
       ...(uses ? { uses } : {}), ...(packs ? { packs } : {}),
       ...(inputDeclaration?.memoryScope ? { memoryScope: inputDeclaration.memoryScope } : {}),
-      ...(map ? { map: { over: map.over, as: map.as, ...(map.max_parallel === undefined ? {} : { max_parallel: map.max_parallel }), ...(map.partial === undefined ? {} : { partial: map.partial }), ...(mapWhere ? { where: mapWhere } : {}) } } : {}),
+      ...(map ? { map: { over: map.over, as: map.as, ...(map.max_parallel === undefined ? {} : { max_parallel: map.max_parallel }), ...(map.partial === undefined ? {} : { partial: map.partial }), ...(map.child_runs === undefined ? {} : { child_runs: map.child_runs }), ...(map.fail_fast === undefined ? {} : { fail_fast: map.fail_fast }), ...(mapWhere ? { where: mapWhere } : {}) } } : {}),
+      ...(childRunsMetadata ? { __graphV2MapChildRuns: childRunsMetadata } : {}),
       ...(post ? { post } : {}),
       ...(withPayload?.context === undefined && !bundleExt && !graphExt && !ext && !loopExt && !policyExt
         ? {} : { context: mergeProviderContext(withPayload?.context, mergeContextExt(bundleExt, graphExt, ext, undefined, loopExt, policyExt), `${path}/with/context`, errors) }),
@@ -451,13 +565,22 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     const contract = record(node.contract);
     if (node.contract !== undefined && !contract) errors.push({ path: `${path}/contract`, message: 'contract 는 맵이어야 한다' });
     v1Nodes.push({ node_id: node.id, kind, recipe, max_visits: maxVisits, ...(requires ? { requires } : {}),
+      ...(childRunsMetadata ? { fan_out: childRunsMetadata.over } : {}),
       ...((memoryAction || node.memory !== undefined) ? { memory: { ...(record(node.memory) ?? {}), ...(memoryAction || type === 'prompt' ? { action: memoryAction ?? 'read' } : {}) } } : {}),
       ...(typeof node.call_entry === 'string' ? { call_entry: node.call_entry } : {}),
       ...(node.hitl === undefined ? {} : { hitl: node.hitl }),
       ...(node.secrets === undefined ? {} : { secrets: node.secrets }),
       ...(loweredCall ? { call: loweredCall, budget: { inner_steps: callStepLimit ?? 1 },
-        contract: contract ?? { inputs: ['ask', 'context', 'prior'], tools: 'read-only', outputs: ['result', 'evidence'] } } : {}),
-      ...(isCapability ? { contract: contract ?? { inputs: ['input', 'nodeInput', 'outputs'], tools: 'read-only', outputs: ['result', 'evidence'] } } : {}),
+        contract: contract ?? {
+          inputs: dynVerb ? [...dynVerb.contract.inputs] : ['ask', 'context', 'prior'],
+          tools: dynVerb?.contract.tools ?? 'read-only',
+          outputs: dynVerb?.contract.outputs ? [...dynVerb.contract.outputs] : ['result', 'evidence'],
+        } } : {}),
+      ...(isCapability ? { contract: contract ?? {
+        inputs: dynCap ? [...dynCap.contract.inputs] : ['input', 'nodeInput', 'outputs'],
+        tools: dynCap?.contract.tools ?? 'read-only',
+        outputs: dynCap?.contract.outputs ? [...dynCap.contract.outputs] : ['result', 'evidence'],
+      } } : {}),
       input: v1Input });
     seenNodeIds.add(node.id);
   }
@@ -467,6 +590,16 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   if (!edgeValues || edgeValues.length === 0) errors.push({ path: `${label}/edges`, message: 'edges 는 비어 있지 않은 목록이어야 한다' });
   const edgeExtByIndex: Array<GraphExtensionMap | undefined> = [];
   const v1Edges: Record<string, unknown>[] = [];
+  const hitlExitByNode = new Map<string, ReadonlySet<string>>();
+  for (const value of nodesRaw ?? []) {
+    const srcNode = record(value);
+    if (srcNode?.type === 'hitl' && typeof srcNode.id === 'string' && record(srcNode.hitl)) {
+      const opts = (srcNode.hitl as Record<string, unknown>).options;
+      const exits = Array.isArray(opts) ? opts.map(o => record(o)?.exit).filter((e): e is string => typeof e === 'string') : [];
+      hitlExitByNode.set(srcNode.id, new Set(exits));
+    }
+  }
+  const checkOutcomeVocab = options.enforceOutcomeVocab === true || Boolean(vocabSnapshot);
   for (const [index, value] of (edgeValues ?? []).entries()) {
     const path = `${label}/edges/${index}`; const edge = record(value);
     if (!edge || typeof edge.from !== 'string') { errors.push({ path, message: 'edge.from 이 필요하다' }); continue; }
@@ -477,7 +610,25 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     else {
       const map = stringMap(edge.map);
       if (!map) errors.push({ path: `${path}/map`, message: 'edge.map 은 문자열 목적지 맵이어야 한다' });
-      else v1Edges.push({ from: edge.from, on: typeof edge.on === 'string' ? edge.on : 'outcome', map });
+      else {
+        const on = typeof edge.on === 'string' ? edge.on : 'outcome';
+        if (checkOutcomeVocab && on === 'outcome') {
+          const hitlExits = hitlExitByNode.get(edge.from);
+          for (const outcomeName of Object.keys(map)) {
+            if (hitlExits?.has(outcomeName) || BUILTIN_OUTCOMES.has(outcomeName) || vocabSnapshot?.outcomes[outcomeName]) continue;
+            const message = `미등록 결과 어휘: ${outcomeName}`;
+            errors.push({ path: `${path}/map/${outcomeName}`, message });
+            options.vocabRegistry?.recordUnregisteredRead({
+              version: vocabSnapshot?.version ?? (semver || 'unpinned'),
+              kind: 'outcome',
+              name: outcomeName,
+              source: `${path}/map/${outcomeName}`,
+              reason: message,
+            });
+          }
+        }
+        v1Edges.push({ from: edge.from, on, map });
+      }
     }
   }
   const hitlNodeIds = (nodesRaw ?? []).flatMap(value => { const node = record(value); return node?.type === 'hitl' && typeof node.id === 'string' ? [node.id] : []; });

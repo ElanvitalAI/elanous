@@ -1,0 +1,150 @@
+/**
+ * REPAIR-LANE run — one landing-heal tick of the repair lane (kit/smart-merge/repair-lane.ts holds the rules; this file is the
+ * land-side wiring: which open PRs · the ledgers it reads · the writer's notice · the rework case · the board).
+ *
+ * Reads only local state: the land ledger (refusals · smart-merge rows), the PR-triage log (class c cases), the repair ledger,
+ * the open-PR snapshot (gh-governor) and local git (commits behind main) — 0 extra `gh` calls.
+ * Writes: <stateRoot>/land-graph/repair-lane.jsonl (one row per repair) · repair-lane.json (the board) · one info line to the
+ * writer seat per repair push · rework cases (kit/incident · domain `repair-lane` · writer seat → no writer → DSP).
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { appendRepairRow, boardOf, excludedHeads, inParallel, readRepairRows, readRepairWake, repairedWaiting, selectTargets, writeRepairBoard, type RepairBoard, type RepairOutcome, type RepairPolicy, type RepairRow, type Target, type TargetClass, type TriageRow } from '../kit/smart-merge/repair-lane.js';
+import { raise as raiseIncident, readIncidents, resolve as resolveIncident } from '../kit/incident/index.js';
+import { landHome, readLedger, type PrInfo } from './land-graph.js';
+import { coordinatorOf, landKitPolicy, reconcileIncidents, resolveOwner, type IncidentPolicy, type Refusal } from './refusal-incident.js';
+
+export const REPAIR_DOMAIN = 'repair-lane';
+/** ⑤ the downstream alarm (the guardian's land_slot_wait_p50): one incident key, raised over cap × N, resolved under it. */
+export const LAND_WAIT_DOMAIN = 'repair-lane-downstream';
+export const LAND_WAIT_KEY = 'repair-lane:repaired-waiting-over-land-cap';
+export const LAND_WAIT_OWNER = 'GUARDIAN';
+
+export interface RepairRunDeps {
+  stateRoot: string; now: Date; prs: readonly PrInfo[]; policy: RepairPolicy; incident: IncidentPolicy | null;
+  behind(head: string): number | null;
+  /** One repair · may be async (the live side runs each in its own child process · `policy.parallel` at once). */
+  repair(t: Target, i: number): RepairOutcome | Promise<RepairOutcome>;
+  /** ③ the cheap pre-sort (git merge-tree) · absent = every target normal. */
+  classify?(t: Target, semanticOnHead: boolean): { cls: TargetClass; why: string };
+  /** release roster P0 cells' PRs · absent = none. */
+  p0?(): ReadonlySet<number>;
+  /** ⑤ the land slot cap in force (the guardian's stage-slots snapshot) · null = unknown. */
+  landCap?(): number | null;
+  post(to: string, body: string, opts?: { kind: 'request'; deadlineAt: string; correlationId: string }): void;
+  synthetic?: boolean;
+}
+export interface RepairRunResult {
+  outcome: 'ok'; targets: Target[]; outcomes: RepairOutcome[]; board: RepairBoard; cases: { opened: string[]; open: number } | null;
+  /** ③ the pre-sort of this tick's whole queue. */
+  byClass: Record<TargetClass, number>;
+  /** ⑤ repaired → waiting for a land slot over cap × land_wait_alarm_per_cap (the guardian's case is open). */
+  landAlarm: boolean;
+}
+
+/** The PR-triage log's newest row per PR (class c = an `incident` row about a conflict / stale base). */
+export function readTriageRows(stateRoot: string, maxLines = 2000): TriageRow[] {
+  const p = join(landHome(stateRoot), 'pr-triage.jsonl');
+  if (!existsSync(p)) return [];
+  const last = new Map<number, TriageRow>();
+  for (const l of readFileSync(p, 'utf8').split('\n').filter(Boolean).slice(-maxLines)) {
+    try { const r = JSON.parse(l) as TriageRow; if (typeof r.pr === 'number' && typeof r.head === 'string') last.set(r.pr, { pr: r.pr, head: r.head, cls: String(r.cls ?? ''), why: String(r.why ?? '') }); } catch { /* a torn line */ }
+  }
+  return [...last.values()];
+}
+
+/** The writer seat of a PR for the repair lane: PR body / branch rule / cell → that seat · nobody → the policy fallback (DSP). */
+export function writerOf(pr: PrInfo, ip: IncidentPolicy | null, fallback: string): { seat: string; basis: string } {
+  if (!ip) return { seat: fallback, basis: 'fallback' };
+  const o = resolveOwner(pr, ip);
+  return o.basis === 'fallback' ? { seat: fallback, basis: 'fallback' } : o;
+}
+
+export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
+  const open = d.prs.filter(p => p.state === 'OPEN');
+  const byNo = new Map(open.map(p => [p.number, p] as const));
+  const rows = readRepairRows(d.stateRoot).filter(r => !!r.synthetic === !!d.synthetic);
+  const landRows = readLedger(d.stateRoot).filter(r => !!r.synthetic === !!d.synthetic);
+  const semantic = new Set(landRows.filter(r => r.event === 'smart-merge' && r.result === 'semantic-conflict').map(r => `${r.pr}@${r.head}`));
+  // ④ the event entrance: a PR·head the land graph just refused for churn goes first (after roster P0) — the trigger woke us for it.
+  const woken = new Set((readRepairWake(d.stateRoot)?.prs ?? []).map(x => `${x.pr}@${x.head}`));
+  let p0: ReadonlySet<number> = new Set();
+  try { p0 = d.p0?.() ?? p0; } catch { /* the roster unreadable → no P0 order this tick */ }
+  const sel = selectTargets({
+    prs: open.map(p => ({ number: p.number, head: p.head, branch: p.headRef ?? null, draft: p.draft, base: p.base, ...(p.crossRepo ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
+    landRows, triage: readTriageRows(d.stateRoot), repairRows: rows,
+    behind: d.behind, policy: d.policy, nowMs: d.now.getTime(), p0, woken,
+    ...(d.classify ? { classify: (t: Target) => d.classify!(t, semantic.has(`${t.pr}@${t.head}`)) } : {}),
+  });
+  const record = (row: RepairRow) => { appendRepairRow(d.stateRoot, row); rows.push(row); };
+  const tag = d.synthetic ? { synthetic: true } : {};
+  // ③ a · c never take a repair slot: a vanished head → its row (off the land line · close recommended) · a semantic head → the
+  // rework row straight away (the writer's case below) — the ladder already said so on this head and the policy settles nothing more.
+  for (const t of sel.vanished) record({ at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'vanished', why: `${t.why} · ${t.clsWhy ?? ''}`.slice(0, 2000), ...tag });
+  for (const t of sel.semantic) record({ at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'rework', why: `pre-sort: ${t.clsWhy ?? 'semantic'} · ${t.why}`.slice(0, 2000), ...tag });
+  const targets = sel.targets;
+  // ② up to policy.parallel repairs at once (each its own worktree · its focused tests on a remote host)
+  const outcomes = await inParallel(targets, d.policy.parallel, async (t, i) => {
+    let o: RepairOutcome;
+    try { o = await d.repair(t, i); } catch (e) { o = { pr: t.pr, head: t.head, result: 'failed', why: `repair threw: ${String(e).slice(0, 300)}` }; }
+    record({ at: d.now.toISOString(), pr: o.pr, head: o.head, result: o.result, why: `${t.why}${t.cls ? ` · ${t.cls}` : ''} · ${o.why}`.slice(0, 2000), ...(o.newHead ? { newHead: o.newHead } : {}), ...tag });
+    return o;
+  });
+  for (const o of outcomes) {
+    const pr = byNo.get(o.pr);
+    if (o.result === 'repaired' && pr && o.newHead) {
+      const w = writerOf(pr, d.incident, d.policy.reworkOwnerFallback);
+      const rc = o.receipt?.kept ? '영수 유지(자기 diff 동일)' : o.receipt?.fast ? '빠른 차선(기계적 해소 · 착지 때 pregate 재확인)' : `자기 파일 델타 → focused ${o.receipt?.focused.length ?? 0} 통과${o.receipt?.host ? `(${o.receipt.host})` : ''}`;
+      try { d.post(w.seat, `[수리 레인] #${o.pr} 에 main 병합 커밋을 올렸다 ${o.head.slice(0, 8)} → ${o.newHead.slice(0, 8)} · ${rc}${o.resolved?.length ? ` · ${o.resolved.slice(0, 4).join(', ')}` : ''} · 로컬 가지는 pull 후 작업`); } catch { /* the row stands */ }
+    }
+  }
+  // ⑤ rework cases: every open PR whose CURRENT head the lane judged semantic (one case per PR · the ladder and clock of kit/incident).
+  let cases: RepairRunResult['cases'] = null;
+  const ex = excludedHeads(rows, d.policy);
+  if (d.incident && !d.synthetic) {
+    const refusals: Refusal[] = []; const blocked = new Set<number>();
+    for (const p of open) {
+      const e = ex.get(`${p.number}@${p.head}`);
+      if (e?.state === 'vanished') {
+        blocked.add(p.number);
+        const w = writerOf(p, d.incident, d.policy.reworkOwnerFallback);
+        refusals.push({ pr: p.number, head: p.head, cls: 'content-vanished', title: p.title, owner: { seat: w.seat, basis: w.basis } as Refusal['owner'],
+          coordinator: coordinatorOf(w.seat, d.incident),
+          fix: `main 을 병합하면 이 PR 의 자기 diff 가 비거나 공백뿐이다(내용이 이미 main 에 있음) — 닫기 권고 · 남길 내용이 있으면 main 병합 뒤 그 내용만 push (수리 레인은 PR 을 닫지 않는다)` });
+        continue;
+      }
+      if (e?.state !== 'rework') continue;
+      blocked.add(p.number);
+      const w = writerOf(p, d.incident, d.policy.reworkOwnerFallback);
+      refusals.push({ pr: p.number, head: p.head, cls: 'merge-conflict', title: p.title, owner: { seat: w.seat, basis: w.basis } as Refusal['owner'],
+        coordinator: coordinatorOf(w.seat, d.incident),
+        fix: `수리 레인이 main 병합을 시도했지만 의미 충돌이 남았다 — ${e.why.slice(0, 400)} · origin/main 을 병합해 같은 키·자기 파일 충돌을 직접 정하고 push` });
+    }
+    const t = reconcileIncidents({ stateRoot: d.stateRoot, policy: d.incident, now: d.now, refusals, domain: REPAIR_DOMAIN,
+      openPrs: new Map(open.map(p => [p.number, p.head] as const)), stillBlocked: blocked,
+      post: (to, body, o) => { try { d.post(to, body, { kind: 'request', ...o }); } catch { /* the case row stands */ } } });
+    cases = { opened: t.opened, open: t.open };
+  }
+  const settled = outcomes.filter(o => o.result !== 'transient').length;
+  const openHeads = new Map(open.map(p => [p.number, p.head] as const));
+  const board = boardOf(rows, openHeads, Math.max(0, sel.waiting - settled), d.policy, d.now);
+  // ⑤ the next bottleneck: repaired heads waiting for a land slot vs the land slot cap (the slot policy itself is the guardian's)
+  let landCap: number | null = null;
+  try { landCap = d.landCap?.() ?? null; } catch { landCap = null; }
+  board.landWait = { repairedWaiting: repairedWaiting(rows, openHeads), landCap };
+  const landAlarm = landCap !== null && board.landWait.repairedWaiting > landCap * d.policy.landWaitAlarmPerCap;
+  if (d.incident && !d.synthetic) {
+    const k = landKitPolicy(d.incident);
+    if (k) {
+      const io = { stateRoot: d.stateRoot, policy: k, domain: LAND_WAIT_DOMAIN,
+        notify: (n: { kind: string; to: string; body: string; deadlineAt?: string; key: string }) => { if (n.kind === 'mail' && n.deadlineAt) { try { d.post(n.to, n.body, { kind: 'request', deadlineAt: n.deadlineAt, correlationId: n.key }); } catch { /* the case row stands */ } } } };
+      try {
+        if (landAlarm) raiseIncident(io, { key: LAND_WAIT_KEY, owner: LAND_WAIT_OWNER, by: 'loop:train-manager/repair-lane', severity: 'P2',
+          detail: `수리됨 → 착지 대기 ${board.landWait.repairedWaiting} > land slot cap ${landCap} × ${d.policy.landWaitAlarmPerCap} — 수리 레인 처리량이 착지 슬롯에서 막힘 (land_slot_wait_p50 · graphs/policies/stage-slots.yaml stages.land)` }, d.now);
+        else if (readIncidents(io).some(i => i.key === LAND_WAIT_KEY && i.state !== 'resolved')) resolveIncident(io, LAND_WAIT_KEY, { by: 'loop:train-manager/repair-lane', why: `수리됨 → 착지 대기 ${board.landWait.repairedWaiting} ≤ cap ${landCap ?? '?'} × ${d.policy.landWaitAlarmPerCap}` }, d.now);
+      } catch { /* fail-soft: the board line carries the numbers */ }
+    }
+  }
+  if (!d.synthetic) writeRepairBoard(d.stateRoot, board);
+  return { outcome: 'ok', targets, outcomes, board, cases, byClass: sel.byClass, landAlarm };
+}

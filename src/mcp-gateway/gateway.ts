@@ -109,6 +109,8 @@ export function startMcpGateway(options: McpGatewayOptions): ReturnType<typeof B
         headers.set('authorization', `Bearer ${options.nexusToken}`);
         // Force the nexus to authenticate its scoped token even over a loopback connection.
         headers.set('x-forwarded-for', 'mcp-gateway');
+        // Forward the verified PAT name so inbound MCP graph triggers know the authenticated caller (never spoofable from client headers).
+        headers.set('x-elanous-mcp-pat', pat.name);
         const upstream = await fetch(new URL('/v1/mcp', nexus), { method: 'POST', headers, body, redirect: 'manual' });
         if (upstream.status >= 300 && upstream.status < 400) { status = 502; await upstream.body?.cancel(); return new Response(null, { status }); }
         status = upstream.status;

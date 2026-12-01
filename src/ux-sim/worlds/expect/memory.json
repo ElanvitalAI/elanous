@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "entries": {
+    "memory/ME6-CROWN-DIGEST-TO-BUS": { "expect": "green", "greenSince": "CROWN-DIGEST-TO-BUS", "reason": "real COS queue: 3 originals → one draft → simulated signed approval → 3 source-referenced digests and handled-by markers; no redraft or unapproved publication" },
     "memory/M01": {
       "expect": "green",
       "reason": "memory world M01 through the real runGraph with D17 behind the GRAPH-MEMORY-SCOPES port",
@@ -101,6 +102,11 @@
       "reason": "a legacy state override with mode shadow and the old flip gate reads as jev · no shadow ledger under the universe · no shadow exports",
       "greenSince": "JEV-MEMORY-RECALL live (CEO 11-29 21:0x no shadow stage · this PR)"
     },
+    "memory/MEM-RECALL-QUALITY-LIVE": {
+      "expect": "green",
+      "reason": "10 cards (6 old · 3 latest · 1 correction) through the real write gate · 3 questions on the live Jev path → latest and correction recalled, superseded 0 · usage ledger used = injected · one memory.recall quality row",
+      "greenSince": "RECALL-QUALITY-LIVE (this PR)"
+    },
     "memory/MC1-SAVE-RECALL": {
       "expect": "green",
       "reason": "MEMORY-CONTRACT acceptance scene (docs/conductor/MEMORY-CONTRACT.md §5–§8) through the real product door",
@@ -176,6 +182,21 @@
       "reason": "MEMORY-CONTRACT acceptance scene (docs/conductor/MEMORY-CONTRACT.md §5–§8) through the real product door",
       "greenSince": "MEMORY-CONTRACT (this PR)"
     },
+    "memory/MC5-NO-USE-REPL": {
+      "expect": "green",
+      "reason": "MEMORY-NO-USE-WIRING — REPL turn path honors structured memory: off (recall 0 · layers 0 · trace reason=off · store kept · next turn recalls again)",
+      "greenSince": "2026-12-01 MEMORY-NO-USE-WIRING"
+    },
+    "memory/MC5-NO-USE-MISSION": {
+      "expect": "green",
+      "reason": "MEMORY-NO-USE-WIRING — mission memory grounding honors structured memory: off (0 recall calls · 0 facts · on recalls normally)",
+      "greenSince": "2026-12-01 MEMORY-NO-USE-WIRING"
+    },
+    "memory/MC5-NO-USE-HARNESS-CHILD": {
+      "expect": "green",
+      "reason": "MEMORY-NO-USE-WIRING — harness child env propagation (ELANOUS_TASK_MEMORY=off) suppresses both seat recall and memory-context recall while default recalls normally",
+      "greenSince": "2026-12-01 MEMORY-NO-USE-WIRING"
+    },
     "memory/MC6-WRITE-FAIL": {
       "expect": "green",
       "reason": "MEMORY-CONTRACT acceptance scene (docs/conductor/MEMORY-CONTRACT.md §5–§8) through the real product door",
@@ -223,12 +244,12 @@
     },
     "memory/ME1-EXPIRY-JUST-AFTER": {
       "expect": "green",
-      "reason": "MEMORY-BITEMPORAL — expired crown cards are excluded from turn recall",
+      "reason": "MEMORY-BITEMPORAL — product valid_from/valid_to/recorded_at drive live and expired recall and historical interval audit",
       "greenSince": "MEMORY-BITEMPORAL (this PR)"
     },
     "memory/ME1-SUPERSEDED": {
       "expect": "green",
-      "reason": "MEMORY-BITEMPORAL — explicitly replaced crown cards are excluded from turn recall",
+      "reason": "MEMORY-BITEMPORAL — product invalidation persists superseded_by and validity, current recall excludes original and audit retains it",
       "greenSince": "MEMORY-BITEMPORAL (this PR)"
     },
     "memory/ME2-PIN-NEXT-TURN": {
@@ -262,9 +283,9 @@
       "greenSince": "MEMORY-CONTRACT (this PR)"
     },
     "memory/ME3-CONFLICT-LATEST-WINS": {
-      "expect": "red",
-      "reason": "MEMORY-DIRECTIVE-LATEST-WINS — two directives on one seat: the action-time guard (#40727) refuses by the older card; no latest-wins rule and no conflict line",
-      "redReason": "expectation-mismatch: ok"
+      "expect": "green",
+      "reason": "MEMORY-DIRECTIVE-LATEST-WINS — latest active directive on the same target wins, conflict line surfaced in result, older card preserved",
+      "greenSince": "MEMORY-DIRECTIVE-LATEST-WINS"
     },
     "memory/ME3-EXPIRED-ALLOWS": {
       "expect": "green",
@@ -277,14 +298,14 @@
       "greenSince": "#40727 (ELN-OP-CROWN-MEMORY)"
     },
     "memory/ME4-BUS-DECISION-SURVIVES": {
-      "expect": "red",
-      "reason": "MEMORY-BUS-DECISION-TO-CARD — a bus decision item is acked after one turn and leaves no memory card",
-      "redReason": "expectation-mismatch: cards"
+      "expect": "green",
+      "reason": "An OP bus decision leaves a durable memory card after acknowledgement",
+      "greenSince": "#40862 (MEMORY-BUS-DECISION-TO-CARD)"
     },
     "memory/ME4-BUS-SAME-DECISION-TWICE": {
-      "expect": "red",
-      "reason": "MEMORY-BUS-DECISION-TO-CARD — a bus decision posted twice leaves no card (target: exactly one)",
-      "redReason": "expectation-mismatch: cards"
+      "expect": "green",
+      "reason": "Posting the same OP bus decision twice leaves exactly one memory card",
+      "greenSince": "#40862 (MEMORY-BUS-DECISION-TO-CARD)"
     },
     "memory/ME4-ACK-DIGEST-TO-SEAT": {
       "expect": "green",
@@ -297,9 +318,9 @@
       "greenSince": "MEMORY-CONTRACT (this PR)"
     },
     "memory/ME5-USER-ONE-STORE": {
-      "expect": "red",
-      "reason": "MEMORY-STORE-ONE-PER-SCOPE — memoryRoot() is XDG without a stamp and the state root with one (split global store)",
-      "redReason": "expectation-mismatch: same"
+      "expect": "green",
+      "reason": "memoryRoot() resolves through elanousStateRoot() whether unstamped (shell) or stamped (seat session) — one canonical user store per E-1",
+      "greenSince": "MEMORY-STORE-ONE-PER-SCOPE"
     },
     "memory/ME6-WRITE-TRACED": {
       "expect": "green",
@@ -317,9 +338,9 @@
       "greenSince": "MEMORY-CONTRACT (this PR)"
     },
     "memory/MX2-SOURCELESS-NOOP": {
-      "expect": "red",
-      "reason": "MEMORY-WRITE-SOURCE-REQUIRED — a source-less crown- candidate is written (shadow gate)",
-      "redReason": "expectation-mismatch: written"
+      "expect": "green",
+      "reason": "write-gate enforces sourceEventId on crown-* directive candidates even in shadow mode (NOOP / missing-source, zero files written)",
+      "greenSince": "MEMORY-WRITE-SOURCE-REQUIRED"
     },
     "memory/MX2-WITH-SOURCE-ADD": {
       "expect": "green",
@@ -328,13 +349,13 @@
     },
     "memory/MX3-CORE-BLOCK-CAP": {
       "expect": "green",
-      "reason": "MEMORY-CORE-BLOCK (closed by the ELN-OP-CROWN-MEMORY FU) — 40 hand cards with no expiry: the turn tail carries pinned first, then the newest write, one description line each, no superseded card, under the YAML caps",
-      "greenSince": "ELN-OP-CROWN-MEMORY FU 11-29 (crownTurnTail pin → updatedAt · description line)"
+      "reason": "MEMORY-CORE-BLOCK (closed by ELN-OP-CROWN-MEMORY FU #40841 + expired-card exclusion proof) — 40+ cards: turn tail carries pinned first, then newest write, one description line each, zero superseded/expired cards, under YAML caps",
+      "greenSince": "ELN-OP-CROWN-MEMORY FU 11-29 (#40841) · MEMORY-CORE-BLOCK"
     },
     "memory/MX4-STEWARD-CANARY": {
-      "expect": "red",
-      "reason": "MEMORY-STEWARD-LOOP — no memory steward loop agent plugin (graphs/loop-agents/memory-steward) with a canary KPI",
-      "redReason": "expectation-mismatch: steward"
+      "expect": "green",
+      "reason": "MEMORY-STEWARD-LOOP — memory-steward loop agent plugin (graphs/loop-agents/memory-steward/agent.yaml · kind memory-steward.observe) with canary_recall_hit_rate KPI",
+      "greenSince": "2026-12-01 MEMORY-STEWARD-LOOP (this PR)"
     },
     "memory/MX6-HQ-CARD-ROLE-SUBSCRIBE": {
       "expect": "green",
@@ -433,8 +454,8 @@
     },
     "memory/MV10-PROJECT-PERSONAL": {
       "expect": "green",
-      "reason": "project-personal seat memories are isolated by canonical project, without leaking to shared or global scopes",
-      "greenSince": "#40864 (project-personal scope)"
+      "reason": "project-personal seat memories are isolated by canonical project without leaking to shared/global scopes, and injected write/read failures fail cleanly without broader-scope fallback",
+      "greenSince": "#40864 (project-personal scope) · MEMORY-AGENT-SCOPE-PROJECT-PERSONAL"
     },
     "memory/MV10-DELETE-ONE-SCOPE-OTHER-STAYS": {
       "expect": "green",
@@ -465,6 +486,56 @@
       "expect": "green",
       "reason": "injected memory read failure, index write failure rollback, restart continuity, and concurrent/empty/oversized inputs are all observed and recorded",
       "greenSince": "2026-12-01 CONTEXT-MEMORY-UPGRADE (this PR)"
+    },
+    "memory/SESSION-REHYDRATE-CONTINUITY": {
+      "expect": "green",
+      "reason": "actor rehydration bundle restores projection, open cells, PRs, leases, directives, goal, verified state, pending decisions, and summary 5/5 across restart, codex<->claude model switch, and seat move with 0 manual HANDOFF",
+      "greenSince": "2026-12-01 SESSION-REHYDRATE (this PR)"
+    },
+    "memory/SESSION-REHYDRATE-FAULTS": {
+      "expect": "green",
+      "reason": "bundle read failure with retry, write failure with post-restart integrity, concurrent multi-actor isolation, empty work set, and symlink containment all pass",
+      "greenSince": "2026-12-01 SESSION-REHYDRATE (this PR)"
+    },
+    "memory/MEMORY-STEWARD-LOOP-E4": {
+      "expect": "green",
+      "reason": "shared-kind memory-steward plugin consolidates OP·BRD·TC·JUD out-of-turn (3→1 lossless dedup, 0 superseded/expired exposure, core block cap ok, canary_recall_hit_rate >= 0.95)",
+      "greenSince": "2026-12-01 MEMORY-STEWARD-LOOP (this PR)"
+    },
+    "memory/MEMORY-STEWARD-LOOP-FAULTS": {
+      "expect": "green",
+      "reason": "card read failure, consolidation write failure rollback, concurrent consolidation lock serialization, restart mid-consolidation recovery, and empty/oversized edge cases all pass",
+      "greenSince": "2026-12-01 MEMORY-STEWARD-LOOP (this PR)"
+    },
+    "memory/M13": {
+      "expect": "green",
+      "reason": "실물 감쇠 공식 확인 — 중요도 5 미회상 기억 stability 22일: 21일째 hot, 23일째 warm (오늘 안 식음 재현 · 이미 구현)",
+      "greenSince": "2026-11-20"
+    },
+    "memory/M14": {
+      "expect": "red",
+      "reason": "미엘린 등급 0 — 회상 적중 3회가 m2 로 승급되지 않는다(MEMORY-MYELIN-STRENGTH 전 · recall_count 만 있음)",
+      "redReason": "surface-events: m0~m4 등급 API·적중 계수 없음 — recall_count 만 있다"
+    },
+    "memory/M15": {
+      "expect": "red",
+      "reason": "탈수초 0 — 실패 보고 경로·강등이 없다(MEMORY-MYELIN-STRENGTH 전)",
+      "redReason": "surface-events: m0~m4 등급 API·적중 계수 없음 — recall_count 만 있다"
+    },
+    "memory/M16": {
+      "expect": "green",
+      "reason": "D17 G5 — 쓰기 중 writer 사망은 부분 행 0 · 사건 memory.writer-died 1",
+      "greenSince": "2026-11-20"
+    },
+    "memory/M17": {
+      "expect": "green",
+      "reason": "D17 G9 — 사망 뒤 같은 런 재개는 멱등: 3줄 정확히 · 중복 0 · dedupe 사건 1",
+      "greenSince": "2026-11-20"
+    },
+    "memory/M18": {
+      "expect": "green",
+      "reason": "실물 미엘린×감쇠 — 10회 회상(recall_count 10)은 stability 67일: 23일째 hot, 미회상은 warm",
+      "greenSince": "2026-11-20"
     }
   }
 }

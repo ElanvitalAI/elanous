@@ -4,7 +4,7 @@
 // The daemon hosts the router on `/v1/workflows/chat/*` of the NEXUS
 // HTTP server (see `src/nexus/api/http-server.ts`).
 
-import { runWorkflow } from '../executor.js';
+import { runWorkflowViaGraph as runWorkflow } from '../../graph-unify/wf-graph-native.js';
 import { isChatTriggerNode } from '../schema.js';
 import type { ChatTriggerNode, WorkflowDeps, WorkflowEntry } from '../types.js';
 import {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-ELS-HQ-GLOBAL-SINGLETON-NEXUS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 ELS-HQ-GLOBAL-SINGLETON-NEXUS",
+      "reason": "Nexus authoritative HQ coordinator lease/CAS guarantees global singleton across remote and grid hosts with monotonic fencing tokens"
+    }
+  }
+}

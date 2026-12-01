@@ -1,5 +1,5 @@
 // SIM-WORLD supervisors — SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x «자동으로 돌아가게 = 루프 에이전트들이 본인 임무를 문제없이
-// 해내는 것»). L4 measured 17:2x: train-manager / judge-butler / hand-steward DETECTED, then only mailed a coordinator who never
+// 해내는 것»). L4 measured 17:2x: train-manager / judge-butler / dsp DETECTED, then only mailed a coordinator who never
 // acted — hot_file_churn_refusals 2 → 10/60 min · greens 4/h · idle hands with ready cells 4. Each scene drives the REAL body
 // (the REAL runtime with the agent.yaml authority gate · the REAL runtime-pin kit · the REAL land graph · the REAL butler wake)
 // with only the outside faked (gh · the hand pool · the claim door · the sim run · mail):
@@ -28,7 +28,7 @@ import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentBody, type AgentPorts, type TickReport } from '../../../loop-agent/runtime.js';
 import { cardFromCompiled, lintSupervisor, supervisorTick } from '../../../loop-agent/v3/supervisor.js';
 import { createBody as trainBody, type TrainManagerDeps } from '../../../loop-agent/bodies/train-manager.js';
-import { createBody as handBody, type Cell, type Hand, type HandStewardDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
+import { createBody as handBody, type Cell, type Hand, type DspDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
 import type { SimWorldEngine, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 import { landWorld, pr } from './delegates.js';
 import { head, row, same, wake, yellow } from './judge-binding.js';
@@ -76,12 +76,12 @@ function trainWorld(root: string, lanes: ReadonlyArray<readonly number[]>, file:
   return { deps, close: (keep: readonly number[]) => { open = open.filter(p => keep.includes(p.number)); }, prs: () => open as PrInfo[] };
 }
 
-// ── hand-steward world: idle hands ⊕ unowned ready cells ⊕ the claim door (claim = owner) ─────────────────────────────
+// ── dsp world: idle hands ⊕ unowned ready cells ⊕ the claim door (claim = owner) ─────────────────────────────
 function handWorld(n: number) {
   const hands: Hand[] = Array.from({ length: n }, (_, i) => ({ seat: `UX-H${i + 1}`, state: 'idle' as const, since: at(-40).getTime() }));
   const cells: Cell[] = Array.from({ length: n }, (_, i) => ({ id: `EXEC-SIM-${i + 1}`, title: `ready ${i + 1}`, status: 'yellow', priority: 'P0', paths: ['docs/sim.md'] }));
   const hints: Record<string, Hint> = {}; const mails: Array<{ key: string; to: string; body: string }> = []; const claims: string[] = []; const wakes: string[] = [];
-  const deps: HandStewardDeps = {
+  const deps: DspDeps = {
     readHands: () => hands.slice(), readCells: () => ({ version: '0.3.39', cells: cells.slice() }), readHints: () => ({ ...hints }),
     hint: (cell, seat) => { hints[cell] = { seat, until: at(45).toISOString() }; },
     unhint: cell => { if (!hints[cell]) return false; delete hints[cell]; return true; },
@@ -175,21 +175,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-EXEC-HAND-CLAIM',
-    title: 'hand-steward: hint at 0 · untaken at 5 (grace 10 · no second hint) · at 20 the steward claims the cell for the hand through the claim door and wakes it once · at 25 KPI 0',
+    title: 'dsp: hint at 0 · untaken at 5 (grace 10 · no second hint) · at 20 the steward claims the cell for the hand through the claim door and wakes it once · at 25 KPI 0',
     async run(ctx) {
       return scene(ctx, 'hand-claim', async (seed) => {
         const root = join(ctx.universeRoot, `hc-${ctx.engine}-${seed}`);
-        const w = handWorld(1); const g = rig(root, 'hand-steward', 'OP', () => null);
-        const body = handBody({ stateRoot: root, card: loadCard('hand-steward') }, w.deps);
-        const r0 = await tick(ctx.engine, 'hand-steward', body, g.p, at(0));
+        const w = handWorld(1); const g = rig(root, 'dsp', 'OP', () => null);
+        const body = handBody({ stateRoot: root, card: loadCard('dsp') }, w.deps);
+        const r0 = await tick(ctx.engine, 'dsp', body, g.p, at(0));
         if (r0.kpi !== 1 || !same(r0.acted, ['assign:EXEC-SIM-1@UX-H1'])) return fail('no-hint', `seed ${seed} ${ctx.engine}: kpi ${r0.kpi} acted ${JSON.stringify(r0.acted)}`);
-        const r1 = await tick(ctx.engine, 'hand-steward', body, g.p, at(5));
+        const r1 = await tick(ctx.engine, 'dsp', body, g.p, at(5));
         const sent = (): number => w.mails.length; // re-read each time (TS narrows the property after a comparison)
         if (r1.acted.length || sent() !== 1) return fail('second-hint', `seed ${seed} ${ctx.engine}: acted ${JSON.stringify(r1.acted)} mails ${w.mails.length}`);
-        const r2 = await tick(ctx.engine, 'hand-steward', body, g.p, at(20));
+        const r2 = await tick(ctx.engine, 'dsp', body, g.p, at(20));
         if (!same(r2.acted, ['claim-for:EXEC-SIM-1@UX-H1']) || !same(w.claims, ['EXEC-SIM-1@UX-H1'])) return fail('not-claimed', `seed ${seed} ${ctx.engine}: acted ${JSON.stringify(r2.acted)} failed ${JSON.stringify(r2.failed)} claims ${JSON.stringify(w.claims)}`);
         if (w.hints['EXEC-SIM-1'] || sent() !== 2 || w.mails[1]!.to !== 'UX-H1' || !w.mails[1]!.body.includes('대신 잡음') || !same(w.wakes, ['UX-H1', 'UX-H1'])) return fail('claim-handoff', `seed ${seed} ${ctx.engine}: hints ${JSON.stringify(w.hints)} mails ${w.mails.length} wakes ${JSON.stringify(w.wakes)}`);
-        const r3 = await tick(ctx.engine, 'hand-steward', body, g.p, at(25));
+        const r3 = await tick(ctx.engine, 'dsp', body, g.p, at(25));
         if (r3.kpi !== 0 || r3.acted.length) return fail('kpi-not-moved', `seed ${seed} ${ctx.engine}: kpi ${r3.kpi} acted ${JSON.stringify(r3.acted)}`);
         if (!g.p.memory.cases(80).some(c => c.kind === 'act' && c.subject === 'claim-for:EXEC-SIM-1@UX-H1' && (c.extra as { undo?: string } | undefined)?.undo === 'unclaim EXEC-SIM-1@UX-H1')) return fail('journal-undo', `seed ${seed} ${ctx.engine}`);
         if (g.posts.some(p => p.key.startsWith('kpi-breach:'))) return fail('in-policy-escalation', `seed ${seed} ${ctx.engine}`);
@@ -199,20 +199,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-EXEC-HAND-GUARD',
-    title: 'hand-steward: a HOLD naming the cell → no hint and no claim (journal «held») · 9 idle hands → 7 hints then 2 · 9 untaken hints → 7 claims per tick (max_per_tick 7 · ASSIGN-ACTIVE)',
+    title: 'dsp: a HOLD naming the cell → no hint and no claim (journal «held») · 9 idle hands → 7 hints then 2 · 9 untaken hints → 7 claims per tick (max_per_tick 7 · ASSIGN-ACTIVE)',
     async run(ctx) {
       return scene(ctx, 'hand-guard', async (seed) => {
         const rootH = join(ctx.universeRoot, `hh-${ctx.engine}-${seed}`);
-        const wh = handWorld(1); const gh = rig(rootH, 'hand-steward', 'OP', t => (t.startsWith('EXEC-SIM-1@') ? 'HOLD-OP-2 (OP · EXEC-SIM-1 · ~13:00Z)' : null));
-        const bh = handBody({ stateRoot: rootH, card: loadCard('hand-steward') }, wh.deps);
-        const rh = await tick(ctx.engine, 'hand-steward', bh, gh.p, at(0));
+        const wh = handWorld(1); const gh = rig(rootH, 'dsp', 'OP', t => (t.startsWith('EXEC-SIM-1@') ? 'HOLD-OP-2 (OP · EXEC-SIM-1 · ~13:00Z)' : null));
+        const bh = handBody({ stateRoot: rootH, card: loadCard('dsp') }, wh.deps);
+        const rh = await tick(ctx.engine, 'dsp', bh, gh.p, at(0));
         if (rh.acted.length || Object.keys(wh.hints).length || !(rh.deferred ?? []).some(d => d.includes('HOLD HOLD-OP-2'))) return fail('hold-ignored', `seed ${seed} ${ctx.engine}: acted ${JSON.stringify(rh.acted)} hints ${JSON.stringify(wh.hints)}`);
         const rootC = join(ctx.universeRoot, `hk-${ctx.engine}-${seed}`);
-        const wc = handWorld(9); const gc = rig(rootC, 'hand-steward', 'OP', () => null);
-        const bc = handBody({ stateRoot: rootC, card: loadCard('hand-steward') }, wc.deps);
-        const a0 = await tick(ctx.engine, 'hand-steward', bc, gc.p, at(0));
-        const a1 = await tick(ctx.engine, 'hand-steward', bc, gc.p, at(5));
-        const a2 = await tick(ctx.engine, 'hand-steward', bc, gc.p, at(20));
+        const wc = handWorld(9); const gc = rig(rootC, 'dsp', 'OP', () => null);
+        const bc = handBody({ stateRoot: rootC, card: loadCard('dsp') }, wc.deps);
+        const a0 = await tick(ctx.engine, 'dsp', bc, gc.p, at(0));
+        const a1 = await tick(ctx.engine, 'dsp', bc, gc.p, at(5));
+        const a2 = await tick(ctx.engine, 'dsp', bc, gc.p, at(20));
         const kinds = [a0, a1, a2].map(r => r.acted.map(x => x.split(':')[0]!));
         const n = (k: string, c: number): string[] => Array.from({ length: c }, () => k);
         if (!same(kinds, [n('assign', 7), n('assign', 2), n('claim-for', 7)]) || wc.claims.length !== 7) return fail('cap-ignored', `seed ${seed} ${ctx.engine}: ${JSON.stringify(kinds)} claims ${wc.claims.length}`);

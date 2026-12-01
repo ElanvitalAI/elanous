@@ -1,3 +1,4 @@
+// MAIL-INFO-AUTO-CONSUME (0.4.3): the badge counts what a seat still owes — fixtures post requests (named information never badges).
 // ELS-SERVER-MAINLOOP-STARVATION — the els listing never queries the mail ledger on the request path.
 // 실측(OP 11-22): els 서버 주 스레드 66% 가 sqlite3_step → pread(우편 원장 131MB · ~127k 줄) — 키 입력 왕복 ~200ms.
 // 시험 기대값은 리터럴(제품 상수 재사용 없음): 2_500ms 시계 전진 · 5ms 목록 상한 · 100_000 줄 원장.
@@ -20,7 +21,7 @@ function fakePty(id: string) {
 function coreWith(dir: string, mailBadges: (seats: readonly string[]) => ReadonlyMap<string, { count: number; oldestCreatedAt: string | null } | null>, seats: readonly string[]) {
   let stored: SpaceJournal = emptyJournal();
   const core = createElsCore({ load: () => stored, save: (journal) => { stored = journal; }, spawn: () => fakePty('pty1') as never, mailBadges });
-  seats.forEach((seat, i) => core.newPane({ ws: 'main', name: `p${i}`, command: ['bash'], cwd: join(dir, 'seats', seat) } as never));
+  seats.forEach((seat, i) => core.newPane({ ws: 'main', name: `p${i}`, command: ['eln'], cwd: join(dir, 'seats', seat) } as never));
   core.start();
   return core;
 }
@@ -64,12 +65,12 @@ describe('els mail badge cache (ELS-SERVER-MAINLOOP-STARVATION)', () => {
     const cache = createMailBadgeCache({ path: () => path, now: () => clock, log: () => {} });
     try {
       const store = openMsgStore(path);
-      store.post({ from: 'OP', to: 'SEAT-B', body: 'one', kind: 'info' });
+      store.post({ from: 'OP', to: 'SEAT-B', body: 'one', kind: 'request' });
       const core = coreWith(dir, (seats) => cache.snapshot(seats), ['SEAT-B']);
       expect(badgesOf(core)).toEqual([['SEAT-B', null]]);
       await cache.settled();
       expect(badgesOf(core)).toEqual([['SEAT-B', 1]]);
-      store.post({ from: 'OP', to: 'SEAT-B', body: 'two', kind: 'info' });
+      store.post({ from: 'OP', to: 'SEAT-B', body: 'two', kind: 'request' });
       clock += 1_000; // inside the 2 s window: cached value, no refresh
       expect(badgesOf(core)).toEqual([['SEAT-B', 1]]);
       await cache.settled();
@@ -122,14 +123,18 @@ describe('els mail badge cache (ELS-SERVER-MAINLOOP-STARVATION)', () => {
     let lock: Database | undefined;
     try {
       const store = openMsgStore(path);
-      store.post({ from: 'OP', to: 'SEAT-D', body: 'one', kind: 'info' });
+      store.post({ from: 'OP', to: 'SEAT-D', body: 'one', kind: 'request' });
       store.close();
+      // Rollback journal so BEGIN EXCLUSIVE blocks the read-only worker (WAL lets readers proceed unblocked).
+      const setup = new Database(path);
+      setup.exec('PRAGMA journal_mode = DELETE');
+      setup.close();
       cache.snapshot(['SEAT-D']);
       await cache.settled();
       expect(cache.snapshot(['SEAT-D']).get('SEAT-D')?.count).toBe(1);
       lock = new Database(path);
       lock.exec('BEGIN EXCLUSIVE');
-      lock.exec("INSERT INTO msg_messages (sender, recipient, body, kind, created_at) VALUES ('OP', 'SEAT-D', 'two', 'info', '2026-11-22T00:00:00.000Z')");
+      lock.exec("INSERT INTO msg_messages (sender, recipient, body, kind, created_at) VALUES ('OP', 'SEAT-D', 'two', 'request', '2026-11-22T00:00:00.000Z')");
       clock += 61_000; // a forced recount, so the worker must read
       cache.snapshot(['SEAT-D']);
       await cache.settled();
@@ -154,12 +159,12 @@ describe('els mail badge cache (ELS-SERVER-MAINLOOP-STARVATION)', () => {
     const cache = createMailBadgeCache({ path: () => path, now: () => clock, log: () => {} });
     try {
       const store = openMsgStore(path);
-      store.post({ from: 'OP', to: 'S0', body: 'seed', kind: 'info' });
+      store.post({ from: 'OP', to: 'S0', body: 'seed', kind: 'request' });
       store.close();
       const db = new Database(path);
       db.exec(`INSERT INTO msg_messages (sender, recipient, body, kind, created_at)
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
-        SELECT 'OP', 'S' || (i % 17), 'body ' || i, 'info', '2026-11-22T00:00:00.000Z' FROM n`);
+        SELECT 'OP', 'S' || (i % 17), 'body ' || i, 'request', '2026-11-22T00:00:00.000Z' FROM n`);
       db.close();
       const seats = Array.from({ length: 17 }, (_, i) => `S${i}`);
       const core = coreWith(dir, (s) => cache.snapshot(s), seats);
@@ -227,7 +232,7 @@ describe('els mail badge cache (ELS-SERVER-MAINLOOP-STARVATION)', () => {
     const tick = async () => { clock += 2_500; cache.snapshot(['SEAT-F']); await cache.settled(); return cache.snapshot(['SEAT-F']).get('SEAT-F')?.count ?? null; };
     try {
       const store = openMsgStore(path);
-      store.post({ from: 'OP', to: 'SEAT-F', body: 'one', kind: 'info' });
+      store.post({ from: 'OP', to: 'SEAT-F', body: 'one', kind: 'request' });
       store.close();
       expect(await tick()).toBe(1);
       const db = new Database(path);
@@ -237,7 +242,7 @@ describe('els mail badge cache (ELS-SERVER-MAINLOOP-STARVATION)', () => {
       expect(answers.slice(1, 3).every((a) => a.startsWith('failed:') && a.includes('msg_cursors'))).toBe(true);
       expect(lines.length).toBe(1);
       db.exec('ALTER TABLE msg_cursors_away RENAME TO msg_cursors');
-      db.exec("INSERT INTO msg_messages (sender, recipient, body, kind, created_at) VALUES ('OP', 'SEAT-F', 'two', 'info', '2026-11-22T00:00:00.000Z')");
+      db.exec("INSERT INTO msg_messages (sender, recipient, body, kind, created_at) VALUES ('OP', 'SEAT-F', 'two', 'request', '2026-11-22T00:00:00.000Z')");
       db.close();
       expect(await tick()).toBe(2);
       expect(answers[answers.length - 1]).toBe('changed');

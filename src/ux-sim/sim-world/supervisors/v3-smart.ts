@@ -28,7 +28,8 @@ const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: f
 const seedsOf = (ctx: SimWorldScenarioContext): number[] => [ctx.seed, ctx.seed + 1, ctx.seed + 2];
 const REPO = resolve(import.meta.dir, '../../../..');
 // the v2-shell agents still shipped (autopsy · macrophage · run-supervisor · silence-watch · watchers-check were demoted 11-29)
-const SHIPPED = ['hand-steward', 'judge-butler', 'land-steward', 'release-rocket', 'run-doctor', 'train-manager'];
+// (land-steward was absorbed into train-manager 12-01 — its land card lives under train-manager/land-graph)
+const SHIPPED = ['dsp', 'judge-butler', 'release-rocket', 'run-doctor', 'train-manager'];
 /** The pre-demotion run-supervisor package (sim fixture · the hook executor's test subject). */
 const FIXTURE = join(import.meta.dir, 'fixtures', 'run-supervisor');
 
@@ -159,7 +160,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (v.w.closed.length) return fail('soul-veto-acted', `seed ${seed}: closed ${JSON.stringify(v.w.closed)}`);
         ctx.recorder.event('sup:v3-retro-soul', { seed, retro: late.retro.slice(0, 160) });
       }
-      // all 6 shipped v2-shell packages: lint clean with a soul · without the block → refused by name
+      // all 5 shipped v2-shell packages: lint clean with a soul · without the block → refused by name
       for (const id of SHIPPED) {
         const r = lintSupervisor(id);
         if (!r.ok || !r.compiled?.soul.purpose || !r.compiled.soul.doNot.length || !r.compiled.soul.serves.length) return fail('soul-shipped', `${id}: ${r.errors.join(' · ').slice(0, 200)}`);

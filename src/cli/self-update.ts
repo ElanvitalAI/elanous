@@ -71,7 +71,9 @@ export interface SelfUpdateDeps {
   kickDocsIndex?: (prefix: string) => void | Promise<void>;
   git?: (cwd: string, args: string[]) => { status: number | null; stdout: string; stderr: string };
   decide?: (opts: { to: string; cwd: string; out: { log: (s: string) => void; error: (s: string) => void } }) => Promise<RestartNeededResult>;
-  run?: (command: string, args: string[], cwd: string, options?: { timeout?: number }) => { status: number | null; stderr: string; stdout?: string };
+  run?: (command: string, args: string[], cwd: string, options?: { timeout?: number; env?: Record<string, string> }) => { status: number | null; stderr: string; stdout?: string };
+  /** RAIL-ISOLATED-ARTIFACT: optional isolated build/digest/staging adapter (absent = existing operating path runs unblocked). */
+  isolatedArtifact?: import('./rail-isolated-artifact.js').IsolatedArtifactPort;
   installedVersion?: () => string;
   /** 캐너리 시작 «뒤»에 시작해 `completed` 로 끝난 런인가(주입 안 하면 런 원장 `canaryRunSucceededInLedger`). */
   canaryRunSucceeded?: (runId: string, sinceIso: string) => boolean;
@@ -767,8 +769,8 @@ export function childPath(env: NodeJS.ProcessEnv = process.env, execPath: string
 // bun 1.4 는 maxBuffer(기본 1MiB)를 넘는 출력을 자르고 자식을 죽인다 — 설치·빌드 로그는 그보다 클 수 있다.
 const SPAWN_MAX_BUFFER = 64 * 1024 * 1024;
 
-const execute = (command: string, args: string[], cwd: string, options?: { timeout?: number }) => {
-  const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: options?.timeout, maxBuffer: SPAWN_MAX_BUFFER, env: { ...process.env, PATH: childPath() } });
+const execute = (command: string, args: string[], cwd: string, options?: { timeout?: number; env?: Record<string, string> }) => {
+  const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: options?.timeout, maxBuffer: SPAWN_MAX_BUFFER, env: { ...process.env, ...(options?.env ?? {}), PATH: childPath() } });
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.error?.message ?? result.stderr ?? '' };
 };
 
@@ -1373,8 +1375,32 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
           return emit({ exitCode: 1, installedVersion: null, decision: null, restarted: false, reason: `PWA 빌드 실패: ${selfUpdateReasonTail(tail) || 'apps/pwa/out/index.html 없음'} — current 를 바꾸지 않음` });
         }
       }
+      let stagedArtifact: import('./rail-isolated-artifact.js').StagedArtifactReceipt | null = null;
+      if (deps.isolatedArtifact) {
+        const { stageIsolatedArtifact } = await import('./rail-isolated-artifact.js');
+        const staged = await stageIsolatedArtifact(head.stdout.trim(), deps.isolatedArtifact);
+        if (!staged.ok) {
+          return emit({
+            exitCode: 1,
+            installedVersion: null,
+            decision: null,
+            restarted: false,
+            reason: `격리 산출물 준비 실패(${staged.code}): ${staged.reason}`,
+          });
+        }
+        stagedArtifact = staged.receipt;
+      }
       try {
-        const installed = installDevBuild(checkout, head.stdout.trim(), { ...deps, runInstaller: () => run('bash', [join(checkout, 'scripts/install.sh'), '--no-modify-path', '--yes', ...(deps.installRoot ? ['--prefix', deps.installRoot] : [])], checkout) });
+        const installed = installDevBuild(checkout, head.stdout.trim(), {
+          ...deps,
+          runInstaller: () => run(
+            'bash',
+            [join(checkout, 'scripts/install.sh'), '--no-modify-path', '--yes', ...(deps.installRoot ? ['--prefix', deps.installRoot] : [])],
+            checkout,
+            stagedArtifact ? { env: { ...stagedArtifact.env } } : undefined,
+          ),
+        });
+        stagedArtifact?.commit();
         return emit({
           exitCode: 0,
           installedVersion: installed.versionName,
@@ -1383,10 +1409,12 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
           current: installed.versionDir,
           channel: 'dev',
           previous: installed.previous || undefined,
-          reason: `dev 설치: current → ${installed.versionName}`,
+          reason: `dev 설치: current → ${installed.versionName}${stagedArtifact ? ` (isolated-artifact sha256:${stagedArtifact.sha256.slice(0, 12)}@${stagedArtifact.buildHost})` : ''}`,
         });
       } catch (error) {
-        return emit({ exitCode: 1, installedVersion: null, decision: null, restarted: false, reason: `dev 설치 실패: ${error instanceof Error ? error.message : String(error)}` });
+        const msg = error instanceof Error ? error.message : String(error);
+        stagedArtifact?.rollback(msg);
+        return emit({ exitCode: 1, installedVersion: null, decision: null, restarted: false, reason: `dev 설치 실패: ${msg}` });
       }
     }
 

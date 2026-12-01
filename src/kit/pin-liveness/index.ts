@@ -23,7 +23,14 @@ import { parse } from 'yaml';
 
 // ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface LivenessRule { readonly graceMin: number; readonly halfLifeMin: number; readonly suspectBelow: number; readonly unknownWeight: number }
+export interface LivenessRule {
+  readonly graceMin: number; readonly halfLifeMin: number; readonly suspectBelow: number; readonly unknownWeight: number;
+  /** PIN-LIVENESS-ONE — an optional hard deadline (minutes idle): at or past it the pin is suspect whatever its weight. The
+   *  deadline-style holders (work block clock · hand pool rows · cell leases) keep their own number this way. */
+  readonly expireMin?: number;
+  /** true = suspect only strictly past expireMin (`>`), the hand pool's boundary; default inclusive (`>=`). */
+  readonly expireStrict?: boolean;
+}
 export interface LivenessPolicy { readonly kinds: Readonly<Record<string, LivenessRule>> }
 export const LIVENESS_POLICY_PATH = join(import.meta.dir, 'policy.yaml');
 
@@ -41,7 +48,10 @@ export function parseLivenessPolicy(text: string): LivenessPolicy {
     const graceMin = nonNeg(r.grace_min); const halfLifeMin = nonNeg(r.half_life_min); const suspectBelow = unit(r.suspect_below); const unknownWeight = unit(r.unknown_weight);
     if (graceMin === null || !halfLifeMin || suspectBelow === null || unknownWeight === null)
       throw new Error(`pin-liveness policy: kinds.${k} needs grace_min ≥ 0 · half_life_min > 0 · suspect_below 0..1 · unknown_weight 0..1`);
-    kinds[k] = { graceMin, halfLifeMin, suspectBelow, unknownWeight };
+    const expireMin = r.expire_min === undefined ? undefined : nonNeg(r.expire_min);
+    if (expireMin === null) throw new Error(`pin-liveness policy: kinds.${k}.expire_min must be a number ≥ 0`);
+    if (r.expire_strict !== undefined && typeof r.expire_strict !== 'boolean') throw new Error(`pin-liveness policy: kinds.${k}.expire_strict must be true/false`);
+    kinds[k] = { graceMin, halfLifeMin, suspectBelow, unknownWeight, ...(expireMin !== undefined ? { expireMin } : {}), ...(r.expire_strict === true ? { expireStrict: true } : {}) };
   }
   if (!Object.keys(kinds).length) throw new Error('pin-liveness policy: no kinds');
   return { kinds };
@@ -86,19 +96,30 @@ export function decayWeight(idleMin: number, rule: LivenessRule): number {
   return Math.pow(0.5, (idleMin - rule.graceMin) / rule.halfLifeMin);
 }
 
+/** A deadline-only rule for a caller that owns its own minutes (full weight until `expireMin`, then suspect). */
+export function deadlineRule(expireMin: number, opts: { strict?: boolean; unknownWeight?: number } = {}): LivenessRule {
+  return { graceMin: Number.isFinite(expireMin) ? Math.max(0, expireMin) : Number.MAX_VALUE, halfLifeMin: Number.MAX_VALUE, suspectBelow: 0, unknownWeight: opts.unknownWeight ?? 1, expireMin, ...(opts.strict ? { expireStrict: true } : {}) };
+}
+
 /** Judge one pin. Pure. */
 export function judgePin<T>(t: T, spec: PinSpec<T>, policy: LivenessPolicy, nowMs: number): PinVerdict {
+  const kind = spec.kind(t);
+  return judgePinWith(t, spec, ruleOf(policy, kind), nowMs);
+}
+
+/** Judge one pin under an explicit rule (a caller that keeps its own minutes · {@link deadlineRule}). Pure. */
+export function judgePinWith<T>(t: T, spec: PinSpec<T>, rule: LivenessRule, nowMs: number): PinVerdict {
   const kind = spec.kind(t); const id = spec.id(t);
   const end = spec.ended?.(t) ?? null;
   if (end) return { kind, id, state: 'ended', weight: 0, idleMin: null, basis: end };
-  const rule = ruleOf(policy, kind);
   const seen = spec.evidence(t).filter((e): e is Evidence & { atMs: number } => typeof e.atMs === 'number' && Number.isFinite(e.atMs));
-  if (!seen.length) return { kind, id, state: 'unknown', weight: rule.unknownWeight, idleMin: null, basis: 'no evidence' };
+  if (!seen.length || !Number.isFinite(nowMs)) return { kind, id, state: 'unknown', weight: rule.unknownWeight, idleMin: null, basis: 'no evidence' };
   const freshest = seen.reduce((a, b) => (b.atMs > a.atMs ? b : a));
   const idleMin = Math.max(0, (nowMs - freshest.atMs) / 60_000);
   const weight = decayWeight(idleMin, rule);
-  const state: PinState = weight >= 1 ? 'live' : weight < rule.suspectBelow ? 'suspect' : 'decaying';
-  return { kind, id, state, weight, idleMin, basis: freshest.source };
+  const expired = rule.expireMin !== undefined && (rule.expireStrict ? idleMin > rule.expireMin : idleMin >= rule.expireMin);
+  const state: PinState = expired ? 'suspect' : weight >= 1 ? 'live' : weight < rule.suspectBelow ? 'suspect' : 'decaying';
+  return { kind, id, state, weight: expired ? Math.min(weight, rule.suspectBelow) : weight, idleMin, basis: freshest.source };
 }
 
 export interface SweepResult<T> {
@@ -169,12 +190,17 @@ export const refSpec: PinSpec<RefFacts> = {
   kind: (r) => r.kind,
   id: (r) => `${r.kind}:${r.ref}`,
   evidence: (r) => [{ source: 'open-pr', atMs: r.openPrUpdatedMs }, { source: 'commit', atMs: r.ownCommits > 0 ? r.lastCommitMs : null }],
-  ended: (r) => (r.landed ? 'landed' : r.prClosed && r.ownCommits === 0 ? 'pr-closed-no-own-commits' : null),
+  // An open PR protects its ref even when another reading says landed/closed · an unreadable count is never «0».
+  ended: (r) => (r.openPrUpdatedMs !== null || !validCount(r.ownCommits) ? null : r.landed && r.ownCommits === 0 ? 'landed' : r.prClosed && r.ownCommits === 0 ? 'pr-closed-no-own-commits' : null),
 };
-export interface RefPlan { readonly id: string; readonly action: 'delete' | 'archive-ref'; readonly why: string }
-/** The dispose plan of a ref: no own commits (or landed) → delete · own commits → move under an archive ref. */
+const validCount = (n: number): boolean => Number.isSafeInteger(n) && n >= 0;
+export interface RefPlan { readonly id: string; readonly action: 'delete' | 'archive-ref' | 'keep'; readonly why: string }
+/** The dispose plan of a ref. Delete only with 0 own commits AND landed or PR closed · own commits → archive ref first ·
+ *  an open PR or an unreadable count → keep (never a guess that loses commits). */
 export function planRef(r: RefFacts, v: PinVerdict): RefPlan {
-  return r.landed || r.ownCommits === 0
-    ? { id: v.id, action: 'delete', why: r.landed ? 'landed' : `0 own commits · ${v.basis}` }
-    : { id: v.id, action: 'archive-ref', why: `${r.ownCommits} own commits · idle ${Math.round(v.idleMin ?? 0)} min` };
+  if (r.openPrUpdatedMs !== null) return { id: v.id, action: 'keep', why: 'open PR protects the ref' };
+  if (!validCount(r.ownCommits)) return { id: v.id, action: 'keep', why: 'own commit count unreadable' };
+  if (r.ownCommits > 0) return { id: v.id, action: 'archive-ref', why: `${r.ownCommits} own commits · idle ${Math.round(v.idleMin ?? 0)} min` };
+  if (r.landed || r.prClosed) return { id: v.id, action: 'delete', why: r.landed ? 'landed · 0 own commits' : 'PR closed · 0 own commits' };
+  return { id: v.id, action: 'keep', why: '0 own commits alone does not prove landed or PR closed' };
 }

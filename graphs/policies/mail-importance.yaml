@@ -1,0 +1,37 @@
+# 우편·목소리 중요도 — 개수 상한 대신 중요도 (MAIL-CAPS-IMPORTANCE · 0.4.2 · 대표 11-30 23:1x «상한이라는 개념이 이상하다» · 12-01 07:0x).
+# Read by src/kit/mail-importance/index.ts — the ONE rule every count-capped door reads instead of its own constant:
+#   · the CLAUDE-OP proxy lane (src/msg/proxy-lane.ts · #41032 first)
+#   · the loop-agent voice (src/loop-agent/runtime.ts · v2 card ⊕ v3 agent.yaml ⊕ the own-inbox pass) — was «목소리 접힘: 예산 초과(6/h)»
+#   · the judge butler ⊕ guardian voices (src/judge-butler/agent.ts · src/guardian-agent/guardian-cli.ts) — was «예산 초과(12/h)»
+#   · the ✋ escalation notice fold (src/msg/msg-store.ts · was HAND_ESCALATION_MAIL_CAP 3 / 10 min)
+#
+# S: a P1 question, a ✋ climb and an incident were folded or merged because the 7th (or 4th) post of the hour/window was over a
+#    count — DSP · guardian · judge butler answers came back «접힘» and ✋ climbs never reached OP.
+# A: importance decides the lane, never a count:
+#    immediate — priority ≥ immediate_priority_min (ledger scale: p0 1 · urgent 2) · kind on immediate_kinds · a ✋ · an incident ·
+#                an answer to something the receiver did/asked → at once, however many came before it this hour
+#    duplicate — the same dedupe key (normalised body, or an explicit `dedupKey:`/`causeRef:` ref) inside dedupe_window_minutes →
+#                refused with the original's time (the original is already delivered or queued) — the ONLY refusal
+#    batched   — kind on batch_kinds at normal priority → appended to the receiver's next-turn digest, every body kept
+#    Nothing is dropped. Missing / unreadable file = the defaults in the kit (the same values as below).
+version: 1
+
+immediate_priority_min: 1
+immediate_kinds: [request, decision, alert, question, consult, coord]
+# low-priority «info / status report» kinds — the only ones that wait for the receiver's next turn (body kept)
+batch_kinds: [info, status, report, progress]
+dedupe_window_minutes: 60
+
+# 소비 규칙 — 정보성 우편은 배달 영수로 소비, ack 의무는 작업 요청만 (MAIL-INFO-AUTO-CONSUME · 0.4.3 P0 · 대표 12-01 16:2x).
+# Read by src/kit/mail-importance/consume.ts — the receipt writer (msg-receipts.ts), `eln msg list` (default view), the seat
+# counter (actionableUnreadCount), the els ls badge, the world lens mail row and `eln msg consume-backlog` all ask this one rule.
+# S: hand tabs got mail typed into their PTY and never ran `eln msg ack` — HAND-AGY-1 163 · HAND-AGY-3 89 · HAND-CC-2 72
+#    unacked on 12-01, mostly ORCHESTRATOR info · DSP report · bulletin; the 7 TC requests drowned in them.
+# A: a kind on ack_required_kinds needs an explicit ack/receipt · a kind on consume_on_delivery_kinds is consumed the moment a
+#    receipt in consume_states lands (no ack) · any other kind keeps the old rule (needsAck, or intent request/decision/alert;
+#    a kindless post is conversation: consumed by `seen` only, never by a queue's `delivered`).
+#    A wait reminder is never written once its original is acked or consumed (msg-wait-contract.ts).
+consume:
+  ack_required_kinds: [request, question, ask, coord]
+  consume_on_delivery_kinds: [info, report, announce, bulletin, reminder, event, status, progress, memo]
+  consume_states: [delivered, seen]

@@ -1,0 +1,30 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: gdelt-events
+  version: 1.0.0
+  layer: flow
+  purpose: "Fetch or replay GDELT global event and tone rows under gdeltproject.org egress guard and emit event@1 records"
+entry: fetch_gdelt
+packs: [gdelt-2022-scene]
+observe:
+  categories: [market.provider.gdelt]
+nodes:
+  - id: fetch_gdelt
+    type: capability
+    requires: market.gdelt-events@1
+    with:
+      endpoint: $input.endpoint
+      scene: $input.scene
+  - id: normalize_events
+    type: capability
+    requires: market.event-normalize@1
+    with:
+      rows: $fetch_gdelt.result.rows
+  - id: done
+    type: gate
+  - id: failed
+    type: gate
+edges:
+  - { from: fetch_gdelt, on: outcome, map: { done: normalize_events, failed: failed } }
+  - { from: normalize_events, on: outcome, map: { done: done, failed: failed } }
+terminal: [done, failed]

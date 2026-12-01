@@ -45,7 +45,7 @@ const base = (s: string, o: Partial<LandDeps> = {}): LandDeps => ({
 describe('refused agent definition', () => {
   test('real strict loader rejects unknown root key and tick reports L0 without side effects', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'lr-yaml-'));
-    const source = join(import.meta.dir, '../../graphs/loop-agents/land-steward');
+    const source = join(import.meta.dir, '../../graphs/loop-agents/train-manager/land-graph'); // absorbed land-steward card (12-01)
     for (const file of ['soul.md', 'knowhow.md']) writeFileSync(join(dir, file), readFileSync(join(source, file)));
     const yaml = readFileSync(join(source, 'agent.yaml'), 'utf8');
     writeFileSync(join(dir, 'agent.yaml'), yaml);
@@ -94,7 +94,7 @@ describe('voice never answers from a failed plan', () => {
     expect(answer('왜 #1001 안 들어가?', v).evidence).toEqual(['pr:#1001']);
     const cards = loadCards();
     expect(answer('노하우?', v, cards).text.split('\n')[1]).toBe('T1 같은 핫파일을 고치는 PR 은 직렬로 착지한다. 한 틱에 파일당 하나만, 다음 것은 새 main 위에서 다시 preflight 한다 → `tickLand` 같은 파일 겹침 = `main-moved-overlap` · `lane-order.ts` lanes');
-    expect(answer('?', v, cards).text).toContain('착지 집사(서브 조율자 급, OP 직속. L0 감독 = **TC**');
+    expect(answer('?', v, cards).text).toContain('기차 매니저 착지 몸(착지 A(R&R) = 기차 매니저. L0 감독 = **TC**');
   });
 });
 
@@ -191,7 +191,7 @@ describe('CODE-BODY-TO-KIND: no silent defaults', () => {
   });
   test('a kpi-voice KPI without its breach line is refused by lint', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lr2-k-'));
-    const source = join(import.meta.dir, '../../graphs/loop-agents/land-steward');
+    const source = join(import.meta.dir, '../../graphs/loop-agents/train-manager/land-graph'); // absorbed land-steward card (12-01)
     for (const file of ['soul.md', 'knowhow.md']) writeFileSync(join(dir, file), readFileSync(join(source, file)));
     writeFileSync(join(dir, 'agent.yaml'), readFileSync(join(source, 'agent.yaml'), 'utf8').replace(/key: lands,\n\s+breach: "[^"]*" \}/u, 'key: lands }'));
     expect(loadCards(dir).refused?.join('\n')).toContain('kpis lands_per_hour: the kpi-voice node needs from · key · breach');

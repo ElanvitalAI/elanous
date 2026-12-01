@@ -21,8 +21,9 @@ import { join } from 'node:path';
 import { blockKindRefusal, loadPullPolicy, type BlockClock } from '../../../kit/work-pull/index.js';
 import { liveBlockView } from '../../../kit/work-pull/block-view.js';
 import { readCases } from '../../../kit/case-ledger/index.js';
-import { BLOCK_CLOCK_CASE_DOMAIN, blockCaseId, countOpenBlocks, openBlocksLine, syncBlockClock, type OpenBlockIn } from '../../../fed-state/block-clock.js';
-import { workBlock, type CellBlockRow } from '../../../steward/space/cell-block.js';
+import { BLOCK_CLOCK_CASE_DOMAIN, blockCaseId, countOpenBlocks, openBlocksAllBoards, openBlocksLine, syncBlockClock, type BlockReleaseMeta, type OpenBlockIn } from '../../../fed-state/block-clock.js';
+import { readCellBlockRows, workBlock, type CellBlockRow } from '../../../steward/space/cell-block.js';
+import { buildResumeBlockRow, projectBlockQuestions, summarizeBlockQuestions } from '../../../kit/work-pull/block-question.js';
 import { workNext, type BoardCell } from '../../../steward/space/work-next.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -198,6 +199,127 @@ function lineScene(): SimWorldScenarioOutcome | null {
   return line === 'open blocks 4: TC 2 · JUD 1 · OP 1 (≥45m old 3)' ? null : fail('snapshot-line', line);
 }
 
+/** C6 QA-BLOCK-QUESTION-STRUCTURED — unanswered · closed-answered · closed-unanswered · legacy unknown:
+ *  structured cause · dependency target · decision owner match between ledger and query; re-run emits zero duplicates. */
+function structuredQuestionScene(seed: number, root: string, clock: BlockClock): SimWorldScenarioOutcome | Record<string, unknown> {
+  const file = join(root, 'steward', 'cell-blocks.jsonl');
+  mkdirSync(join(root, 'steward'), { recursive: true });
+  const writeRow = (row: CellBlockRow) => appendFileSync(file, `${JSON.stringify(row)}\n`);
+  const makeBlock = (cell: string, minAgo: number, input: Parameters<typeof workBlock>[2]) => {
+    const res = workBlock('HAND-1', cell, input, {
+      now: () => AT - minAgo * MIN,
+      version: V,
+      cells: () => [{ id: cell, status: 'yellow', owner: 'HAND-1' }],
+      scopeOf: (s) => parentOf(s) || s,
+      blocks: () => readCellBlockRows(file),
+      swap: () => ({ outcome: 'swapped' as const }),
+      mail: () => 11,
+      record: writeRow,
+    });
+    return res.code === 0;
+  };
+
+  if (!makeBlock('QA-UNANS', 50, { on: 'HAND-Z', reason: 'spec unclear', cause: 'spec-ambiguity', dependsOn: 'cell:SPEC-BASE', decisionOwner: 'TC' }))
+    return fail('qa-block-write-unans', `seed ${seed}`);
+  if (!makeBlock('QA-ANS-CLOSE', 120, { on: 'JUD', reason: 'needs receipt verdict', cause: 'receipt-verdict', dependsOn: 'pr:41200', decisionOwner: 'JUD' }))
+    return fail('qa-block-write-ans', `seed ${seed}`);
+  if (!makeBlock('QA-NOANS-CLOSE', 100, { on: 'OP', reason: 'upstream dependency', cause: 'dependency-wait', dependsOn: 'cell:DEP-9', decisionOwner: 'OP' }))
+    return fail('qa-block-write-noans', `seed ${seed}`);
+  // Legacy rows missing structured fields (and a legacy resume missing closeStatus)
+  writeRow({ op: 'block', at: ago(20), version: V, cell: 'QA-LEGACY', by: 'HAND-2', on: 'TC', reason: 'legacy row' });
+  writeRow({ op: 'block', at: ago(80), version: V, cell: 'QA-LEGACY-CLOSE', by: 'HAND-3', on: 'OP', reason: 'old block' });
+  writeRow({ op: 'resume', at: ago(40), version: V, cell: 'QA-LEGACY-CLOSE', by: 'OP', on: 'OP', reason: 'manual-old' });
+
+  const openBefore = openBlocksAllBoards(readCellBlockRows(file));
+  const inputs: OpenBlockIn[] = openBefore.map((b) =>
+    b.cell === 'QA-ANS-CLOSE'
+      ? { ...b, answered: true, answeredAtMs: AT - 95 * MIN }
+      : { ...b, answered: false },
+  );
+  const mails: Mail[] = [];
+  const notes: string[] = [];
+  const releaseCalls: Array<{ cell: string; reason: string; meta?: BlockReleaseMeta }> = [];
+  const deps = {
+    stateRoot: root,
+    now: new Date(AT),
+    clock,
+    isCoordinator: (s: string) => COORD.has(s.toUpperCase()),
+    coordinatorOf: (s: string) => parentOf(s.toUpperCase()) || null,
+    post: (key: string, to: string, body: string) => {
+      if (mails.some((m) => m.key === key)) return 1;
+      mails.push({ key, to, body });
+      return mails.length;
+    },
+    release: (b: OpenBlockIn, reason: string, meta?: BlockReleaseMeta) => {
+      releaseCalls.push({ cell: b.cell, reason, ...(meta ? { meta } : {}) });
+      writeRow(buildResumeBlockRow(b, {
+        at: new Date(AT).toISOString(),
+        by: clock.sender,
+        reason,
+        closeStatus: meta?.closeStatus ?? (reason === 'answered-close' || b.answered ? 'closed-answered' : 'closed-unanswered'),
+      }));
+      return true;
+    },
+    note: (b: OpenBlockIn) => { notes.push(b.cell); return true; },
+  };
+
+  const first = syncBlockClock(inputs, deps);
+  if (first.opened.length !== 1 || first.closed.length !== 1 || first.released.length !== 1) {
+    return fail('qa-clock-first', `seed ${seed}: ${JSON.stringify(first)}`);
+  }
+  // Case for QA-UNANS routed to decisionOwner TC even though on=HAND-Z
+  const unansCase = readCases(root, BLOCK_CLOCK_CASE_DOMAIN).find((c) => c.id.includes('QA-UNANS'));
+  if (!unansCase || unansCase.owner !== 'TC') return fail('qa-case-owner', `seed ${seed}: ${JSON.stringify(unansCase)}`);
+
+  const ledgerRows = readCellBlockRows(file);
+  const views = projectBlockQuestions(ledgerRows, { version: V });
+  const byCell = new Map(views.map((v) => [v.cell, v] as const));
+
+  const unans = byCell.get('QA-UNANS');
+  if (!unans || unans.state !== 'unanswered' || unans.cause !== 'spec-ambiguity' || unans.dependsOn !== 'cell:SPEC-BASE' || unans.decisionOwner !== 'TC')
+    return fail('qa-view-unans', `seed ${seed}: ${JSON.stringify(unans)}`);
+
+  const ansClose = byCell.get('QA-ANS-CLOSE');
+  const ansResume = [...ledgerRows].reverse().find((r) => r.op === 'resume' && r.cell === 'QA-ANS-CLOSE');
+  if (!ansClose || ansClose.state !== 'closed-answered' || ansClose.cause !== 'receipt-verdict' || ansClose.dependsOn !== 'pr:41200' || ansClose.decisionOwner !== 'JUD'
+    || ansResume?.closeStatus !== 'closed-answered' || ansResume?.cause !== 'receipt-verdict' || ansResume?.dependsOn !== 'pr:41200' || ansResume?.decisionOwner !== 'JUD')
+    return fail('qa-view-ans-close', `seed ${seed}: view=${JSON.stringify(ansClose)} row=${JSON.stringify(ansResume)}`);
+
+  const noAnsClose = byCell.get('QA-NOANS-CLOSE');
+  const noAnsResume = [...ledgerRows].reverse().find((r) => r.op === 'resume' && r.cell === 'QA-NOANS-CLOSE');
+  if (!noAnsClose || noAnsClose.state !== 'closed-unanswered' || noAnsClose.cause !== 'dependency-wait' || noAnsClose.dependsOn !== 'cell:DEP-9' || noAnsClose.decisionOwner !== 'OP'
+    || noAnsResume?.closeStatus !== 'closed-unanswered' || noAnsResume?.cause !== 'dependency-wait' || noAnsResume?.dependsOn !== 'cell:DEP-9' || noAnsResume?.decisionOwner !== 'OP')
+    return fail('qa-view-noans-close', `seed ${seed}: view=${JSON.stringify(noAnsClose)} row=${JSON.stringify(noAnsResume)}`);
+
+  const legacy = byCell.get('QA-LEGACY');
+  if (!legacy || legacy.state !== 'unanswered' || legacy.cause !== 'unknown' || legacy.dependsOn !== 'unknown' || legacy.decisionOwner !== 'unknown')
+    return fail('qa-view-legacy', `seed ${seed}: ${JSON.stringify(legacy)}`);
+
+  const legacyClose = byCell.get('QA-LEGACY-CLOSE');
+  if (!legacyClose || legacyClose.state !== 'unknown' || legacyClose.cause !== 'unknown' || legacyClose.dependsOn !== 'unknown' || legacyClose.decisionOwner !== 'unknown')
+    return fail('qa-view-legacy-close', `seed ${seed}: ${JSON.stringify(legacyClose)}`);
+
+  const summary = summarizeBlockQuestions(ledgerRows, { version: V });
+  if (summary.byState.unanswered !== 2 || summary.byState['closed-answered'] !== 1 || summary.byState['closed-unanswered'] !== 1 || summary.byState.unknown !== 1)
+    return fail('qa-summary-states', `seed ${seed}: ${JSON.stringify(summary.byState)}`);
+
+  // Re-run on re-read open blocks -> zero duplicate dispositions
+  const rowCountBefore = ledgerRows.length;
+  const openAfter = openBlocksAllBoards(ledgerRows).map((b) => ({ ...b, answered: false }));
+  const rerun = syncBlockClock(openAfter, deps);
+  if (rerun.opened.length || rerun.escalated.length || rerun.released.length || rerun.closed.length)
+    return fail('qa-rerun-dup', `seed ${seed}: ${JSON.stringify(rerun)}`);
+  if (readCellBlockRows(file).length !== rowCountBefore)
+    return fail('qa-rerun-ledger-grew', `seed ${seed}: ${readCellBlockRows(file).length} != ${rowCountBefore}`);
+
+  // Also verify direct in-memory re-run on already-released QA-NOANS-CLOSE does not re-release
+  const directRerun = syncBlockClock(inputs.filter((b) => b.cell === 'QA-NOANS-CLOSE'), deps);
+  if (directRerun.released.length || directRerun.opened.length)
+    return fail('qa-direct-rerun-dup', `seed ${seed}: ${JSON.stringify(directRerun)}`);
+
+  return { seed, states: summary.byState, rows: rowCountBefore };
+}
+
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const clock = loadPullPolicy().blockClock;
   if (!clock || clock.answerMin !== 45 || clock.escalateMin !== 65 || clock.releaseMin !== 90 || clock.escalateTo !== 'OP' || clock.escalateLadder.length < 2)
@@ -214,7 +336,9 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     if ('ok' in o && o.ok === false) return o as SimWorldScenarioOutcome;
     const c = misuseScene(seed);
     if ('ok' in c && c.ok === false) return c as SimWorldScenarioOutcome;
-    rows.push({ seed, clock: a, door: b, misuse: c });
+    const q = structuredQuestionScene(seed, join(base, 'structured'), clock);
+    if ('ok' in q && q.ok === false) return q as SimWorldScenarioOutcome;
+    rows.push({ seed, clock: a, door: b, misuse: c, structured: q });
   }
   const l = lineScene();
   if (l) return l;

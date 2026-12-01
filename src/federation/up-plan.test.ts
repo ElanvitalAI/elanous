@@ -130,3 +130,69 @@ describe('federation up planner', () => {
     expect(r.exitCode).toBe(1);
   });
 });
+
+// FEDERATION-DYNAMIC-HANDS (대표 12-01 22:0x): independent literal declaration — hands under dynamic:, JUD a role-only seat (tab: false),
+// one stale static hand left behind (lint warns · up must still skip it).
+const DYN_YAML = `version: 1
+root: /hq
+hosts: { vm1: { ssh: vm1 } }
+seats:
+  OP: { runtime: eln }
+  JUD: { runtime: eln, tab: false }
+  HAND-03: {}
+spaces:
+  OP: { coordinator: OP }
+  JUD: { coordinator: JUD }
+  HND: { seats: [HAND-03] }
+dynamic:
+  hands:
+    owner: GUARDIAN
+    source: hand-pool
+    policy: graphs/policies/burst-actuators.yaml#hand_pool
+    models: graphs/policies/llm/hands.yaml
+    space: HND
+    snapshot: { live: 2, hands: [{ id: HAND-01, host: local }, { id: HAND-17, host: vm1 }] }
+`;
+describe('federation up — dynamic hands and role-only seats', () => {
+  const dyn = () => { const r = parseWorkspaceConfig(DYN_YAML, '/hq/.elanous/federation.yaml', '/home'); expect(r.errors).toEqual([]); return r.config!; };
+  const dynWorld = (panes: Observed['panes']): Observed => ({ localHost: 'mac', services: {}, tickDriver: true, loops: {},
+    workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'JUD' }, { id: 'w3', name: 'HND' }], panes });
+
+  test('after a reboot: JUD opens 0 · hands open 0 · live hands are counted, exited ones are left to the pool', () => {
+    const steps = planFederationUp(dyn(), dynWorld([
+      pane('OP', 'OP', 'exited'), pane('JUD', 'JUD', 'exited'),
+      pane('HAND-01', 'HND', 'exited'), pane('HAND-02', 'HND', 'idle'), pane('HAND-17', 'HND', 'working', { host: 'vm1' }),
+    ]));
+    expect(steps.map(stepLine)).toEqual([
+      '+ reopen OP (eln · local) in OP · close 1 exited',
+      '= JUD role only (tab: false) — no tab opened or closed',
+      '· HAND-03 skipped — a hand is dynamic (dynamic.hands) · move it out of seats:',
+      "· hands = GUARDIAN's hand pool (hand-pool) — 2 live (local 1 · remote 1 · exited 1) in HND · up opens/closes none",
+    ]);
+    const opens = steps.filter(s => s.kind === 'seat' && (s.action === 'open' || s.action === 'reopen')).map(s => (s as { seat: string }).seat);
+    expect(opens).toEqual(['OP']);
+  });
+
+  test('the hand space is never closed as empty · a live JUD tab is left alone', () => {
+    const steps = planFederationUp(dyn(), dynWorld([pane('OP', 'OP', 'idle'), pane('JUD', 'JUD', 'idle')]));
+    expect(steps.some(s => s.kind === 'space')).toBe(false);
+    expect(steps.find(s => s.kind === 'seat' && s.seat === 'JUD')).toMatchObject({ action: 'role-only', close: [] });
+  });
+
+  test('dry-run through the ports: no open, close or move is called for a hand or JUD', async () => {
+    const calls: string[] = [];
+    const note = (what: string) => async (x: unknown) => { calls.push(`${what} ${typeof x === 'string' ? x : (x as { seat: string }).seat}`); return null; };
+    const r = await federationUp(dyn(), {
+      observe: async () => dynWorld([pane('OP', 'OP', 'idle'), pane('JUD', 'JUD', 'exited'), pane('HAND-01', 'HND', 'exited')]),
+      registerLoop: note('register'), openLoopView: note('view'), openSeat: note('open'), moveTab: note('move'), closePane: note('close'), closeSpace: note('space'),
+      print: () => {},
+    });
+    expect(calls).toEqual([]);
+    expect(r.changed).toBe(0);
+  });
+
+  test('a bad dynamic.hands is refused (owner and source are required)', () => {
+    const r = parseWorkspaceConfig('version: 1\ndynamic: { hands: { space: HND } }\n', '/hq/.elanous/federation.yaml', '/home');
+    expect(r.errors.map(e => e.split(' (')[0])).toEqual(['error: dynamic.hands.owner is required', 'error: dynamic.hands.source is required']);
+  });
+});

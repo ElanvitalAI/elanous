@@ -1,0 +1,126 @@
+# LLM-ROUTING-POLICY-PACK · hands — the hand runtime allocation (대표 12-01 08:0x «구현»): a ready code cell's difficulty →
+# which worker kind (runtime) takes it → which model that hand runs. ONE reader: src/kit/resource-facts/llm-pack.ts
+# (seat/model-by-difficulty reads `difficulty` and `models`/`tiers` · kit/dispatch reads `runtimes` · kit/claude-hands reads
+# `claude_code`). Payers, budgets and floors = accounts.yaml · the fallback steps of a hand's model list = uses.yaml implement.
+#
+# Moved here unchanged (12-01): llm-accounts.yaml hand_models (models · tiers · protect_subscription) ⊕ claude-hands.yaml runtime ·
+# launch · route · fuel · scale ⊕ dispatch.yaml route.tiers ⊕ the code constants of src/seat/model-by-difficulty.ts
+# (DIFFICULTY_HARD_AT · DIFFICULTY_MEDIUM_AT · WIDE_CHANGE_FILES · HOT_FILES).
+version: 1
+
+# The deterministic difficulty of a cell (src/seat/model-by-difficulty.ts cellDifficulty — facts only, never title prose).
+# Source: MODEL-BY-DIFFICULTY brief (coordinator 11-27 07:4x) — «hot files touched → hard»: a hot file alone reaches hard;
+# security-4 · RED/tsc · prior attempts are one real risk each (medium), two of them reach hard; a wide change adds one.
+difficulty:
+  hard_at: 5
+  medium_at: 2
+  wide_change_files: 5
+  # Files whose changes collide and break most often (CEO 11-27 list). A path matches by suffix or by a directory segment (ends in /).
+  hot_files: [src/attach/attach-app.ts, attach-app.ts, src/els/server.ts, elements/index.ts, src/land-graph/, src/tui/entry.ts]
+
+# The worker kind a ready cell goes to (DSP), in order: the first kind with an idle worker gets it (kit/dispatch · kinds are
+# declared in graphs/policies/dispatch.yaml workers.kinds · the per-kind mix weights stay there, rewritten from attribution).
+# 대표 12-01 08:0x: hard ⊕ medium P0 → Claude Code hands (HAND-CC · claude-hand) · medium ⊕ easy → agy hands (Gemini · about half the
+# price · HAND-AGY · agy-hand) · the rest → GLM hand tabs (eln · hand-tab / remote-hand) · codex hands get no new cell until the
+# codex default window resets (12-02 16:00 KST) · eln GLM hands shrink (they come after agy in every row).
+# OR-HANDS-FIRST-CLASS (대표 12-01 17:0x «open router 로 적극 glm, gemini neon 등 사용» ⊕ «동시 구현·랜딩·리뷰·게이트 슬롯 최대치» ⊕
+# «지금처럼 codex 구독이 없을 때에는 적극 사용해도 괜찮습니다»): while codex is out (the codex-hand pause row below), the eln hand
+# tabs (OpenRouter Gemini neon ⊕ GLM) take cells right after Claude on hard and FIRST on medium / easy — the idle eln hands pick up
+# work at once. Revert when the codex-hand pause row is deleted or expires: back to the agy-first rows (git history · #this PR).
+runtimes:
+  tiers:
+    hard: [claude-hand, hand-tab, remote-hand, agy-hand, codex-hand]
+    medium: [hand-tab, remote-hand, agy-hand, claude-hand, codex-hand]
+    easy: [hand-tab, remote-hand, agy-hand, codex-hand]
+  # A P0 cell uses this row instead of its tier's (strict order · no mix): medium P0 → Claude first.
+  p0:
+    hard: [claude-hand, hand-tab, remote-hand, agy-hand, codex-hand]
+    medium: [claude-hand, hand-tab, remote-hand, agy-hand, codex-hand]
+  # A paused kind gets no new cell until `until` (its open cells finish). Expired rows are ignored (no edit needed at reset).
+  pause:
+    # HAND-ACTIVE-POOL (대표 12-01 11:3x ⊕ 11:4x 정정): codex hands stay closed past the reset (codex 3 accounts 100% · terra = OP
+    # only). Claude Code ⊕ agy hands are the MAIN hands (subscriptions with headroom — use them on purpose). Reopen = delete the row.
+    - { kind: codex-hand, until: '2026-12-08T00:00:00+09:00', why: 'CEO 12-01 11:3x terra/codex = eln OP 전용 — codex 손 새 배정 정지' }
+
+# HAND-ACTIVE-POOL (대표 12-01 11:3x «grok 구독으로 개발 2 탭 · GLM 2 탭» ⊕ 11:4x «Claude Code·agy 는 손 탭으로 · 지금 메인»):
+# the eln hand tabs (hand-tab / remote-hand) that take new cells = exactly `size`, each pinned to one model by `/model <alias>`
+# (no relaunch · models.<id> = how many run that model · sums to size). Claude Code ⊕ agy hands are NOT counted here — they are
+# the main hands, paced by their own fuel (claude_code.fuel · accounts.yaml agy). Every other eln hand tab (terra · luna · glm
+# plan · any other model): DSP assigns 0 new cells · its open cell finishes to PR ready ⊕ receipt · the tab stays open, idle.
+# grok = weekly subscription (accounts.yaml grok · 4% used at 12-01 11:3x) · or-glm = OpenRouter credits (budget/floor there).
+# OR-HANDS-FIRST-CLASS (대표 12-01 17:0x): 4 → 12 — the idle eln hand tabs (HAND-01·02·03·04·06·11·12·14·15·16 at 17:0x) all take
+# cells, most of them on OpenRouter (credits · accounts.yaml openrouter daily budget/floor) · grok keeps its 2 subscription tabs.
+# LLM-COST-DOWN (대표 12-01 22:5x «OR 과소비 · neon 줄이고 glm · 구현 luna·glm flash» ⊕ 23:1x «glm 구독과 grok 구독 그리고 luna
+# openrouter 로 분산»): the 12 tabs run the zai GLM plan (glm-flash · glm) ⊕ grok subscription · one OpenRouter GLM flash tab ·
+# or-neon only on the coordinator seats (roles.yaml seat tier), never a hand tab.
+active_pool:
+  size: 12
+  models: { glm-flash: 6, glm: 3, grok: 2, or-glm-flash: 1 }
+  spread: per-host   # the two of each model sit on different hosts when there are two
+  others: no-new-cell
+
+# The model an eln / codex hand runs, per difficulty tier (`eln tier` names the models). The tier's first model is the plan; once
+# its account is out the list is walked once per uses.yaml implement.fallback step. models.<id>.accounts = the accounts.yaml
+# provider that pays (glm runs on the zai plan) · uses.review false = never for review (대표).
+models:
+  terra:  { provider: openai-codex, model: gpt-6.1-terra }
+  grok:   { provider: grok, model: grok-4.7 }
+  luna:   { provider: openai-codex, model: gpt-6-luna }
+  glm:    { provider: glm, model: glm-5.3, accounts: zai, uses: { review: false } }
+  or-glm: { provider: openrouter, model: z-ai/glm-5.3, uses: { review: false } }
+  glm-flash:    { provider: glm, model: glm-5.3-flash, accounts: zai, uses: { review: false } }
+  or-glm-flash: { provider: openrouter, model: z-ai/glm-5.3-flash, uses: { review: false } }
+  # OpenRouter id checked against https://openrouter.ai/api/v1/models (12-01 17:1x: google/gemini-4-neon · $3 / $15 per M tokens in/out ·
+  # z-ai/glm-5.3 · $0.07 / $1.40) — the same id as the loop-voice route gemini-openrouter (kit/resource-facts LLM routes).
+  or-neon: { provider: openrouter, model: google/gemini-4-neon }
+# HAND-MODEL-MIX (대표 11-30 08:0x «손탭은 glm · glm flash 까지 섞어 모델을 다양하게 · codex 구독을 아껴야 · 난이도별로 배정»):
+# easy = flash first and never codex · medium = glm before codex · hard = glm before luna. Codex is the last resort.
+# TERRA-OP-ONLY (대표 12-01 11:3x «eln OP 빼고는 terra 사용을 안 하도록» · codex 3계정 100%): no tier names terra — terra is the OP
+# seat's model only (uses.yaml op-seat · lint: terra outside op-seat = error). The model row stays declared for that one seat.
+# HAND-ACTIVE-POOL (대표 12-01 11:3x ⊕ 11:4x): the eln hand tabs run grok and or-glm only (hard/medium: Claude Code · agy hands go
+# first by runtimes.tiers above, then these tabs: grok → or-glm · easy: agy hands, then or-glm).
+# OR-HANDS-FIRST-CLASS (대표 12-01 17:0x): hard = Gemini neon first (the strongest OpenRouter model · Claude Code hands still go first by
+# runtimes.tiers) · medium / easy = GLM first (cheap) · grok last = the subscription the walk falls back to when OpenRouter's daily
+# budget or floor stops credits (uses.yaml implement walks credits-by-balance first while codex is out).
+# ROLE-MODEL-TIERS-MIX (대표 12-01 18:0x «역할별 모델 등급 · 믹스» → «일단 시작»): the tier → model order is no longer written here — it
+# is derived from roles.yaml (hand-hard · hand-medium · hand-easy) for the live codex subscription phase (order ⊕ fallback, kept to
+# the models above). No subscription (now · LLM-COST-DOWN 대표 12-01 22:5x): hard = glm → grok → or-glm → or-neon · medium = glm ⊕
+# glm-flash → grok → or-glm · easy = glm-flash → glm → grok → or-glm-flash · subscription back: terra joins hard / medium
+# (`eln llm policy show` prints both).
+# codex 보호 (OP 11-30 · 대표 «codex 구독을 아껴야» ⊕ 11-20 «크레딧 무서워 멈추지 말 것 · OR 적극»): in these tiers the models
+# these payers bill come last — every other model of the tier gets both steps first (OpenRouter credits before codex headroom).
+protect_subscription: { payers: [openai-codex], tiers: [easy, medium] }
+
+# Claude Code hands (CLAUDE-SUBSCRIPTION-HANDS · 대표 11-30 06:5x). Accounts and homes = accounts.yaml claude (one table).
+# A Claude hand is a HAND-<nn> whose registry row says runtime claude-code; it pulls like every hand; the guardian reads the CLI's
+# own rate_limit_event and paces the number of Claude hands so the window is used up by its reset, never past stop_at.
+claude_code:
+  runtime: claude-code
+  launch:
+    command: claude
+    args: [--dangerously-skip-permissions]
+    # The model the fingerprint names (passed as `--model`). Source: 대표 11-30 «어려운 설계·리팩터 칸을 Claude 손으로» → the top tier.
+    model: opus
+  route:
+    # Cells hinted to an idle Claude hand first: the difficulty tier ⊕ cell id globs the BOARD declares Claude-first. Must match
+    # runtimes.tiers (claude-hand first exactly in these tiers — lint).
+    tiers: [hard]
+    cells: []
+    # Cells of these dispatch kinds only (a cell without one is a code cell). decision / umbrella cells are never pulled.
+    dispatch_kinds: [code]
+    per_hand: 1
+  fuel:
+    # utilization (0–1) of a window at or over this → no new Claude cells on that account (대표 11-21 old soft line 85% · 0.95 leaves
+    # one cell's run before the hard stop).
+    stop_at: 0.95
+    # status rejected or isUsingOverage true → stop at once: paid extra usage is not the subscription (대표 «구독 소진»).
+    never_overage: true
+    five_hour_hold: 0.9
+    pace_band: 0.25
+    sample_min_gap_min: 30
+    sample_max_age_min: 90
+  scale:
+    min: 0
+    max: 4
+    step: 1
+    start: 1

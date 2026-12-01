@@ -4,6 +4,8 @@ import { overlapPlan, runOverlapItem, type OverlapActPorts } from './act.js';
 import { changedSymbols, parseMergeTree } from './git.js';
 import { buildOverlapMap, claimOverlaps, loadOverlapPolicy, overlapPeersOf, overlapTable, parseOverlapPolicy, type FeatureNode } from './index.js';
 import { cellConcepts, predictedPaths } from './live.js';
+// 출처: #40886 (FEATURE-OVERLAP-MAP literal policy) ⊕ HOT-FILE-SPLIT-FROM-OVERLAP hot_file_split block (src/kit/feature-overlap/policy.yaml)
+const HOT_SPLIT_RULES = 'hot_file_split: { window_days: 7, levels: [medium, strong], min_weight_sum: 1.5, min_days: 3, min_pairs: 2, owner: TC, priority: P2, max_cells_per_tick: 2 }\n';
 
 // Literal rule numbers (rule 11) — not the shipped policy.yaml.
 const POLICY = parseOverlapPolicy(`schema: feature-overlap-policy/1
@@ -18,7 +20,7 @@ merge_tree_pairs_max: 40
 symbol_heads_max: 30
 fetch_heads_max: 10
 git_timeout_ms: 30000
-`);
+${HOT_SPLIT_RULES}`);
 const LIVE = parseLivenessPolicy(`schema: pin-liveness-policy/1
 kinds:
   overlap.claimed:       { grace_min: 60, half_life_min: 60, suspect_below: 0.25, unknown_weight: 0.5 }
@@ -52,7 +54,7 @@ describe('feature overlap map', () => {
     const half = buildOverlapMap([pr(2, 'pr-opened', ['a.ts']), pr(3, 'pr-opened', ['a.ts'], { evidence: [{ source: 'push', atMs: T - 120 * MS_PER_MIN }] })], POLICY, LIVE, T);
     expect(Number(half.edges[0]!.weight.toFixed(3))).toBe(0.245);
   });
-  test('a claim merged into its PR node · claim overlaps for the hand steward', () => {
+  test('a claim merged into its PR node · claim overlaps for DSP', () => {
     const cell: FeatureNode = { id: 'cell:X', stage: 'claimed', cell: 'X', seat: 'HAND-01', files: ['p.ts'], concepts: ['cell:X', 'decision:D-9'], doneWhen: 'x', evidence: [{ source: 'claim', atMs: T }] };
     const m = buildOverlapMap([cell, pr(4, 'pr-opened', ['q.ts'], { cell: 'X' }), pr(6, 'pr-opened', ['q.ts'])], POLICY, LIVE, T);
     expect(m.nodes.map(n => n.id)).toEqual(['pr:4', 'pr:6']);

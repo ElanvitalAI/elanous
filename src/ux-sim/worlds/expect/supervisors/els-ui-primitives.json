@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-UI-PRIMITIVES": {
+      "expect": "green",
+      "greenSince": "ELS-UI-PRIMITIVES (this PR)",
+      "reason": "Closed 12-family (16-type) UI primitive vocabulary and pure terminal renderers pass 3-size snapshot verification and reject unknown types fail-closed across 5 seeds on legacy+graph engines"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: memory
+scenarios:
+  - id: MKT-PORTFOLIO-ISOLATION
+    module: src/ux-sim/sim-world/memory/mkt-portfolio-isolation.ts

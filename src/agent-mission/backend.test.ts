@@ -202,9 +202,13 @@ describe('AgentBackend — agent-agnostic PTY 추상화', () => {
     expect(resolveBackend('codex').name).toBe('codex');
   });
 
-  it('U3: resolveBackend — claude/gemini/grok/aside 명시 지정 시 각 backend 반환(더 이상 에러 아님)', () => {
+  it('U3: resolveBackend — claude/grok/aside 명시 지정 시 backend 반환, Gemini 거부', () => {
     expect(resolveBackend('claude').name).toBe('claude');
-    expect(resolveBackend('gemini').name).toBe('gemini');
+    const agy = resolveBackend('agy');
+    expect(agy.name).toBe('agy');
+    expect(agy.cmd).toBe('agy');
+    expect(agy.scrubEnv).toEqual(geminiBackend.scrubEnv);
+    expect(() => resolveBackend('gemini')).toThrow();
     expect(resolveBackend('grok').name).toBe('grok');
     expect(resolveBackend('aside').name).toBe('aside');
   });
@@ -212,11 +216,11 @@ describe('AgentBackend — agent-agnostic PTY 추상화', () => {
   it('resolveBackend — U1 정직화: 미등록 backend 명시 지정 시 조용한 폴백 대신 명시 에러', () => {
     // 조용한 codex 폴백은 "애그노스틱한 척·실배선 단일"을 은폐 → 명시 에러로 차단(대표 지적).
     expect(() => resolveBackend('nope')).toThrow(/알 수 없는 agent backend 'nope'/);
-    expect(() => resolveBackend('claude-code')).toThrow(/등록된 backend: codex, claude, gemini, grok, aside, openclaw, hermes/);
+    expect(() => resolveBackend('claude-code')).toThrow(/등록된 backend: codex, claude, agy, grok, aside, openclaw, hermes/);
   });
 
   it('agentBackendNames — registered PTY backends', () => {
-    expect(agentBackendNames()).toEqual(['codex', 'claude', 'gemini', 'grok', 'aside', 'openclaw', 'hermes']);
+    expect(agentBackendNames()).toEqual(['codex', 'claude', 'agy', 'grok', 'aside', 'openclaw', 'hermes']);
   });
 });
 
@@ -344,8 +348,6 @@ describe('resolveBackendSpawn — 선택→PTY spawn 파라미터 실행경로(U
     const expected: Record<string, [string, string[]]> = {
       codex: ['codex', ['--yolo', '-c', 'check_for_update_on_startup=false', '-c', `${CODEX_NESTED_DEPTH_CONFIG_KEY}="${(Number(process.env.ELANOUS_NEST_DEPTH) || 0) + 1}"`]],
       claude: ['claude', ['--dangerously-skip-permissions']],
-      // ⭐ 이름 gemini → 실행체 agy (2026-08-18 대표 결정 · 죽은 CLI 로 되돌아가면 여기서 잡힌다)
-      gemini: ['agy', ['--dangerously-skip-permissions']],
       grok: ['grok', ['--always-approve']],
       aside: ['aside', ['exec', '--effort', 'low']],
     };

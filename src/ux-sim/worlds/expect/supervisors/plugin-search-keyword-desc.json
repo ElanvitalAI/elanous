@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-PLUGIN-SEARCH-KEYWORD-DESC": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Plugin search indexes installed and market manifests across keywords, description, and capabilities with scored field evidence"
+    }
+  }
+}

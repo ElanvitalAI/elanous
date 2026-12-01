@@ -11,6 +11,9 @@
 // 기본 setInterval/clearInterval 이고, 테스트는 tick() 시임으로 결정적으로
 // 진행한다(가짜 타이머 불요).
 
+import type { Database } from 'bun:sqlite';
+import { registerSessionTrigger, retireSessionTrigger, sessionTriggerGraphId } from './session-triggers.js';
+
 export interface LoopSchedulerOptions {
   /** Interval between ticks. The /loop parser clamps this to ≥ 1s. */
   intervalMs: number;
@@ -18,8 +21,14 @@ export interface LoopSchedulerOptions {
   isIdle: () => boolean;
   /** The prompt launch action — called at most once per tick. */
   fire: () => void;
-  /** Injectable tick scheduler; the default is setInterval/clearInterval. */
+  /** Injectable tick scheduler; omitted when backed by `registryDb` + `sessionId` (single trigger registry clock). */
   schedule?: (callback: () => void, intervalMs: number) => { unsubscribe(): void };
+  /** SESSION-OWNED-TRIGGERS: register this loop as an `owner: session:<id>` row in `graph-trigger-registry.db` (0 separate timers). */
+  registryDb?: Database;
+  sessionId?: string;
+  triggerId?: string;
+  prompt?: string;
+  now?: () => number;
 }
 
 export interface LoopScheduler {
@@ -34,19 +43,39 @@ export interface LoopScheduler {
 
 export function createLoopScheduler(options: LoopSchedulerOptions): LoopScheduler {
   const { isIdle, fire } = options;
-  const schedule = options.schedule ?? ((callback: () => void, intervalMs: number) => {
-    const timer = setInterval(callback, intervalMs);
-    return { unsubscribe: () => clearInterval(timer) };
-  });
+  const now = options.now ?? Date.now;
+  const sessionBacked = Boolean(options.registryDb && options.sessionId);
+  const triggerId = options.triggerId ?? 'tui-loop';
+  const schedule = options.schedule ?? (sessionBacked
+    ? (() => ({ unsubscribe: () => {} }))
+    : ((callback: () => void, intervalMs: number) => {
+      const timer = setInterval(callback, intervalMs);
+      return { unsubscribe: () => clearInterval(timer) };
+    }));
   let running = false;
   let pending = false;
   let handle: { unsubscribe(): void } | null = null;
+  let registeredGraphId: string | null = null;
 
   const scheduler: LoopScheduler = {
     start(): void {
       if (running) return;
       running = true;
       pending = false;
+      if (options.registryDb && options.sessionId) {
+        const currentMs = now();
+        const row = registerSessionTrigger(options.registryDb, {
+          sessionId: options.sessionId,
+          triggerId,
+          kind: 'loop',
+          prompt: options.prompt ?? '/loop',
+          dueAtMs: currentMs + options.intervalMs,
+          intervalMs: options.intervalMs,
+          idleRequired: true,
+          now: new Date(currentMs),
+        });
+        registeredGraphId = row.graphId;
+      }
       handle = schedule(() => scheduler.tick(), options.intervalMs);
     },
     stop(): void {
@@ -55,6 +84,11 @@ export function createLoopScheduler(options: LoopSchedulerOptions): LoopSchedule
       pending = false;
       handle?.unsubscribe();
       handle = null;
+      if (options.registryDb && options.sessionId) {
+        const gid = registeredGraphId ?? sessionTriggerGraphId('loop', options.sessionId, triggerId);
+        retireSessionTrigger(options.registryDb, gid, 'loop-stopped', new Date(now()));
+        registeredGraphId = null;
+      }
     },
     isRunning: () => running,
     pendingFireCount: () => (running && pending ? 1 : 0),

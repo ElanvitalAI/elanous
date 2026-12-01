@@ -1,12 +1,12 @@
 // REPLAY ⊕ SIM — STEWARD-HQ (#40624 · 대표 11-28 07:5x/08:0x «시뮬레이션 월드에서 충분히 검증»). The live R0 snapshots of
 // 11-28 (fixtures/hq-live-1128-*.json: the run files trimmed ⊕ the 0.3.39 board rewound to the snapshot time) and a seeded
 // world. Two engines per finding: steward:hq = planHqPairs (the R1 hook) and the same plan over the stored run file (what
-// tick.ts r1 reads back from runs/<id>.json) · hand-steward = the pure pairs()/isReady and the body (observe → plan). Expected values are literals.
+// tick.ts r1 reads back from runs/<id>.json) · dsp = the pure pairs()/isReady and the body (observe → plan). Expected values are literals.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createBody, coordinatorTest, isReady, pairs, type Cell, type Hand, type HandStewardDeps } from '../../loop-agent/bodies/hand-steward.js';
+import { createBody, coordinatorTest, isReady, pairs, type Cell, type Hand, type DspDeps } from '../../loop-agent/bodies/hand-steward.js';
 import { activeBoardVersion } from '../../ops-dashboard/current-version.js';
 import { loadHqPolicy, planHqPairs } from '../../kit/steward-hq/index.js';
 import type { CellView, Snapshot } from './model.js';
@@ -59,7 +59,7 @@ describe('REPLAY 22:25Z — the board in play, steward:hq pairs', () => {
   });
 });
 
-// hand-steward on the same nights: hands = the snapshot's hand seats (judge side by ladder · cell = a yellow cell it owns),
+// dsp on the same nights: hands = the snapshot's hand seats (judge side by ladder · cell = a yellow cell it owns),
 // cells = the board in play minus unowned cells without a done-when (the live needs-spec filter).
 function handWorld(f: Fixture, withCoordinatorHeld: boolean): { hands: Hand[]; cells: Cell[] } {
   const s = f.snapshot;
@@ -76,14 +76,14 @@ function handWorld(f: Fixture, withCoordinatorHeld: boolean): { hands: Hand[]; c
   return { hands, cells };
 }
 async function bodyEngine(f: Fixture, w: { hands: Hand[]; cells: Cell[] }) {
-  const deps: HandStewardDeps = { readHands: () => w.hands, readCells: () => ({ version: '0.3.39', cells: w.cells }), readHints: () => ({}),
+  const deps: DspDeps = { readHands: () => w.hands, readCells: () => ({ version: '0.3.39', cells: w.cells }), readHints: () => ({}),
     hint: () => {}, unhint: () => false, modelFor: () => ({ line: 'm', tier: 'easy' }), post: () => 1, wake: () => 'woke' };
   const body = createBody({ stateRoot: '/nonexistent', card: undefined } as never, deps);
   const obs = await body.observe({ now: new Date(f.snapshot.nowMs) } as never);
   return { kpi: obs.kpi, plan: body.plan(obs, { now: new Date(f.snapshot.nowMs) } as never).map((a) => a.target) };
 }
 
-describe('REPLAY hand-steward — 22:18Z «idle_hands_with_ready_cells 0 충족» was a false green', () => {
+describe('REPLAY dsp — 22:18Z «idle_hands_with_ready_cells 0 충족» was a false green', () => {
   for (const [name, want] of [
     ['2210', { kpi: 1, plan: ['CLAUDE-OP-PROXY-BUS@TC-H-REMOTE-1'] }],
     ['2225', { kpi: 2, plan: ['CLAUDE-OP-PROXY-BUS@HAND-TUI-D', 'CURRENT-RELEASE-ONE-SOURCE@TC-H-CX-1'] }],
@@ -100,7 +100,7 @@ describe('REPLAY hand-steward — 22:18Z «idle_hands_with_ready_cells 0 충족�
   }
 });
 
-describe('SIM hand-steward coordinator-held board (hand-held · umbrella · open-predecessor cells stay out) — seeds 1 · 7 · 42 · 1127 · 2026', () => {
+describe('SIM dsp coordinator-held board (hand-held · umbrella · open-predecessor cells stay out) — seeds 1 · 7 · 42 · 1127 · 2026', () => {
   for (const seed of [1, 7, 42, 1127, 2026]) {
     test(`seed ${seed}`, async () => {
       const r = rng(seed);
@@ -117,7 +117,7 @@ describe('SIM hand-steward coordinator-held board (hand-held · umbrella · open
       ];
       const got = pairs(hands, cells, {});
       expect(got.map((p) => `${p.cell.id}@${p.hand.seat}`)).toEqual(Array.from({ length: Math.min(nIdle, nHeld) }, (_, i) => `HELD-${i}@TC-H${i}`));
-      const deps: HandStewardDeps = { readHands: () => hands, readCells: () => ({ version: '0.3.39', cells }), readHints: () => ({}),
+      const deps: DspDeps = { readHands: () => hands, readCells: () => ({ version: '0.3.39', cells }), readHints: () => ({}),
         hint: () => {}, unhint: () => false, modelFor: () => ({ line: 'm', tier: 'easy' }), post: () => 1, wake: () => 'woke' };
       const obs = await createBody({ stateRoot: '/nonexistent', card: undefined } as never, deps).observe({ now: new Date(2_000_000) } as never);
       expect(obs.kpi).toBe(Math.min(nIdle, nHeld));

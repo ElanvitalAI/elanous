@@ -28,6 +28,7 @@ import {
 import {
   appendSupAgenda, readSupAgenda, readSupReportPolicy, renderSupPage, supCard, supFailedBy, supOverlaps, supPaths, supProposals, supRows, supSlot, type SupReportPolicy,
 } from '../../kit/fleet-audit/sup-report.js';
+import { recordKingdomsAuditTick } from '../../kit/fleet-audit/kingdoms-stability.js';
 
 /** The seat-state root (the SUP page dir is under it) — the one resolver the wake doors use. */
 const seatStateRoot = (): string => (require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js')).resolveSeatStateRoot();
@@ -206,6 +207,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
         if (deps.outcomes) { try { outcomes = ` · ${await deps.outcomes(ctx.now)}`; } catch (e) { outcomes = ` · 결과 계약 모름 — ${e instanceof Error ? e.message.slice(0, 80) : String(e)}`; } }
         let sup = '';
         if (deps.sup) { try { sup = ` · ${supTick(ctx.now, prevAuditAt)}`; } catch (e) { sup = ` · SUP 한 장 실패 — ${e instanceof Error ? e.message.slice(0, 80) : String(e)}`; } }
+        try { recordKingdomsAuditTick(env.stateRoot, ctx.now, verdicts); } catch { /* fail-soft: 4-kingdom audit ledger never breaks report */ }
         mem.lastAuditAt = at; writeAuditMemory(home, mem);
         return { ok: true, line: `원장 ${ledger} · 버스 ${bus} · 요약 ${mailed}${outcomes}${sup}`, ref: `file:${ledger}` };
       },

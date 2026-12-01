@@ -37,7 +37,7 @@ shell_quote() {
   printf "'%s'" "${1//\'/\'\"\'\"\'}"
 }
 
-PREFIX="${ELANOUS_INSTALL_PREFIX:-${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/elanous}"
+PREFIX="${ELANOUS_INSTALL_PREFIX:-${ELANOUS_HOME:-${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/elanous}}"
 SOURCE="${ELANOUS_INSTALL_SOURCE:-}"
 MODIFY_PATH=1
 BOOTSTRAP_BUN=1
@@ -373,6 +373,8 @@ if [ "$MODIFY_PATH" -eq 1 ]; then
   touch "$STARTUP"
   MARKER_START='# >>> elanous installer PATH >>>'
   MARKER_END='# <<< elanous installer PATH <<<'
+  ENV_HOME_LINE="export ELANOUS_HOME=$(shell_quote "$PREFIX")"
+  ENV_STATE_LINE='export ELANOUS_STATE_DIR="${ELANOUS_STATE_DIR:-$HOME/.elanous}"'
   PATH_LINE="export PATH=$(shell_quote "$PREFIX/bin"):\"\$PATH\""
   if grep -Fqx "$MARKER_START" "$STARTUP" && ! grep -Fqx "$PATH_LINE" "$STARTUP"; then
     echo "⛔ PATH block already points to a different installation prefix" >&2
@@ -407,7 +409,7 @@ write_path_block() {
   path_file="$(mktemp "${file}.elanous-path.XXXXXX")" || return 1
   {
     if [ "$before_content" = 1 ]; then
-      printf '%s\n%s\n%s\n' "$MARKER_START" "$PATH_LINE" "$MARKER_END"
+      printf '%s\n%s\n%s\n%s\n%s\n' "$MARKER_START" "$ENV_HOME_LINE" "$ENV_STATE_LINE" "$PATH_LINE" "$MARKER_END"
     fi
     while IFS= read -r line || [ -n "$line" ]; do
       if [ "$line" = "$MARKER_START" ]; then in_block=1; continue; fi
@@ -418,7 +420,7 @@ write_path_block() {
       printf '%s\n' "$line"
     done < "$file"
     if [ "$before_content" != 1 ]; then
-      printf '\n%s\n%s\n%s\n' "$MARKER_START" "$PATH_LINE" "$MARKER_END"
+      printf '\n%s\n%s\n%s\n%s\n%s\n' "$MARKER_START" "$ENV_HOME_LINE" "$ENV_STATE_LINE" "$PATH_LINE" "$MARKER_END"
     fi
   } > "$path_file"
   if [ "$in_block" -eq 1 ]; then
@@ -690,9 +692,18 @@ mkdir -p "$PREFIX/bin"
 # 절대 bun 경로를 설치 때 박고 엔트리는 current 를 거친다 — cron/systemd 의 짧은 PATH 와 판 전환 모두 지원.
 WRAPPER="$PREFIX/bin/.elanous-$$"
 BUN_MISSING_MSG="$(t 'bun not found: %s — run the installer again' 'bun 을 찾을 수 없습니다: %s — 설치기를 다시 실행하세요')"
-printf '#!/bin/sh\n# elanous-wrapper\nif [ ! -x %s ]; then\n  printf '\''%s\\n'\'' %s >&2\n  exit 127\nfi\nexec %s %s "$@"\n' \
-  "$(shell_quote "$BUN_EXEC")" "$BUN_MISSING_MSG" "$(shell_quote "$BUN_EXEC")" "$(shell_quote "$BUN_EXEC")" \
-  "$(shell_quote "$PREFIX/current/node_modules/elanous/bin/elanous.mjs")" > "$WRAPPER"
+{
+  printf '#!/bin/sh\n'
+  printf '# elanous-wrapper\n'
+  printf '[ -n "${ELANOUS_HOME:-}" ] || export ELANOUS_HOME=%s\n' "$(shell_quote "$PREFIX")"
+  printf '[ -n "${ELANOUS_STATE_DIR:-}" ] || export ELANOUS_STATE_DIR="$HOME/.elanous"\n'
+  printf 'case ":$PATH:" in *:%s:*) ;; *) export PATH=%s:"$PATH" ;; esac\n' "$(shell_quote "$PREFIX/bin")" "$(shell_quote "$PREFIX/bin")"
+  printf 'if [ ! -x %s ]; then\n' "$(shell_quote "$BUN_EXEC")"
+  printf '  printf '\''%s\\n'\'' %s >&2\n' "$BUN_MISSING_MSG" "$(shell_quote "$BUN_EXEC")"
+  printf '  exit 127\n'
+  printf 'fi\n'
+  printf 'exec %s %s "$@"\n' "$(shell_quote "$BUN_EXEC")" "$(shell_quote "$PREFIX/current/node_modules/elanous/bin/elanous.mjs")"
+} > "$WRAPPER"
 chmod +x "$WRAPPER"
 mv -f "$WRAPPER" "$PREFIX/bin/elanous"
 ELN="$PREFIX/bin/eln"

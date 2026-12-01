@@ -13,8 +13,9 @@ import { getUserConfig } from '../user-config/reader.js';
 import type { HqConfig, HqFenceRole } from '../user-config/types.js';
 import { fenceOutcomeDir, recordFenceOutcome } from './fence-outcomes.js';
 import { decideHqPriorityCandidate, HQ_PRIORITY, type HqHostObservation, type HqPriorityHost } from './arbiter.contract.js';
-import { promoteHq, proposeHqPromotion, writeOpSeatRequest } from './promote.js';
+import { localPromoteRunner, mirrorAgeLimits, promoteHq, proposeHqPromotion, writeOpSeatRequest } from './promote.js';
 import type { HqOpRequestWriter, PromoteResult } from './promote.js';
+import { reconcileHqLeaseServices, type HqServiceController, type HqServiceReconcileResult } from './transfer.js';
 import {
   DEFAULT_TTL_SECONDS, LOCAL_LEASE_CACHE_SECONDS, decideAcquire, decideArbiterCheck, decideFence, decideRelease, decideRenew, defaultSshRunner,
   fileLeaseStore, leaseExpired, parseLease, probeReachable, recordView, serializeLease, serializeLocalLeaseCache, sshLeaseStore, sshReachable, localShellRunner,
@@ -59,6 +60,32 @@ export function registerHqMovePlanCommand(hqCmd: Command): void {
         }
       } catch (error) { console.error(`hq repo-maintenance: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
     });
+  hqCmd.command('move').description('본부 이사 그래프 실행 (A0~A3 승격 · R 복귀 · 기본 --dry-run · 실패 시 자동 되돌림)')
+    .requiredOption('--to <host>', '이동 대상 호스트')
+    .option('--direction <dir>', 'promote | handback', 'promote')
+    .option('--dry-run', '변경 없이 전 노드 점검 및 영수 기록 (기본)')
+    .option('--apply', '실제 본부 이사 그래프 실행')
+    .option('--resume <runId>', '중단된 그래프 실행 재개')
+    .option('--json', 'JSON 출력')
+    .action(async (opts: { to: string; direction?: string; dryRun?: boolean; apply?: boolean; resume?: string; json?: boolean }) => {
+      try {
+        if (opts.dryRun && opts.apply) throw new Error('--dry-run cannot be combined with --apply');
+        if (opts.direction && opts.direction !== 'promote' && opts.direction !== 'handback') {
+          throw new Error('--direction must be promote or handback');
+        }
+        const { runHqMoveGraph, formatHqMoveResult } = await import('./promote.js');
+        const result = await runHqMoveGraph({
+          to: opts.to,
+          direction: (opts.direction as 'promote' | 'handback') ?? 'promote',
+          dryRun: opts.dryRun ? true : !opts.apply,
+          ...(opts.apply ? { apply: true } : {}),
+          ...(opts.resume ? { resumeRunId: opts.resume } : {}),
+        });
+        if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
+        else console.log(formatHqMoveResult(result));
+        if (!result.ok) process.exitCode = 1;
+      } catch (error) { console.error(`hq move: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+    });
 }
 
 export interface HqDeps {
@@ -78,9 +105,14 @@ export interface HqDeps {
   log?: typeof debug.log;
   /** Injection points for the OP seat request and the promotion runbook; production uses durable defaults. */
   opRequest?: HqOpRequestWriter;
+  /** Emergency partial promotion, run by the new holder's own heartbeat (default: the runbook on this machine, mirror age = RPO). */
   promote?: (host: string, apply: boolean) => PromoteResult;
+  /** Host-local «partial promotion attempted for generation N» markers (default ~/.elanous-hq). */
+  promotionMarkerDir?: string;
   /** Inject dated host observations for a deterministic arbiter drill. Production probes each host. */
   priorityObservations?: (now: number) => Partial<Record<HqPriorityHost, HqHostObservation>>;
+  /** HQ-LEASE-DRIVES-SERVICES: optional launchd service controller driven by lease acquire/release/heartbeat. */
+  serviceController?: HqServiceController;
 }
 
 interface Resolved { me: string; arbiter: string; standby: string; ttl: number; failOpen: Set<HqFenceRole>; store: LeaseStore; ssh: SshRunner; probe: HostProbe; localPath: string; seenPath: string; now: () => number; log: typeof debug.log }
@@ -303,7 +335,20 @@ export function hqLease(action: LeaseAction, deps: HqDeps = {}, opts: { host?: s
   if (result.ok && action === 'release') writeLocal(r.localPath, { ...local, holder: undefined, confirmedAt: undefined });
   observe(r, 'hq.lease', result.ok ? (action === 'acquire' ? 'acquired' : action === 'renew' ? 'renewed' : 'released') : `${action}-refused`,
     result.ok ? { generation: result.record.generation } : { reason: result.reason });
-  return { action, ...result };
+  let services: HqServiceReconcileResult | undefined;
+  if (result.ok && deps.serviceController) {
+    services = reconcileHqLeaseServices({
+      host: r.me,
+      hostNames: [r.me],
+      lease: action === 'release' ? null : result.record,
+      now: r.now(),
+      controller: deps.serviceController,
+    });
+    observe(r, 'hq.lease', services.ok ? 'services-reconciled' : 'services-reconcile-failed', {
+      action, holdsLease: services.holdsLease, generation: services.generation, measurement: services.measurement,
+    });
+  }
+  return { action, ...result, ...(services ? { services } : {}) };
 }
 
 /**
@@ -319,13 +364,31 @@ export function hqHeartbeat(deps: HqDeps = {}) {
   try { read = r.store.read(); } catch (error) {
     const standbyUp = local.holder === r.me ? sshReachable(r.standby, r.ssh) : false;
     if (local.holder === r.me && standbyUp) writeLocal(r.localPath, { ...local, confirmedAt: r.now() });
-    const outcome = local.holder === r.me ? (standbyUp ? 'quorum-standby' : 'arbiter-unreachable') : 'arbiter-unreachable';
+    const outcome = local.holder === r.me ? (standbyUp ? ('quorum-standby' as const) : ('arbiter-unreachable' as const)) : ('arbiter-unreachable' as const);
     observe(r, 'hq.lease', outcome, { error: String(error).slice(0, 200), standbyReachable: standbyUp });
     return { outcome };
   }
   const record = parseLease(read.raw);
   noteSeen(r, record);
-  if (!record) { observe(r, 'hq.lease', 'no-lease', { seenGeneration: readSeenGeneration(r.seenPath) }); return { outcome: 'no-lease' as const }; }
+  const reconcileServices = (leaseForServices: LeaseRecord | null, nowSec: number): HqServiceReconcileResult | undefined => {
+    if (!deps.serviceController) return undefined;
+    const synced = reconcileHqLeaseServices({
+      host: r.me,
+      hostNames: [r.me],
+      lease: leaseForServices,
+      now: nowSec,
+      controller: deps.serviceController,
+    });
+    observe(r, 'hq.lease', synced.ok ? 'services-reconciled' : 'services-reconcile-failed', {
+      holdsLease: synced.holdsLease, generation: synced.generation, measurement: synced.measurement,
+    });
+    return synced;
+  };
+  if (!record) {
+    const services = reconcileServices(null, read.now);
+    observe(r, 'hq.lease', 'no-lease', { seenGeneration: readSeenGeneration(r.seenPath) });
+    return { outcome: 'no-lease' as const, ...(services ? { services } : {}) };
+  }
   if (record.holder === r.me) {
     // The record names me as holder: a generation the arbiter granted me (promotion) is adopted, never refused.
     const renewed = mutate(r, (current, now) => decideRenew(current, r.me, Math.max(local.generation ?? 0, current?.generation ?? 0), now));
@@ -335,10 +398,13 @@ export function hqHeartbeat(deps: HqDeps = {}) {
       writeLocal(r.localPath, { holder: r.me, generation: renewed.record.generation, confirmedAt: r.now(), ttlSeconds: renewed.record.ttlSeconds });
       if (record.renewedAt !== 0 && !leaseExpired(renewed.record, r.now())) writeHeartbeatCache(r, renewed.record);
       observe(r, 'hq.lease', 'renewed', { generation: renewed.record.generation });
-      return { outcome: 'renewed' as const, generation: renewed.record.generation };
+      const partial = renewed.record.promotedFrom ? emergencyPartialPromotion(r, deps, renewed.record.promotedFrom, renewed.record.generation) : undefined;
+      const services = reconcileServices(renewed.record, read.now);
+      return { outcome: 'renewed' as const, generation: renewed.record.generation, ...(partial ? { partialPromotion: partial } : {}), ...(services ? { services } : {}) };
     }
+    const services = reconcileServices(null, read.now);
     observe(r, 'hq.lease', 'renew-refused', { reason: renewed.reason });
-    return { outcome: 'renew-refused' as const, reason: renewed.reason };
+    return { outcome: 'renew-refused' as const, reason: renewed.reason, ...(services ? { services } : {}) };
   }
   // Not the holder: report the view, keep the granted generation, stay standby.
   const seen = probeReachable(record.holder, r.probe);
@@ -347,8 +413,9 @@ export function hqHeartbeat(deps: HqDeps = {}) {
   mutate(r, (current) => current ? { ok: true, next: recordView(current, r.me, reachable, read.now) } : { ok: false, reason: 'no lease' });
   if (leaseExpired(record, read.now)) observe(r, 'hq.lease', 'expired-seen', { holder: record.holder, generation: record.generation });
   writeLocal(r.localPath, { holder: record.holder, generation: record.generation, ttlSeconds: record.ttlSeconds });
+  const services = reconcileServices(record, read.now);
   observe(r, 'hq.lease', 'standby', { holder: record.holder, generation: record.generation, holderReachable: reachable, ping: seen.ping, health: seen.health });
-  return { outcome: 'standby' as const, holder: record.holder, holderReachable: reachable };
+  return { outcome: 'standby' as const, holder: record.holder, holderReachable: reachable, ...(services ? { services } : {}) };
 }
 
 /**
@@ -362,7 +429,8 @@ export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
   let proposal: { holder: string; generation: number; streak: number; standby: string } | undefined;
   const config = deps.config ?? getUserConfig().hq ?? {};
   const threshold = config.autoPromote?.streak ?? 3;
-  const autoPromote = config.autoPromote?.enabled === true;
+  // CEO 12-01: emergency partial promotion is the default (opt out with autoPromote.enabled=false) — dual detection only.
+  const autoPromote = config.autoPromote?.enabled !== false;
   let leaseMoved: { from: string; to: string; generation: number } | undefined;
   const result = mutate(r, (record, now) => {
     if (!record) return { ok: false, reason: 'no lease' };
@@ -400,24 +468,10 @@ export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
   });
   const moved = leaseMoved as { from: string; to: string; generation: number } | undefined; // assigned inside the mutate callback
   if (result.ok && moved) {
-    let promotion: PromoteResult | undefined;
-    let failure: string | undefined;
-    try {
-      promotion = (deps.promote ?? ((host: string, apply: boolean) => promoteHq(host, apply)))(moved.to, true);
-      if (!promotion.ok) failure = promotion.lines.filter((line) => line.status === 'failed').map((line) => `${line.step}: ${line.measurement}`).join(' · ') || 'runbook returned ok=false';
-    } catch (error) { failure = String(error); }
-    if (failure === undefined) outcome = { ...outcome, promoted: true };
-    else {
-      // The lease already names the standby but the services did not move — never report this as a promotion.
-      outcome = { ...outcome, promoted: false, runbookFailed: failure };
-      try { r.log('hq.arbiter', 'promote-runbook-failed', { ...moved, error: failure }); } catch { /* observation is fail-soft */ }
-      try {
-        (deps.opRequest ?? ((request) => writeOpSeatRequest(request)))({
-          key: `hq:promote-failed:${moved.to}:${moved.generation}`,
-          text: `자동 승격 런북 실패 — 임대는 ${moved.to}(세대 ${moved.generation})로 옮겨졌지만 서비스 이전이 끝나지 않았다: ${failure}. OP 가 \`eln hq promote --to ${moved.to}\` 로 확인한다.`,
-        });
-      } catch (error) { try { r.log('hq.arbiter', 'promote-request-failed', { ...moved, error: String(error) }); } catch { /* fail-soft */ } }
-    }
+    // The arbiter only moves the lease: it cannot ssh into home hosts (cloud-vm → node-b host key refused · 12-01 실측).
+    // The new holder's next heartbeat runs the partial promotion on itself (emergencyPartialPromotion).
+    outcome = { ...outcome, promoted: true };
+    try { r.log('hq.arbiter', 'lease-moved', { ...moved, next: 'holder heartbeat runs partial promotion' }); } catch { /* observation is fail-soft */ }
   }
   const proposed = proposal as { holder: string; generation: number; streak: number; standby: string } | undefined;
   if (result.ok && proposed) {
@@ -426,6 +480,39 @@ export function hqArbiterCheck(deps: HqDeps & { leasePath?: string } = {}) {
   }
   observe(r, 'hq.lease', outcome.promoted ? 'promoted' : 'arbiter-check', { ...outcome, ok: result.ok });
   return { ok: result.ok, ...outcome };
+}
+
+/**
+ * HQ-AUTO-PARTIAL-PROMOTE (CEO 12-01): the arbiter moved the lease to this host after dual detection. Run the partial
+ * runbook here once per generation (mirror → ~/.elanous-hqstate · nexus · steward rescue) — never seat tabs (full = OP).
+ * One attempt per generation: a retry could copy the mirror over writes made since; a failure becomes one OP request.
+ */
+function emergencyPartialPromotion(r: Resolved, deps: HqDeps, from: string, generation: number): { ok: boolean; skipped?: string; failed?: string } {
+  const dir = deps.promotionMarkerDir ?? join(homedir(), '.elanous-hq');
+  const marker = join(dir, `partial-promotion-${generation}`);
+  if (existsSync(marker)) {
+    let state = '';
+    try { state = readFileSync(marker, 'utf8'); } catch { /* unreadable = not proven promoted */ }
+    return / promoted from=/.test(state) ? { ok: true, skipped: 'already promoted for this generation' }
+      : { ok: false, skipped: 'attempted without success for this generation (OP request filed · no retry)' };
+  }
+  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); writeFileSync(marker, `${r.now()} attempting from=${from}\n`, { flag: 'wx', mode: 0o600 }); }
+  catch (error) { return { ok: false, skipped: `marker unavailable: ${String(error).slice(0, 120)}` }; }
+  let failed: string | undefined;
+  try {
+    const result = (deps.promote ?? ((host: string, apply: boolean) => promoteHq(host, apply, localPromoteRunner(), { maxMirrorAgeSeconds: mirrorAgeLimits((deps.config ?? getUserConfig().hq ?? {}).mirrorMaxAgeSeconds).emergency })))(r.me, true);
+    if (!result.ok) failed = result.lines.filter((line) => line.status === 'failed').map((line) => `${line.step}: ${line.measurement}`).join(' · ') || 'runbook returned ok=false';
+    else try { writeFileSync(marker, `${r.now()} promoted from=${from} ${result.lines.find((line) => line.step.startsWith('②'))?.measurement ?? ''}\n`, { mode: 0o600 }); } catch { /* the attempt marker already blocks a retry */ }
+  } catch (error) { failed = String(error); }
+  if (failed === undefined) { observe(r, 'hq.lease', 'promoted', { from, generation, mode: 'partial' }); return { ok: true }; }
+  try { r.log('hq.arbiter', 'promote-runbook-failed', { from, to: r.me, generation, error: failed.slice(0, 300) }); } catch { /* fail-soft */ }
+  try {
+    (deps.opRequest ?? ((request) => writeOpSeatRequest(request)))({
+      key: `hq:promote-failed:${r.me}:${generation}`,
+      text: `비상 부분 승격 실패 — 임대는 ${r.me}(세대 ${generation})에 있지만 서비스 이전이 끝나지 않았다: ${failed.slice(0, 400)}. OP 가 \`eln hq promote --to ${r.me}\` 로 확인한다.`,
+    });
+  } catch (error) { try { r.log('hq.arbiter', 'promote-request-failed', { to: r.me, generation, error: String(error) }); } catch { /* fail-soft */ } }
+  return { ok: false, failed };
 }
 
 /** Standby's own generation, asked over ssh (rule ③ when the arbiter is down). */

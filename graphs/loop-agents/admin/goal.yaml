@@ -37,8 +37,9 @@ rights:
 wake:
   events:
     - 원장 파일이 바뀌면 (에이전트 집의 원장 링크 · 상태 변경)
-    - 하루 1회 (max_wait 1440분)
-  max_wait_min: 1440
+    - 착지가 늘면 (origin/main 커밋 수 · LAND100 상황판 첫 줄 — graphs/policies/land-challenge.yaml carrier)
+    - 1시간에 1회 (max_wait 60분 · 원장 카드는 항목×기한×단계당 1회라 틱이 잦아도 카드는 늘지 않는다)
+  max_wait_min: 60
 heartbeat_every_min: 1440
 voice:
   per_hour_max: 2

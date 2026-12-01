@@ -103,11 +103,12 @@ export async function runApprovalAcrossChannels(
   // filter, also skip channels that don't match the requested surface
   // — `requestConfirmation` exposes the same filter via `policy`.
   const allChannels = getDefaultConfirmChannels();
-  // 'all' OR 'modal' means no HITL filter (modal goes to the PWA path).
-  // Any other delivery filters to channels matching the surface name.
-  const channels = delivery === 'all' || delivery === 'modal'
-    ? allChannels
-    : allChannels.filter((c) => channelMatchesDelivery(c.name, delivery));
+  // Modal is PWA-only; never let an unrelated HITL surface approve it.
+  const channels = delivery === 'modal'
+    ? []
+    : delivery === 'all'
+      ? allChannels
+      : allChannels.filter((c) => channelMatchesDelivery(c.name, delivery));
   let hitlPath: Promise<HitlWin | HitlTimeout> | null = null;
   if (channels.length > 0) {
     hitlPath = requestConfirmation({
@@ -234,10 +235,8 @@ async function raceFiltered(
   }
   // No racers left.
   if (opts.hasPwa) {
-    // Defensive: PWA path is supposed to be infinite, so this branch
-    // is unreachable in practice. Surface a synthetic PWA-win with
-    // undefined to keep the workflow moving rather than block forever.
-    return { winner: 'pwa', result: undefined };
+    // Exhaustion is not a decision: never continue a workflow without approval.
+    throw new Error('Approval ended without a valid decision');
   }
   // All HITL channels timed out and the PWA path was excluded —
   // there's no other surface to wait on, so throw rather than silently

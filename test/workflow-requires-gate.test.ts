@@ -1,7 +1,7 @@
 // RFC #2161 Phase 3 — workflow runtime `requires` gate behaviour.
 
 import { describe, expect, it } from 'bun:test';
-import { runWorkflowToCompletion } from '../src/workflow-runtime/executor.js';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../src/graph-unify/wf-graph-native.js';
 import { validateWorkflow } from '../src/workflow-runtime/schema.js';
 import type {
   WorkflowDefinition,

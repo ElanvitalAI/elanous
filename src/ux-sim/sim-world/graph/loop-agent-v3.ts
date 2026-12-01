@@ -105,7 +105,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const org = orgFile(ctx.universeRoot);
       const dir = copyPkg(ctx.universeRoot, 'equiv');
-      const v3 = loadCards(dir, { triggersDir: join(cardsDir(), '..', '..', 'triggers') });
+      const v3 = loadCards(dir, { triggersDir: join(cardsDir(), '..', '..', '..', 'triggers') });
       if (v3.source !== 'agent.yaml') return fail('agent-yaml-not-loaded', `source ${v3.source} · ${(v3.refused ?? []).join(' · ')}`);
       const v2 = v2Cards(dir);
       if (v2.smart || JSON.stringify(v3.compiled?.kpis) !== JSON.stringify(v2.compiled?.kpis)) return fail('goal-differs', `${JSON.stringify(v3.compiled?.kpis)} vs ${JSON.stringify(v2.compiled?.kpis)}`);
@@ -138,7 +138,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const a = kpiLines(await runOnce(ctx.universeRoot, 'pol-10', w, base, org));
       const b = kpiLines(await runOnce(ctx.universeRoot, 'pol-3', w, low, org));
       const c = kpiLines(await runOnce(ctx.universeRoot, 'pol-0', w, strict, org));
-      const want = { a: ['[착지 집사 · KPI] 착지 4/h < 10', '[착지 집사 · KPI] 착지 가능 0% < 50%'], b: ['[착지 집사 · KPI] 착지 가능 0% < 50%'], c: [] as string[] };
+      const want = { a: ['[기차 매니저 · 착지 KPI] 착지 4/h < 10', '[기차 매니저 · 착지 KPI] 착지 가능 0% < 50%'], b: ['[기차 매니저 · 착지 KPI] 착지 가능 0% < 50%'], c: [] as string[] };
       if (JSON.stringify(a) !== JSON.stringify(want.a)) return fail('policy-baseline', `10/h: ${JSON.stringify(a)}`);
       if (JSON.stringify(b) !== JSON.stringify(want.b)) return fail('policy-threshold-ignored', `3/h: ${JSON.stringify(b)}`);
       if (JSON.stringify(c) !== JSON.stringify(want.c)) return fail('policy-ratio-ignored', `ratio 0: ${JSON.stringify(c)}`);
@@ -162,9 +162,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const w = world(3); const out: unknown[] = [];
       for (const [name, edit, want] of cases) {
         const dir = copyPkg(ctx.universeRoot, name, edit);
-        const lint = lintAgentYaml(readFileSync(join(dir, 'agent.yaml'), 'utf8'), dir, { triggersDir: join(cardsDir(), '..', '..', 'triggers') });
+        const lint = lintAgentYaml(readFileSync(join(dir, 'agent.yaml'), 'utf8'), dir, { triggersDir: join(cardsDir(), '..', '..', '..', 'triggers') });
         if (lint.ok || !lint.errors.some(e => want.test(e))) return fail('lint-not-loud', `${name}: ok=${lint.ok} errors=${JSON.stringify(lint.errors)}`);
-        const cards = loadCards(dir, { triggersDir: join(cardsDir(), '..', '..', 'triggers') });
+        const cards = loadCards(dir, { triggersDir: join(cardsDir(), '..', '..', '..', 'triggers') });
         if (!cards.refused?.length) return fail('runtime-loaded-bad-yaml', `${name}: source ${cards.source}`);
         const r = await runOnce(ctx.universeRoot, `ref-${name}`, w, cards, org, { ticks: 3 });
         if (r.report.level !== 'off' || !r.report.refused?.length) return fail('runtime-not-refused', `${name}: level ${r.report.level}`);

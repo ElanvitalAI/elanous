@@ -20,13 +20,13 @@ test('the source comes from the structured field: the same wording draws three w
   const system = logViewLines([user(text, { kind: 'system', origin: 'scheduled' })], 60);
   const agent = logViewLines([user('#38031 리뷰 결과 반영해 줘', { kind: 'agent', seat: 'OP', intent: 'request', msgId: '82543' })], 60);
   // human: the person's band, as before.
-  expect(human[0]).toStartWith('\x1b[48;5;235;38;5;252m'); // the person's band, dark token (literal — rule 11)
+  expect(human[0]).toStartWith('\x1b[48;5;236;38;5;153m'); // the person's band, dark token (literal — rule 11)
   // system: a scheduled resume draws nothing (TUI-NOTICE-QUIET 대표 11-24 — bookkeeping); the internal instruction is not shown.
   expect(system.filter((row) => row.includes('Resuming') || row.includes('SPWAKE'))).toEqual([]);
   // agent: a paler band under «⇢ SEAT · intent · #id», never the person's «>» band.
   expect(plain(agent.slice(0, 2))).toEqual(['⇢ OP · request · #82543', '  #38031 리뷰 결과 반영해 줘']);
   expect(agent.slice(0, 2).every((row) => row.startsWith('\x1b[48;5;60;97m'))).toBe(true);
-  expect(agent.some((row) => row.includes('48;5;235;38;5;252'))).toBe(false);
+  expect(agent.some((row) => row.includes('48;5;236;38;5;153'))).toBe(false);
 });
 
 test('NO_COLOR keeps the glyphs: «>» for a person, «⇢ SEAT» and an indent for an agent, «↻» for the system', () => {

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MEMORY_NEAR_DUP_JACCARD, MEMORY_SEAT_DAILY_CAP, MemoryWriteRefusedError,
-  applyMemoryWriteGate, estimateJaccard, fileDailyLedger, memoryRowRef, memoryTextHash, memoryWordsDiffer, minhashSignature,
+  applyMemoryWriteGate, classifyMemoryWriteOperation, decideMem0WriteOperation, estimateJaccard, fileDailyLedger,
+  isDirectiveCardName, memoryRowRef, memoryTextHash, memoryWordsDiffer, minhashSignature,
   type JevMemoryJudgement, type MemoryGateInput, type MemoryGateOutcome, type MemoryGateRow, type MemoryTriageLog,
 } from './write-gate.js';
 
@@ -204,4 +205,74 @@ test('사건에는 본문·이유가 없고 줄 참조는 해시다', () => {
   expect(all).not.toContain('REASON-MARK');
   expect(s.events.find(e => e.event === 'deduped')!.data.target).toBe(memoryRowRef('row-1'));
   expect(memoryTextHash('row-1')).not.toBe('row-1');
+});
+
+describe('MEMORY-WRITE-SOURCE-REQUIRED (Mem0 ADD/UPDATE/DELETE/NOOP · §7②)', () => {
+  test('directive card candidates (crown-*) without sourceEventId are refused (NOOP) even in shadow mode', () => {
+    const s = memStore();
+    expect(isDirectiveCardName('crown-1128-mk-infra-only')).toBe(true);
+    expect(isDirectiveCardName('feedback-normal')).toBe(false);
+
+    expect(() => s.write({
+      candidateName: 'crown-1128-mk-infra-only',
+      text: 'MK 는 인프라만',
+      mode: 'shadow',
+    })).toThrow(MemoryWriteRefusedError);
+    expect(s.rows).toHaveLength(0);
+    expect(s.events.at(-1)).toMatchObject({ event: 'refused', data: { code: 'missing-source', enforced: true } });
+
+    // With sourceEventId, crown-* candidate is accepted (ADD) even in shadow mode.
+    const added = s.write({
+      candidateName: 'crown-1128-mk-docs-only',
+      text: 'MK 는 문서만',
+      meta: META,
+      mode: 'shadow',
+    });
+    expect(added).toMatchObject({ action: 'create' });
+    expect(classifyMemoryWriteOperation(added)).toBe('ADD');
+    expect(s.rows).toHaveLength(1);
+  });
+
+  test('decideMem0WriteOperation classifies ADD, UPDATE, DELETE, and NOOP deterministically', () => {
+    const existing: MemoryGateRow[] = [{ id: 'row-1', text: BASE, triage: { kind: '교정', scope: 'seat', source: 'decision:1', reason: 'r', seat: 'OP', day: '2026-11-17', hash: memoryTextHash(BASE), count: 1 } }];
+    const getRows = () => existing;
+
+    // NOOP: sourceless crown-* candidate
+    const sourceless = decideMem0WriteOperation(
+      { store: 'seat', origin: 'test', candidateName: 'crown-1128-no-source', text: 'MK infra only', mode: 'shadow' },
+      getRows,
+    );
+    expect(sourceless.operation).toBe('NOOP');
+    expect(sourceless.reason).toBe('directive-missing-source');
+
+    // ADD: fresh sourced directive candidate
+    const add = decideMem0WriteOperation(
+      { store: 'seat', origin: 'test', candidateName: 'crown-1128-mk-docs-only', text: 'MK docs only fresh rule', meta: META, mode: 'on', now: NOW },
+      getRows,
+    );
+    expect(add.operation).toBe('ADD');
+
+    // NOOP: exact duplicate of existing row
+    const dup = decideMem0WriteOperation(
+      { store: 'seat', origin: 'test', text: BASE, meta: META, mode: 'on', now: NOW },
+      getRows,
+    );
+    expect(dup.operation).toBe('NOOP');
+    expect(dup.reason).toBe('duplicate-exact');
+
+    // UPDATE: explicit update of existing row
+    const upd = decideMem0WriteOperation(
+      { store: 'seat', origin: 'test', text: `${BASE} (updated)`, updateTargetId: 'row-1', meta: META, mode: 'on', now: NOW },
+      getRows,
+    );
+    expect(upd.operation).toBe('UPDATE');
+
+    // DELETE: explicit deletion target
+    const del = decideMem0WriteOperation(
+      { store: 'seat', origin: 'test', text: '', deleteTargetId: 'row-1', mode: 'on', now: NOW },
+      getRows,
+    );
+    expect(del.operation).toBe('DELETE');
+    expect(classifyMemoryWriteOperation(del.verdict)).toBe('DELETE');
+  });
 });

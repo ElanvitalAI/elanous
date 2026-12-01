@@ -1,0 +1,30 @@
+{
+  "id": "sim-world-memory-clock",
+  "name": "Memory sim world: injected-clock decay device over the real surface-events store (hot/warm/cold)",
+  "audience": "internal",
+  "checklistCells": [
+    "SIM-WORLD-MEMORY"
+  ],
+  "implementation": [
+    "src/ux-sim/sim-world/memory/lifecycle-devices.ts"
+  ],
+  "tests": [
+    "src/ux-sim/sim-world/memory/lifecycle-devices.test.ts"
+  ],
+  "target": "Drives the production applyMemoryDecay and recallEvents with an injected clock so a scenario can move days forward and read tiers (M13, M18).",
+  "inputs": [
+    "Logical clock advance (days)",
+    "Episode importance",
+    "Recall query"
+  ],
+  "observations": [
+    "Tier per episode after decay",
+    "recall_count after recalls"
+  ],
+  "entryCommands": [
+    "bun test src/ux-sim/sim-world/memory/lifecycle-devices.test.ts"
+  ],
+  "logsRecorded": "no",
+  "eventNames": [],
+  "recentUse": null
+}

@@ -7,7 +7,7 @@
 //   W1 hands 14 idle · ready cells 30 · scopes 3 → steward:hq pairs across scopes (≥ 1 pair lent from one scope to another)
 //   W2 WIP 1 — no hand ever holds two active cells · W3 one cell, one hand — no cell is claimed twice
 //   W4 the author of an open PR («작성: HAND-03» naming a board cell) is given no cell (the door's exit 4)
-//   W5 hand-steward claims a hand between R0 and R1 (the same door, by HAND-STEWARD) → steward:hq does not pair it again
+//   W5 dsp claims a hand between R0 and R1 (the same door, by DSP) → steward:hq does not pair it again
 //      (the shared wake ledger refuses: one supervisor per hand per window) — the hand holds exactly one cell
 //   W6 judge wait — GREEN same-head receipt, no verdict 30 min+ → steward:JUD gives the PRs to idle judge hands (R3) · a PASS
 //      on the current head is handed to the poller (R4 row) · no maker cell ever goes to a judge hand
@@ -46,7 +46,7 @@ const HANDS = Array.from({ length: 14 }, (_, i) => `HAND-${pad(i + 1)}`);
 const HOME: Record<string, string> = Object.fromEntries(HANDS.map((h, i) => [h, i < 6 ? 'TC' : i < 10 ? 'UX' : 'OP']));
 const JUDGES = ['JUD-1', 'JUD-2'];
 const PR_AUTHOR = 'HAND-03';
-const RACED = 'HAND-08';   // hand-steward claims it between R0 and R1
+const RACED = 'HAND-08';   // dsp claims it between R0 and R1
 const BROKEN = 'HAND-14';  // the door throws for it once
 const CONFIG = { scopes: { OP: { mode: 'live' as const }, TC: { mode: 'live' as const }, UX: { mode: 'live' as const }, JUD: { mode: 'live' as const } } };
 
@@ -175,10 +175,10 @@ function scene(ctx: SimWorldScenarioContext, seed: number): SimWorldScenarioOutc
     w.now = T0 + k * 10 * MIN;
     const runId = `sw-${ctx.engine}-${seed}-${k}`;
     if (k === 0) {
-      // W5 — hand-steward claims RACED through the same door after R0 read it as free, before R1.
+      // W5 — dsp claims RACED through the same door after R0 read it as free, before R1.
       const err = tick(w, deps, runId, ['r0']); if (err) return fail('tick', err);
-      const hs = w.door(RACED, 'HAND-STEWARD');
-      if (!hs.ok) return fail('hand-steward-door', `seed ${seed}: ${hs.reason} ${hs.line}`);
+      const hs = w.door(RACED, 'DSP');
+      if (!hs.ok) return fail('dsp-door', `seed ${seed}: ${hs.reason} ${hs.line}`);
       raced = hs.cell;
       const rest = tick(w, deps, runId, nodes.slice(1)); if (rest) return fail('tick', rest);
     } else if (k === 3) {
@@ -211,8 +211,8 @@ function scene(ctx: SimWorldScenarioContext, seed: number): SimWorldScenarioOutc
   if (staffed < 12) return fail('idle-left', `seed ${seed} ${ctx.engine}: staffed ${staffed}/14 · ${HANDS.filter((h) => !held(h).length).join(' ')}`);
   // W4 — the open-PR author gets no cell
   if (held(PR_AUTHOR).length) return fail('pr-author-assigned', `seed ${seed} ${ctx.engine}: ${PR_AUTHOR} holds ${held(PR_AUTHOR).join(' ')}`);
-  // W5 — the raced hand holds exactly the hand-steward cell; no steward assign executed for it
-  if (held(RACED).join() !== raced) return fail('race-double', `seed ${seed} ${ctx.engine}: ${RACED} holds ${held(RACED).join('+')} (hand-steward ${raced})`);
+  // W5 — the raced hand holds exactly the dsp cell; no steward assign executed for it
+  if (held(RACED).join() !== raced) return fail('race-double', `seed ${seed} ${ctx.engine}: ${RACED} holds ${held(RACED).join('+')} (dsp ${raced})`);
   if (executed.some((r) => r.seat === RACED)) return fail('race-steward-assign', `seed ${seed} ${ctx.engine}: ${JSON.stringify(executed.filter((r) => r.seat === RACED))}`);
   // W6 — judge side
   const judged = rows.filter((r) => r.scope === 'JUD' && r.node === 'r3' && r.action === 'judge-assign').map((r) => r.target).sort();
@@ -249,6 +249,6 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SUP-STEWARDS-LIVE',
-  title: 'steward:hq ⊕ steward:<scope> live — 14 idle hands × 30 ready cells × 3 scopes paired across scopes through the one claim-for door · WIP 1 · one cell one hand · no cell to an open-PR author · hand-steward and steward:hq never pair the same hand · judge wait → JUD R3/R4 · exceptions only to the coordinator (kit/incident) · OP ≤ 20 mails/h · restart mid-hour',
+  title: 'steward:hq ⊕ steward:<scope> live — 14 idle hands × 30 ready cells × 3 scopes paired across scopes through the one claim-for door · WIP 1 · one cell one hand · no cell to an open-PR author · dsp and steward:hq never pair the same hand · judge wait → JUD R3/R4 · exceptions only to the coordinator (kit/incident) · OP ≤ 20 mails/h · restart mid-hour',
   run,
 }];

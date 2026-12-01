@@ -28,7 +28,9 @@ function installedPackage(opts: { marker?: string; out?: 'valid' | 'error-shell'
   if ((opts.out ?? 'valid') !== 'none') {
     const out = join(app, 'out');
     mkdirSync(join(out, '_next'), { recursive: true });
+    mkdirSync(join(out, 'term'), { recursive: true });
     writeFileSync(join(out, 'index.html'), opts.out === 'error-shell' ? '<html id="__next_error__"></html>' : '<html>packaged</html>');
+    writeFileSync(join(out, 'term', 'index.html'), '<html>packaged-term</html>');
     writeFileSync(join(out, '_next', 'app.js'), 'packaged');
     if (opts.marker) writeFileSync(join(out, 'elanous-pwa-build.json'), JSON.stringify({ commit: opts.marker }));
   }
@@ -116,7 +118,9 @@ describe('build marker', () => {
     await runStaticBuild(app, {
       runBuild: (_app, _stagedRepo, stagedApp) => {
         mkdirSync(join(stagedApp, 'out', '_next'), { recursive: true });
+        mkdirSync(join(stagedApp, 'out', 'term'), { recursive: true });
         writeFileSync(join(stagedApp, 'out', 'index.html'), '<html>rebuilt</html>');
+        writeFileSync(join(stagedApp, 'out', 'term', 'index.html'), '<html>rebuilt-term</html>');
         writeFileSync(join(stagedApp, 'out', '_next', 'a.js'), 'x');
         seenSha = 'ran';
         return 0;
@@ -141,7 +145,9 @@ describe('build marker', () => {
       runBuild: (_app, _stagedRepo, stagedApp) => {
         outDuringBuild = existsSync(join(app, 'out', 'index.html'));
         mkdirSync(join(stagedApp, 'out', '_next'), { recursive: true });
+        mkdirSync(join(stagedApp, 'out', 'term'), { recursive: true });
         writeFileSync(join(stagedApp, 'out', 'index.html'), '<html>rebuilt</html>');
+        writeFileSync(join(stagedApp, 'out', 'term', 'index.html'), '<html>rebuilt-term</html>');
         writeFileSync(join(stagedApp, 'out', '_next', 'a.js'), 'x');
         return 0;
       },
@@ -156,7 +162,9 @@ describe('build marker', () => {
     const { app } = installedPackage({ out: 'none' });
     const generation = join(app, '.pwa-generations', 'g1');
     mkdirSync(join(generation, '_next'), { recursive: true });
+    mkdirSync(join(generation, 'term'), { recursive: true });
     writeFileSync(join(generation, 'index.html'), '<html>g1</html>');
+    writeFileSync(join(generation, 'term', 'index.html'), '<html>g1-term</html>');
     writeFileSync(join(generation, '_next', 'a.js'), 'x');
     writeFileSync(join(generation, 'elanous-pwa-build.json'), JSON.stringify({ commit: PACKED }));
     symlinkSync('.pwa-generations/g1', join(app, 'out'));

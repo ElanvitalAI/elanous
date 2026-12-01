@@ -22,7 +22,7 @@ import type { StopOutcome } from '../agent/stop-door.js';
 import { globalTaskNotificationQueue, TASK_NOTIFICATION_OUTPUT_CAP, type TaskNotificationQueue } from '../agent/task-notification.js';
 import { redactSecretText } from '../debug/log.js';
 import { emitTurnLife } from '../debug/turn-life.js';
-import { createCapsulePolicy } from '../core-turn/capsule-policy.js';
+import { createShellClockPolicy } from '../core-turn/capsule-policy.js';
 import { isSeatTurnCapAbort } from '../core-turn/seat-turn-cap.js';
 import { readUserConfigObject } from '../user-config/read.js';
 import { onUrgentSteer } from '../session/urgent-steer.js';
@@ -38,6 +38,8 @@ export interface ShellCapsuleCall<R> {
   /** Starts the process. The signal is the turn's until detach, the capsule's own after. With `clockFromSpawn`, the
    *  call reports `spawned()` once the process runs (an approval wait before it never counts toward the cap). */
   start(signal: AbortSignal | undefined, spawned: () => void): Promise<R>;
+  /** Keep an underlying shell registry handle in sync with capsule detachment. */
+  onDetach?(): void;
   readonly clockFromSpawn?: boolean;
   /** RUNSHELL-BG-ENDS-TURN ② — start in the background (explicit `run_in_background` or a known long runner). */
   readonly requestedBackground?: boolean;
@@ -221,6 +223,7 @@ export async function runShellCapsule<R>(call: ShellCapsuleCall<R>, deps: ShellC
   const preview = shellCapsulePreview(call.command);
   const detachedAt = now();
   detached.set(capsuleId, { capsuleId, tool: call.tool, preview, startedAt, detachedAt, stop: own, ownerSessionId: at.sessionId });
+  try { call.onDetach?.(); } catch { /* an observer cannot block detachment */ }
   try {
     log('turn-life:capsule-detached', { ...ids(capsuleId), tool: call.tool, kind: 'shell', syncCapMs: cap,
       reason: raced === 'turn-cap' ? 'seat-turn-cap' : preempted ? 'steer-preempt' : raced === 'urgent' ? 'urgent-decision' : decision.reason });
@@ -270,5 +273,5 @@ export function shellCapsulePolicy(
   correlation?: { readonly turnId?: string },
   turnConfig: () => unknown = () => readUserConfigObject(userConfigPath())?.turn,
 ): CapsulePolicy {
-  return createCapsulePolicy({ turnConfig, capKey: 'shellSyncCapMs', defaultCapMs: SHELL_SYNC_CAP_MS, ...(correlation?.turnId ? { correlation: { turnId: correlation.turnId } } : {}) });
+  return createShellClockPolicy(turnConfig, SHELL_SYNC_CAP_MS, correlation);
 }

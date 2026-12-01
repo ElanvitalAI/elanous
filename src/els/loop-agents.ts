@@ -12,6 +12,7 @@ import type { FireRow } from '../loops/trigger-registry.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { filterLabel, listPageRows, positionLabel, settle, visibleItems, type ListState } from './list-scroll.js';
 
 export interface LoopAgent {
   readonly id: string;
@@ -82,39 +83,73 @@ export function loopNext(agent: LoopAgent, now: number): string {
 }
 
 /**
- * The loop-tabs reconciler's plan (대표 11-26 11:1x «OP 스페이스에 루프 탭이 너무 많다» · LOOP-TABS-IN-SUP 11-29): every live loop
- * agent is listed by ONE read-only tab «↻ loops (N)» (the list view · Enter opens one loop's watch inside it) in the space
- * graphs/policies/loop-tabs.yaml declares (N = all live loops). A list tab already there with the right count stays
- * (open 0 · close 0); list tabs in any other space, a stale count, a duplicate, and the per-loop tabs «↻ <id>» it opened
- * before close. (Before 11-29 it kept one tab in the space NAMED after each owner seat, so a tab in the supervision space was
- * «misplaced» and every rail / els start closed it and reopened it in OP / TC / JUD.)
+ * The loop-tabs reconciler's plan (대표 11-26 11:1x «OP 스페이스에 루프 탭이 너무 많다» · LOOP-TABS-IN-SUP 11-29 · CEO 12-01 «트리거와 루프는
+ * 구분»): the space graphs/policies/loop-tabs.yaml declares holds TWO read-only list tabs — «↻ loops (N)» (N = loop agents,
+ * agent.yaml) and, after it at the end of the space, «⏱ triggers (M)» (M = live triggers and schedules). A list tab already there with
+ * the right count stays (open 0 · close 0); list tabs in any other space, a stale count, a duplicate, and the per-loop tabs «↻ <id>»
+ * it opened before close. When the loops tab reopens, the triggers tab reopens after it so it stays last.
  */
 export interface LoopTabPane { readonly tab: string; readonly title: string; readonly workspace: string; /** els address `els:<wsId>/<tab>/<pane>` (the space id). */ readonly address?: string }
-/** `ws` = where `els new --ws` opens it (the space id) · `space` = the `loop trigger loops <space>` argument (the declared value). */
-export interface LoopTabsPlan { open: { ws: string; count: number; space: string }[]; close: { tab: string; id: string }[] }
+export type LoopListKind = 'loops' | 'triggers';
+/** `ws` = where `els new --ws` opens it (the space id) · `space` = the `loop trigger loops|triggers <space>` argument (the declared value). */
+export interface LoopTabsPlan {
+  open: { ws: string; kind: LoopListKind; count: number; space: string }[];
+  close: { tab: string; id: string }[];
+  /** LOOP-TABS-RENAME-NOT-REOPEN: when an existing list tab in the target space only has a stale count, rename it in place so its tab id never changes. */
+  rename?: { tab: string; kind: LoopListKind; count: number; title: string }[];
+}
 /** The declared space resolved in `els ls` (id ⊕ name) and the policy value the list tab is opened with. */
 export interface LoopTabsTarget { readonly id: string; readonly name: string; readonly declared: string }
+export interface LoopTabCounts { readonly loops: number; readonly triggers: number }
 
 const wsIdOf = (pane: LoopTabPane): string | undefined => /^els:([^/]+)\//u.exec(pane.address ?? '')?.[1];
 
-export function planLoopTabs(bySeat: ReadonlyMap<string, readonly LoopAgent[]>, panes: readonly LoopTabPane[], target: LoopTabsTarget): LoopTabsPlan {
-  let total = 0;
-  for (const agents of bySeat.values()) total += agents.length;
+export function planLoopTabs(counts: LoopTabCounts, panes: readonly LoopTabPane[], target: LoopTabsTarget): LoopTabsPlan {
   const close: { tab: string; id: string }[] = [];
+  const rename: { tab: string; kind: LoopListKind; count: number; title: string }[] = [];
   const closing = new Set<string>();
   const drop = (tab: string, id: string): void => { if (!closing.has(tab)) { closing.add(tab); close.push({ tab, id }); } };
-  let kept = false;
+  const kept: Partial<Record<LoopListKind, { tab: string; count: number }>> = {};
+
   for (const pane of panes) {
     const id = isLoopTabTitle(pane.title);
     if (id) { drop(pane.tab, id); continue; }
-    const count = loopsListCount(pane.title);
-    if (count === undefined) continue;
+    const loops = loopsListCount(pane.title);
+    const triggers = triggersListCount(pane.title);
+    const kind: LoopListKind | undefined = loops !== undefined ? 'loops' : triggers !== undefined ? 'triggers' : undefined;
+    if (!kind) continue;
+    const count = (kind === 'loops' ? loops : triggers)!;
     const wsId = wsIdOf(pane);
     const inTarget = wsId !== undefined ? wsId === target.id : pane.workspace === target.name;
-    if (inTarget && count === total && total > 0 && !kept) kept = true;
-    else drop(pane.tab, 'loops');
+    if (inTarget && counts[kind] > 0) {
+      const prev = kept[kind];
+      if (!prev) {
+        kept[kind] = { tab: pane.tab, count };
+      } else if (prev.count !== counts[kind] && count === counts[kind]) {
+        // Prefer keeping an exact-count tab over an earlier stale duplicate in the same space.
+        drop(prev.tab, kind);
+        kept[kind] = { tab: pane.tab, count };
+      } else {
+        drop(pane.tab, kind);
+      }
+    } else {
+      drop(pane.tab, kind);
+    }
   }
-  return { open: !kept && total > 0 ? [{ ws: target.id, count: total, space: target.declared }] : [], close };
+
+  // the triggers tab stays after the loops tab: only when the loops tab is truly missing and opened fresh does triggers reopen after it
+  if (!kept.loops && counts.loops > 0 && kept.triggers) { drop(kept.triggers.tab, 'triggers'); delete kept.triggers; }
+
+  for (const kind of ['loops', 'triggers'] as const) {
+    const k = kept[kind];
+    if (k && k.count !== counts[kind]) {
+      const title = kind === 'loops' ? loopsListTitle(counts[kind]) : triggersListTitle(counts[kind]);
+      rename.push({ tab: k.tab, kind, count: counts[kind], title });
+    }
+  }
+
+  const open = (['loops', 'triggers'] as const).filter((kind) => !kept[kind] && counts[kind] > 0).map((kind) => ({ ws: target.id, kind, count: counts[kind], space: target.declared }));
+  return { open, close, ...(rename.length ? { rename } : {}) };
 }
 
 // ── LOOP-TABS-IN-SUP policy (graphs/policies/loop-tabs.yaml) ─────────────────────────────────────────────────────
@@ -344,6 +379,10 @@ export function withLoopStates<T extends { readonly title: string; readonly stat
   if (!facts || facts.size === 0) return [...rows];
   return rows.map((row) => {
     if (row.state === 'exited') return row;
+    if (triggersListCount(row.title) !== undefined) {
+      const all = [...facts.values()].filter((fact) => fact.seat !== undefined);
+      return { ...row, state: all.some((fact) => fact.tone === 'error') ? 'failed' : all.some((fact) => fact.firing) ? 'working' : 'idle' };
+    }
     if (loopsListCount(row.title) !== undefined) {
       const seat = row.workspace?.toUpperCase();
       const mine = seat ? [...facts.values()].filter((fact) => fact.seat === seat) : [];
@@ -357,40 +396,122 @@ export function withLoopStates<T extends { readonly title: string; readonly stat
   });
 }
 
-// ── The space's one loop tab «↻ loops (N)» (대표 11-26 11:1x · `eln loop trigger loops <space>`) ─────────────────────────
 
-/** One row of the list tab: the loop, its last fire, and its fire instants (ms) for the heartbeat. */
-export interface LoopListEntry { readonly agent: LoopAgent; readonly fireAtMs: readonly number[] }
+// ── The two list tabs of the declared space (CEO 12-01 17:4x «cron 으로 된 것도 루프 에이전트인가요?» · «트리거와 루프는 구분») ──
+// «↻ loops (N)» = loop agents only (graphs/loop-agents/*/agent.yaml — `eln loop trigger loops <space>`) · «⏱ triggers (M)» = every
+// live trigger and schedule (graph triggers ⊕ the crontab lines ported to triggers — `eln loop trigger triggers <space>`).
+// Both scroll, page and filter (src/els/list-scroll.ts); rows needing attention (exception · retry wait · stalled) come first.
+
+/** One row of the trigger tab: the trigger, its last fire, and its fire instants (ms) for the heartbeat. */
+export interface LoopListEntry { readonly agent: LoopAgent; readonly fireAtMs: readonly number[]; /** The newest fire's error / card (exception rows show them). */ readonly last?: { readonly error: string | null; readonly card: string | null }; readonly supervisor?: string }
+
+/** One row of the loop-agent tab (an agent.yaml loop agent · `els ls` kind=loop facts ⊕ its own wake trigger). */
+export interface LoopAgentListEntry {
+  readonly id: string; readonly address: string; readonly state: 'alive' | 'stalled' | 'never' | 'off'; readonly level: string;
+  readonly lastTickAt: string | null; readonly unread: number | null;
+  /** The agent's wake trigger (`<id>-agent` shim) — its last result; an exception there is the agent's exception. */
+  readonly wake?: { readonly id: string; readonly status: string | null; readonly error: string | null };
+}
+
+/** The counts both tabs print on their second line: «loop agents 12 · triggers 118 (67 from cron) · exceptions 1». */
+export interface LoopListTotals { readonly loopAgents: number; readonly triggers: number; readonly fromCron: number; readonly exceptions: number }
+export const loopListTotalsLine = (t: LoopListTotals): string => `loop agents ${t.loopAgents} · triggers ${t.triggers} (${t.fromCron} from cron) · exceptions ${t.exceptions}`;
+
+/** A trigger the crontab port made (src/loops/host-schedule-migrate.ts names them `cron-<slug>-<4 hex>`). */
+export const isPortedFromCron = (id: string): boolean => /^cron-.+-[0-9a-f]{4}$/u.test(id);
+/** A fire status that needs a look: the trigger is in exception or waiting to retry after a failure. */
+export const needsAttention = (status: string | null | undefined): boolean => status === 'exception' || status === 'retry-wait';
+
+export const LOOP_TRIGGERS_MARK = '⏱';
+/** The trigger list tab: «⏱ triggers (M)». */
+export const triggersListTitle = (count: number): string => `${LOOP_TRIGGERS_MARK} triggers (${count})`;
+/** M of a trigger list tab title (a trailing «[build …]» badge is ignored), else undefined. */
+export const triggersListCount = (title: string): number | undefined => {
+  const hit = /^⏱ triggers \((\d+)\)$/u.exec(stripBadge(title));
+  return hit ? Number(hit[1]) : undefined;
+};
+
+interface ListRowText { readonly id: string; readonly text: string; readonly tone: LoopTone; readonly attention: boolean; readonly haystack: string }
+export interface ListScreen { readonly lines: string[]; /** Visible row ids in screen order (all pages) — the cursor indexes it. */ readonly ids: string[]; readonly state: ListState }
+
+const firstLine = (text: string | null | undefined): string => (text ?? '').split('\n').find((line) => line.trim())?.trim() ?? '';
+
+function listScreen(o: { readonly head: string; readonly headTone: LoopTone; readonly totals: string; readonly rows: readonly ListRowText[]; readonly empty: string;
+  readonly state: ListState; readonly width: number; readonly height: number; readonly colour: boolean }): ListScreen {
+  const fit = (text: string): string => clipCells(text, Math.max(1, o.width));
+  const paint = (tone: LoopTone, text: string): string => o.colour ? `${toneColour[tone]}${text}${OFF}` : text;
+  const visible = visibleItems(o.rows, o.state);
+  const pageRows = listPageRows(o.height);
+  const state = settle(o.state, visible.length, pageRows);
+  const narrowed = filterLabel(state);
+  const position = `${positionLabel(state.top, pageRows, visible.length)}${narrowed ? ` · ${narrowed}` : ''}`;
+  const lines = [
+    paint(o.headTone, fit(o.head)),
+    fit(`  ${o.totals}`),
+    fit(`  ${position} · read-only · ↑↓ PgUp/PgDn g/G wheel · n/p page · / search · e exceptions · a all · Enter open`),
+    fit('─'.repeat(Math.max(1, o.width))),
+  ];
+  if (visible.length === 0) lines.push(fit(`  ${o.rows.length === 0 ? o.empty : '(nothing matches — a = all)'}`));
+  visible.slice(state.top, state.top + pageRows).forEach((row, k) => {
+    const text = fit(`${state.top + k === state.cursor ? '›' : ' '} ● ${row.text}`);
+    // only the dot carries the tone (red = exception); the cursor «›» marks the selected row
+    lines.push(o.colour ? text.replace('●', `${toneColour[row.tone]}●${OFF}`) : text);
+  });
+  return { lines, ids: visible.map((row) => row.id), state };
+}
+
+/** `text` in exactly `cells` cells: padded, or clipped with «…» when longer (a long cron-port id keeps the columns aligned). */
+const padCells = (text: string, cells: number): string => {
+  const shown = Bun.stringWidth(text) <= cells ? text : `${clipCells(text, Math.max(0, cells - 1))}…`;
+  return shown + ' '.repeat(Math.max(0, cells - Bun.stringWidth(shown)));
+};
 
 /**
- * The list tab's screen (each line at most `width` cells): a header with a red dot when any loop is in exception, then one
- * line per loop «› ● op-pulse   ▁▃▁▅▁▇  3m · done · next 07:45» — the dot is red on exception. `selected` = the cursor row.
+ * The «⏱ triggers (M)» screen: header, the totals line, the scroll position, then one line per trigger
+ * «● cron-backup-1a2b  ▁▃▁▅▁▇  3m · done · cron · next 07:45 · owner OP · loop guardian · from cron» — exception and retry-wait first,
+ * an exception row ends with its error's first line and the card it raised.
  */
-export function loopsListLines(space: string, entries: readonly LoopListEntry[], selected: number, now: number, width: number, colour = true): string[] {
-  const fit = (text: string): string => clipCells(text, Math.max(1, width));
-  const paint = (tone: LoopTone, text: string): string => colour ? `${toneColour[tone]}${text}${OFF}` : text;
+export function triggersListLines(space: string, entries: readonly LoopListEntry[], totals: LoopListTotals, state: ListState, now: number, width: number, height: number, colour = true): ListScreen {
   const tones = entries.map((entry) => loopTone(entry.agent));
   const errors = tones.filter((tone) => tone === 'error').length;
-  const headTone: LoopTone = errors ? 'error' : tones.includes('ok') ? 'ok' : 'idle';
-  const out = [
-    paint(headTone, fit(`● ${loopsListTitle(entries.length)} · ${space.toUpperCase()}${errors ? ` · ${errors} in exception` : ''}`)),
-    fit('  read-only · ↑↓ select · Enter watch · Ctrl-C in a watch = back to this list'),
-    fit('─'.repeat(Math.max(1, width))),
-  ];
-  if (entries.length === 0) out.push(fit('  (no loops in this space)'));
-  const nameCells = Math.min(24, Math.max(0, ...entries.map((entry) => Bun.stringWidth(entry.agent.id))));
-  entries.forEach((entry, at) => {
+  const nameCells = Math.min(28, Math.max(0, ...entries.map((entry) => Bun.stringWidth(entry.agent.id))));
+  const rows = entries.map((entry, at): ListRowText => {
     const { agent } = entry;
-    const tone = tones[at]!;
-    const name = agent.id + ' '.repeat(Math.max(0, nameCells - Bun.stringWidth(agent.id)));
-    const spark = sparkline(fireBuckets(entry.fireAtMs, now));
-    const tail = [`${ago(agent.lastAt, now).padStart(3)}`, agent.lastStatus ?? 'never fired', ...(agent.outcome ? [`${agent.outcome.bad ? '⚠ ' : ''}${agent.outcome.summary}`] : []),
-      ...(agent.stage !== 'live' ? [agent.stage] : []), loopNext(agent, now) || 'next —'].join(' · ');
-    const cursor = at === selected ? '›' : ' ';
-    const text = fit(`${cursor} ● ${name} ${spark} ${tail}`);
-    if (!colour) { out.push(text); return; }
-    // only the dot carries the tone (red = exception); the cursor «›» marks the selected row
-    out.push(text.replace('●', `${toneColour[tone]}●${OFF}`));
+    const kind = agent.cron ? 'cron' : 'condition';
+    const tail = [ago(agent.lastAt, now).padStart(3), agent.lastStatus ?? 'never fired', ...(agent.outcome ? [`${agent.outcome.bad ? '⚠ ' : ''}${agent.outcome.summary}`] : []),
+      ...(agent.stage !== 'live' ? [agent.stage] : []), kind, loopNext(agent, now) || 'next —', `owner ${agent.owner}`, ...(entry.supervisor ? [`loop ${entry.supervisor}`] : []),
+      ...(isPortedFromCron(agent.id) ? ['from cron'] : []),
+      ...(needsAttention(agent.lastStatus) && firstLine(entry.last?.error) ? [`✕ ${firstLine(entry.last?.error)}`] : []),
+      ...(needsAttention(agent.lastStatus) && entry.last?.card ? [`✉ ${entry.last.card}`] : [])].join(' · ');
+    const text = `${padCells(agent.id, nameCells)} ${sparkline(fireBuckets(entry.fireAtMs, now))} ${tail}`;
+    return { id: agent.id, text, tone: tones[at]!, attention: needsAttention(agent.lastStatus) || tones[at] === 'error', haystack: `${agent.id} ${agent.owner} ${entry.supervisor ?? ''} ${kind} ${agent.lastStatus ?? ''}` };
   });
-  return out;
+  const headTone: LoopTone = errors ? 'error' : tones.includes('ok') ? 'ok' : 'idle';
+  return listScreen({ head: `● ${triggersListTitle(entries.length)} · ${space.toUpperCase()}${errors ? ` · ${errors} in exception` : ''}`, headTone, totals: loopListTotalsLine(totals),
+    rows, empty: '(no triggers)', state, width, height, colour });
+}
+
+/** Green = alive · red = stalled or its wake trigger in exception · grey = never ticked or off. */
+export function loopAgentTone(entry: Pick<LoopAgentListEntry, 'state' | 'wake'>): LoopTone {
+  if (entry.state === 'stalled' || needsAttention(entry.wake?.status)) return 'error';
+  return entry.state === 'alive' ? 'ok' : 'idle';
+}
+
+/**
+ * The «↻ loops (N)» screen — loop agents only: header, the totals line, the scroll position, then one line per agent
+ * «● DSP            dsp · alive · tick 3m · unread 2 · wake done» — stalled agents and agents whose wake trigger is in exception first.
+ */
+export function loopAgentsListLines(space: string, entries: readonly LoopAgentListEntry[], totals: LoopListTotals, state: ListState, now: number, width: number, height: number, colour = true): ListScreen {
+  const tones = entries.map(loopAgentTone);
+  const bad = tones.filter((tone) => tone === 'error').length;
+  const nameCells = Math.min(20, Math.max(0, ...entries.map((entry) => Bun.stringWidth(entry.address))));
+  const rows = entries.map((entry, at): ListRowText => {
+    const tail = [entry.id, entry.state, `tick ${entry.lastTickAt ? ago(entry.lastTickAt, now) : '—'}`, ...(entry.level !== 'live' ? [`level ${entry.level}`] : []),
+      ...(entry.unread ? [`unread ${entry.unread}`] : []), ...(entry.wake ? [`wake ${entry.wake.status ?? 'never fired'}`] : []),
+      ...(needsAttention(entry.wake?.status) && firstLine(entry.wake?.error) ? [`✕ ${firstLine(entry.wake?.error)}`] : [])].join(' · ');
+    return { id: entry.id, text: `${padCells(entry.address, nameCells)} ${tail}`, tone: tones[at]!, attention: tones[at] === 'error', haystack: `${entry.id} ${entry.address} ${entry.state}` };
+  });
+  const headTone: LoopTone = bad ? 'error' : tones.includes('ok') ? 'ok' : 'idle';
+  return listScreen({ head: `● ${loopsListTitle(entries.length)} · ${space.toUpperCase()}${bad ? ` · ${bad} need a look` : ''}`, headTone, totals: loopListTotalsLine(totals),
+    rows, empty: '(no loop agents)', state, width, height, colour });
 }

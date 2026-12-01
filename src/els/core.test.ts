@@ -843,3 +843,21 @@ test('newPane with a seat identity passes ELANOUS_TRACK to the spawned process',
   expect(core.newPane({ ws: 'TC', cwd: '/x/work', command: ['zsh'] }).exitCode).toBe(0);
   expect(seen.ELANOUS_TRACK).toBeUndefined();
 });
+
+test('LOOP-TAB-TALK — status names who wrote last: the owner attach (personInput) or a machine lane (send · input)', async () => {
+  let clock = 1_000;
+  const { core } = owner(emptyJournal(), undefined, () => clock);
+  expect(core.start()).toBeUndefined();
+  const pane = paneOf(core.newPane({ ws: 'SUP', cwd: '/work', command: ['sh'] }));
+  const keys = async () => { const j = JSON.parse((await core.status(pane)).message) as { personKeyAt?: number; machineInputAt?: number }; return [j.personKeyAt ?? null, j.machineInputAt ?? null]; };
+  expect(await keys()).toEqual([null, null]);
+  clock = 2_000; expect(core.personInput(pane, '안녕\r')).toEqual({ exitCode: 0, message: '' });
+  expect(await keys()).toEqual([2_000, null]);
+  clock = 3_000; expect((await core.send(pane, 'hello')).exitCode).toBe(0);
+  expect(await keys()).toEqual([2_000, 3_000]);
+  clock = 4_000; expect(core.input(pane, '\r').exitCode).toBe(0);
+  expect(await keys()).toEqual([2_000, 4_000]);
+  clock = 5_000; core.personInput(pane, '\r');
+  expect(await keys()).toEqual([5_000, null]);
+  expect(core.personInput('pdeadbeef', 'x').exitCode).toBe(1);
+});

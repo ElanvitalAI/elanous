@@ -3,7 +3,7 @@ import type { SerializedMessage } from '../../session/index.js';
 import type { MessageBlock } from '../../conv-substrate/message-block.js';
 import { dimContinueBanner } from '../chat/continue-banner.js';
 import { parseToolResultEnvelope } from '../../chat/tool-render/result-text.js';
-import { fitLogLine, logViewLinesWithInsertions, logViewRowHeights, toolFoldBlockRanges, wrapLogLines } from '../chat/log-view.js';
+import { fitLogLine, isPersonBandRow, logViewLinesWithInsertions, logViewRowHeights, toolFoldBlockRanges, wrapLogLines } from '../chat/log-view.js';
 import { isCapabilityDiscoveryTool, isToolActivityLine } from '../chat/tool-activity.js';
 import { isWorkingRow } from '../chat/working-row.js';
 import { messageBlockDetailLines, nextMessageBlockDetailLevel, type TuiDetailLevel } from '../chat/message-block-view.js';
@@ -389,6 +389,8 @@ export function nextTuiActivityRow(line: string, columns: number): string {
 /** Activity as screen rows: a tool or working row stays one fitted row (it is progress); any other line is information
  *  (a slash command's answer such as «/memory list») and wraps to the width, never cut at the edge. */
 export function nextTuiActivityRows(line: string, columns: number): string[] {
+  // PERSON-UTTERANCE-COLOR — a person's line in the live flow arrives wrapped and banded (personUtteranceRows).
+  if (isPersonBandRow(line)) return [line];
   const fitted = fitLogLine(line, columns);
   if (isToolActivityLine(fitted) || isWorkingRow(fitted)) return [nextTuiActivityRow(line, columns)];
   return wrapLogLines(line, columns);

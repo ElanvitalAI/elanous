@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "plugin": "elanous-mail",
+  "hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "eln mail-plugin hook session-start",
+        "deltaOnly": true,
+        "output": "hookSpecificOutput.additionalContext"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "type": "command",
+        "command": "eln mail-plugin hook user-prompt-submit",
+        "deltaOnly": true,
+        "output": "hookSpecificOutput.additionalContext"
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "eln mail-plugin hook stop",
+        "repeatGuard": true,
+        "output": "decision"
+      }
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+component: screen-table@1
+props:
+  result: { type: string, default: "ledger:screen-result@1/latest" }
+  asOf: { type: string, default: latest }
+body:
+  - box:
+      chrome: { family: card, title: "Screen Table" }
+      children:
+        - table: { bind: "{result}", columns: [symbol, score, reason] }
+        - text: { value: "as_of={asOf}" }

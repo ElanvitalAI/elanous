@@ -1,0 +1,37 @@
+# MIRROR-OWNER-ONE (0.4.5 P1 · OCCAM-OPS-REVIEW §6 #2): single git-mirror writer policy.
+# Consolidates the 7 mirror-writing units into the one canonical `gh-mirror` graph (`graphs/triggers/gh-mirror.yaml`).
+# Only `gh-mirror` writes `url.<mirror>.insteadOf` on consumer repos; legacy mirror writers are retired with rc receipts
+# and `mirror-guard` stops once single-owner ownership + origin URL safety hold.
+schema: 1
+
+canonical_owner:
+  id: gh-mirror
+  graph: graphs/triggers/gh-mirror.yaml
+  recipe: cmd:gh-mirror-refresh
+  pattern: 'gh-mirror|mirror-node\.ts'
+
+legacy_writers:
+  - id: codex-mirror-push
+    pattern: 'codex-mirror-push'
+    kinds: [cron, launchd, graph]
+  - id: host-mirror-push
+    pattern: '(?:^|[/\s._-])(?!codex-)[a-z0-9]+-mirror-push(?:\.sh|\.plist|\b)'
+    kinds: [cron, launchd]
+  - id: mirror-sync-2m
+    pattern: 'mirror-sync-2m'
+    kinds: [cron, launchd]
+  - id: mirror-freshness-watch
+    pattern: 'mirror-freshness-watch'
+    kinds: [cron, launchd]
+  - id: k-east-git-mirror-heartbeat
+    pattern: 'k-east-git-mirror-heartbeat'
+    kinds: [cron, launchd]
+  - id: queue-mirror
+    pattern: 'queue-mirror'
+    kinds: [cron, launchd]
+
+legacy_guards:
+  - id: mirror-guard
+    pattern: 'mirror-guard'
+    kinds: [process, launchd, cron]
+    retire_when: single_owner_and_origin_safe

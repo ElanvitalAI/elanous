@@ -2,6 +2,7 @@
 // Each scenario replays one of today's stacks or one edge: a bare origin, a land-side clone (the finisher) and an author
 // clone (hands). Seeds pick file names and landing orders; expected values are literals written from the scenario
 // (file lists, line texts, results), never re-derived from src/kit/smart-merge.
+import { resolveWriterCheck, type WriterCheckPorts } from '../../../steward/space/writer-resolver.js';
 import { planStalePrCards, type CardReceipt } from '../../../steward/stale-pr-reap.js';
 import { GitWorld } from '../../../kit/smart-merge/fixture.js';
 import { deltaSince, prDelta } from '../../../kit/smart-merge/delta.js';
@@ -23,6 +24,7 @@ import type { SimWorldDeviceDef, SimWorldScenario, SimWorldScenarioContext, SimW
 import { ghGovernorDevice, ghGovernorScenarios, type GhGovDevice } from './gh-governor-scenes.js';
 import { ghProxyDevice, ghProxyScenarios, type GhProxyDevice } from './gh-proxy-scenes.js';
 import { localGitLatestScenarios } from './local-git-latest-scenes.js';
+import { landBatchTrainScenarios } from './land-batch-train-scenes.js';
 
 const DEVICE = 'SMART-MERGE-GIT-WORLD';
 interface Device { world(files: Record<string, string>): GitWorld; disposeAll(): void }
@@ -71,6 +73,48 @@ function landTick(w: GitWorld, pr: PrInfo, receipts: Receipt[]): { action: strin
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'SM-BEACON-RELEVANCE',
+    title: 'BEACON selects only task-relevant PRs and blocks unknown relevance',
+    devices: [],
+    run: async (ctx) => {
+      // Independent literal fixtures per seed (N=1..5): seed 1 preserves the #39491 incident shape.
+      const cases = [
+        { pr: 39491, taskPath: 'src/feature.ts', unrelatedPath: 'unrelated.ts', branch: 'candidate' },
+        { pr: 39492, taskPath: 'src/steward/space/writer-resolver.ts', unrelatedPath: 'docs/notes.md', branch: 'fix/writer' },
+        { pr: 39493, taskPath: 'src/kit/mail-route/hand-route.ts', unrelatedPath: 'scripts/tmp.sh', branch: 'feat/route' },
+        { pr: 39494, taskPath: 'src/release-loop/checklist.ts', unrelatedPath: 'README.md', branch: 'fix/board' },
+        { pr: 39495, taskPath: 'src/els/server.ts', unrelatedPath: 'assets/icon.txt', branch: 'feat/els' },
+      ] as const;
+      const spec = cases[Math.abs(Math.trunc(ctx.seed) - 1) % cases.length]!;
+      const hand = { reason: 'OWNER_UNKNOWN', blockedSeat: 'TC-H-TEST', refs: [`pr:${spec.pr}`, `path:${spec.taskPath}`] };
+      const handNoPath = { reason: 'OWNER_UNKNOWN', blockedSeat: 'TC-H-TEST', refs: [`pr:${spec.pr}`] };
+      const ports = (files: string[]): WriterCheckPorts => ({
+        worktreeOf: () => '/synthetic/worktree',
+        uncommitted: () => [spec.unrelatedPath],
+        openPrs: () => [{ number: spec.pr, branch: spec.branch, files }],
+        recentCommits: () => [],
+      });
+      const relevant = resolveWriterCheck(hand, ports([spec.taskPath]));
+      const unrelated = resolveWriterCheck(hand, ports([spec.unrelatedPath]));
+      const noPath = resolveWriterCheck(handNoPath, ports([spec.taskPath]));
+      const unknown = resolveWriterCheck(hand, { ...ports([]), openPrs: () => { throw new Error('offline'); } });
+      const expected = { relevant: 'resolve', unrelated: 'escalate', noPath: 'escalate', unknown: 'escalate' } as const;
+      ctx.recorder.event('beacon:relevance', {
+        seed: ctx.seed,
+        pr: spec.pr,
+        relevant: relevant?.kind,
+        unrelated: unrelated?.kind,
+        noPath: noPath?.kind,
+        unknown: unknown?.kind,
+      });
+      if (relevant?.kind !== expected.relevant || !relevant.answer.includes(`PR #${spec.pr}`)) return fail('relevant-not-accepted', JSON.stringify(relevant));
+      if (unrelated?.kind !== expected.unrelated || !unrelated.why.includes('relevance')) return fail('unrelated-not-blocked', JSON.stringify(unrelated));
+      if (noPath?.kind !== expected.noPath || !noPath.why.includes('relevance')) return fail('no-path-not-blocked', JSON.stringify(noPath));
+      if (unknown?.kind !== expected.unknown || !unknown.why.includes('lookup failed')) return fail('unknown-not-blocked', JSON.stringify(unknown));
+      return { ok: true };
+    },
+  },
   {
     id: 'SM-STALE-PR-REAP',
     title: 'unreceipted stale PR owner card, 24h unanswered OP escalation, normal PR silence',
@@ -659,4 +703,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   ...ghProxyScenarios,
   // LATEST-LOCAL-GIT-SOURCE (0.4.2 P0): local git refs + shared open-PR snapshot (0 gh pr view) · global GraphQL sum cap.
   ...localGitLatestScenarios,
+  // LAND-BATCH-TRAIN (0.4.2 P0): ready PRs → disjoint batch · one merged gate · bisect · land in order · review/HOLD out.
+  ...landBatchTrainScenarios,
 ];

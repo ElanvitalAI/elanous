@@ -16,9 +16,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  BURST_HOSTS, DRAIN_GRACE_MIN, READY_MAX_AGE_DAYS, dueLeases, isReady, issuePermit, loadLeases, markReady, receipt, registerBurstHost,
+  BURST_HOSTS, DRAIN_GRACE_MIN, READY_MAX_AGE_DAYS, dueLeases, isReady, issuePermit, loadLeases, markReady, mintLeaseId, receipt, registerBurstHost,
   releasePhase, resRoot, revokePermit, saveLeases, spentUsd, staleHosts, syncReservation, unregisterBurstHost, updateLease, writeBoard, type Lease,
 } from './burst.js';
+import { loadVmRosterPolicy, rosterCollect, rosterJudge, rosterReport, rosterStop, type RosterDeps } from './vm-roster.js';
 
 export interface NodeContext {
   graphId?: string; runId?: string;
@@ -43,7 +44,7 @@ type Out = Record<string, unknown> & { outcome: string };
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ACTUATOR = join(HERE, '..', '..', 'scripts', 'res', 'res-actuator.sh');
 /** Per-step actuator timeout (catchup = rail ≤ 25 min + ssh wait). */
-const STEP_TIMEOUT_MS: Record<string, number> = { start: 600_000, stop: 600_000, sanitize: 300_000, catchup: 1_900_000, auth: 300_000, smoke: 2_700_000, inflight: 60_000 };
+const STEP_TIMEOUT_MS: Record<string, number> = { start: 600_000, stop: 600_000, 'roster-stop': 600_000, roster: 240_000, map: 10_000, signal: 30_000, sanitize: 300_000, catchup: 1_900_000, auth: 300_000, smoke: 2_700_000, inflight: 60_000 };
 
 function seatState(ctx: NodeContext): string { return ctx.input?.vars?.seatState ?? join(process.env.HOME ?? '', 'elanous-hq', 'seat-state'); }
 // the canonical instance root — never process.cwd() (a node runs with cwd = the installed package · #40570 class)
@@ -69,10 +70,22 @@ function shadow(ctx: NodeContext, would: Record<string, unknown>, now: Date): Ou
 }
 
 function actuate(deps: NodeDeps, step: string, host: string, leaseId: string) {
-  if (deps.actuate) return deps.actuate(step, host, leaseId);
+  return refuseDryRun(step, deps.actuate ? deps.actuate(step, host, leaseId) : spawnActuator(step, host, leaseId));
+}
+
+function spawnActuator(step: string, host: string, leaseId: string) {
   const act = process.env.ELANOUS_RES_ACTUATOR || DEFAULT_ACTUATOR;
   const r = spawnSync(act, [step, host, leaseId], { encoding: 'utf8', timeout: STEP_TIMEOUT_MS[step] ?? 600_000 });
   return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
+}
+
+/** VM-START-APPLY (12-01): cloud-vm.sh defaults to a dry run and exits 0 without touching the VM. A start/stop that
+ *  only simulated is a FAILED step (four activations «succeeded» on 12-01 while every VM stayed stopped). */
+export function refuseDryRun(step: string, res: { status: number | null; stdout: string; stderr: string }) {
+  if ((step === 'start' || step === 'stop') && res.status === 0 && /\bdry-run\b/.test(res.stdout)) {
+    return { status: 3, stdout: res.stdout, stderr: `${step} was a dry run (cloud-vm.sh without --apply) — the VM was not touched` };
+  }
+  return res;
 }
 
 function ledgerRate(host: string, seat: string): number | null {
@@ -97,7 +110,7 @@ export function readyPick(ctx: NodeContext, deps: NodeDeps = {}): Out {
   if (!live(ctx)) return shadow(ctx, { readyPool: pick.host, why: pick.why, steps: ['start', 'sanitize', 'catchup', 'auth', 'smoke', 'mark', 'stop'] }, now);
   // The ready run holds an internal 90-minute lease: one permit/budget/drain model, and a crashed run is drained at ttl.
   const ttlMin = 90;
-  const lease: Lease = { id: `R-${pick.host}-${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}`, host: pick.host, ttlMin, budgetUsd: null,
+  const lease: Lease = { id: mintLeaseId(loadLeases(r), 'R', pick.host, now), host: pick.host, ttlMin, budgetUsd: null,
     reason: `ready-pool: ${pick.why}`, requester: 'res-ready-pool', state: 'active', requestedAt: now.toISOString(), startedAt: now.toISOString(),
     endsAt: new Date(now.getTime() + ttlMin * 60_000).toISOString(), ratePerHourUsd: ledgerRate(pick.host, seatState(ctx)) };
   saveLeases(r, [...loadLeases(r), lease]);
@@ -278,8 +291,23 @@ export function windowDone(ctx: NodeContext, deps: NodeDeps = {}): Out {
   return { outcome: 'ok', ledger };
 }
 
+// ── CLOUD-VM-ROSTER (0.4.2) — the vm-roster graph's steps (src/res-graphs/vm-roster.ts · policy graphs/policies/vm-roster.yaml)
+function rosterDeps(ctx: NodeContext, deps: NodeDeps): RosterDeps {
+  const now = deps.now?.() ?? new Date();
+  const policyPath = typeof ctx.nodeInput?.policy === 'string' ? ctx.nodeInput.policy : undefined;
+  return {
+    now, live: live(ctx), root: root(ctx), seatState: seatState(ctx), leases: () => loadLeases(root(ctx)),
+    actuate: (s, h, tag) => actuate(deps, s, h, tag), incident: incidentDoor(ctx, deps),
+    policy: loadVmRosterPolicy(policyPath), shadow: would => shadow(ctx, would, now),
+  };
+}
+
 export function runNode(command: string, ctx: NodeContext, deps: NodeDeps = {}): Out {
   switch (command) {
+    case 'roster-collect': return rosterCollect(rosterDeps(ctx, deps));
+    case 'roster-judge': return rosterJudge(rosterDeps(ctx, deps));
+    case 'roster-stop': return rosterStop(rosterDeps(ctx, deps));
+    case 'roster-report': return rosterReport(rosterDeps(ctx, deps));
     case 'window-done': return windowDone(ctx, deps);
     case 'ready-pick': return readyPick(ctx, deps);
     case 'ready-mark': return readyMark(ctx, deps);

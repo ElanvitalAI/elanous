@@ -184,6 +184,38 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
       }
     });
   registerSimSuggestCommand(sim);
+  sim.command('init <agent>')
+    .description('agent.yaml 의 KPI·행동마다 시뮬레이션 장면 뼈대를 자동 생성한다 (SIM-INIT-FROM-AGENT)')
+    .option('--out <dir>', '생성된 장면 뼈대 파일을 저장할 디렉터리')
+    .option('--json', '구조화 JSON 출력')
+    .action(async (agent: string, opts: { out?: string; json?: boolean }) => {
+      try {
+        const { generateAgentSimInit, writeAgentSimInitFiles } = await import('../ux-sim/sim-world/sim-init-from-agent.js');
+        const plan = generateAgentSimInit(agent);
+        if (!plan.ok) {
+          console.error(`sim init ${agent}: ${plan.errors.join('; ')}`);
+          process.exitCode = 2;
+          return;
+        }
+        const written = opts.out ? writeAgentSimInitFiles(plan, resolve(opts.out)) : null;
+        if (opts.json) {
+          console.log(JSON.stringify({
+            agentId: plan.agentId,
+            kpiCount: plan.kpiCount,
+            actionCount: plan.actionCount,
+            scenarios: plan.scenarios,
+            ...(written ? { written } : {}),
+          }, null, 2));
+          return;
+        }
+        console.log(`sim init ${plan.agentId}: ${plan.scenarios.length} scenario(s) (kpi=${plan.kpiCount} · action=${plan.actionCount})`);
+        for (const sc of plan.scenarios) console.log(`  - [${sc.kind}] ${sc.id}: ${sc.title}`);
+        if (written) console.log(`written: ${written.scaffoldPath}`);
+      } catch (error) {
+        console.error(`sim init: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
   sim.command('suite <folder>')
     .description('시나리오 묶음의 정규화 영수증을 기준과 대조한다')
     .option('--target <target>', 'sim 또는 real')
@@ -574,6 +606,25 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         console.log(JSON.stringify(forkSimWorld(worldId, snapshotId, newWorldId)));
       } catch (error) {
         console.error(`sim world fork: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
+
+  const llm = sim.command('llm').description('LLM 녹음·결정적 재생 카세트(SIM-LLM-RECORD · 토큰 비용 0)');
+  llm.command('inspect <cassette-file>')
+    .description('녹음된 LLM 카세트의 노드·엔트리 수를 토큰 소비 없이 조회한다')
+    .action(async (cassetteFile: string) => {
+      try {
+        const { inspectLlmCassette } = await import('../ux-sim/sim-llm-record.js');
+        const summary = inspectLlmCassette(resolve(cassetteFile));
+        if (!summary.exists) {
+          console.error(`sim llm inspect: cassette not found: ${cassetteFile}`);
+          process.exitCode = 2;
+          return;
+        }
+        console.log(JSON.stringify(summary));
+      } catch (error) {
+        console.error(`sim llm inspect: ${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 2;
       }
     });

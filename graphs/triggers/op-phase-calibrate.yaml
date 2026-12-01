@@ -1,0 +1,35 @@
+# OP 국면 보정 (op-phase-calibrate) — OP-PHASE-LEDGER (대표 12-01 21:1x «전체 계획을 보고 칼리브레이션» · 21:2x «calibrator = COS» ·
+# 21:3x «초기값 → COS sim → OP 결정 → 하달 → 수렴 → 감독자 제안 + COS 관찰 → 재보정» · 21:4x «COS 도 v4»). Owner = loop:steward-mail
+# (COS). v4: this tick never runs the sim — it ① collects done phase-dryrun jobs → one recommended calibration row + one OP card
+# ② watches the supervisors (decision vs actual · N ticks diverging → incident) ③ auto-adopts only when policy says (default off)
+# ④ submits a new phase-dryrun job when due (phase changed · gap > gap_big_pct · every_min) — the job (`eln phase job run`) is a
+# separate process (the GATE-DESK `eln job` contract shape · file adapter until GATE-INTAKE 2a lands). Numbers = graphs/policies/op-phase.yaml.
+graph_id: op-phase-calibrate
+version: 1
+supervisors:
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: COS · OP 국면 보정 기안 (v4 — 의뢰·거둠만)
+  managed_by: trigger-registry
+  description: "10분마다 LLM 0: 끝난 phase-dryrun job 거둠 → 보정 기안 행 + OP 카드 · 감독자 수렴 관찰(어긋남 N틱 → 사건) · 때가 되면 새 dry-run 의뢰(fire & forget)"
+  owner: OP
+  trigger:
+    cron: '*/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/op-phase/ledger.jsonl'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:op-phase-cos-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

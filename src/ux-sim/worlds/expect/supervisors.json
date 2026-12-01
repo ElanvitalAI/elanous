@@ -1,9 +1,26 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/LIAISON-LAND-STALL-FANOUT": {"expect": "green", "greenSince": "2026-11-30 LIAISON-MAP (this PR)", "reason": "land-stall incident → owner TRAIN-MANAGER mail 1 ⊕ one bus line each to GUARDIAN · JUDGE-BUTLER · DSP · BRD · OP · second detection folds · DSP report budget spent → the incident answer still gets a turn (plain question folds) · resolve → 5 closing lines (5 seeds · legacy+graph)"},
-    "supervisors/LIAISON-WAIT-REROUTE": {"expect": "green", "greenSince": "2026-11-30 LIAISON-MAP (this PR)", "reason": "wait on answerable=false LAND-STEWARD → TC · CLAUDE-OP → OP · HAND-STEWARD (→ DSP answers) stays (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E1": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "desk restart while runners live → re-adopted by launchKey · launches 3 = jobs 3 · done 3 (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E2": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "runner dies → lost → re-submit → done try 2 · hang → past timeout+grace, pid killed, lost → re-submit → lost → cap · requester blocked 0 ms (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E3": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "two butler instances on one snapshot → signs 1 (cell CAS) · jobs 1 · collects [1,0] · launches 1 (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E4": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "PR head moves mid-run → old head result stale 1 (no sign) · new head = new key · done 1 · launches 2 (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E5": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "flood 200 · room 0 → launches 0 · queued 200 · oldest ≥ 10 min · room 4 → peak ≤ 4 · hosts vm1·vm2·vm3·vm4 (never HQ) · done 200 (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E6": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "host drops → failed (infra ssh-lost @vm1) → re-submit → done try 2 on vm3 · late try-1 result dropped (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E7": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "partial failure → tick 1 done 3 · re-submitted 2 · tick 2 done 1 · failed 1 → verify-failed case P-3 (fail-closed) (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E8": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "slow sim-scene over 10 requester ticks → reused 10 · launches 1 · running@vm1 (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E9": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "an hour of jobs (hangs included) → zombie runners 0 · lock files 0 · tmp files 0 · after keep_done_min gc → 0 jobs (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-E10": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "60 signable cells → signs 60 · submits [40,20] (desk_submit_per_tick) · tick never waits (budget ≤ 5 s) (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-S1": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "surge 40 · room 2 → scale-up 4 at m3 (approved vm3,vm4) · next at m13 after the cooldown (partial 2 vm5) · cards 0 (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-S2": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "month at the cap → refused at m3 and m13 · one card key gate-desk-budget:test-run:2026-12 · leases 0 · queued 40 (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-S3": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "drained at m6 → scale-down 4 at m33 (empty 20 min ⊕ lease 30 min) · leases stopped · room empty (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-S4": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "vm3 fails to come up twice → cooldown row m15 → m45 → m23 grant picks vm4 · vm3 leased 2× · m33 refused at the signed cap (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-S5": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "over target 2 minutes then drained → no request · no lease (5 seeds · legacy+graph)"},
+    "supervisors/GATE-DESK-S6": {"expect": "green", "greenSince": "2026-12-01 GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "guardian silent 15 min → m3 request lapses · m13 asked again · m15 old one answered «lapsed» ⊕ approved 4 vm3,vm4 (5 seeds · legacy+graph)"},
+    "supervisors/LIAISON-LAND-STALL-FANOUT": {"expect": "green", "greenSince": "2026-11-30 LIAISON-MAP (this PR)", "reason": "land-stall incident → owner TRAIN-MANAGER mail 1 ⊕ one bus line each to GUARDIAN · JUDGE-BUTLER · DSP · BRD · OP · second detection folds · no voice count (MAIL-CAPS-IMPORTANCE) → 7 OP questions, the incident answer and a plain question all get a turn · resolve → 5 closing lines (5 seeds · legacy+graph)"},
+    "supervisors/LIAISON-WAIT-REROUTE": {"expect": "green", "greenSince": "2026-11-30 LIAISON-MAP (this PR)", "reason": "wait on answerable=false CLAUDE-OP → OP · HAND-STEWARD (→ DSP) and LAND-STEWARD (→ TRAIN-MANAGER · absorbed 12-01) answer and stay (5 seeds · legacy+graph)"},
     "supervisors/LIAISON-REVIEW-QUEUE": {"expect": "green", "greenSince": "SITUATION-REVIEW-QUEUE", "reason": "five waiting PRs and two slots appear in coordinator, loop and OP situation"},
+    "supervisors/RES-MAINT-WINDOW-ON-BOARD": {"expect": "green", "greenSince": "RES-MAINT-WINDOW-ON-BOARD", "reason": "a gate host in its maintenance window shows 정비 1 · 복귀 HH:MM on the board, gets no pregate and shrinks the lane cap without an incident"},
     "supervisors/LIAISON-SAME-SITUATION": {"expect": "green", "greenSince": "2026-11-30 LIAISON-MAP (this PR)", "reason": "one situation.json → 3 coordinators WORLD ⊕ 2 loop voice prompts carry the same two lines (5 seeds · legacy+graph)"},
     "supervisors/LIAISON-HOST-ID": {"expect": "green", "greenSince": "2026-11-30 LIAISON-MAP (this PR)", "reason": "host:3440 relayed → HQ copy · another host:13904 → remote ledger read · unknown host refused (5 seeds · legacy+graph)"},
     "supervisors/LIAISON-KPI-OWNER-LINT": {"expect": "green", "greenSince": "2026-11-30 LIAISON-MAP (this PR)", "reason": "real map 0 errors · BRD without ready_cells → kpi-owner-missing · flipped sign → kpi-sign (5 seeds · legacy+graph)"},
@@ -11,18 +28,27 @@
     "supervisors/RAIL-LEDGER-THREE-PATHS": {"expect": "green", "greenSince": "2026-11-30 RAIL-ACTOR-LEDGER (this PR)", "reason": "install(--dev) · rollback · self-update each leave one request + one result row with the actor (REL · RAIL-CANARY · human:<user>) · rollback row names the build current moved to (5 seeds · legacy+graph)"},
     "supervisors/RAIL-LEDGER-NO-ACTOR": {"expect": "green", "greenSince": "2026-11-30 RAIL-ACTOR-LEDGER (this PR)", "reason": "actor-less --rollback refused (exit 2) · install.json/current untouched · one refused row · one incident rail-actor-missing:<host>:rollback to RELEASE-ROCKET fanned out to RAIL-CANARY · OP · second refusal merges (5 seeds · legacy+graph)"},
     "supervisors/RAIL-LEDGER-RC": {"expect": "green", "greenSince": "2026-11-30 RAIL-ACTOR-LEDGER (this PR)", "reason": "eln rail run 78 then 0 → eln rail ledger --json lastByKind.rail.rc 78 then 0 · no actor → command never runs (78) · situation board carries the last install line (5 seeds · legacy+graph)"},
+    "supervisors/OPS-GRAPH-NORMAL": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "rail · direct-land (OP) · codex-mirror run to done on the real runner + generic node · each step one ledger row with its output · no incident (5 seeds · legacy+graph)"},
+    "supervisors/OPS-GRAPH-ARG": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "rail step fails → RELEASE-ROCKET retry edge → same run done · codex-mirror push fails → GUARDIAN retry → done · arg ledger decided/applied/effect helped · out-of-ceiling changes refused (5 seeds · legacy+graph)"},
+    "supervisors/OPS-GRAPH-RESUME": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "runner aborted at update-all → not done · resumed by run id from update-all → done · install once · lock released (5 seeds · legacy+graph)"},
+    "supervisors/OPS-GRAPH-HOST-DOWN": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "codex-mirror one host down → push partial → one incident to GUARDIAN · profile and grok still run · done · probe-skipped hosts no alarm (5 seeds · legacy+graph)"},
+    "supervisors/OPS-GRAPH-LAND-RIGHTS": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "direct-land by TRAIN-MANAGER/TC/GUARDIAN → merge never executed · incident to TRAIN-MANAGER · stopped · OP/CLAUDE-OP/CROWN → merge once → done (5 seeds · legacy+graph)"},
+    "supervisors/OPS-CENSUS": {"expect": "green", "greenSince": "2026-12-01 OPS-SCRIPTS-TO-GRAPHS #41316 (this PR)", "reason": "registered scripts only → 0 incidents · one unregistered → one incident GUARDIAN (mail) ⊕ OP (fan-out) with the proposed owner · next tick merges · registered → resolved (5 seeds · legacy+graph)"},
     "supervisors/JB-STD-SIGN-RETURN": {"expect": "green", "greenSince": "2026-11-30 JUD-LOOP-STANDARDS (this PR)", "reason": "criterion met → signed · cited must unmet on a money path → not signed, ONE «필수 반송» mail to the cell owner · same cited gap on an ordinary path → signed «리젝된 지적» · judge tab mail 0 (5 seeds · legacy+graph)"},
     "supervisors/JB-STD-SEC-VETO": {"expect": "green", "greenSince": "2026-11-30 JUD-LOOP-STANDARDS (this PR)", "reason": "Terra security finding → policy HOLD by the butler + ONE OP card · sign 0 while held · finding closed (Terra pass) → the butler lifts its own HOLD → signed next tick · unreviewed security-4 path → ONE review request to the author · judge tab mail 0 (5 seeds · legacy+graph)"},
     "supervisors/JB-STD-L0-CARD": {"expect": "green", "greenSince": "2026-11-30 JUD-LOOP-STANDARDS (this PR)", "reason": "unverifiable sign → ONE OP card across two wakes · criteria change ×2 = ONE YAML PR answer · security-4 dispute = the only CEO card (via OP) · style dispute = OP card · real data-loss finding = veto · style finding = reject · judge tab mail 0 (5 seeds · legacy+graph)"},
+    "supervisors/JB-STD-ONE-YAML-EVIDENCE": {"expect": "green", "greenSince": "2026-12-01 JUDGE-STANDARD-ONE-YAML (this PR)", "reason": "18 JUD yellow writes (merged · same-head receipt · focused exit 0): 14 unkeyed + 1 not_required key → dispute (ONE OP card ⊕ ONE owner FU) + butler sign · 2 security-4 paths → sign 0 · «근거키: focused-new-failure» → stands · JUD re-revert on the same evidence → veto, no second dispute · judge tab mail 0 (5 seeds · legacy+graph)"},
+    "supervisors/JB-STD-ONE-YAML-RECEIPT": {"expect": "green", "greenSince": "2026-12-01 JUDGE-STANDARD-ONE-YAML (this PR)", "reason": "receiptValidity: head differs · delta = main merges only → valid via main-merges-only (changed-tsc · rules) · delta changed src/a.ts → own-delta, focused re-run for src/a.ts only, fullRegate false (5 seeds · legacy+graph)"},
     "supervisors/SUP-ORG-CHANGE-LAND": {"expect": "green", "greenSince": "2026-11-30 ORG-CHANGE-ALWAYS-TO-OP (this PR)", "reason": "a PR changing seat-roles scope ⊕ an agent.yaml space ⊕ an address lands → ONE OP card (AUD · kind urgent → router wake-now p0 → COS door ① passes to OP) ⊕ ONE HQ bus decision ⊕ org-current regenerated · README landing 0 · quiet tick 0 (5 seeds · legacy+graph)"},
     "supervisors/SUP-ORG-CHANGE-UNSEEN": {"expect": "green", "greenSince": "2026-11-30 ORG-CHANGE-ALWAYS-TO-OP (this PR)", "reason": "OP card unseen 30 min → ONE re-notify → unseen 30 more → ONE incident owned by AUD (readback org-card-seen) · seen after re-notify → met, no incident (5 seeds · legacy+graph)"},
     "supervisors/SUP-ORG-CHANGE-LAYOUT": {"expect": "green", "greenSince": "2026-11-30 ORG-CHANGE-ALWAYS-TO-OP (this PR)", "reason": "five seat tabs moved by OP inside 2 min → no card while moving · ONE 배치 card (actor OP · 5 lines) after 3 quiet min · hand restart in place ⊕ pool growth → OP 0 (DSP ledger 1 row) (5 seeds · legacy+graph)"},
-    "supervisors/ASSIGN-ACTIVE-100": {"expect": "green", "greenSince": "2026-11-30 VOICE-BUDGET-NOT-ACTIONS", "reason": "ready 100 · idle 7 that ignore hints · report budget spent → 7 hints at 0 · 7 claims at 10 · 7 turns by 30 · OP 7th folds · 7 hand answers get a turn · contracts assign-claimed ×7 ⊕ claim-for-started ×7 (5 seeds · legacy+graph)"},
+    "supervisors/ASSIGN-ACTIVE-100": {"expect": "green", "greenSince": "2026-11-30 VOICE-BUDGET-NOT-ACTIONS", "reason": "ready 100 · idle 7 that ignore hints · 7 hints at 0 · 7 claims at 10 · 7 turns by 30 · OP ×7 all answered (no voice count · MAIL-CAPS-IMPORTANCE) · 7 hand answers get a turn · contracts assign-claimed ×7 ⊕ claim-for-started ×7 (5 seeds · legacy+graph)"},
     "supervisors/ASSIGN-ACTIVE-NEXT": {"expect": "green", "greenSince": "2026-11-30 VOICE-BUDGET-NOT-ACTIONS", "reason": "claimed hand with no turn for 10 min → unclaim → the next free hand: hint → claim → turn · the dead hand not re-paired inside the hold (5 seeds · legacy+graph)"},
     "supervisors/ASSIGN-ACTIVE-FLOOR": {"expect": "green", "greenSince": "2026-11-30 VOICE-BUDGET-NOT-ACTIONS", "reason": "4 idle hands whose claims fail (WIP exit 4) · 10 ready → no incident before 30 · one incident to GUARDIAN at 30 «증설이 아니라 배정 실패» · merged after (5 seeds · legacy+graph)"},
-    "supervisors/VOICE-FOLD-INCIDENT": {"expect": "green", "greenSince": "2026-11-30 VOICE-BUDGET-NOT-ACTIONS", "reason": "no LLM: a hinted hand answer folds → incident voice-action-folded:hand-steward (count 2) · an OP fold raises none (5 seeds · legacy+graph)"},
+    "supervisors/VOICE-FOLD-INCIDENT": {"expect": "green", "greenSince": "2026-11-30 VOICE-BUDGET-NOT-ACTIONS", "reason": "no LLM: a hinted hand answer folds → incident voice-action-folded:dsp (count 2) · an OP fold raises none (5 seeds · legacy+graph)"},
     "supervisors/DSP-ONE-ASSIGNER": {"expect": "green", "greenSince": "2026-11-30 DSP-DISPATCHER", "reason": "DSP is the one assigner for four worker kinds (tab · remote · Claude · TA run reserved): hard → Claude · docs → tab · RED fix → remote · decision → BRD · no idle → GUARDIAN · TC assigns 0 · technical ✋ → TC · assignment ✋ → DSP · HAND-STEWARD → DSP (5 seeds · legacy+graph)"},
     "supervisors/DSP-HAND-MIX-ATTRIBUTION": {"expect": "green", "greenSince": "2026-11-30 HAND-MIX-FROM-ATTRIBUTION", "reason": "attribution fingerprints (Seat/Runtime/Host + reverts + review findings) build hand × difficulty table, update dispatch.yaml mix.weights cleanly (lint 0, easy claude-free), and shift pickWorkerByMix toward higher-scoring hands (5 seeds · legacy+graph)"},
+    "supervisors/SUP-LOOP-ADMISSION-GATE": {"expect": "green", "greenSince": "2026-12-01 LOOP-AGENT-ADMISSION-GATE", "reason": "5-criterion YAML admission gate on plugin add admits compliant loop agent, rejects non-compliant & 4-index overlap with graph/kit recommendation, re-evaluates 14 historical agents (6 retained / 8 demoted), fails closed on read/empty/write faults, and handles large inputs (5 seeds · legacy+graph)"},
     "supervisors/CLAUDE-HANDS-PULL": {"expect": "green", "greenSince": "2026-11-30 CLAUDE-SUBSCRIPTION-HANDS", "reason": "Claude subscription hand pulls eligible board work across seeds and engines."},
     "supervisors/CLAUDE-HANDS-FUEL": {"expect": "green", "greenSince": "2026-11-30 CLAUDE-SUBSCRIPTION-HANDS", "reason": "Claude subscription hand observes subscription fuel and guardian pacing across seeds and engines."},
     "supervisors/SUP-SIM-AT-LAND-NOT-RAIL": {"expect": "green", "greenSince": "2026-12-01 SIM-AT-LAND-NOT-RAIL (this PR)", "reason": "non-supervisor PR skips sim (0 runs) · supervisor/sim PR reuses same-head seed 1..5 legacy+graph receipts with verbatim log · stale/missing fails closed · daily main red attributes to last PR author with railHold=false (5 seeds · legacy+graph)"},
@@ -49,7 +75,7 @@
     "supervisors/SUP-PLUGIN-ALL": {
       "expect": "green",
       "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
-      "reason": "8 loop agents after LOOP-AGENT-DEMOTE (guardian · hand-steward · judge-butler · land-steward · rail-canary · release-rocket · run-doctor · train-manager) · each plugins/<id> compiles to <id>@<agent.yaml version> · committed plugin.json fresh (5 seeds · legacy+graph)"
+      "reason": "8 loop agents after LOOP-AGENT-DEMOTE (guardian · dsp · judge-butler · rail-canary · release-rocket · run-doctor · train-manager · land-steward absorbed into train-manager 12-01) · each plugins/<id> compiles to <id>@<agent.yaml version> · committed plugin.json fresh (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-RUN-SUPERVISOR": {
       "expect": "green",
@@ -91,7 +117,7 @@
       "greenSince": "2026-11-27 supervisors sim (this PR)",
       "reason": "cut countdown with rehearsal due → start-rehearsal · late_milestones line · failed publish → one kpi-breach to OP"
     },
-    "supervisors/SUP-HAND-STEWARD": {
+    "supervisors/SUP-DSP": {
       "expect": "green",
       "greenSince": "2026-11-27 supervisors sim (this PR)",
       "reason": "idle hand + unowned ready cell → assign (hint · pull mail) · hint write fails → one kpi-breach to OP"
@@ -109,7 +135,7 @@
     "supervisors/WORK-NEXT-AFTER-CUT": {
       "expect": "green",
       "greenSince": "2026-11-29 WORK-NEXT-AFTER-CUT (this PR)",
-      "reason": "seeds s..s+4 · schedule older/board/next/later (numeric order) · board record on the cut board: before the cut and a late cut (cutAt passed, no cut.json) → working = board, hands claim its ready cells · cut done (cutAt passed ⊕ cut.json) → working = next scheduled · SeatAssign target ⊕ hand steward board = next · twelve hands claim exactly the next board's ready cells (none of the cut-board leftover or the later board) on the real ledger · publish flip → same next, reason board"
+      "reason": "seeds s..s+4 · schedule older/board/next/later (numeric order) · board record on the cut board: before the cut and a late cut (cutAt passed, no cut.json) → working = board, hands claim its ready cells · cut done (cutAt passed ⊕ cut.json) → working = next scheduled · SeatAssign target ⊕ DSP board = next · twelve hands claim exactly the next board's ready cells (none of the cut-board leftover or the later board) on the real ledger · publish flip → same next, reason board"
     },
     "supervisors/CUT-NEXT-BOARD": {
       "expect": "green",
@@ -129,12 +155,12 @@
     "supervisors/SUP-SEAT-AREA-GUARD": {
       "expect": "green",
       "greenSince": "2026-11-28 SEAT-AREA-GUARD (this PR)",
-      "reason": "seeds s..s+4 · MK longest idle: infra P0 (no area) → a TC hand never MK · docs P0 → MK (area match: cell DOCS-* ) · surface cell → UX (path src/els/** or id PWA-*) across planner · matching table · seat assign door (off-area refusal, no write · --force passes) · work next · hand steward (legacy+graph) · pre-policy control hands the infra P0 to MK"
+      "reason": "seeds s..s+4 · MK longest idle: infra P0 (no area) → a TC hand never MK · docs P0 → MK (area match: cell DOCS-* ) · surface cell → UX (path src/els/** or id PWA-*) across planner · matching table · seat assign door (off-area refusal, no write · --force passes) · work next · DSP (legacy+graph) · pre-policy control hands the infra P0 to MK"
     },
     "supervisors/SUP-SEAT-AREA-ALL-PATHS": {
       "expect": "green",
       "greenSince": "2026-11-29 SEAT-AREA-GUARD-ALL-PATHS (this PR)",
-      "reason": "seeds s..s+4 · MK longest idle: the RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337 shape (one release/public/docs path beside integrations/… code) and a labelled release/next.md ⊕ src/release-loop code cell are refused for MK (off-area · every path must fit · no write) · src/els ⊕ src/land-graph refused for UX · an all-docs cell (website/ ⊕ release/next.md · no MK id) goes to MK at the door (area match: all 2 paths …) · planner · matching table · work next · hand steward (legacy+graph) · control: the incident names a path inside MK's areas"
+      "reason": "seeds s..s+4 · MK longest idle: the RELEASE-GRAPH-POSTPUB-SOFTFAILS-0337 shape (one release/public/docs path beside integrations/… code) and a labelled release/next.md ⊕ src/release-loop code cell are refused for MK (off-area · every path must fit · no write) · src/els ⊕ src/land-graph refused for UX · an all-docs cell (website/ ⊕ release/next.md · no MK id) goes to MK at the door (area match: all 2 paths …) · planner · matching table · work next · DSP (legacy+graph) · control: the incident names a path inside MK's areas"
     },
     "supervisors/SUP-SUBJECT-LOST": {
       "expect": "green",
@@ -181,10 +207,25 @@
       "greenSince": "2026-11-28 CODE-BODY-TO-KIND (this PR)",
       "reason": "land-steward = agent.yaml on the shared kinds land-graph.tick ⊕ kpi-voice: a threshold · a breach text in agent.yaml and the train keys in policies.yaml alone change the lines and the land order · a second agent package on the same kinds speaks its own line into its own memory (5 seeds · legacy+graph)"
     },
+    "supervisors/SUP-LAND-ABSORB-ONE-TICK": {
+      "expect": "green",
+      "greenSince": "2026-12-01 TRAIN-MANAGER-ABSORBS-LAND-STEWARD (this PR)",
+      "reason": "two land wakes at the same instant → one body tick (one ledger tick time · one fire stamp) · the other locked and silent · KPI line as [기차 매니저 · 착지 KPI] · land-graph.yaml is the only firer of the land body · train-manager body has no land node (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-LAND-TICK-RECORD": {
+      "expect": "green",
+      "greenSince": "2026-12-01 TRAIN-MANAGER-ABSORBS-LAND-STEWARD (this PR)",
+      "reason": "LAND-STEWARD-TICK-RECORD: a tick in flight after its body (slow cell sweep) already reads its fire time in land-graph/fired.json and lastTickAt · rail-canary land-tick-age reads fired.json (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-LAND-ABSORB-ADDRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 TRAIN-MANAGER-ABSORBS-LAND-STEWARD (this PR)",
+      "reason": "LAND-STEWARD forwards to TRAIN-MANAGER (mail door ⊕ demoted-owner map) · agent list has train-manager, not land-steward · RETIRED.yaml absorbed.into train-manager (5 seeds · legacy+graph)"
+    },
     "supervisors/SUP-V3-EQUIV": {
       "expect": "green",
       "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
-      "reason": "four v2-shell agent.yaml (run-doctor · train-manager · release-rocket · hand-steward) lint clean · v2 numbers and L0 (literal table) · v2 step order · same world ⇒ same reports and case kinds with v2 card vs agent.yaml (5 seeds)"
+      "reason": "four v2-shell agent.yaml (run-doctor · train-manager · release-rocket · dsp) lint clean · v2 numbers and L0 (literal table) · v2 step order · same world ⇒ same reports and case kinds with v2 card vs agent.yaml (5 seeds)"
     },
     "supervisors/SUP-V3-POLICY-CHANGE": {
       "expect": "green",
@@ -194,12 +235,12 @@
     "supervisors/SUP-V3-LINT-REFUSES": {
       "expect": "green",
       "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
-      "reason": "lint refuses missing body policy (run-doctor settle_min) · unknown node kind (hand-steward) · non-portable path (release-rocket) · a wake with both cron and condition (run-doctor); refused ⇒ v2 card + one L0 card (5 seeds)"
+      "reason": "lint refuses missing body policy (run-doctor settle_min) · unknown node kind (dsp) · non-portable path (release-rocket) · a wake with both cron and condition (run-doctor); refused ⇒ v2 card + one L0 card (5 seeds)"
     },
     "supervisors/SUP-V3-PORTABLE": {
       "expect": "green",
       "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
-      "reason": "5 packages copied to a fresh universe lint clean · the 4 shell agents tick once from the copy (5 seeds)"
+      "reason": "4 packages copied to a fresh universe lint clean and tick once from the copy (land-steward absorbed into train-manager 12-01) (5 seeds)"
     },
     "supervisors/SUP-V3-SOAK": {
       "expect": "green",
@@ -209,7 +250,7 @@
     "supervisors/SUP-V3-POLICY-FAULT": {
       "expect": "green",
       "greenSince": "2026-11-27 YAML-SUPERVISORS-DEF deeper verification",
-      "reason": "one policy key deleted / garbled per agent → lint refuses · one L0 card · v2 card keeps acting (land-steward refused, plain body) (5 seeds)"
+      "reason": "one policy key deleted / garbled per agent → lint refuses · one L0 card · v2 card keeps acting (4 packages · land-steward absorbed 12-01) (5 seeds)"
     },
     "supervisors/SUP-JD-PARK": {
       "expect": "green",
@@ -289,12 +330,12 @@
     "supervisors/SUP-RETIRE-FAULTS": {
       "expect": "green",
       "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
-      "reason": "garbled loop.absorbs on the demoted watchers-check graph → registration refused with the registry's own message · unknown absorb → live, 0 retired · executor loop-agent@4 (hand-steward) → lint refusal"
+      "reason": "garbled loop.absorbs on the demoted watchers-check graph → registration refused with the registry's own message · unknown absorb → live, 0 retired · executor loop-agent@4 (dsp) → lint refusal"
     },
     "supervisors/SUP-ROLE-KEPT": {
       "expect": "green",
       "greenSince": "2026-11-29 LOOP-AGENT-DEMOTE (this PR)",
-      "reason": "FEDERATION-ORG §4 역할 은퇴 0: the silence-watch SLA KPI is kept by guardian supervises (silence-watch-agent:unanswered_mail_past_sla) · hand-steward absorbs row (KPI · L0) · an unjudged OP request is rung (OP:9001 · KPI 1) · a stalled seat next to an unowned P0 is assigned (assign:ELS-SIM-12@UX-H7)"
+      "reason": "FEDERATION-ORG §4 역할 은퇴 0: the silence-watch SLA KPI is kept by guardian supervises (silence-watch-agent:unanswered_mail_past_sla) · dsp absorbs row (KPI · L0) · an unjudged OP request is rung (OP:9001 · KPI 1) · a stalled seat next to an unowned P0 is assigned (assign:ELS-SIM-12@UX-H7)"
     },
     "supervisors/SUP-HB-REGISTRY-OWNS": {
       "expect": "green",
@@ -556,6 +597,11 @@
       "greenSince": "2026-11-30 JUDGE-SCENE-RERUN-ON-BUILD (this PR)",
       "reason": "self-run: a failed seed summary with no build mark is set aside and run again on this build · passed seeds and a seed failed on this build are kept (5 seeds · legacy+graph)"
     },
+    "supervisors/JB-SCENE-FAIL-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-01 JUDGE-SCENE-FAIL-CLOSED-FU (this PR)",
+      "reason": "fail-closed judge scene paths: diff read failure, empty diff, receipt missing / write failure, and stale-seed rerun failures all refuse cleanly with 0 false passes and 0 false signs (5 seeds · legacy+graph)"
+    },
     "supervisors/JB-SIM-SCENES-OWN-DIFF": {
       "expect": "green",
       "greenSince": "2026-11-28 SIM-SCENES-OWN-DIFF (this PR)",
@@ -639,18 +685,22 @@
     "supervisors/SUP-REVIEW-MIX-CAP": {
       "expect": "green",
       "greenSince": "2026-11-30 JUD-LOOP-REVIEW (this PR)",
-      "reason": "review-required 4 · cap 2 → 2 at once · reviewer by PR number (odd claude-acp · even terra) · FAIL without security → clear (2 rejected with reason · triage file → land graph reads warn) · security → author card (land graph fail:1) · REVIEW-1 mail 0 · GLM 0 (5 seeds · legacy+graph)"
+      "reason": "review-required 4 · cap 2 → 2 at once · reviewer by PR number (odd gemini-acp · even claude-acp) · FAIL without security → clear (2 rejected with reason · triage file → land graph reads warn) · security → author card (land graph fail:1) · REVIEW-1 mail 0 · GLM 0 (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-REVIEW-OVERLOAD": {
       "expect": "green",
       "greenSince": "2026-11-30 JUD-LOOP-REVIEW (this PR)",
-      "reason": "Terra overloads twice on the same PR → the third run goes to Claude ACP (--acp --acp-backend claude) · picks terra·terra·claude-acp (5 seeds · legacy+graph)"
+      "reason": "Claude ACP overloads twice on the same PR → the third run goes to Gemini ACP (--acp --acp-backend agy) · picks claude-acp·claude-acp·gemini-acp (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-REVIEW-BOTH-BLOCKED": {
       "expect": "green",
       "greenSince": "2026-11-30 JUD-LOOP-REVIEW (this PR)",
-      "reason": "codex L3 ⊕ no Claude account → grok under cap · grok over cap → one 판정국 delta-waiver card to JUD (one per head · no review) · GLM 0 (5 seeds · legacy+graph)"
+      "reason": "codex L3 ⊕ no Claude account ⊕ agy limit → grok under cap · grok over cap → one 판정국 delta-waiver card to OP (the L0 since the JUD tabs retired 12-01 · one per head · no review) · GLM 0 (5 seeds · legacy+graph)"
     },
+    "supervisors/JK-SEC-LOOP": {"expect": "green", "greenSince": "2026-12-01 JUD-KINGDOM-LOOP-TAKEOVER (this PR)", "reason": "7 cells (5 ordinary · 2 security-4) → judge butler signs 5 · 2 security-only judgments requested in the ONE review ledger (no author mail) → review loop picks a reviewer of another model family than the author (claude-authored → gemini-acp · agy-authored → claude-acp) · real secret-leak finding → one 보안 HOLD (judge-standards veto row) + ONE OP card · clean PASS → signed · judge tab mail 0 (5 seeds · legacy+graph)"},
+    "supervisors/SUP-PLATFORM-KITS-TICK-LOCK": {"expect": "green", "greenSince": "2026-12-01 PLATFORM-KITS-CONSOLIDATE", "reason": "17-capability duplication map (graphs/policies/platform-kits-map.yaml) + rank #1 tick-lock extraction (src/kit/tick-lock/index.ts) with migrated callers (judge-butler, kind-runners, sim scenarios) and 4 mandatory fault paths verified (5 seeds · legacy+graph)"},
+    "supervisors/SUP-RES-OPS-SCRIPTS-ABSORB": {"expect": "green", "greenSince": "2026-12-01 RES-OPS-SCRIPTS-ABSORB", "reason": "All 4 ops script families (host-maint, vm-auto, res-util, train-manager) mapped in graphs/policies/res-ops-scripts-map.yaml -> src/kit/res-ops/* with actor-attributed ledger (fail-closed on anonymous actor) and 0-logic thin wrappers enforced by RES-OPS-ZERO-LOGIC-RATCHET (5 seeds · legacy+graph)"},
+    "supervisors/SUP-BUS-ROLE-SUBSCRIPTION": {"expect": "green", "greenSince": "2026-12-01 BUS-ROLE-SUBSCRIPTION", "reason": "seat-roles.yaml role-based bus subscription (MK doc events only, non-doc filtered) + context-bus.yaml digest size cap + overdue commitment audit loop producing exactly 1 owner card + all 5 mandatory fault paths verified (5 seeds · legacy+graph)"},
     "supervisors/SUP-REVIEW-NO-RESULT": {
       "expect": "green",
       "greenSince": "2026-11-30 JUD-LOOP-REVIEW (this PR)",
@@ -659,7 +709,7 @@
     "supervisors/SUP-ADMIN-NO-LEDGER": {
       "expect": "green",
       "greenSince": "2026-11-30 ADMIN-STEWARD-LOOP (this PR)",
-      "reason": "no instance setting → KPI unknown · no card · one reattach proposal to OP at tick 2 (subject_lost_ticks) · setting written → D-1 card on the next tick (5 seeds · legacy+graph)"
+      "reason": "no instance setting → KPI unknown · no card · one reattach proposal to GUARDIAN (liaison-map owner of subject-lost since #41022) at tick 2 (subject_lost_ticks) · setting written → D-1 card on the next tick (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-CANARY-FALSE": {
       "expect": "green",
@@ -809,7 +859,7 @@
     "supervisors/IDLE-WAIT-PARK-REACTIVATE": {
       "expect": "green",
       "greenSince": "2026-11-30 IDLE-WITH-WORK-CLAIM-FOR (this PR)",
-      "reason": "far wake (ask TC #21) → park CELL-F on TC #21 + READY-3 · steward silent 15–16 min (#11) → park CELL-H on HAND-STEWARD #11 (old address · claim by DSP) + READY-4 · cells stay the hands' · answered ask → plain wake · 2 parks already → refused, plain wake · steward reply to #11 at 40–46 → CELL-H active again · ritual 0 · pool return 0 (5 seeds · legacy+graph)"
+      "reason": "far wake (ask TC #21) → park CELL-F on TC #21 + READY-3 · steward silent 15–16 min (#11 to the old address HAND-STEWARD = DSP via the mail-door alias) → park CELL-H on DSP #11 (claim by DSP) + READY-4 · cells stay the hands' · answered ask → plain wake · 2 parks already → refused, plain wake · steward reply to #11 at 40–46 → CELL-H active again · ritual 0 · pool return 0 (5 seeds · legacy+graph)"
     },
     "supervisors/JQ-QUEUE-18": {
       "expect": "green",
@@ -884,7 +934,7 @@
     "supervisors/SUP-STEWARDS-LIVE": {
       "expect": "green",
       "greenSince": "2026-11-29 STEWARDS-LIVE (this PR)",
-      "reason": "real node runner r0→x (legacy list · graph = space.yaml edges) · 14 idle hands × 30 ready cells × 3 scopes → steward:hq pairs across scopes through the one claim-for door (shared wake ledger → work next) · WIP 1 · one cell one hand · open-PR author gets no cell · hand-steward claim between R0 and R1 → hq does not pair the same hand · GREEN no-verdict → JUD R3 · PASS → R4 row · broken door → one OP incident (kit/incident) · OP ≤ 20 mails/h · restart mid-hour keeps WIP 1, no degrade alert (5 seeds)"
+      "reason": "real node runner r0→x (legacy list · graph = space.yaml edges) · 14 idle hands × 30 ready cells × 3 scopes → steward:hq pairs across scopes through the one claim-for door (shared wake ledger → work next) · WIP 1 · one cell one hand · open-PR author gets no cell · dsp claim between R0 and R1 → hq does not pair the same hand · GREEN no-verdict → JUD R3 · PASS → R4 row · broken door → one OP incident (kit/incident) · OP ≤ 20 mails/h · restart mid-hour keeps WIP 1, no degrade alert (5 seeds)"
     },
     "supervisors/SUP-FEATURE-OVERLAP": {
       "expect": "green",
@@ -899,7 +949,7 @@
     "supervisors/INCIDENT-READBACK": {
       "expect": "green",
       "greenSince": "2026-11-29 LOOP-AGENT-V3-CLOSED-LOOP (this PR)",
-      "reason": "hand-steward agent.yaml through the runtime incidents port: assign → claimed inside 15 → met · never claimed → assign re-run once at 15 → readback incident owned by DSP at 30 · unknown probe (even seeds) = not met at deadline → its own unmeasured:<id> incident (OUTCOME-CHECK-ONE) (5 seeds · legacy+graph)"
+      "reason": "dsp agent.yaml through the runtime incidents port: assign → claimed inside 15 → met · never claimed → assign re-run once at 15 → readback incident owned by DSP at 30 · unknown probe (even seeds) = not met at deadline → its own unmeasured:<id> incident (OUTCOME-CHECK-ONE) (5 seeds · legacy+graph)"
     },
     "supervisors/OUTCOME-CUT-ABSENT": {
       "expect": "green",
@@ -929,7 +979,7 @@
     "supervisors/OUTCOME-WAKE-REPEAT": {
       "expect": "green",
       "greenSince": "2026-11-30 OUTCOME-CHECK-ONE (this PR)",
-      "reason": "three unconfirmed wakes HAND-STEWARD → one seat: 1st incident → HAND-STEWARD (10) · 2nd/3rd → coordinator OP (20 · 30) · shipped outcome-wake-unconfirmed.yaml (≥3 failed in 60 · no wake met for 30) → ONE P0 incident to OPC at 30 (5 seeds · legacy+graph)"
+      "reason": "three unconfirmed wakes DSP → one seat: 1st incident → DSP (10) · 2nd/3rd → coordinator OP (20 · 30) · shipped outcome-wake-unconfirmed.yaml (≥3 failed in 60 · no wake met for 30) → ONE P0 incident to OPC at 30 (5 seeds · legacy+graph)"
     },
     "supervisors/INCIDENT-FLOOD-OWNERLESS": {
       "expect": "green",
@@ -994,7 +1044,7 @@
     "supervisors/STAGE-SLOTS": {
       "expect": "green",
       "greenSince": "2026-11-29 STAGE-SLOTS-BY-PRESSURE (#40883 shipped the scene · listed by SIM-SUPERVISORS-MAIN-RED-4)",
-      "reason": "shipped stage-slots policy ⊕ graph over a 5-min tick world: waiting ÷ slots > 2 for 10 min → +2 per window to the ceiling 12 · same-file conflicts > 30 % → −2 to the floor 1 · a lane host full / dead → closed, checks spread, cap = room left, one dropped row · no host → cap 0 · gh budget low → no up · first tick keeps the land graph count · no signal → cap stays / start, never the floor · 15 min silence = incident flag · busy tick carried rows · target link 1 → 3 → 5 · review 2 → 4 in the account bound, overload → −2 (STAGE-SLOTS-AUTO) · guardian primary (5 seeds · legacy+graph)"
+      "reason": "shipped stage-slots policy ⊕ graph over a 5-min tick world (all 5 stages live: land · test · impl · review · release): waiting ÷ slots > 2 for 10 min → step up to ceiling · conflict/failure rate > 30 % → step down to floor · lane host full/dead → closed, checks spread, cap = room left · gh budget low → no up · silence incident & busy carried rows · target link · guardian supervises all 5 per-stage wait p50 KPIs (5 seeds · legacy+graph)"
     },
     "supervisors/SEAT-NO-FOLDER-BOOT": {
       "expect": "green",
@@ -1014,7 +1064,7 @@
     "supervisors/MAIL-UNSEEN-INCIDENT": {
       "expect": "green",
       "greenSince": "2026-11-30 SEAT-IDENTITY-WITHOUT-SEAT-STATE (this PR)",
-      "reason": "shipped kit/incident policy mail-seen 10 · real hand-steward body: SIM-HAND-A seen inside 10 → readback met · SIM-HAND-B silent → retry at 10 → failed at 20 · one P1 incident owned by DSP · one ladder mail at 20 (5 seeds · legacy+graph)"
+      "reason": "shipped kit/incident policy mail-seen 10 · real dsp body: SIM-HAND-A seen inside 10 → readback met · SIM-HAND-B silent → retry at 10 → failed at 20 · one P1 incident owned by DSP · one ladder mail at 20 (5 seeds · legacy+graph)"
     },
     "supervisors/TAB-OLD-BUILD": {
       "expect": "green",
@@ -1034,7 +1084,7 @@
     "supervisors/TAB-TA-OWNERS": {
       "expect": "green",
       "greenSince": "2026-11-30 HAND-TAB-NORMALIZE TA-LAND-NORMALIZE (this PR)",
-      "reason": "eln loop owners: hand_tab_healthy → hand-steward · ta_land_rate → run-doctor · 0 unowned · 0 watch-only · kinds registered · detect→act 2/2 (5 seeds · legacy+graph)"
+      "reason": "eln loop owners: hand_tab_healthy → dsp · ta_land_rate → run-doctor · 0 unowned · 0 watch-only · kinds registered · detect→act 2/2 (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-CHIEF-55": {
       "expect": "green",
@@ -1074,7 +1124,22 @@
     "supervisors/SUP-LOOP-TAB-PARITY": {
       "expect": "green",
       "greenSince": "2026-11-30 LOOP-TAB-PARITY step 2 (this PR)",
-      "reason": "tab → 7 loop agents (guardian · judge-butler · run-doctor · train-manager · release-rocket · COS · hand steward) one question each through the shared own-inbox pass: answered ≤15 min in one line with reply_to ⊕ 근거 msg:<id> · receipts posted→delivered→seen · acked · ✋ to GUARDIAN one outcome in the tick · every loop acks its HQ bus cursor · fed snapshot 7 role=loop rows LIVE with last tick ⊕ unread 0 · next pass quiet (5 seeds · legacy+graph)"
+      "reason": "tab → 7 loop agents (guardian · judge-butler · run-doctor · train-manager · release-rocket · COS · DSP) one question each through the shared own-inbox pass: answered ≤15 min in one line with reply_to ⊕ 근거 msg:<id> · receipts posted→delivered→seen · acked · ✋ to GUARDIAN one outcome in the tick · every loop acks its HQ bus cursor · fed snapshot 7 role=loop rows LIVE with last tick ⊕ unread 0 · next pass quiet (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-HAND-DONE-REPORT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HAND-DONE-AUTO-REPORT (this PR)",
+      "reason": "pregate end → one report mail to the calling hand in the fixed line ⊕ wake · PASS = «[손 완료] … 다음: 착지 대기» ⊕ hand/done fact (seat · cell · PR · head · receipt) ⊕ pr:<N> evidence once · RED = «[손 pregate RED] … 실패 <step>», no fact, no evidence · a seat without a cell for the PR gets nothing (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-WIP-AUTOPARK": {
+      "expect": "green",
+      "greenSince": "2026-12-01 WIP-GUARD-AUTOPARK (this PR)",
+      "reason": "a hand whose cell is PR ready ⊕ same-head green receipt (evidence pr:<N> · local facts) claims its next cell without eln work block — also after its 45-min writer lease ran out (12-01 HAND-AGY-2 exit-4 replay) · one auto-park row naming JUDGE-BUTLER / TRAIN-MANAGER · moved head / draft / no PR → continue its own cell (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-HAND-SWITCH-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-01 WIP-GUARD-AUTOPARK (this PR)",
+      "reason": "손 전환 지연 (DSP) from local rows: first green receipt of a ready PR / block → the same hand's next claim · p50 on the situation line · hands past 10 min named with WIP 막힘 · 준비 칸 0 · ✋ · 연료 · late receipt of a left cell and drafts are no hand-off (5 seeds · legacy+graph)"
     },
     "supervisors/SUP-LOOP-INBOX-FOLD": {
       "expect": "green",
@@ -1105,6 +1170,96 @@
       "expect": "green",
       "greenSince": "2026-11-30 COS-DOOR (this PR)",
       "reason": "COS 문 3단: 100 mails to OP → ① urgent 3 (CEO · P0 · incident) reach OP at once (COS follows with one card) · ② important 7 land in COS's box (door-tier:important): 2 ✋ answered (runner-status) · the other 5 → ONE «결정 대기 5건 · 15분 묶음» card at 16 min (none at 8 min · Jev once per row) · ③ routine 90 → COS (door-tier:routine) → one fold card · each row once · COS's voice answers none · CLAUDE-OP 0 · steward stale 16 min → door open (5 seeds · legacy+graph)"
-    }
+    },
+    "supervisors/SUP-LOOP-SCALE-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LOOP-AGENT-SCALE-OUT (this PR)",
+      "reason": "judge-butler/agent.yaml scale: via shared ScaleOutExecutor + WorkerRegistryStore + els tabs: 60 judge candidates + 20 E4 + 6 security reviews drain inside queue_age_target_min (10m) under max_parallel=8 & per_host=4, 0 double-signs (cell+head atomic lease & generation fence), 1 dead capsule reassigned after TTL, scale-down to 0 after drain, guardian budget overflow refused, 0 dropped (5 seeds · legacy+graph)"
+    },
+    "supervisors/JSO-BURST-CURVE": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene JSO-BURST-CURVE (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/JSO-REMOTE-4HOST": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene JSO-REMOTE-4HOST (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/JSO-BUDGET-GATE": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene JSO-BUDGET-GATE (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/JSO-LEASE-FENCE": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene JSO-LEASE-FENCE (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/JSO-SCALE-DOWN-FLAP": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene JSO-SCALE-DOWN-FLAP (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/JSO-REVIEW-CAP": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene JSO-REVIEW-CAP (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/JSO-ESTIMATE-ERROR": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene JSO-ESTIMATE-ERROR (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/RSO-REVIEW-BURST": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene RSO-REVIEW-BURST (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/RSO-REVIEWER-FAILOVER": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene RSO-REVIEWER-FAILOVER (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/RSO-REMOTE-SPREAD": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene RSO-REMOTE-SPREAD (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/RSO-BUDGET-GATE": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene RSO-BUDGET-GATE (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/RSO-SUPPLY-SWITCH": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler / review-loop agent.yaml scale: through the shared ScaleOutExecutor + SQLite WorkerRegistryStore — scene RSO-SUPPLY-SWITCH (src/ux-sim/sim-world/supervisors/judge-scale-out.ts) · numbers from agent.yaml / stage-slots.yaml (5 seeds · legacy+graph)"},
+    "supervisors/JSO-TICK-FAIL-DISPATCH": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "judge-butler body: tick ok/fail/error all reach the loop-scale-out.dispatch node and the shared door (runAgentBody) runs the dispatch after an injected failed tick while still surfacing the tick failure (5 seeds · legacy+graph)"},
+    "supervisors/RSO-TICK-FAIL-DISPATCH": {"expect": "green", "greenSince": "2026-12-01 JUDGE-SCALE-OUT-WIRE (this PR)", "reason": "review-loop body: observe ok and error both reach the loop-scale-out.dispatch node through finish and the compiled v2 tick graph carries the kind the walker runs (5 seeds · legacy+graph)"},
+    "supervisors/KINGDOMS-LOOP-STABLE-24H": {
+      "expect": "green",
+      "greenSince": "2026-12-01 KINGDOMS-LOOP-STABLE (this PR)",
+      "reason": "virtual 24h clock across all 4 kingdoms (guardian · res · rel · jud): tabs 0 · continuous 24h KPI ok · watch-only 0 · tick-stalls 0 · human interventions 0/day · child cells landed · audit ledger survives restart (5 seeds · legacy+graph)"
+    },
+    "supervisors/KINGDOMS-LOOP-STABLE-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 KINGDOMS-LOOP-STABLE (this PR)",
+      "reason": "open legacy tab, mid-24h KPI breach/watch-only/tick-stall, human intervention, pending child cell, insufficient span, corrupt JSONL row, and unreadable policy all fail closed (never false green · 5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-REL-LOOP-STABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 REL-LOOP-STABLE (this PR)",
+      "reason": "Unmanned release loop completes cut -> rehearsal-hard -> preauth-go -> publish -> board-flip -> update-all with 1 pre-signature and 0 extra human interventions (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-REL-LOOP-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 REL-LOOP-STABLE (this PR)",
+      "reason": "Release loop fault paths: read-fail -> auto surgery, write-fail -> auto surgery, concurrent same-version -> single-flight lock + 1 board flip, mid-run restart -> resume without re-running cut/rehearsal + board-flip + update-all (5 seeds · legacy+graph)"
+    },
+    "supervisors/LAND-SMART-MERGE-REGISTRY": {"expect": "green", "greenSince": "2026-12-01 LAND-SMART-MERGE-NOT-REFUSE (this PR)", "reason": "4 hands add entries to the same registry JSON + YAML on a real git repo (H4 reuses H2's key with another value) → DSP predicts 3 at claim · run-doctor overlap notices 2 (H2 · H4 → #101 lands first) · review forecast auto 2 / semantic 1 · land graph: every merge-conflict handed to the smart-merge refresh → auto-merged 3 ⊕ 1 semantic rework case (key renamed → merged) · landed 4 · refusals not handed to smart-merge 0 · churn signal 1 · untouched registry lines byte-identical (5 seeds · legacy+graph)"},
+    "supervisors/REPAIR-LANE": {"expect": "green", "greenSince": "2026-12-01 REPAIR-LANE (this PR)", "reason": "landing-heal repair lane on a real git repo: 4 stale-base PRs (import union with a focused re-run · retired deletion · stale only · generated index) ⊕ 2 registry PRs refused twice ⊕ 1 semantic → 6 repaired by plain push and landed (R2 again after R1) ⊕ 1 rework case to DSP · focused RED ×3 → nothing pushed → unrepairable off the land line · a hand pushing mid-repair is never overwritten · per-tick cap 2·2·1 (5 seeds · legacy+graph)"},
+    "supervisors/REPAIR-THROUGHPUT": {"expect": "green", "greenSince": "2026-12-01 REPAIR-THROUGHPUT (this PR)", "reason": "repair lane throughput on the shipped policy (*/10 · 12 per tick · 6 at once): synthetic 150 queue → pre-sort settles 15 vanished ⊕ 15 semantic without a slot · 120 repaired in 97 min (≈ 74/h vs 6/h) · focused remote only (3 hosts 25 each · HQ 0) · host down → next · all down → transient then repaired · P0 first · churn refusal wakes once (dedupe) and goes first · repaired-waiting over land cap × 3 → guardian alarm"},
+    "supervisors/HQ-MOVE-FEDERATION-REHEARSAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HQ-MOVE-VIA-FEDERATION (this PR)",
+      "reason": "OP-approved Guardian HQ move A->B rehearsal: freeze -> real federationExportYaml + parseWorkspaceConfig -> checksum-verified credentials/ledgers/seat-state/SQLite WAL msg.db transfer -> real federationUp (seats, loops, services) -> parity verify -> old HQ A strictly read-only -> 1 verified rollback B->A with actor-attributed ledger (5 seeds · legacy+graph)"
+    },
+    "supervisors/HQ-MOVE-FEDERATION-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HQ-MOVE-VIA-FEDERATION (this PR)",
+      "reason": "HQ move fail-closed guards: missing actor refused, missing OP decision refused, partial artifact copy fails closed (A stays active, B stays standby), federationUp service-down fails closed, concurrent move lock refused (5 seeds · legacy+graph)"
+    },
+    "supervisors/YAML-RELEASE-CADENCE-CLOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-01 YAML-RELEASE-CADENCE-DEF (this PR)",
+      "reason": "Release graph reads cut/rehearsal/hard-rehearsal(T-4h)/go/auto-surgery/waiver clocks from graphs/policies/release-cadence.yaml; mutating YAML alone shifts runtime clocks (V1) in an isolated universe (V2) and replaces OPS-RULES prose cadence lines (5 seeds · legacy+graph)"
+    },
+    "supervisors/YAML-RELEASE-CADENCE-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 YAML-RELEASE-CADENCE-DEF (this PR)",
+      "reason": "Missing/inverted/security4-waivable/non-data-ledger cadence YAML, dry-run hard rehearsal substitution, and forbidden critical waivers all fail closed (V3 · 5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-MEMORY-BACKFILL-CROWN": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MEMORY-BACKFILL-CROWN (this PR)",
+      "reason": "Crown directive backfill: measures OP/TC/UX/MK memory gaps, ingests all 4 sources (context-bus, crown-bus, crown-directive-mail, claude-op-memory), deduplicates, marks superseded cards, pins only active directives, verifies isolated 5/5 recall with 0 superseded leaks, and writes MEMORY-BACKFILL.md (5 seeds · legacy+graph)"
+    },
+    "supervisors/RES-READY-POOL-LIFECYCLE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RES-READY-POOL (this PR)",
+      "reason": "Ready pool demand up -> ready 3, instant lease (prepWaitMs=0), Pod draining->ready recycle, rail SHA change invalidates & rebakes ready units, 30m idle stops to cold, virtual-clock approved VM reaches pregate host + 2 hand tabs ready within <=10m, 0 secret value leaks (5 seeds · legacy+graph)"
+    },
+    "supervisors/RES-READY-POOL-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RES-READY-POOL (this PR)",
+      "reason": "VM role lint catches missing role/owner/wake/sleep and idle no-work warning, protected VM unauthorized stop fails closed, unapproved/prep-failure/SLA-exceeded VM refused ready with sanitized reason, and hourly cost cap holds over-budget launches (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-HAND-CONTRACT-SPEC": {"expect": "green", "greenSince": "2026-12-01 HAND-CONTRACT-SPEC (this PR)", "reason": "graphs/hands/{hand,hand-event}.schema.json + src/kit/hand/ validator: all 8 synthetic streams (4 terminal statuses × 2 dispositions) pass, usage_limit without resetAt or with bad ISO timestamp is rejected for both dispositions while valid ISO resetAt passes, and capability YAML declaration validates fail-closed with zero provider-name branching (5 seeds · legacy+graph)"},
+    "supervisors/SUP-TC-SUPER-AGENT": {"expect": "green", "greenSince": "2026-12-01 TC-SUPER-AGENT (this PR)", "reason": "TC-SUPER-AGENT pure YAML plugin (levels.start=shadow, 0 agent-specific TS): >=30 TC tech/landing/repair shadow decisions agreement board (>=90%, DSP assigns excluded) + 5 cells -> 5 capsules + 1 death -> 1 reassignment (0 double-commits) + synthetic 1-seat Codex CLI worker lifecycle (5 seeds · legacy+graph)"},
+    "supervisors/SUP-HARNESS-GRAPH-CALL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HARNESS-AS-WORKER (this PR)",
+      "reason": "HARNESS-AS-WORKER (WORKER-UNIFY §6-7 · APGW §6f junction b): synthetic loop agent dispatches v3.3 graph-call via shared spawnHarnessWorker contract (registered as pane-agent), emits ONE CapsuleDoneEvent to TUI/Telegram + effect-window KPI judge, and supports one-door stop (5 seeds · legacy+graph)"
+    },
+    "supervisors/LAND-DECIDE-INCREMENTAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LAND-DECIDE-INCREMENTAL (this PR)",
+      "reason": "250-PR incremental decide cache reuses 247 unchanged PRs and evaluates only 3 dirty PRs (head-changed, main-touched-files, receipt-changed) with decideMs <= 60000ms, and smart-merge push triggers immediate single-PR re-decide flipping graph status from stale merge-conflict to newHead (5 seeds · legacy+graph)"
+    },
+    "supervisors/SUP-HAND-USAGE-WINDOW": {"expect": "green", "greenSince": "2026-12-01 HAND-USAGE-WINDOW (this PR)", "reason": "graphs/policies/hand-usage-window.yaml + src/kit/hand-usage-window: synthetic usage_limit(resetAt=+2h) -> allocation 0 before reset, earliest-reset ordering & overage=0, resume candidate 1 at resetAt (0 duplicates), claimed by another instance -> resume 0, >24h horizon -> reassign (5 seeds · legacy+graph)"}
   }
 }

@@ -14,41 +14,50 @@
 import type { Command } from 'commander';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { getUserConfig } from '../user-config/reader.js';
+import {
+  indexPregateReceiptDirs, readPregateGreenStatus,
+  readPregateReceipt, readPregateRedReceipts,
+} from '../kit/receipt/index.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { readRemoteUrl } from '../git-fs/origin-url.js';
+import { hotFileSets } from '../kit/smart-merge/registry-merge.js';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { userConfigPath } from '../user-config.js';
 import { landingOwner, mayRunLandOps } from '../org/land-authority.js';
 import { defaultRetryHosts, nextHost, tscHostsFor } from '../land-graph/red-receipt.js';
 import { filterRoutable, hostsFor } from '../kit/resource-facts/index.js';
 import * as stageSlots from '../kit/stage-slots/live.js';
-import { landSignalOf } from '../kit/stage-slots/index.js';
+import { landSignalOf, landSmartMergeSignalOf } from '../kit/stage-slots/index.js';
 import type { RefreshResult } from '../land-graph/finisher.js';
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import { gitAt } from '../git-fs/smart-run.js';
 import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { discoverParents, type SmartRefreshResult } from '../kit/smart-merge/smart-refresh.js';
-import { refresh as smartMergeRefresh, refreshSync as smartMergeRefreshSync } from '../kit/smart-merge/api.js';
+import { deletionLines as smartMergeDeletionLines, refresh as smartMergeRefresh, refreshSync as smartMergeRefreshSync } from '../kit/smart-merge/api.js';
 import { autofixPr, redRaw } from '../land-graph/autofix.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { GhGovernorRefusal, liveGhGovernorPolicy, type GhGovernorPolicy } from '../kit/gh-governor/index.js';
 import {
-  applyTriage, headAtOf, headCommitTimes, livePrAgingPolicy, livePrTriagePolicy, TRIAGE_DOMAIN, triageKpi, triageRows,
-  type TriageAct, type TriageEffects, type TriageJob, type TriageKpi, type TriagePr, type TriageRow,
+  applyTriageWithSmartMerge, headAtOf, headCommitTimes, livePrAgingPolicy, livePrTriagePolicy, TRIAGE_DOMAIN, triageKpi, triageRows,
+  type TriageAct, type TriageEffects, type TriageJob, type TriageKpi, type TriagePr, type TriageRow, type TriageSmartMergeSummary,
 } from '../kit/pr-aging/index.js';
 import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner } from '../land-graph/refusal-incident.js';
+import { resolveWriterSeat } from '../kit/writer-seat/index.js';
+import { liveWriterRules } from '../kit/writer-seat/live.js';
 import {
-  assessLocalGitLatest, invalidateOpenPrSnapshot, readOpenPrSnapshot, readPrFromLocalLatest, refreshLocalGitLatest, sleepSync,
+  assessLocalGitLatest, invalidateOpenPrSnapshot, readOpenPrSnapshot, readPrFromLocalLatest, refreshLocalGitLatest, refreshLocalGitLatestAtTickStart, sleepSync,
   type LocalGitRunner, type OpenPrRecord,
 } from '../kit/gh-governor/open-pr-snapshot.js';
 import {
   acquireLock, clearHold, fixFor, focusedCounts, isDocOnly, landHome, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand,
   type BaselineDiff, type Focused, type LandDeps, type Mode, type PrInfo, type Receipt, type RefusalClass, type ReplayRow, type TerraReview,
 } from '../land-graph/land-graph.js';
+import { redecideSinglePr, type IncrementalDecideDeps } from '../land-graph/incremental-decide.js';
 
 interface LandConfig { orgPath?: unknown; repo?: unknown; mode?: unknown; slots?: unknown; cardSeat?: unknown; landCmd?: unknown; authors?: unknown; retryHosts?: unknown }
 /** `land.graph.retryHosts` (tsc-timeout re-runs) · default = the registry's retry hosts (resource facts) · a configured host the
@@ -122,10 +131,17 @@ export function openPrsFromSnapshot(repo: LandRepo, stateRoot: string): OpenPrRe
 interface GhPr { number: number; headRefOid: string; baseRefName: string; isDraft: boolean; state: string; title: string; author?: { login?: string }; files?: Array<{ path: string }>;
   headRefName?: string; isCrossRepository?: boolean; createdAt?: string; updatedAt?: string; body?: string; labels?: Array<{ name: string }> }
 
+// AUTHOR-RESOLVE: every seat pushes under one GitHub login, so `authors[login]` names nobody and every «author» card went to OP.
+// The PR's writer seat is the kit/writer-seat chain (PR body «작성:» → branch rule → DSP) — rules re-read at most once a minute.
+let writerRulesCache: { at: number; rules: ReturnType<typeof liveWriterRules> } | null = null;
+const writerRulesNow = () => {
+  if (!writerRulesCache || Date.now() - writerRulesCache.at > 60_000) writerRulesCache = { at: Date.now(), rules: liveWriterRules() };
+  return writerRulesCache.rules;
+};
 function toPr(p: GhPr, authors: Record<string, string>): PrInfo {
   const login = p.author?.login ?? '';
   return { number: p.number, head: p.headRefOid, base: p.baseRefName, draft: p.isDraft, state: p.state as PrInfo['state'], title: p.title,
-    author: authors[login] ?? 'OP', files: (p.files ?? []).map(f => f.path),
+    author: authors[login] ?? resolveWriterSeat({ pr: { body: p.body ?? null, headRef: p.headRefName ?? null } }, writerRulesNow()).seat, files: (p.files ?? []).map(f => f.path),
     ...(p.headRefName ? { headRef: p.headRefName } : {}), ...(p.isCrossRepository ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}),
     ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}),
     ...(typeof p.body === 'string' ? { body: p.body } : {}), labels: (p.labels ?? []).map(l => l.name) };
@@ -180,49 +196,13 @@ export function resolveLandPrNow(prNumber: number, opts: ResolveLandPrNowOpts): 
   return hit ? toPr(hit as unknown as GhPr, authors) : null;
 }
 
-function receiptDirs(pr: number, kind: 'PREGATE-GREEN' | 'PREGATE-RED' = 'PREGATE-GREEN'): string[] {
-  const root = join(seatState(), 'RES', 'evidence', kind);
-  if (!existsSync(root)) return [];
-  return readdirSync(root).filter(n => n.startsWith(`${pr}-`)).map(n => join(root, n));
-}
 /** LAND-STEWARD RED-RECEIPT: same-head PREGATE-RED receipts, newest first (read as `red` receipts; decide() keeps only focused/tsc-timeout reds). */
 export function redReceipts(dirs: string[], head: string, pr?: number): Receipt[] {
-  return dirs.filter(d => d.split('/').pop()!.includes(`-${head.slice(0, 12)}-`) && existsSync(join(d, 'receipt.json')))
-    .map(d => { try { return { d, m: statSync(join(d, 'receipt.json')).mtimeMs }; } catch { return { d, m: 0 }; } })
-    .sort((a, b) => b.m - a.m).map(x => readReceipt(x.d, { red: true, expectedPr: pr })).filter((r): r is Receipt => !!r && r.head === head);
+  return readPregateRedReceipts(dirs, head, pr, defaultRetryHosts()[0] ?? '');
 }
-interface RawReceipt { pr?: unknown; head?: unknown; host?: unknown; focused?: unknown; rawDir?: unknown; steps?: unknown; rawSha256?: unknown; grade?: unknown; focusedBaseline?: unknown; failure?: unknown; patchId?: unknown }
 /** Receipt layout written by RES pregate.py (light and full): receipt.json with steps[] {name, exit} and rawSha256 {<stage>.raw: sha}. */
 export function readReceipt(dir: string, o: { red?: boolean; expectedPr?: number } = {}): Receipt | null {
-  try {
-    const r = JSON.parse(readFileSync(join(dir, 'receipt.json'), 'utf8')) as RawReceipt;
-    if (typeof r.head !== 'string' || (o.expectedPr !== undefined && r.pr !== o.expectedPr)) return null;
-    const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];
-    const step = steps.find(x => x && x.name === 'focused');
-    const sha = r.rawSha256 && typeof r.rawSha256 === 'object' ? (r.rawSha256 as Record<string, unknown>)['focused.raw'] : undefined;
-    return {
-      dir, head: r.head,
-      // `host` is the ssh alias (minim5 · node-b · gcp1); `actualHost` is the machine hostname and does not resolve over ssh.
-      host: typeof r.host === 'string' && r.host ? r.host : 'minim5',
-      focused: Array.isArray(r.focused) ? r.focused.filter((x): x is string => typeof x === 'string') : [],
-      rawDir: typeof r.rawDir === 'string' ? r.rawDir : '',
-      focusedExit: step && typeof step.exit === 'number' ? step.exit : null,
-      ...(typeof sha === 'string' ? { focusedSha: sha } : {}),
-      ...(typeof r.grade === 'string' ? { grade: r.grade } : {}),
-      ...(focusedBaselineOf(r.focusedBaseline)),
-      ...(typeof r.patchId === 'string' && /^[0-9a-f]{40}$/.test(r.patchId) ? { patchId: r.patchId } : {}),
-      ...(o.red ? { red: { failed: steps.filter(x => x && typeof x.name === 'string' && typeof x.exit === 'number' && x.exit !== 0).map(x => ({ name: x.name as string, exit: x.exit as number })),
-        ...(typeof r.failure === 'string' ? { failure: r.failure } : {}) } } : {}),
-    };
-  } catch { return null; }
-}
-
-/** pregate A244 ③ `focusedBaseline` {mine, onMain, newFailures[]} — only a well-formed record counts. */
-function focusedBaselineOf(v: unknown): { focusedBaseline?: NonNullable<Receipt['focusedBaseline']> } {
-  if (!v || typeof v !== 'object') return {};
-  const o = v as Record<string, unknown>;
-  if (typeof o.mine !== 'number' || typeof o.onMain !== 'number' || !Array.isArray(o.newFailures)) return {};
-  return { focusedBaseline: { mine: o.mine, onMain: o.onMain, newFailures: o.newFailures.map(String) } };
+  return readPregateReceipt(dir, { ...o, defaultHost: defaultRetryHosts()[0] ?? '' });
 }
 
 /** Local copies of focused.raw a receipt dir may carry (seat mirrors: <dir>/focused.raw · raws/ · raw/), then the host temp rawDir. */
@@ -288,9 +268,9 @@ export function readTerraReview(dir: string, pr: number, head: string): TerraRev
   if (!j || typeof j.verdict !== 'string' || j.reviewed !== true || j.invalid === true) return null; // a completed review only
   // The model that actually answered must satisfy the review routing policy (LLM-ROUTE-BY-GUARDIAN: Terra · Claude ACP ·
   // grok fallback — never GLM), not one hardcoded engine: an 11-11 grok-fallback review is a review.
-  const model = String(j.respondedModel ?? j.model ?? '');
-  const { acceptReviewModel } = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
-  if (!acceptReviewModel(model).ok) return null;
+  // REVIEW-ACCEPT-ACP: an alias respondedModel (`opus[1m]`) is judged by the requested route in `model` (`acp:claude/opus`).
+  const { acceptReviewRecord } = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
+  if (!acceptReviewRecord({ respondedModel: j.respondedModel, model: j.model }).ok) return null;
   if (j.headCommit !== head) return null;
   const sec: string[] = [];
   if (typeof j.securityClass === 'string' && j.securityClass) sec.push(`class:${j.securityClass}`);
@@ -372,6 +352,75 @@ export function landToolPath(path: string | undefined, exists: (dir: string) => 
   return front.length ? [...front, ...rest].join(':') : path;
 }
 
+/** Async spawn with a kill timeout — the land command's spawnSync twin (status null on a signal / timeout, like spawnSync).
+ *  Own process group (ssh / remote tsc grandchildren included): timeout → SIGTERM to the group, SIGKILL 30 s later; resolves on
+ *  `exit` (a grandchild holding the pipe can no longer keep the tick lock past the timeout). */
+export function spawnLand(cmd: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number }): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise(resolve => {
+    let stdout = ''; let stderr = ''; let done = false;
+    const ch = spawn(cmd, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const group = (sig: NodeJS.Signals) => { try { if (ch.pid) process.kill(-ch.pid, sig); } catch { try { ch.kill(sig); } catch { /* already gone */ } } };
+    let killT: ReturnType<typeof setTimeout> | undefined;
+    const t = setTimeout(() => { group('SIGTERM'); killT = setTimeout(() => group('SIGKILL'), 30_000); }, o.timeoutMs);
+    const finish = (status: number | null, extra = '') => {
+      if (done) return; done = true; clearTimeout(t); if (killT) clearTimeout(killT);
+      resolve({ status, stdout, stderr: extra ? `${stderr}\n${extra}` : stderr });
+    };
+    ch.stdout?.on('data', b => { stdout += String(b); });
+    ch.stderr?.on('data', b => { stderr += String(b); });
+    ch.on('error', e => finish(null, String(e)));
+    // `exit` first: give the pipes a moment to drain, then resolve even if a grandchild still holds them.
+    ch.on('exit', code => { setTimeout(() => finish(code), 2_000); });
+    ch.on('close', code => finish(code));
+  });
+}
+
+function statMtime(path: string): number {
+  try { return Math.trunc(statSync(path).mtimeMs); } catch { return 0; }
+}
+
+/** LAND-DECIDE-INCREMENTAL: O(1)-per-PR dirty-set dependencies backed by one receipt index and one git diff per tick. */
+export function buildIncrementalDecideDeps(opts: {
+  readonly repoCwd: string;
+  readonly reviewDir: string;
+  readonly greenDirs: (pr: number) => readonly string[];
+  readonly redDirs: (pr: number) => readonly string[];
+  readonly gitRun?: (args: string[]) => { status: number | null; stdout: string };
+}): IncrementalDecideDeps {
+  const runGit = opts.gitRun ?? ((args: string[]) => git(opts.repoCwd, args));
+  let mainShaCached: string | null | undefined;
+  return {
+    mainSha() {
+      if (mainShaCached !== undefined) return mainShaCached;
+      const out = runGit(['rev-parse', '--verify', 'origin/main^{commit}']);
+      const sha = out.status === 0 ? (out.stdout ?? '').trim() : '';
+      mainShaCached = /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+      return mainShaCached;
+    },
+    mainChangedFiles(fromSha, toSha) {
+      if (fromSha === toSha) return new Set<string>();
+      const out = runGit(['diff', '--name-only', `${fromSha}..${toSha}`]);
+      if (out.status !== 0) return null;
+      return new Set((out.stdout ?? '').split('\n').map(s => s.trim()).filter(Boolean));
+    },
+    receiptFingerprint(pr, head) {
+      const h12 = head.slice(0, 12);
+      const g = opts.greenDirs(pr).map(d => `g:${d.split('/').pop()}:${statMtime(join(d, 'receipt.json'))}`);
+      const r = opts.redDirs(pr).map(d => `r:${d.split('/').pop()}:${statMtime(join(d, 'receipt.json'))}`);
+      const rev = statMtime(join(opts.reviewDir, `pr-${pr}-${h12}.json`));
+      const tri = statMtime(join(opts.reviewDir, `triage-${pr}-${h12}.json`));
+      const led = statMtime(join(opts.reviewDir, '..', 'stage-ledger', 'review.jsonl'));
+      return `${g.join(',')}|${r.join(',')}|rev:${rev}|tri:${tri}|led:${led}`;
+    },
+    holdFingerprint(pr, head) {
+      const h12 = head.slice(0, 12);
+      return ['hold', 'jud', 'judb', 'jud3', 'judb-security']
+        .map(pre => `${pre}:${statMtime(join(opts.reviewDir, `${pre}-${pr}-${h12}.json`))}`)
+        .join(',');
+    },
+  };
+}
+
 export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
   const cfg = readConfig();
   const authors = (cfg.authors && typeof cfg.authors === 'object' ? cfg.authors : {}) as Record<string, string>;
@@ -386,6 +435,18 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
   const target = landTarget(cfg);
   const repoCwd = target.root ?? process.cwd();
   let prefetched = false; // this tick's one fetch for the reap loop (prefetchHeads)
+  // LAND-DECIDE-INCREMENTAL: scan PREGATE-GREEN / PREGATE-RED once per tick instead of 2× per PR.
+  let greenIndexMemo: Map<number, string[]> | null = null;
+  let redIndexMemo: Map<number, string[]> | null = null;
+  const indexedReceiptDirs = (pr: number, kind: 'PREGATE-GREEN' | 'PREGATE-RED' = 'PREGATE-GREEN'): string[] => {
+    if (kind === 'PREGATE-GREEN') {
+      greenIndexMemo ??= indexPregateReceiptDirs(seatState(), 'PREGATE-GREEN');
+      return greenIndexMemo.get(pr) ?? [];
+    }
+    redIndexMemo ??= indexPregateReceiptDirs(seatState(), 'PREGATE-RED');
+    return redIndexMemo.get(pr) ?? [];
+  };
+  const reviewDir = join(getElanousConfigDir(), 'review-results');
   // 착지 집사 policy pack (graphs/loop-agents/land-steward/policies.yaml · decision 11-27): only explicit lane pins reorder a
   // land run; no pins (or no pack) → no `order` → tickLand's own landOrder, exactly as before. The pack's `mode` is the
   // steward's live order (stewardDeps), never applied here.
@@ -399,7 +460,19 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     ...(typeof cfg.cardSeat === 'string' ? { cardSeat: cfg.cardSeat } : {}),
     async listPrs() {
       // GH-BUDGET-GOVERNOR ①: the shared snapshot (every page · files from the per-head cache), not a fresh 100-PR read per tick.
-      return (openPrsFromSnapshot(target, this.stateRoot) as unknown as GhPr[]).map(p => toPr(p, authors));
+      const prs = (openPrsFromSnapshot(target, this.stateRoot) as unknown as GhPr[]).map(p => toPr(p, authors));
+      // LOCAL-GIT-LATEST-REFRESH-DEADLOCK ②: refresh the local git latest at tick start on its own cadence (refresh_interval_sec ·
+      // git fetch only, API 0). Before, only a land or a reap prefetch refreshed it, so once it went stale every prNow failed
+      // closed («pr re-read failed») → nothing landed → nothing refreshed it again. Fail-open: prNow still fails closed on its own.
+      const pol = liveGhGovernorPolicy();
+      if (pol && target.root && existsSync(target.root)) {
+        try {
+          refreshLocalGitLatestAtTickStart({ slug: target.slug, cwd: target.root }, {
+            stateRoot: this.stateRoot, repo: target.root, now: Date.now, policy: pol, prNumbers: prs.map(p => p.number),
+          });
+        } catch { /* prNow reads the state and fails closed when it is still stale */ }
+      }
+      return prs;
     },
     async prNow(n) {
       // LATEST-LOCAL-GIT-SOURCE: local git refs + shared open-PR snapshot (0 `gh pr view` calls).
@@ -407,42 +480,53 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     },
     receipt(pr, head) {
       // Several hosts may hold a same-head receipt (…-minim5 · …-node-b): prefer one whose focused raw is still readable locally.
-      const all = receiptDirs(pr).map(d => readReceipt(d, { expectedPr: pr })).filter((r): r is Receipt => !!r);
+      const all = indexedReceiptDirs(pr).map(d => readReceipt(d, { expectedPr: pr })).filter((r): r is Receipt => !!r);
       const rs = all.filter(r => r.head === head && r.dir.split('/').pop()!.startsWith(`${pr}-${head.slice(0, 12)}-`));
       // GREEN same head → GREEN reused by patch-id → RED same head (RED-RECEIPT · decide() keeps only focused / tsc-timeout reds).
       return rs.find(r => localFocusedRaw(r) !== null) ?? rs[0] ?? reuseByPatchId(all, head, p => patchIdOf(repoCwd, p, pr), old => carriesOwnDiff(repoCwd, old, head))
-        ?? redReceipts(receiptDirs(pr, 'PREGATE-RED'), head, pr)[0] ?? null;
+        ?? redReceipts(indexedReceiptDirs(pr, 'PREGATE-RED'), head, pr)[0] ?? null;
     },
     olderReceiptHead(pr, head) {
-      const rs = receiptDirs(pr).map(d => readReceipt(d, { expectedPr: pr })).filter((r): r is Receipt => !!r && r.head !== head);
+      const rs = indexedReceiptDirs(pr).map(d => readReceipt(d, { expectedPr: pr })).filter((r): r is Receipt => !!r && r.head !== head);
       return rs.length ? rs[rs.length - 1]!.head : null;
     },
     focused: r => readFocused(r),
     security(pr, head) {
-      const f = join(getElanousConfigDir(), 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`);
+      const f = join(reviewDir, `pr-${pr}-${head.slice(0, 12)}.json`);
       try {
         const j = JSON.parse(readFileSync(f, 'utf8')) as { findings?: Array<{ category?: string; disposition?: string; title?: string }> };
         return (j.findings ?? []).filter(x => SECURITY4.includes(String(x.category ?? '').toLowerCase()) && !x.disposition).map(x => `${x.category}:${x.title ?? ''}`.slice(0, 80));
       } catch { return []; }
     },
-    terra: (pr, head) => readTerraReview(join(getElanousConfigDir(), 'review-results'), pr, head),
-    judHold: (pr, head) => readJudHold(join(getElanousConfigDir(), 'review-results'), pr, head),
+    terra: (pr, head) => readTerraReview(reviewDir, pr, head),
+    judHold: (pr, head) => readJudHold(reviewDir, pr, head),
     baselineDiff(pr, head) {
       const days = [0, 1, 2].map(k => join(seatState(), 'OP', 'evidence', ymd(new Date(Date.now() - k * 86_400_000)), `nd${pr}`));
-      const own = [...receiptDirs(pr), ...receiptDirs(pr, 'PREGATE-RED')].filter(d => d.split('/').pop()!.startsWith(`${pr}-${head.slice(0, 12)}-`));
+      const own = [...indexedReceiptDirs(pr), ...indexedReceiptDirs(pr, 'PREGATE-RED')].filter(d => d.split('/').pop()!.startsWith(`${pr}-${head.slice(0, 12)}-`));
       return findBaselineDiff([...own, ...days], head);
     },
+    incremental: buildIncrementalDecideDeps({
+      repoCwd,
+      reviewDir,
+      greenDirs: pr => indexedReceiptDirs(pr, 'PREGATE-GREEN'),
+      redDirs: pr => indexedReceiptDirs(pr, 'PREGATE-RED'),
+    }),
     async land(pr, r, why, ctx) {
       const e = join(seatState(), 'OP', 'evidence', ymd(new Date())); mkdirSync(e, { recursive: true });
       const extra = join(e, `land-graph-extra-${pr.number}.json`);
       const focused: Focused = ctx?.lane === 'L0-doc-only' ? 'unreadable' : this.focused(r);
       writeFileSync(extra, JSON.stringify(landExtra(pr, r, why, focused, ctx ?? {})));
       const cmd = typeof cfg.landCmd === 'string' ? cfg.landCmd : join(seatState(), 'OP', 'tools', 'op-direct-land-v2.sh');
-      const out = spawnSync('zsh', [cmd, String(pr.number), pr.head, `land-graph 착지 · ${why}`, extra],
-        { encoding: 'utf8', cwd: repoCwd, env: { ...process.env, PATH: landToolPath(process.env.PATH), ...(target.slug ? { GH_REPO: target.slug } : {}), ...ratchetEnv(laneHosts, landN++),
-          // TSC-TIMEOUT: an unmeasured land-time tsc retries on the next host of the rotation (minim5 first, as before).
-          LAND_TSC_HOSTS: tscHostsFor(ctx?.tscAttempt ?? 0, retryHosts(cfg, hostsFor('tsc')[0])) }, timeout: 40 * 60_000 }); // Source: v2 preflight ≤ ~30 min on the first registry tsc host.
-      const text = `${out.stdout ?? ''}\n${out.stderr ?? ''}`;
+      // LAND-TICK-CEILING: async — the tick runs its reserved lands in parallel (spawnSync blocked the event loop: one at a time).
+      // LAND-TSC-ON-LANE (12-01 23:4x 실측: cap 8 → 41 by the lane room, yet every land's tsc preflight went to the registry's
+      // first tsc host (load 20 on 18 cores) while the lane spread only the ratchet): the land's tsc runs first on the same
+      // lane host the guardian opened for its ratchet (measured room), then the usual rotation.
+      const rEnv = ratchetEnv(laneHosts, landN++);
+      const out = await spawnLand('zsh', [cmd, String(pr.number), pr.head, `land-graph 착지 · ${why}`, extra],
+        { cwd: repoCwd, env: { ...process.env, PATH: landToolPath(process.env.PATH), ...(target.slug ? { GH_REPO: target.slug } : {}), ...rEnv,
+          // TSC-TIMEOUT: an unmeasured land-time tsc retries on the next host of the rotation.
+          LAND_TSC_HOSTS: tscHostsFor(ctx?.tscAttempt ?? 0, retryHosts(cfg, landTscFirstHost(rEnv, hostsFor('tsc')))) }, timeoutMs: 40 * 60_000 }); // Source: v2 preflight ≤ ~30 min on one tsc host.
+      const text = `${out.stdout}\n${out.stderr}`;
       appendFileSync(join(e, `land-graph-${pr.number}.log`), text);
       if (out.status === 0) {
         invalidateOpenPrSnapshot(this.stateRoot, { slug: target.slug }); // the open set changed
@@ -458,6 +542,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       }
       return { rc: out.status ?? 99, text };
     },
+    landStaggerMs: 10_000, // Source: one `git fetch origin main` in the shared checkout ≈ 5–10 s (12-01 seats/OP)
     staleRevert(pr) {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { detectStaleBaseRevert, parseDeclaredRemovals } = require('../land-guard/stale-base-revert.js') as typeof import('../land-guard/stale-base-revert.js');
@@ -487,8 +572,15 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     },
     finisher: finisherDeps(target, repoCwd, retryHosts(cfg)),
     smartMerge: smartMergeDeps(target),
+    // LAND-SMART-MERGE-NOT-REFUSE ③④: the overlap record's actual / land rows (kit/feature-overlap/hot-record).
+    hotFiles: () => hotFileSets(repoCwd),
     stageSignal(res, newRows, tickStart) {
       stageSlots.recordStageSignal(landSignalOf(res, newRows, slots, tickStart, new Date()));
+    },
+    stageSmartMergeSignal(res, outcomes, ledger) {
+      const waiting = res.decisions.filter(x => x.action === 'wait' && !x.cls && /^slots \d+ full$/u.test(x.why)).length;
+      const sig = landSmartMergeSignalOf(outcomes, ledger, waiting, slots, new Date());
+      if (sig) stageSlots.recordStageSignal(sig);
     },
     baseMerged(pr) {
       // The base branch's own PR merged → the stack's lower layer is in main.
@@ -499,6 +591,15 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       const out = ghRun(['pr', 'edit', String(pr.number), '--base', 'main'], target);
       if (out.ok) invalidateOpenPrSnapshot(this.stateRoot, { slug: target.slug });
       return out.ok ? { ok: true } : { ok: false, why: out.stderr.toString('utf8').trim().slice(0, 160) };
+    },
+    refreshLatest(prs) {
+      // Only where local-git-latest is in use (state written once): an absent state keeps prNow's snapshot fallback.
+      const pol = liveGhGovernorPolicy();
+      if (!pol || !target.root || !existsSync(target.root)) return;
+      if (assessLocalGitLatest(this.stateRoot, { slug: target.slug, cwd: target.root }, pol, Date.now()).state === null) return;
+      refreshLocalGitLatest({ slug: target.slug, cwd: target.root }, {
+        stateRoot: this.stateRoot, repo: target.root, now: Date.now, policy: pol, prNumbers: prs.map(p => p.number),
+      });
     },
     prefetchHeads(prs) {
       const pol = liveGhGovernorPolicy();
@@ -521,7 +622,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     // PR-ZOMBIE-AGING (graphs/policies/pr-aging.yaml): head age from the local head commit (no fetch) · conflict from RED steps.
     prAging: livePrAgingPolicy(),
     headTimes: heads => headCommitTimes(repoCwd, heads),
-    redSteps: (pr, head) => [...new Set(redReceipts(receiptDirs(pr, 'PREGATE-RED'), head, pr).flatMap(r => (r.red?.failed ?? []).map(f => f.name)))],
+    redSteps: (pr, head) => [...new Set(redReceipts(indexedReceiptDirs(pr, 'PREGATE-RED'), head, pr).flatMap(r => (r.red?.failed ?? []).map(f => f.name)))],
     toDraft(pr) {
       const out = ghRun(['pr', 'ready', String(pr.number), '--undo'], target);
       if (out.ok) invalidateOpenPrSnapshot(this.stateRoot, { slug: target.slug });
@@ -569,7 +670,7 @@ export function reuseByPatchId(receipts: readonly Receipt[], head: string, pidOf
 // ── LAND-CELL-LINK adapters ──────────────────────────────────────────────────────────────────────────────────
 
 /** Cell of the release in play (`release.graph.version`) · attach = the `checklist evidence add` store call. Checklist read once per tick. */
-export function cellLinkDeps(): Pick<LandDeps, 'cellLink' | 'attachCell'> {
+export function cellLinkDeps(): Pick<LandDeps, 'cellLink' | 'attachCell' | 'cellSeats'> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
   const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
@@ -586,6 +687,12 @@ export function cellLinkDeps(): Pick<LandDeps, 'cellLink' | 'attachCell'> {
   };
   return {
     cellLink(pr) { const c = current(); return c && c.items.length ? matchCell(pr, c.items) : undefined; },
+    // AUTHOR-RESOLVE: the refusal owner after the PR's own writer line / branch — the matched cell's writer, then its owner
+    cellSeats(pr) {
+      const c = current(); if (!c || !c.items.length) return null;
+      const m = matchCell(pr, c.items); const item = m ? c.items.find(i => i.id === m.id) : undefined;
+      return item ? { writer: item.writer?.seat ?? null, owner: item.owner ?? null } : null;
+    },
     attachCell(cell, pr) {
       const c = current(); if (!c) return { ok: false, why: 'no current board (release/current-board.json · release.graph.version)' };
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -686,6 +793,44 @@ export function smartMergeDeps(target: LandRepo): NonNullable<LandDeps['smartMer
  * (enqueue-ratchet-preflight.sh LAND_RATCHET_HOST) and falls back to the next distinct lane host (LAND_RATCHET_FALLBACK) when
  * the bundle copy fails · no lane host = the script's own default. Pure.
  */
+/** REPAIR-THROUGHPUT ②: the hosts that run the repair lane's focused tests this tick — the route purpose's routable hosts (the HQ host
+ *  never: kit/resource-facts eligibility) probed once (load ÷ ncpu) and kept only under the guardian's scale_headroom, least busy
+ *  first. Empty → every repair that needs focused tests is transient this tick (never a local run). */
+export function repairFocusedHosts(purpose: string): string[] {
+  try {
+    const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
+    if (!rf.isRoutePurpose(purpose)) return [];
+    const { gp } = require('../guardian-agent/def.js') as typeof import('../guardian-agent/def.js');
+    const headroom = gp('scale_headroom');
+    return rf.pickHost(purpose).ranked.filter(h => h.ratio < headroom).map(h => h.host);
+  } catch { return []; }
+}
+/** REPAIR-THROUGHPUT ③ order: the PRs named by open P0 cells of every release whose cut is still ahead (the release checklist). */
+export function rosterP0Prs(now: Date): Set<number> {
+  const out = new Set<number>();
+  try {
+    const { releaseLedgerRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    const fs = require('../release-loop/feature-store.js') as typeof import('../release-loop/feature-store.js');
+    const ck = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+    const { checklistEvidencePrRefs } = require('./release-checklist-read-cli.js') as typeof import('./release-checklist-read-cli.js');
+    const root = releaseLedgerRoot();
+    for (const s of fs.readSchedules(root)) {
+      if (!/^\d+\.\d+\.\d+$/.test(s.version) || !(Date.parse(s.cutAt) > now.getTime())) continue;
+      for (const item of ck.listChecklist(s.version, root).items) {
+        if (item.priority !== 'P0' || item.status === 'green' || item.status === 'done') continue;
+        for (const ref of checklistEvidencePrRefs(item.evidence ?? '').prRefs) { const n = Number(ref); if (Number.isInteger(n) && n > 0) out.add(n); }
+      }
+    }
+  } catch { /* the roster unreadable → no P0 order this tick */ }
+  return out;
+}
+/** LAND-TSC-ON-LANE: the first tsc host of one land = its lane (ratchet) host when the registry routes tsc there, else the
+ *  registry's first tsc host (no lane · a lane host not routable for tsc). */
+export function landTscFirstHost(rEnv: { LAND_RATCHET_HOST?: string }, tscHosts: readonly string[]): string | undefined {
+  const lane = rEnv.LAND_RATCHET_HOST;
+  return lane && tscHosts.includes(lane) ? lane : tscHosts[0];
+}
+
 export function ratchetEnv(hosts: readonly string[], n: number): { LAND_RATCHET_HOST?: string; LAND_RATCHET_FALLBACK?: string } {
   if (!hosts.length) return {};
   const host = hosts[n % hosts.length]!;
@@ -824,7 +969,7 @@ export function synthPrs(): { prs: PrInfo[]; receipts: Record<number, Receipt>; 
 // folders read once, the land ledger and holds, the current board's cells. Observation = <stateRoot>/land-graph/pr-triage.json.
 
 const triageFile = (stateRoot: string): string => join(landHome(stateRoot), 'pr-triage.json');
-interface TriageFileBody { at: string; phase: 'count' | 'run'; kpi: TriageKpi; jobs: Record<string, TriageJob>; rows?: TriageRow[]; acts?: TriageAct[]; incidents?: { opened: readonly string[]; open: number } | null }
+interface TriageFileBody { at: string; phase: 'count' | 'run'; kpi: TriageKpi; jobs: Record<string, TriageJob>; rows?: TriageRow[]; acts?: TriageAct[]; incidents?: { opened: readonly string[]; open: number } | null; smartMerge?: TriageSmartMergeSummary }
 function readTriageJobs(stateRoot: string): Record<string, TriageJob> {
   try { const j = JSON.parse(readFileSync(triageFile(stateRoot), 'utf8')) as Partial<TriageFileBody>; return j.jobs && typeof j.jobs === 'object' ? j.jobs : {}; } catch { return {}; }
 }
@@ -836,26 +981,11 @@ function writeTriageFile(stateRoot: string, body: TriageFileBody): void {
 
 /** Receipt folders of one kind indexed by PR number (one readdir for the whole run · names `<PR>-<head12>-<host>`). */
 function receiptIndex(seatRoot: string, kind: 'PREGATE-GREEN' | 'PREGATE-RED'): Map<number, string[]> {
-  const root = join(seatRoot, 'RES', 'evidence', kind);
-  const out = new Map<number, string[]>();
-  if (!existsSync(root)) return out;
-  for (const n of readdirSync(root)) {
-    const pr = Number(n.split('-')[0]);
-    if (Number.isInteger(pr) && pr > 0) out.set(pr, [...(out.get(pr) ?? []), join(root, n)]);
-  }
-  return out;
+  return indexPregateReceiptDirs(seatRoot, kind);
 }
 /** SUMMARY.json status of a same-head GREEN receipt whose receipt.json names this PR and head · null = none. */
 export function greenStatusOf(dirs: readonly string[], pr: number, head: string): string | null {
-  for (const d of dirs) {
-    if (!d.split('/').pop()!.startsWith(`${pr}-${head.slice(0, 12)}-`)) continue;
-    const r = readReceipt(d, { expectedPr: pr });
-    if (!r || r.head !== head) continue;
-    for (const f of ['SUMMARY.json', 'receipt.json']) {
-      try { const st = (JSON.parse(readFileSync(join(d, f), 'utf8')) as { status?: unknown }).status; if (typeof st === 'string' && st) return st; } catch { /* next file */ }
-    }
-  }
-  return null;
+  return readPregateGreenStatus(dirs, pr, head, defaultRetryHosts()[0] ?? '');
 }
 export type TriageCellOf = (pr: PrInfo) => { id: string; status: string } | null | undefined;
 /** The PR's cell among these board items with its status · null = no cell · no items (no board / unreadable) = undefined: never closes. */
@@ -914,7 +1044,7 @@ function triageEffects(d: LandDeps, prs: readonly PrInfo[], now: Date): TriageEf
       const p = d.incident;
       if (!p) return null;
       const refusals = rows.map(r => {
-        const info = pr(r.pr); const cls = r.incident ?? 'merge-conflict'; const owner = resolveOwner(info, p);
+        const info = pr(r.pr); const cls = r.incident ?? 'merge-conflict'; const owner = resolveOwner(info, p, (() => { try { return d.cellSeats?.(info) ?? null; } catch { return null; } })());
         const fix = p.fix[cls] ? fillFix(p.fix[cls]!, r.pr, r.head, r.why) : fixFor(cls as RefusalClass, info, r.why).fix;
         return { pr: r.pr, head: r.head, cls, title: info.title, fix, owner, coordinator: coordinatorOf(owner.seat, p) };
       });
@@ -922,6 +1052,48 @@ function triageEffects(d: LandDeps, prs: readonly PrInfo[], now: Date): TriageEf
         openPrs: new Map(prs.map(x => [x.number, x.head] as const)), stillBlocked: new Set(rows.map(r => r.pr)),
         post: (to, body, o) => d.post(to, body, { kind: 'request', ...o }) });
       return { opened: t.opened, open: t.open };
+    },
+    async smartMergeRefresh(r) {
+      const info = pr(r.pr);
+      if (info.crossRepo) return { result: 'busy', why: 'cross-repo PR (skipped)' };
+      if (!info.headRef) return { result: 'error', why: 'missing headRef on PR' };
+      const llm = (() => {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          return (require('../kit/smart-merge/llm.js') as typeof import('../kit/smart-merge/llm.js')).defaultSmartMergeLlm();
+        } catch {
+          return undefined;
+        }
+      })();
+      return smartMergeRefresh({
+        repo: repoCwd,
+        pr: info.number,
+        branch: info.headRef,
+        head: info.head,
+        mainRef: 'origin/main',
+        lockDir: smartMergeLockDir(),
+        ...(llm ? { llm } : {}),
+        caller: 'pr-triage',
+      });
+    },
+    appendDeletionLines(r) {
+      const info = pr(r.pr);
+      const v = smartMergeDeletionLines(repoCwd, { mainRef: 'origin/main', head: info.head, body: info.body ?? '' });
+      const existing = info.body ?? '';
+      const toAppend = v.lines.filter(line => !existing.includes(line));
+      if (!toAppend.length) return { ok: v.ok, appended: [], genuine: v.genuine.length };
+      const nextBody = `${existing.trimEnd()}\n\n${toAppend.join('\n')}\n`;
+      const tmp = join(d.stateRoot, 'land-graph', `triage-body-${info.number}-${Date.now()}.md`);
+      mkdirSync(dirname(tmp), { recursive: true });
+      writeFileSync(tmp, nextBody, 'utf8');
+      try {
+        const out = ghRun(['pr', 'edit', String(info.number), '--body-file', tmp], target);
+        if (!out.ok) return { ok: false, appended: [], genuine: v.genuine.length, why: out.stderr.toString('utf8').trim().slice(0, 160) };
+        invalidateOpenPrSnapshot(d.stateRoot, { slug: target.slug });
+        return { ok: v.ok, appended: toAppend, genuine: v.genuine.length };
+      } finally {
+        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      }
     },
   };
 }
@@ -948,11 +1120,12 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     const today = new Date().toISOString().slice(0, 10);
     // 11-29 «ready 19» read as landable — ready = landable now · gate-refused = receipt gates pass but a sticky refusal binds ·
     // incidents = INCIDENT-ONE-OWNER-CLOCK cases (open · overdue · owner action inside the clock).
-    const lt = (() => { try { return JSON.parse(readFileSync(join(landHome(d.stateRoot), 'last-tick.json'), 'utf8')) as { ready?: number; gateRefused?: number; incidents?: { open: number; overdue: number; ownerActedRatio: number | null; acted: number; expired: number } }; } catch { return {}; } })();
+    const lt = (() => { try { return JSON.parse(readFileSync(join(landHome(d.stateRoot), 'last-tick.json'), 'utf8')) as { ready?: number; gateRefused?: number; orderBasis?: string; incidents?: { open: number; overdue: number; ownerActedRatio: number | null; acted: number; expired: number } }; } catch { return {}; } })();
     const v = { mode: d.mode, slots: d.slots, holds: readHolds(d.stateRoot), landedToday: rows.filter(r => r.event === 'landed' && r.at.startsWith(today)).map(r => r.pr), latest: [...latest.values()],
-      ready: lt.ready ?? null, gateRefused: lt.gateRefused ?? null, incidents: lt.incidents ?? null };
+      ready: lt.ready ?? null, gateRefused: lt.gateRefused ?? null, orderBasis: lt.orderBasis ?? null, incidents: lt.incidents ?? null };
     const inc = v.incidents;
     emit(v, !!o.json, () => [`land graph · mode ${v.mode} · slots ${v.slots} · landed today ${v.landedToday.length} · ready ${v.ready ?? '?'} · gate-refused ${v.gateRefused ?? '?'}`,
+      ...(v.orderBasis ? [v.orderBasis] : []),
       ...(inc ? [`incidents · open ${inc.open} · overdue ${inc.overdue} · owner action ≤ clock ${inc.ownerActedRatio === null ? '-' : `${Math.round(inc.ownerActedRatio * 100)}%`} (${inc.acted}/${inc.acted + inc.expired})`] : []),
       ...Object.entries(v.holds).map(([pr, h]) => `HOLD #${pr} · ${h.reason} (${h.by})`),
       ...v.latest.map(r => `#${r.pr} @${r.head.slice(0, 12)} ${r.event === 'decision' ? r.action : r.event}${r.cls ? ` ${r.cls}` : ''} · ${r.why ?? ''}`)].join('\n'));
@@ -961,7 +1134,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     .option('--reap', 'list open >24h PRs whose whole diff is already in main (dry run)').option('--apply', 'with --reap: close them with a comment')
     .action((o: { json?: boolean; reap?: boolean; apply?: boolean }) => handle(async () => {
     const res = await tickLand({ ...deps(), dry: true, ...(o.reap ? { reap: o.apply ? 'apply' as const : 'dry' as const } : {}) });
-    emit(res, !!o.json, () => [`plan · mode ${res.mode} · ready ${res.ready ?? 0} · gate-refused ${res.gateRefused ?? 0}${res.error ? ` · ${res.error}` : ''}`, ...res.decisions.map(x => `#${x.pr} ${x.action}${x.cls ? ` ${x.cls}` : ''} · ${x.why}`),
+    emit(res, !!o.json, () => [`plan · mode ${res.mode} · ready ${res.ready ?? 0} · gate-refused ${res.gateRefused ?? 0}${res.error ? ` · ${res.error}` : ''}`, ...(res.orderBasis ? [res.orderBasis] : []), ...res.decisions.map(x => `#${x.pr} ${x.action}${x.cls ? ` ${x.cls}` : ''} · ${x.why}`),
       ...(res.finisher ?? []).map(f => `finisher #${f.pr} @${f.head.slice(0, 12)} ${f.kind} ${f.state} · ${f.why}`),
       ...(res.autofixPerHour !== undefined ? [`KPI autofix/h ${res.autofixPerHour}`] : []),
       ...(res.stale ?? []).map(s => `stale #${s.pr} ${s.ageH}h · ${s.reason}`),
@@ -1031,18 +1204,100 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     try {
       const { prs, inputs } = await triageInputs(d);
       const rows = triageRows(inputs, pol, now.getTime());
-      const r = applyTriage(rows, pol, triageEffects(d, prs, now), readTriageJobs(d.stateRoot), now);
+      const r = await applyTriageWithSmartMerge(rows, pol, triageEffects(d, prs, now), readTriageJobs(d.stateRoot), now);
       const kpi = triageKpi(inputs, pol, now.getTime(), { readied: r.acts.filter(a => a.state === 'readied').map(a => a.pr), closed: r.acts.filter(a => a.state === 'closed').map(a => a.pr) });
-      writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'run', kpi, jobs: r.jobs, rows, acts: r.acts, incidents: r.incidents });
+      writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'run', kpi, jobs: r.jobs, rows, acts: r.acts, incidents: r.incidents, smartMerge: r.smartMerge });
       const log = r.acts.filter(a => a.state !== 'running' && a.state !== 'launched-before').map(a => JSON.stringify({ at: now.toISOString(), ...a }));
       if (log.length) appendFileSync(join(landHome(d.stateRoot), 'pr-triage.jsonl'), `${log.join('\n')}\n`);
       const counts: Record<string, number> = {};
       for (const x of rows) counts[x.cls] = (counts[x.cls] ?? 0) + 1;
-      emit({ outcome: 'ok', kpi, counts, acts: r.acts, incidents: r.incidents }, !!o.json, () => [
-        `triage run · ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' · ')} · KPI green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs}`,
+      emit({ outcome: 'ok', kpi, counts, acts: r.acts, incidents: r.incidents, smartMerge: r.smartMerge }, !!o.json, () => [
+        `triage run · ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(' · ')} · smart-merge ${r.smartMerge.resolved}/${r.smartMerge.attempted} (del+${r.smartMerge.deletionLinesAppended} · esc ${r.smartMerge.escalated}) · KPI green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs}`,
         ...r.acts.map(a => `#${a.pr} @${a.head.slice(0, 12)} ${a.cls} ${a.state} · ${a.why}`)].join('\n'));
     } finally { release(); }
   }));
+  // REPAIR-LANE (landing-heal · 대표 12-01 08:5x «수리 레인 · 새너타이징»): repeated churn refusals · triage class c · stale base →
+  // one repair per PR in an isolated worktree (kit/smart-merge repair-lane.ts) · plain push · rework case · board. Live from the first tick.
+  // REPAIR-THROUGHPUT (대표 12-01 10:2x «틱당 상한은 당연히 올려야 · 틱을 올리고 처리 속도를 올릴 방안을 같이»): ③ the whole queue is
+  // pre-sorted with `git merge-tree` (vanished · mechanical · semantic · normal) · ② up to repair_lane.parallel repairs at once, each a
+  // child process (`land repair one`) with its own worktree · the focused tests on a remote host under the guardian headroom
+  // (kit/resource-facts route · gate-remote mirror) — the HQ host only merges and pushes · ⑤ the board's downstream line.
+  const repair = land.command('repair').description('Repair lane — bring repeatedly refused / stale PRs onto main by policy (landing-heal)');
+  repair.command('run').option('--json').action((o: { json?: boolean }) => handle(async () => {
+      const seat = process.env.ELANOUS_TRACK ?? landingOwner();
+      if (!mayRunLandOps(seat)) throw new Error(`seat ${seat} may not run land ops (the repair lane pushes to PR branches)`);
+      const rl = require('../kit/smart-merge/repair-lane.js') as typeof import('../kit/smart-merge/repair-lane.js');
+      const policy = rl.loadRepairPolicy();
+      if (!policy) throw new Error('repair-lane policy unreadable (src/kit/smart-merge/policy.yaml repair_lane:)');
+      const { repairRun } = require('../land-graph/repair-run.js') as typeof import('../land-graph/repair-run.js');
+      const d = deps(); const now = d.now();
+      const cfg = readConfig(); const target = landTarget(cfg); const repo = target.root ?? process.cwd();
+      const release = acquireLock(d.stateRoot, now.getTime(), undefined, 'repair-lane.lock');
+      if (!release) { emit({ outcome: 'ok', skipped: 'another repair run holds the lock' }, !!o.json, () => 'repair run: another run holds the lock'); return; }
+      try {
+        const g = gitAt(repo, { timeoutMs: 60_000 });
+        g(['fetch', '-q', 'origin', 'main']);
+        const main = g(['rev-parse', '--verify', 'origin/main^{commit}']).stdout.trim();
+        const hosts = repairFocusedHosts(policy.focusedRoute);
+        const r = await repairRun({ stateRoot: d.stateRoot, now, prs: await d.listPrs(), policy, incident: d.incident ?? null,
+          behind: head => { const c = g(['rev-list', '--count', `${head}..origin/main`]); const n = Number(c.stdout.trim()); return c.status === 0 && Number.isFinite(n) ? n : null; },
+          classify: (t, semanticOnHead) => {
+            // the head must be local for merge-tree — the land graph's prefetch usually has it; fetch only a missing one
+            if (g(['cat-file', '-e', `${t.head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `+refs/heads/${t.branch}:refs/remotes/origin/${t.branch}`]);
+            return main ? rl.classifyTarget(g, { head: t.head, main, policy, semanticOnHead }) : { cls: 'normal', why: 'origin/main unreadable' };
+          },
+          p0: () => rosterP0Prs(now),
+          landCap: () => stageSlots.liveLandSlots()?.cap ?? null,
+          repair: async (t, i) => {
+            const { elanousInvocation } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
+            const inv = elanousInvocation(['land', 'repair', 'one', String(t.pr), '--head', t.head, '--branch', t.branch, '--class', t.cls ?? 'normal', '--hosts', rl.hostOrderFor(hosts, i).join(',') || '-'], { cwd: repo });
+            const out = await spawnLand(inv.command, inv.args, { cwd: repo, env: inv.env, timeoutMs: 15 * 60_000 }); // Source: worktree merge ⊕ remote focused ≤ ~10 min (gate-remote slot wait 600 s)
+            try { return JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '') as import('../kit/smart-merge/repair-lane.js').RepairOutcome; }
+            catch { return { pr: t.pr, head: t.head, result: out.status === null ? 'transient' : 'failed', why: `repair child rc ${out.status}: ${(out.stderr || out.stdout).trim().slice(-300)}` }; }
+          },
+          post: (to, body, opts) => d.post(to, body, opts) });
+        emit(r, !!o.json, () => [rl.repairLaneLine(r.board), `pre-sort ${Object.entries(r.byClass).map(([k, v]) => `${k} ${v}`).join(' · ')} · focused hosts ${hosts.join(',') || 'none'}${r.landAlarm ? ' · ⚠ 착지 슬롯 대기 초과 → GUARDIAN' : ''}`,
+          ...r.outcomes.map(x => `#${x.pr} @${x.head.slice(0, 12)} ${x.result} · ${x.why.split('\n')[0]}`)].join('\n'));
+      } finally { release(); }
+    }));
+  // One repair in its own process (the run's parallel worker) — prints one RepairOutcome JSON line. The HQ host merges and pushes;
+  // the focused tests go to --hosts in order (busy / down → the next · none → transient, never a local run).
+  repair.command('one <pr>').requiredOption('--head <sha>').requiredOption('--branch <name>').requiredOption('--class <cls>').requiredOption('--hosts <list>')
+    .action((pr: string, o: { head: string; branch: string; class: string; hosts: string }) => handle(async () => {
+      const seat = process.env.ELANOUS_TRACK ?? landingOwner();
+      if (!mayRunLandOps(seat)) throw new Error(`seat ${seat} may not run land ops (the repair lane pushes to PR branches)`);
+      const rl = require('../kit/smart-merge/repair-lane.js') as typeof import('../kit/smart-merge/repair-lane.js');
+      const policy = rl.loadRepairPolicy();
+      if (!policy) throw new Error('repair-lane policy unreadable (src/kit/smart-merge/policy.yaml repair_lane:)');
+      const cfg = readConfig(); const target = landTarget(cfg); const repo = target.root ?? process.cwd();
+      const exec = (argv: readonly string[], cwd: string) => {
+        const r = spawnSync(argv[0]!, argv.slice(1), { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
+        return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+      };
+      const gr = require('../self-implement/gate-remote.js') as typeof import('../self-implement/gate-remote.js');
+      const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
+      const focused = rl.remoteFocused(o.hosts === '-' ? [] : o.hosts.split(',').filter(Boolean), (host, wt, head, files) => {
+        const r = gr.runOnRemote({ repo: wt, host, mirror: settings.mirror, commit: head, argv: ['bun', 'test', ...files], hostCap: gr.gateRemoteHostCap(settings, host), timeoutMs: 10 * 60_000 });
+        return r.kind === 'ran' ? { kind: 'ran', ok: r.rc === 0, out: `${r.stdout.toString('utf8')}${r.stderr.toString('utf8')}` } : { kind: r.kind, why: r.kind === 'busy' ? `busy ${r.occupied ?? '?'}` : r.reason };
+      });
+      const n = Number(pr);
+      const out = rl.repairPr({ repo, pr: n, head: o.head, branch: o.branch, lockDir: smartMergeLockDir(),
+        stillOpen: () => { try { return resolveLandPrNow(n, { repo: target, stateRoot: effectiveInstanceRoot() })?.state === 'OPEN'; } catch { return false; } } },
+        policy, { exec, focused }, o.class === 'mechanical');
+      // LAND-DECIDE-INCREMENTAL: immediately re-decide this PR after a repair push so graph status reflects the new head right away.
+      if (out.result === 'repaired' && out.newHead) {
+        try {
+          const stateRoot = effectiveInstanceRoot();
+          invalidateOpenPrSnapshot(stateRoot, { slug: target.slug });
+          const cur = resolveLandPrNow(n, { repo: target, stateRoot });
+          const prInfo: PrInfo = cur
+            ? { ...cur, head: out.newHead }
+            : { number: n, head: out.newHead, base: 'main', draft: false, state: 'OPEN', title: `#${n}`, author: '', files: [], headRef: o.branch };
+          redecideSinglePr(deps(), prInfo, { trigger: 'repair-push' });
+        } catch { /* fail-open: repair outcome JSON still stands; next tick picks up the new head */ }
+      }
+      process.stdout.write(`${JSON.stringify(out)}\n`);
+    }));
   // SMART-MERGE capsule / hand entry: rebuild-or-merge one PR onto main with the full ladder (rerere → structural → LLM).
   land.command('smart-merge <pr>').description('Bring a PR branch onto main: stack rebuild after a squash or main merge · conflict ladder · revert guard · plain push')
     .option('--head <sha>', 'expected PR head (default: the PR\'s current head from gh)').option('--branch <name>', 'PR head branch (default: from gh)')
@@ -1076,7 +1331,22 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
         } catch { return null; }
       })();
       const r = await smartMergeRefresh({ ...input, ...(llm ? { llm } : {}), ...(feature ? { feature } : {}), caller: o.llm ? 'land-graph-capsule' : 'eln-land-smart-merge' });
-      console.log(o.json ? JSON.stringify(r) : `smart-merge #${pr} ${r.result}${'newHead' in r ? ` → ${r.newHead.slice(0, 12)}` : ''}${'why' in r ? ` · ${r.why}` : ''}${'card' in r ? `\n${r.card}` : ''}`);
+      // LAND-DECIDE-INCREMENTAL: immediately re-decide this PR after a smart-merge push so `eln land graph status` updates to the new head without waiting for a full tick.
+      let redecided: ReturnType<typeof redecideSinglePr> | null = null;
+      if (!o.dry && (r.result === 'merged' || r.result === 'rebuilt') && 'newHead' in r && r.newHead) {
+        try {
+          const stateRoot = effectiveInstanceRoot();
+          invalidateOpenPrSnapshot(stateRoot, { slug: target.slug });
+          const cur = resolveLandPrNow(Number(pr), { repo: target, stateRoot });
+          const prInfo: PrInfo = cur
+            ? { ...cur, head: r.newHead }
+            : { number: Number(pr), head: r.newHead, base: 'main', draft: false, state: 'OPEN', title: `#${pr}`, author: '', files: [], headRef: branch };
+          redecided = redecideSinglePr(deps(), prInfo, { trigger: o.llm ? 'smart-merge-llm-push' : 'smart-merge-push' });
+        } catch { /* fail-open: push already succeeded; next tick still sees the new head */ }
+      }
+      console.log(o.json
+        ? JSON.stringify(redecided ? { ...r, redecided } : r)
+        : `smart-merge #${pr} ${r.result}${'newHead' in r ? ` → ${r.newHead.slice(0, 12)}` : ''}${redecided ? ` · status→${redecided.action}${redecided.cls ? `(${redecided.cls})` : ''} (${redecided.elapsedMs}ms)` : ''}${'why' in r ? ` · ${r.why}` : ''}${'card' in r ? `\n${r.card}` : ''}`);
       if (!['merged', 'rebuilt', 'up-to-date'].includes(r.result)) process.exitCode = 1;
     }));
   land.command('latest-refresh').description('Sync origin/main + open PR heads into local git refs (API 0 · LATEST-LOCAL-GIT-SOURCE)')

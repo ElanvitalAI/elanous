@@ -105,6 +105,21 @@
       "expect": "green",
       "greenSince": "2026-11-27 synthetic actual-git fixture",
       "reason": "synthetic git head-moved and pure review helper; no production review invocation"
+    },
+    "llm-route/LR-PHASE-DWELL": {
+      "expect": "green",
+      "greenSince": "LLM-PHASE-BY-GUARDIAN-E4",
+      "reason": "Guardian fuel phase simulation"
+    },
+    "llm-route/LR-PHASE-LADDER": {
+      "expect": "green",
+      "greenSince": "LLM-PHASE-BY-GUARDIAN-E4",
+      "reason": "Guardian fuel phase simulation"
+    },
+    "llm-route/LR-PHASE-CEO-OVERRIDE": {
+      "expect": "green",
+      "greenSince": "LLM-PHASE-BY-GUARDIAN-E4",
+      "reason": "Guardian fuel phase simulation"
     }
   }
 }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HANDS-ACTIVE-POOL-WIRE-ENFORCE, module: src/ux-sim/sim-world/supervisors/hands-active-pool-wire.ts }

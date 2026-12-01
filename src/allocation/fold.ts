@@ -86,9 +86,13 @@ export function byPeriod(rows: readonly AllocRow[], unit: 'hour' | 'day', policy
   const key = (r: AllocRow) => { const k = new Date(Date.parse(atOf(r)) + 9 * 3_600_000).toISOString(); return unit === 'day' ? k.slice(0, 10) : `${k.slice(0, 13)}h`; };
   return group(rows, key, policy).sort((a, b) => a.key.localeCompare(b.key));
 }
+/** Rows of one provider (provider absent → every row). `alloc top --provider p` shows its groups *and* meters its KPI on this
+ *  row set: the KPI denominator follows the filter, else the share is read against the whole window. */
+export const providerRows = (rows: readonly AllocRow[], provider?: string): readonly AllocRow[] =>
+  provider ? rows.filter(r => providerOf(r) === normalizeProvider(provider)) : rows;
 /** Shares of one scarce provider (or all) per identity. */
 export const topConsumers = (rows: readonly AllocRow[], policy: AllocBudgetPolicy, provider?: string) =>
-  byWho(provider ? rows.filter(r => providerOf(r) === normalizeProvider(provider)) : rows, policy);
+  byWho(providerRows(rows, provider), policy);
 
 /** Metering KPI (target 0 %): unattributed identity · unspecified purpose · by count and by weight. */
 export function meteringKpi(rows: readonly AllocRow[]): { total: number; unattributed: number; unspecified: number; unattributedShare: number; unspecifiedShare: number } {

@@ -193,7 +193,7 @@ export interface DevChatOpts {
 // ── spec 축 (PLAN §2) ──
 export type DevInput = { text: string } | { file: string };
 /** agent-mission PTY backend names. ACP remains a supported subset; OpenClaw/Hermes are PTY-only. */
-export type DevBackend = 'codex' | 'claude' | 'gemini' | 'grok' | 'aside' | 'openclaw' | 'hermes';
+export type DevBackend = 'codex' | 'claude' | 'gemini' | 'agy' | 'grok' | 'aside' | 'openclaw' | 'hermes';
 export type DevTransport = 'pty' | 'acp';
 /** executor 2단 모델 — self(특수 갈래) | external(backend×transport). */
 export type DevExecutor =

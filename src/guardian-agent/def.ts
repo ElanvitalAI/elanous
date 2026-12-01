@@ -29,7 +29,9 @@ export const guardianLkgPath = (stateRoot: string): string => join(stateRoot, 'l
 /** A sub with its detectors (the ladder executor reads these). */
 export interface GuardianSub extends SubAgentSpec { readonly detectors: readonly AgentSubDetector[]; readonly policies: readonly string[]; readonly kpiName: string | null; readonly kpiTarget: number | null; readonly kpiRollup: RollupSpec | null;
   /** CODE-BODY-TO-KIND: the shared sub kind (kpi-rollup · resource-check) and its params · the spawn line's lease */
-  readonly kind: string | null; readonly resourceCheck: ResourceCheckSpec | null; readonly resource: 'hosts' | 'local' }
+  readonly kind: string | null; readonly resourceCheck: ResourceCheckSpec | null; readonly resource: 'hosts' | 'local';
+  /** STATE-CONVERGE: `kind: state-converge` params (spec ⊕ rights from the plugin dir) */
+  readonly stateConverge?: import('../loop-agent/v3/state-converge.js').ConvergeSpec | null }
 export interface GuardianDef {
   readonly source: 'agent.yaml' | 'last-known-good' | 'none';
   readonly errors: readonly string[];
@@ -50,7 +52,7 @@ function subsOf(c: CompiledAgent): GuardianSub[] {
     id: s.id as SubAgentId, name: s.name ?? s.id, duty: s.duty ?? '', absorbs: s.absorbs ?? [], kpi: s.kpi?.text ?? '', rights: s.actions ?? [],
     everyMin: s.everyMin ?? null, events: (s.events ?? []) as WorldEventKind[], ttlMin: s.ttlMin ?? 5,
     detectors: s.detectors ?? [], policies: s.policies ?? [], kpiName: s.kpi?.name ?? null, kpiTarget: s.kpi?.target ?? null, kpiRollup: s.kpiRollup ?? null,
-    kind: s.kind ?? null, resourceCheck: s.resourceCheck ?? null, resource: s.resource ?? 'local',
+    kind: s.kind ?? null, resourceCheck: s.resourceCheck ?? null, stateConverge: s.stateConverge ?? null, resource: s.resource ?? 'local',
   }));
 }
 function defOf(c: CompiledAgent, source: GuardianDef['source'], errors: readonly string[]): GuardianDef {
@@ -87,8 +89,25 @@ export function resetGuardianDef(): void { cache = null; }
 export function gp(name: string): number {
   const def = cache?.def ?? guardianDef(); // the definition this process loaded (the pulse loads it first, with its state root)
   const v = def.policies[name];
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) return phased(name, v);
   throw new Error(`guardian policy ${name} unavailable (${def.source}${def.errors.length ? ` · ${def.errors.slice(0, 2).join(' · ')}` : ''}) — eln loop agent lint guardian`);
+}
+
+// OP-PHASE-LEDGER: the guardian subscribes to the OP phase (agent.yaml `phase:` block) — the value in force is the phase knob
+// overlay (kit/op-phase · ledger + phase table · 5 s memo per process) · any error = the agent.yaml number (fail-open).
+const PHASE_MEMO_MS = 5_000; // not-policy: a read cache window, not a behaviour bound
+let phaseMemo: { at: number; vals: Map<string, number> } | null = null;
+function phased(name: string, base: number): number {
+  if (process.env.ELANOUS_PHASE_OFF === '1') return base;
+  const now = Date.now();
+  if (!phaseMemo || now - phaseMemo.at > PHASE_MEMO_MS) phaseMemo = { at: now, vals: new Map() };
+  const k = `${name}:${base}`;
+  const hit = phaseMemo.vals.get(k);
+  if (hit !== undefined) return hit;
+  let v = base;
+  try { v = (require('../kit/op-phase/live.js') as typeof import('../kit/op-phase/live.js')).phaseValue('GUARDIAN', name, base); } catch { v = base; }
+  phaseMemo.vals.set(k, v);
+  return v;
 }
 
 /** The sub table (agent.yaml `subs:` with a duty) — the body spawns these. */

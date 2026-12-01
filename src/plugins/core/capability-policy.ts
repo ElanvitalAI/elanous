@@ -175,7 +175,8 @@ export function inspectPluginSecurity(dir: string): PluginSecurityDecision {
         findings.push({ level: 'dangerous', code: 'embedded-secret' });
       }
       if (/\.[cm]?[jt]sx?$/.test(rel)) code.set(resolve(file), { text, test: /(?:^|\/)[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$/.test(rel) });
-      if (/(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash)\b|\b(?:rm\s+-rf|sudo)\b/i.test(text)) {
+      const isRightsDenylist = /^graphs\/loop-agents\/[^/]+\/rights\.yaml$/.test(rel);
+      if (!isRightsDenylist && /(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash)\b|\b(?:rm\s+-rf|sudo)\b/i.test(text)) {
         findings.push({ level: 'dangerous', code: 'unsafe-command' });
       }
     }

@@ -91,6 +91,8 @@ export async function resolveHandRoot(input: HandBlockInput, classify?: HandRoot
   if ((structured.root !== 'ambiguous' && !refinable) || !classify || !text) return structured;
   try {
     const root = await classify(text);
+    // AUTHOR-RESOLVE: a reason's fixed answer already covers these roots (hand-routes.yaml refineKeep) — the reason stays
+    if (root && refinable && tableOf(opts).refineKeep[(input.reason ?? '').trim().toUpperCase()]?.has(root)) return structured;
     return root && root !== 'ambiguous' ? { root, by: 'classifier' } : structured;
   } catch { return structured; }
 }

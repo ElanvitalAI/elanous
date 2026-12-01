@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MSG-THREAD-AUTO, module: src/ux-sim/sim-world/supervisors/msg-thread-auto.ts }

@@ -17,6 +17,8 @@
 // stream + filter on `kind: 'workflow.approval-requested'` (PR
 // follow-up — wired below by `setApprovalListener`).
 
+import { getApprovalJourneyLedger } from './approval-journey.js';
+
 export interface PendingApprovalSummary {
   runId: string;
   message: string;
@@ -75,6 +77,16 @@ export function registerApproval(runId: string, message: string): Promise<string
       reject,
     };
     PENDING.set(runId, entry);
+    // SCALE-S-APPROVAL — journey ledger: record the request so the
+    // PWA journey view has the requested → decided pair for this origin.
+    try {
+      getApprovalJourneyLedger()?.append({
+        type: 'approval.requested',
+        id: runId,
+        origin: 'workflow',
+        subject: message,
+      });
+    } catch { /* best-effort */ }
     if (approvalRequestedListener) {
       try {
         approvalRequestedListener({ runId, message, requestedAt: entry.requestedAt });
@@ -91,6 +103,16 @@ export function resolveApproval(runId: string, response: string | undefined): bo
   const p = PENDING.get(runId);
   if (!p) return false;
   PENDING.delete(runId);
+  // SCALE-S-APPROVAL — record the decision on the shared journey ledger
+  // so both approval origins (workflow + ACP tool) leave the same trace.
+  try {
+    getApprovalJourneyLedger()?.append({
+      type: 'approval.approved',
+      id: runId,
+      origin: 'workflow',
+      surface: 'pwa',
+    });
+  } catch { /* best-effort */ }
   p.resolve(response);
   if (approvalResolvedListener) {
     try { approvalResolvedListener(runId, 'approved', response); } catch { /* swallow */ }
@@ -104,6 +126,15 @@ export function rejectApproval(runId: string, reason?: string): boolean {
   const p = PENDING.get(runId);
   if (!p) return false;
   PENDING.delete(runId);
+  // SCALE-S-APPROVAL — record the rejection on the shared journey ledger.
+  try {
+    getApprovalJourneyLedger()?.append({
+      type: 'approval.rejected',
+      id: runId,
+      origin: 'workflow',
+      surface: 'pwa',
+    });
+  } catch { /* best-effort */ }
   p.reject(new Error(reason ?? 'approval rejected by user'));
   if (approvalResolvedListener) {
     try { approvalResolvedListener(runId, 'rejected', reason); } catch { /* swallow */ }

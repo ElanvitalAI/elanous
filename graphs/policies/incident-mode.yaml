@@ -1,0 +1,10 @@
+# INCIDENT-MODE (0.4.6 P1 · OP):
+# Policy for codified emergency incident mode (open/close, commander, steward priority, info batching, land/rail freeze, 10m report cadence, retro).
+# Read by src/ops/incident-mode.ts — zero policy thresholds in TypeScript.
+version: 1
+
+report_cadence_minutes: 10
+allowed_openers: [OP, CLAUDE-OP, TC, GUARDIAN, REL]
+freeze_targets: [land, rail]
+batch_info_mail: true
+unfolded_mail_kinds: [alert, decision, urgent]

@@ -14,7 +14,7 @@
  * Pure module: no ledger, no queue, no timers. The watcher and the plan share it.
  */
 import { emitTurnLife } from '../../debug/turn-life.js';
-import type { TurnEvent, TurnEventOutcome } from '../../turn-capsule/contract.js';
+import type { TurnEvent, TurnEventBus, TurnEventOutcome } from '../../turn-capsule/contract.js';
 
 export type MailPath = 'notice' | 'plan' | 'mail-wake' | 'herdr';
 
@@ -177,4 +177,50 @@ export function createSeatMailAdapter(deps: SeatMailAdapterDeps = {}): SeatMailA
 export function mailTurnEvent(input: { msgId: number; text: string; arrivedAt: number; urgent: boolean }): TurnEvent {
   return { id: `mail-${input.msgId}`, source: input.urgent ? 'urgent-mail' : 'mail', dedupeKey: `mail:${input.msgId}`,
     arrivedAt: input.arrivedAt, text: input.text };
+}
+
+/**
+ * INBOX-1E-A — the bus leg of seat mail: arrival → publish · the turn that carries the msgIds → take · turn end → ack.
+ * The queue's deliveryOrder stays the only ordering path: the bus never decides which mail runs first.
+ */
+export interface SeatMailBusBridge {
+  /** Arrival → one bus event per kept mail (dedupeKey mail:<msgId>); a repeat arrival is ignored by the bus. */
+  arrive(input: { msgId: number; text: string; urgent: boolean }): void;
+  /** The seat turn carrying these msgIds started: its events are taken (bus receipt turn-life:event-dequeued); the rest wait on. */
+  turnStarted(msgIds: readonly number[]): void;
+  /** The turn ended: the taken events are acknowledged — failed → bus back-off · cancelled/stopped → due at once. */
+  turnEnded(outcome: TurnEventOutcome): void;
+}
+
+/** INBOX-1E-A — CAPSULE-C1: seat mail rides the turn-event bus end to end (arrival → enqueue → take → settle). */
+export function createSeatMailBusBridge(deps: {
+  bus: Pick<TurnEventBus, 'publish' | 'take' | 'ack'>;
+  now?: () => number;
+}): SeatMailBusBridge {
+  const now = deps.now ?? Date.now;
+  let inflight: string[] = [];
+  const msgIdOf = (event: TurnEvent): number | null => {
+    const match = /^mail-(\d+)$/.exec(event.id);
+    return match ? Number(match[1]) : null;
+  };
+  return {
+    arrive(input) {
+      deps.bus.publish(mailTurnEvent({ msgId: input.msgId, text: input.text, urgent: input.urgent, arrivedAt: now() }));
+    },
+    turnStarted(msgIds) {
+      if (inflight.length > 0) { deps.bus.ack(inflight, 'cancelled'); inflight = []; } // a turn that never ended: hand its events back at once
+      if (msgIds.length === 0) return;
+      const wanted = new Set(msgIds);
+      for (const event of deps.bus.take(1024)) {
+        const msgId = msgIdOf(event);
+        if (msgId !== null && wanted.has(msgId)) inflight.push(event.id); // this turn's mail: taken, one receipt per event
+        else deps.bus.ack([event.id], 'cancelled'); // another turn's mail or another source: back to the bus, not judged here
+      }
+    },
+    turnEnded(outcome) {
+      if (inflight.length === 0) return;
+      deps.bus.ack(inflight, outcome);
+      inflight = [];
+    },
+  };
 }

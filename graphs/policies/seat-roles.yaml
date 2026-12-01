@@ -77,11 +77,17 @@ display:
 default:
   kind: hand
   pool: true
+  bus_subscriptions:
+    topics: []
+    types: [handoff, commitment]
 
 seats:
   OP:
     kind: coordinator
     pool: false
+    bus_subscriptions:
+      topics: ['*']
+      types: ['*']
   TC:
     # Engineering lead — DSP-DISPATCHER (대표 11-30 10:0x): «how to build it right» only (technical judgment · design · build
     # quality · the technical ✋ first responder). It neither assigns cells (DSP does) nor is handed general cells (pool false ·
@@ -89,10 +95,16 @@ seats:
     kind: coordinator
     pool: false
     home_workspace: OP
+    bus_subscriptions:
+      topics: [code, engineering, architecture, landing, release]
+      types: [decision, commitment, handoff, status]
   MK:
     # 내부 문서 `MK` · seat-state/MK/ROLE.md: everything said outside — website · public docs · release notes · marketing.
     kind: coordinator
     pool: true
+    bus_subscriptions:
+      topics: [docs, website, release-notes, marketing, brand]
+      types: [decision, commitment, handoff, status]
     areas:
       paths:
         - website/**
@@ -114,6 +126,9 @@ seats:
     # 내부 문서 `UX` · seat-state/UX/ROLE.md: the surface contract — els/TUI · PWA/home · apps · Telegram/Discord.
     kind: coordinator
     pool: true
+    bus_subscriptions:
+      topics: [ux, surface, els, pwa, tui, telegram, discord]
+      types: [decision, commitment, handoff, status]
     areas:
       paths:
         - src/els/**

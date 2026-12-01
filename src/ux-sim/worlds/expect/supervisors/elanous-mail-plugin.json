@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELANOUS-MAIL-PLUGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-01 ELANOUS-MAIL-PLUGIN (this PR)",
+      "reason": "2-hand 24h pilot across agy PreInvocation and Claude Code/codex hooks + shared MCP tools (mail_inbox, mail_ack, mail_reply, mail_post) achieves >=95% consumption receipt ratio, <=10m median request ack latency, 0 unconfirmed info mail, HMAC seat-token enforcement, and Stop repeat-guard safety (5 seeds · legacy+graph)"
+    }
+  }
+}

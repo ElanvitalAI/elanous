@@ -26,12 +26,15 @@ baseline:
   live-wait-done:
     principle: "live 완료조건 최소 · 합성 이벤트(E4) = green (CEO 11-30 05:5x · 11-22 «같은 head 영수 + focused 충분»)"
     check: live-wait-done
-    stages: { goal: warn, claim: warn, cell-door: refuse }
+    stages: { goal: warn, claim: warn, post-impl: warn, round: warn, split: warn, cell-door: refuse }
     # a cell is in the live-wait class by structure only: kind · dispatchKind · doneProof.universe (never the criterion text)
     live_kinds: [postpub]
     live_dispatch_kinds: [measure]
     live_universes: [live]
     synthetic_universes: [test, ops-synthetic, sim]
+    # unified synthetic/live marker vocabulary (PRINCIPLES-LINT-ONE-MIGRATE: single policy for judging · dev-review · rubric · synthetic-as-live)
+    synthetic_markers: ["시뮬", "시험 우주", "합성 사건", "합성 이벤트", "합성 주입", "합성", "sim world", "synthetic event", "synthetic", "test universe", "focused"]
+    live_markers: ["운영 실측", "실측", "실운영", "실가동", "운영 우주", "운영에서", "실제 사건", "실사건", "발생 대기", "회 연속", "live", "라이브", "24h", "24시간", "실 PTY", "실물"]
     # goal REQUIRED EVIDENCE `- [tag]` vocabulary (the tag field, not the description)
     goal_live_tags: [live, ops-live, postpub, real-event, live-count, prod]
     goal_synthetic_tags: [e4, sim, synthetic, ops-synthetic, test-universe]
@@ -39,19 +42,23 @@ baseline:
   no-edge-fu:
     principle: "엣지 FU 금지 · 서류 칸 자동 생성 금지 (CEO 11-29 17:0x «엣지 FU 는 만들지 않는다» · NO-AUTO-PAPER-CELLS)"
     check: auto-paper-cell
-    stages: { cell-door: refuse, split: refuse }
+    stages: { cell-door: refuse, split: refuse, post-impl: warn, round: warn }
     # CellOrigin.purpose values a generator may NOT create a cell for (the edge stays one evidence line on its parent)
     paper_purposes: [edge-fu, e4-paper]
     fix: "새 칸 대신 부모 칸에 근거 한 줄(엣지 = 리젝 또는 근거 줄) · 사람 지시로 만드는 칸이면 graphs/policies/principles-lint.yaml exceptions 에 {rule: no-edge-fu, subject: <generator>, reason: «CEO 날짜 원문», expires}"
   owner-valid:
     principle: "없는 자리(RES·REL 등) 주소 금지 (CEO 11-29 16:0x «RES 가 없지 않나요?» · MAIL-DEAD-ADDRESS-GUARD)"
     check: owner-valid
-    stages: { cell-door: refuse, claim: warn }
+    stages: { cell-door: refuse, claim: warn, split: warn }
     # the verdict is the mail-door address book (src/kit/mail-door/addresses.yaml ⊕ override) — no copy of the table here
     fix: "주인을 답하는 자리로(예외 = graphs/policies/principles-lint.yaml exceptions): 주소 원장(src/kit/mail-door/addresses.yaml)의 guide 가 이름을 댄다 · 주인 없이 두면 풀(eln work next)"
   core-edge:
     principle: "코어/엣지 나누기 — 필수만 이번 PR · 엣지는 리젝 또는 근거 줄 (CEO 11-21 · 11-29 17:0x · 11-30 06:2x)"
-    enforced_by: "graphs/policies/judging.yaml split.must ⊕ src/kit/dev-review pre-impl — 이관 PRINCIPLES-LINT-ONE-MIGRATE"
+    enforced_by: "graphs/policies/judging.yaml split.must ⊕ src/kit/dev-review pre-impl/post-impl ⊕ src/self-dev/goal-precheck"
+    must_items: ["데이터 손실", "보안 4종", "멈춤", "대표 요구"]
+    edge_guidance: "독립해서 미룰 수 있는 것 — 칸을 만들지 않는다"
+    max_target_paths: 8
+    min_split_pieces: 2
   sim-content:
     principle: "골의 시뮬 내용 검토 — 장면·엣지 시나리오가 실제 위험을 덮고 합성 이벤트로 닫히는가 (CEO 11-30 06:2x)"
     enforced_by: "없음 — 이관 PRINCIPLES-LINT-ONE-MIGRATE"

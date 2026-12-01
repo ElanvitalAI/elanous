@@ -12,7 +12,7 @@ const NOW = Date.parse('2026-11-27T01:00:00.000Z');
 const row = (provider: string, account: string, used: number | 'error'): UsageRow => used === 'error'
   ? { provider, account, usedPercent: null, status: 'error' } : { provider, account, usedPercent: used, status: 'ok' };
 const today = (over: Partial<Record<string, number | 'error'>> = {}): UsageRow[] => {
-  const v = { 'codex:default': 69, 'codex:team': 95, 'codex:third': 95, 'claude:default': 'error', 'grok:default': 7, 'zai:plan-5h': 0, 'zai:plan-week': 100, ...over } as Record<string, number | 'error'>;
+  const v = { 'codex:default': 69, 'codex:team': 95, 'codex:third': 95, 'claude:default': 'error', 'agy:default': 'error', 'grok:default': 7, 'zai:plan-5h': 0, 'zai:plan-week': 100, ...over } as Record<string, number | 'error'>;
   return [...Object.entries(v).map(([k, u]) => { const [p, a] = k.split(':'); return row(p!, a!, u); }), { provider: 'openrouter', account: 'default', usedPercent: 93, leftUsd: 892, status: 'ok' }];
 };
 
@@ -107,7 +107,7 @@ describe('LLM-ROUTE-BY-GUARDIAN router', () => {
     try {
       const { policy } = loadRoutePolicy();
       expect(policy.uses.voice!.order).toEqual(['grok']);
-      expect(policy.uses.review!.order).toEqual(['terra-third', 'terra-team', 'terra-default', 'claude-acp', 'grok']);
+      expect(policy.uses.review!.order).toEqual(['terra-third', 'terra-team', 'terra-default', 'claude-acp', 'gemini-acp', 'grok']);
       expect(policy.uses.review!.rules!.grok).toEqual({ afterFailures: { engine: 'terra', class: 'overload', count: 2 }, orWhenAllUnavailable: 'terra', maxUsedPct: 50 });
       expect(policy.uses.review!.forbidEngines).toEqual(['glm']);
       expect(policy.capPct).toBe(90);
@@ -121,6 +121,7 @@ describe('LLM-ROUTE-BY-GUARDIAN router', () => {
 
   test('self review flags per engine', () => {
     expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['claude-acp']!)).toEqual(['--acp', '--acp-backend', 'claude', '--acp-model', 'opus']);
+    expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['gemini-acp']!)).toEqual(['--acp', '--acp-backend', 'agy', '--acp-model', 'gemini-4-neon-high']);
     expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['terra-team']!)).toEqual(['--model', 'gpt-6.1-terra']);
   });
 
@@ -140,7 +141,7 @@ describe('LLM-ROUTE-BY-GUARDIAN router', () => {
     const mail: string[] = [];
     const d = decideRoute(ports(today({ 'codex:default': 'error' }), mail), 'review', { ref: '39824@abcdefabcdef' });
     expect([d.route, d.via, mail.length]).toEqual(['grok', 'policy', 0]);
-    expect(d.skipped.map(s => s.route)).toEqual(['terra-third', 'terra-team', 'terra-default', 'claude-acp']);
+    expect(d.skipped.map(s => s.route)).toEqual(['terra-third', 'terra-team', 'terra-default', 'claude-acp', 'gemini-acp']);
   });
 
   test('same-millisecond success then failure: the failure (written last) wins', () => {

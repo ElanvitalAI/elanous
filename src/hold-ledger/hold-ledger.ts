@@ -235,8 +235,13 @@ export const HOLD_L0 = new Set(['JUD', 'OP', 'CLAUDE-OP', 'CEO']);
 /** Loop agents that only propose and expire — never add, narrow or lift (checked BEFORE ownership: owning a HOLD grants nothing).
  *  JUD-LOOP-STANDARDS: the one exception is a HOLD it added under a named policy row (`policy`) — that one it may lift itself. */
 export const HOLD_PROPOSE_ONLY = new Set(['JUDGE-BUTLER']);
+/** JUDGE-BUTLER-RIGHTS (대표 12-01 10:3x · JUD 탭 0): the loop agent that took over a retired seat's work changes that seat's HOLDs —
+ *  except a security HOLD (a veto policy row or a security reason · OP decides · judge-standards.yaml rights deny security-hold-lift). */
+export const HOLD_SUCCESSOR_OF: Readonly<Record<string, string>> = { 'JUDGE-BUTLER': 'JUD' };
+/** A security HOLD — the veto policy row (judge-standards.yaml#veto) or a reason that names security-4 / 보안. */
+export const isSecurityHold = (hold: Pick<Hold, 'policy' | 'reason'>): boolean => (hold.policy ?? '').endsWith('#veto') || /보안|security/iu.test(hold.reason);
 export const mayChange = (hold: Hold, by: string, coordinatorsOf?: (owner: string) => readonly string[]): boolean => HOLD_PROPOSE_ONLY.has(up(by))
-  ? Boolean(hold.policy) && hold.createdBy === up(by)
+  ? (Boolean(hold.policy) && hold.createdBy === up(by)) || (HOLD_SUCCESSOR_OF[up(by)] === hold.owner && !isSecurityHold(hold))
   : (up(by) === hold.owner || HOLD_L0.has(up(by)) || inScope(hold, by, coordinatorsOf));
 function inScope(hold: Hold, by: string, coordinatorsOf?: (owner: string) => readonly string[]): boolean {
   if (!coordinatorsOf) return false;

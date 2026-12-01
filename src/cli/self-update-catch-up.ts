@@ -6,7 +6,11 @@ import { planCatchUp, shaMatches, type CatchUpPlan } from '../nexus/host-registr
 import { desiredSha as readDesiredSha } from '../nexus/host-registry/desired-sha.js';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { sendOutbound } from '../domains/outbound-alert.js';
+import { worldPhaseRailAllowed } from '../world-phase/index.js';
 import { defaultInstallRoot, defaultVerifyRestart, readInstallRecord, registerTriggersAfterUpdate, restartEdgeRail, runUpdateForInstallation, type SelfUpdateDeps, type SelfUpdateOptions, type SelfUpdateResult } from './self-update.js';
+
+export type OpSelfUpdateBotKind = 'ops-alert' | 'op-report';
 
 export interface CatchUpDeps extends SelfUpdateDeps {
   host?: string;
@@ -15,6 +19,8 @@ export interface CatchUpDeps extends SelfUpdateDeps {
   recordHandoff?: (text: string, now: Date) => void | Promise<void>;
   /** Background hold notice: a seat-decision row plus OP seat mail. Never a CEO decision card. */
   raiseHitl?: (text: string, seat: string) => boolean | void | Promise<boolean | void>;
+  /** OP operational room bot notification (system channel via ops-alert / op-report, never a CEO decision card). */
+  notifyOpBot?: (text: string, kind: OpSelfUpdateBotKind, seat: string) => boolean | void | Promise<boolean | void>;
   /** Interactive OP approval for this run only; background catch-up leaves this absent. */
   approveOp?: (text: string) => boolean | Promise<boolean>;
   /** Trace of an approved interactive OP update (seat-decision row decided by the seat). Best effort; never a gate. */
@@ -24,7 +30,12 @@ export interface CatchUpDeps extends SelfUpdateDeps {
 export function parseRailAllowed(stdout: string): boolean {
   try { return (JSON.parse(stdout) as { rules?: { rail?: unknown } }).rules?.rail === true; } catch { return false; }
 }
-export function defaultRailAllowed(script = join(homedir(), 'elanous-hq/seat-state/RES/tools/phase.py')): boolean {
+export function defaultRailAllowed(
+  script = join(homedir(), 'elanous-hq/seat-state/RES/tools/phase.py'),
+  stateRoot?: string,
+): boolean {
+  const fromLedger = worldPhaseRailAllowed(stateRoot ? { root: stateRoot } : {});
+  if (fromLedger !== null) return fromLedger;
   try {
     const r = Bun.spawnSync(['python3', script, '--json'], { timeout: 15_000 });
     return r.exitCode === 0 && parseRailAllowed(String(r.stdout));
@@ -49,6 +60,22 @@ export function opDecisionArgs(seat: string, text: string, host: string, desired
   return ['decisions', 'record-seat', '--seat', seat, '--title', 'OP seat self-update approved', '--decision', `update: ${text}`,
     '--delegation', 'OP started this update and confirmed it on its terminal', '--ref', `catch-up-approved:${host}:${desired.slice(0, 12)}`];
 }
+export function holdOpBotText(text: string): string {
+  return `[self-update] OP seat update held; run els update-all from the OP seat to apply. ${text}`;
+}
+export function opApprovedBotText(text: string): string {
+  return `[self-update] OP seat update approved. ${text}`;
+}
+export function holdOpBotArgs(text: string): string[] {
+  return ['notify', '--kind', 'ops-alert', holdOpBotText(text)];
+}
+export function opApprovedBotArgs(text: string): string[] {
+  return ['notify', '--kind', 'op-report', opApprovedBotText(text)];
+}
+export function defaultNotifyOpBot(text: string, kind: OpSelfUpdateBotKind = 'ops-alert'): boolean {
+  if (process.env.NODE_ENV === 'test') return true;
+  return sendOutbound(text, kind);
+}
 /** A record-seat retry whose row already exists (same ref) is a success, not a failure. */
 export function recordSeatSucceeded(status: number | null, stderr: string): boolean {
   return status === 0 || stderr.includes('seat decision source already recorded');
@@ -67,9 +94,14 @@ function defaultHold(host: string, desired: string) {
     return recorded && mailed;
   };
 }
-interface HitlMarker { sha: string; handoff: boolean; raised: boolean }
+interface HitlMarker { sha: string; handoff: boolean; raised: boolean; botNotified: boolean }
 function readMarker(file: string): HitlMarker | null {
-  try { const m = JSON.parse(readFileSync(file, 'utf8')) as Partial<HitlMarker>; return typeof m.sha === 'string' ? { sha: m.sha, handoff: m.handoff === true, raised: m.raised === true } : null; } catch { return null; }
+  try {
+    const m = JSON.parse(readFileSync(file, 'utf8')) as Partial<HitlMarker>;
+    return typeof m.sha === 'string'
+      ? { sha: m.sha, handoff: m.handoff === true, raised: m.raised === true, botNotified: m.botNotified === true }
+      : null;
+  } catch { return null; }
 }
 
 const LOCK_NAME = 'host-catch-up.lock';
@@ -221,10 +253,15 @@ async function runCatchUpLocked(options: SelfUpdateOptions, deps: CatchUpDeps): 
   }
   if (plan.action === 'hitl') {
     const prior = readMarker(marker);
-    const state: HitlMarker = { sha: desired, handoff: prior?.sha === desired && prior.handoff, raised: prior?.sha === desired && prior.raised };
+    const state: HitlMarker = {
+      sha: desired,
+      handoff: prior?.sha === desired && prior.handoff,
+      raised: prior?.sha === desired && prior.raised,
+      botNotified: prior?.sha === desired && prior.botNotified,
+    };
     if (options.dryRun) return done(0, plan.reason);
     const text = `${plan.reason}. host ${host}, installed ${record.commit.slice(0, 12)}, desired ${desired.slice(0, 12)}. Update/restart held until OP runs it from its seat.`;
-    // Two independent actions: one failing never skips the other; each success is remembered so a retry repeats only what is missing.
+    // Three independent actions: one failing never skips the others; each success is remembered so a retry repeats only what is missing.
     const failures: string[] = [];
     const attempt = async (name: string, act: () => Promise<boolean | void> | boolean | void): Promise<boolean> => {
       try { if ((await act()) === false) throw new Error('reported failure'); return true; } catch (e) { failures.push(`${name}: ${String(e).slice(0, 200)}`); return false; }
@@ -232,7 +269,8 @@ async function runCatchUpLocked(options: SelfUpdateOptions, deps: CatchUpDeps): 
     if (!state.handoff) state.handoff = await attempt('handoff', () => (deps.recordHandoff ?? defaultHandoff)(text, now));
     // OP started an interactive run and answers on its own terminal: that answer is the decision, so no hold notice is sent.
     if (!deps.approveOp && !state.raised) state.raised = await attempt('hold notice', () => (deps.raiseHitl ?? defaultHold(host, desired))(text, options.seat ?? 'OP'));
-    if (!prior || state.handoff !== prior.handoff || state.raised !== prior.raised) {
+    if (!deps.approveOp && !state.botNotified) state.botNotified = await attempt('op bot notice', () => (deps.notifyOpBot ?? defaultNotifyOpBot)(holdOpBotText(text), 'ops-alert', options.seat ?? 'OP'));
+    if (!prior || state.handoff !== prior.handoff || state.raised !== prior.raised || state.botNotified !== prior.botNotified) {
       try { writeFileSync(marker, JSON.stringify(state)); } catch (e) { failures.push(`marker: ${String(e).slice(0, 200)}`); }
     }
     if (failures.length) {
@@ -250,6 +288,7 @@ async function runCatchUpLocked(options: SelfUpdateOptions, deps: CatchUpDeps): 
     if (!shaMatches(readDesired() ?? '', desired)) return refuse(1, 'desired sha changed after OP approval');
     const approvedText = `OP approved on its terminal. host ${host}, installed ${record.commit.slice(0, 12)}, desired ${desired.slice(0, 12)}.`;
     try { await (deps.recordOpDecision ?? ((t: string, seat: string) => spawnRecord(opDecisionArgs(seat, t, host, desired))))(approvedText, options.seat ?? 'OP'); } catch { /* trace only */ }
+    try { await (deps.notifyOpBot ?? defaultNotifyOpBot)(opApprovedBotText(approvedText), 'op-report', options.seat ?? 'OP'); } catch { /* trace only */ }
   }
   if (options.dryRun) return done(0, `${plan.reason} (dry run)`);
   if (approved !== undefined && readDesired()?.toLowerCase() !== approved.toLowerCase()) return refuse(1, 'approved desired sha changed before install');

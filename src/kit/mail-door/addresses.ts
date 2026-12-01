@@ -139,3 +139,32 @@ export function addressHasNoAnswer(book: MailAddressBook, address: string): Addr
   const row = book.rows.get(addr(address));
   return row && row.answer === 'none' ? row : null;
 }
+
+// DSP-RENAME (대표 12-01 10:5x «HAND-STEWARD 도 바로 처분») — the forward rows are THE alias table for old names: every reader of
+// old ledger rows (a sender's trust · an agent's unread backlog · a steward's unanswered ask · a stage-ledger actor · a machine
+// sender list) asks here instead of carrying the old name in its own list or agent.yaml `voices:`. Nothing writes an old name.
+
+/** Old addresses whose forward row ends at `address` (follows forward chains · ≤ 8 hops). Pure over the book. */
+export function oldAddressesOf(address: string, book: MailAddressBook = readMailAddressBook()): string[] {
+  const target = addr(address);
+  if (!target) return [];
+  return [...book.rows.values()].filter((r) => r.answer === 'forward' && currentAddressOf(r.address, book) === target && r.address !== target).map((r) => r.address).sort();
+}
+
+/** The address an old one forwards to (forward chain · ≤ 8 hops) — itself when it is no forward row. */
+export function currentAddressOf(address: string, book: MailAddressBook = readMailAddressBook()): string {
+  let cur = addr(address);
+  for (let i = 0; i < 8; i++) {
+    const row = book.rows.get(cur);
+    if (!row || row.answer !== 'forward' || !row.forward || row.forward === cur) break;
+    cur = row.forward;
+  }
+  return cur;
+}
+
+/** `list` ⊕ every old address that forwards to one of its members (order kept · no duplicates). */
+export function withOldAddresses(list: readonly string[], book: MailAddressBook = readMailAddressBook()): string[] {
+  const out = list.map(addr).filter(Boolean);
+  for (const a of [...out]) for (const old of oldAddressesOf(a, book)) if (!out.includes(old)) out.push(old);
+  return out;
+}

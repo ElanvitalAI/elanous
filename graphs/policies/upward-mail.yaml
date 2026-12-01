@@ -31,7 +31,7 @@ hands:
   # Seats that are hands even when their pane sits under the HQ (the shared pool · HND). A seat whose ladder parent is a
   # sub-coordinator is that coordinator's hand whatever its name.
   seats: ['HAND-*', 'TC-H-*', 'HAND-TUI-*', 'MVP-B']
-  # A shared-pool hand with no coordinator and no owned cell: DSP (배정자 · was HAND-STEWARD) answers (it already owns plan-limit ✋).
+  # A shared-pool hand with no coordinator and no owned cell: DSP (배정자) answers (it already owns plan-limit ✋).
   fallback: DSP
 
 sub_coordinator:

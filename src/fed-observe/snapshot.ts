@@ -19,6 +19,7 @@ import { detectWaitingOnMissing, WAITING_MISSING_RULE, type WaitIn, type Waiting
 import type { MailAddressBook } from '../kit/mail-door/addresses.js';
 import { openBlocksLine, type OpenBlockCounts } from '../fed-state/block-clock.js';
 import { blockedSeatsLine, blockedSeatsSummary } from '../els/seat-status.js';
+import { summarizeStuckHands, type RemotePaneStatus, type StuckHandsSummary } from '../kit/hand-stuck/detect.js';
 
 export type SeatRole = 'coordinator' | 'hand' | 'loop' | 'other';
 export type TurnOutcome = 'did' | 'reply' | 'no-op' | 'failed' | 'running' | 'unknown' | 'tick';
@@ -89,6 +90,8 @@ export interface FedSources {
   /** LOOP-TAB-PARITY ② — the loop agents as seat rows (src/loop-agent/v3/loop-view.ts loopElsRows · the one membership reader)
    *  · absent = not read (old callers · tests) · null = unreadable (named in unmeasured). */
   readonly loopAgents?: readonly LoopAgentIn[] | null;
+  /** STUCK-HAND-DETECTION — remote host panel probe results (including explicit `unknown` + `unknownReason` on failure). */
+  readonly remotePanes?: readonly RemotePaneStatus[] | null;
   readonly unmeasured: readonly string[];
 }
 
@@ -159,6 +162,10 @@ export interface FedSnapshot {
   readonly openBlocks?: OpenBlockCounts | null;
   /** HAND-RAISE-SEMANTICS ④ — «⏸ 막힌 자리 N — ✋ 사람 a · ⏳ 대기 b (owner n …) · 최장 seat age» (same reading as the els marks). */
   readonly blockedSeats?: string;
+  /** STUCK-HAND-DETECTION — deduplicated stuck-hand count, waiting owners, and max wait age in minutes. */
+  readonly stuckHands?: StuckHandsSummary;
+  /** STUCK-HAND-DETECTION — remote panel states with explicit `idle` / `blocked` / `unknown` (+ reason). */
+  readonly remotePanes?: readonly RemotePaneStatus[];
   readonly anomalies: readonly Anomaly[];
   readonly unmeasured: readonly string[];
   /** OP-TURN-STATE-FIRST — the one ranked blocker of this run (kit/top-blocker) · absent = not ranked (unsaved run · test). */
@@ -331,6 +338,13 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
   } : null;
   const groups = src.blocks ? blockedOn(src.blocks, now, src.holdLedger) : null;
   const activeHolds = src.holdLedger ? src.holdLedger.filter(h => h.state === 'active' && Date.parse(h.expiresAt) > now.getTime()) : null;
+  const stuckHands = summarizeStuckHands({
+    blocks: src.blocks,
+    handsRaised: src.hands,
+    remotePanes: src.remotePanes ?? null,
+    nowMs: now.getTime(),
+    recentWindowMin: RECENT_WINDOW_MIN,
+  });
   const base: Omit<FedSnapshot, 'anomalies'> = {
     at: now.toISOString(), installedSha: src.installedSha, seats: rows,
     totals: { seats: rows.length - loopAgentRows, hands, ...(src.loopAgents !== undefined ? { loopAgents: src.loopAgents ? src.loopAgents.length : null } : {}) },
@@ -344,6 +358,8 @@ export function buildFedSnapshot(src: FedSources): FedSnapshot {
     ...(src.openBlocks !== undefined ? { openBlocks: src.openBlocks } : {}),
     ...(src.panes ? { blockedSeats: blockedSeatsLine(blockedSeatsSummary(src.panes.map((p) => ({ seat: p.seat, status: p.status ? { ...p.status, source: p.status.source ?? 'reported' } : undefined })),
       now.getTime(), (seat) => [...(src.hands ?? [])].reverse().find((h) => up(h.blockedSeat) === up(seat))?.to)) } : {}),
+    ...(stuckHands.total > 0 ? { stuckHands } : {}),
+    ...(src.remotePanes && src.remotePanes.length > 0 ? { remotePanes: src.remotePanes } : {}),
     unmeasured: src.unmeasured,
   };
   return { ...base, anomalies: detectAnomalies(base, now) };
@@ -469,6 +485,10 @@ export function formatSnapshot(s: FedSnapshot, opts: { all?: boolean } = {}): st
     ` · holds: freeze ${s.holds.landingFreeze ? 'ON' : 'off'} · land holds ${s.holds.landHolds ? s.holds.landHolds.length : '?'}` +
     ` · blocked on ${s.holds.blockedOn ? s.holds.blockedOn.filter(g => g.hands.length).map(g => `${g.on}×${g.hands.length}${g.hold ? '(HOLD)' : ''}`).slice(0, 5).join(' ') || 'none' : '?'}`);
   if (s.blockedSeats) out.push(s.blockedSeats);
+  if (s.stuckHands && s.stuckHands.total > 0) out.push(s.stuckHands.line);
+  if (s.remotePanes && s.remotePanes.length > 0) {
+    out.push(`remote panels: ${s.remotePanes.map(p => `${p.seat}@${p.host}=${p.state}${p.state === 'unknown' && p.unknownReason ? `(${p.unknownReason})` : p.state === 'blocked' && p.waitingOn ? `(on ${p.waitingOn})` : ''}`).join(' · ')}`);
+  }
   if (s.openBlocks !== undefined) out.push(s.openBlocks ? openBlocksLine(s.openBlocks) : 'open blocks ?');
   out.push(`commitments ${s.commitments ? `${s.commitments.seat} open ${s.commitments.open} · overdue ${s.commitments.overdue} · action ${s.commitments.action}` : '?'}` +
     ` · land ${s.land ? `${s.land.mode} last ${s.land.lastAt ? clockOf(s.land.lastAt) : 'never'} · today ${s.land.landedToday} · pending ${s.land.pending}` : '?'}` +

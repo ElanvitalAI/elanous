@@ -21,8 +21,8 @@ test('one goal with two marked interim iterations and a final result uses the ne
   const plan = planInterimDisplay(messages);
   expect([plan.get(2)?.kind, plan.get(3)?.kind, plan.get(4)]).toEqual(['folded', 'folded', undefined]);
   const lines = logViewLines(messages, 100).filter(Boolean);
-  // Dark token: grey 235 band, grey 252 text (literal — rule 11).
-  const band = '\u001b[48;5;235;38;5;252m\u001b[1m❯\u001b[22m n8n 영상 만들기' + ' '.repeat(83) + '\u001b[0m';
+  // Dark token: grey 236 band, sky 153 text (literal — rule 11).
+  const band = '\u001b[48;5;236;38;5;153m\u001b[1m❯\u001b[22m n8n 영상 만들기' + ' '.repeat(83) + '\u001b[0m';
   expect(lines).toEqual([
     band, '▸ Tool ScheduleWakeup · 1 lines (folded)',
     '  · in progress — 1단계 렌더했습니다. (folded)',
@@ -38,6 +38,6 @@ test('one goal with two marked interim iterations and a final result uses the ne
 test('on a light terminal (COLORFGBG says light) the user row uses the light band token', () => {
   process.env.COLORFGBG = '0;15';
   const rows = logViewLines([{ role: 'user', content: 'n8n 영상 만들기', ts: '2026-11-17T00:00:00Z' }], 100);
-  expect(rows[0]).toStartWith('\u001b[48;5;255;38;5;235m'); // light token: grey 255 band, grey 235 text
-  expect(rows[0]).not.toStartWith('\u001b[48;5;235;38;5;252m');
+  expect(rows[0]).toStartWith('\u001b[48;5;254;38;5;25m'); // light token: grey 254 band, blue 25 text
+  expect(rows[0]).not.toStartWith('\u001b[48;5;236;38;5;153m');
 });

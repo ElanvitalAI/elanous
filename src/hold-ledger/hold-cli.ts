@@ -29,10 +29,11 @@ export function registerHoldCommands(program: Command, deps: HoldCliDeps = {}): 
     .requiredOption('--unlock <cond>', 'what lifts it: merged:#N · green:CELL · or one line')
     .option('--owner <seat>', 'HOLD owner (default: --by)').option('--expires <dur>', '30m · 2h · 1d', '2h')
     .option('--from-msg <id>', 'the mail that first said it (registers a broadcast HOLD)').option('--by <seat>', 'writer (default ELANOUS_TRACK)').option('--json')
-    .action((o: { cells: string; reason: string; unlock: string; owner?: string; expires: string; fromMsg?: string; by?: string; json?: boolean }) => act(deps, () => {
+    .option('--policy <row>', 'the policy row (file#key) a loop agent adds it under (JUDGE-BUTLER-RIGHTS · named cells only)')
+    .action((o: { cells: string; reason: string; unlock: string; owner?: string; expires: string; fromMsg?: string; by?: string; json?: boolean; policy?: string }) => act(deps, () => {
       const by = byOf(deps, o.by);
       const h = addHold(stateRootOf(deps), { owner: o.owner ?? by, cells: cellsOf(o.cells)!, reason: o.reason, unlock: o.unlock, ttlMs: parseTtl(o.expires),
-        ...(o.fromMsg ? { sourceMsg: Number(o.fromMsg) } : {}), by }, { now: now(), ...(deps.fact ? { fact: deps.fact } : {}) });
+        ...(o.fromMsg ? { sourceMsg: Number(o.fromMsg) } : {}), ...(o.policy ? { policy: o.policy } : {}), by }, { now: now(), ...(deps.fact ? { fact: deps.fact } : {}) });
       print(o.json ? JSON.stringify(h) : `added ${renderHold(h, now())}`);
     }));
   hold.command('ls').description('Active HOLDs (or --all) · --cell X = the HOLDs covering X')

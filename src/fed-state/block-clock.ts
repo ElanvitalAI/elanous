@@ -25,9 +25,25 @@
 // 수복과 인계 = notice → the awaited coordinator · climb → OP · release → the pool.
 import { blockClockStage, climbTarget, type BlockClock } from '../kit/work-pull/index.js';
 import { moveCase, openCase, openCases, overdueCases, readCases } from '../kit/case-ledger/index.js';
+import {
+  buildResumeBlockRow,
+  normalizeBlockQuestionCause,
+  normalizeBlockQuestionTarget,
+  normalizeDecisionOwner,
+  type BlockCloseStatus,
+  type BlockQuestionCause,
+} from '../kit/work-pull/block-question.js';
 import { debug } from '../debug/log.js';
 
 export const BLOCK_CLOCK_CASE_DOMAIN = 'block-unanswered';
+
+/** Structured metadata passed when the clock closes or releases a block row (QA-BLOCK-QUESTION-STRUCTURED). */
+export interface BlockReleaseMeta {
+  readonly closeStatus: BlockCloseStatus;
+  readonly cause: BlockQuestionCause;
+  readonly dependsOn: string;
+  readonly decisionOwner: string;
+}
 
 /** One open block as the sweep sees it (cell-blocks.jsonl row ⊕ whether the awaited seat answered). */
 export interface OpenBlockIn {
@@ -36,6 +52,10 @@ export interface OpenBlockIn {
   readonly answeredAtMs?: number;
   /** BLOCK-CLOCK-CLOSE-ANSWERED — the cell is green/done or gone from its (readable) board: the block holds nothing. */
   readonly cellClosed?: boolean;
+  /** QA-BLOCK-QUESTION-STRUCTURED — structured cause · dependency target · decision owner (legacy absent → 'unknown'). */
+  readonly cause?: BlockQuestionCause;
+  readonly dependsOn?: string;
+  readonly decisionOwner?: string;
 }
 
 export interface BlockClockDeps {
@@ -49,7 +69,7 @@ export interface BlockClockDeps {
   /** One mail, idempotent by key · returns the row id or null. `meta` = a climb's structured facts (the decision card reads it). */
   readonly post: (key: string, to: string, body: string, meta?: ClimbMeta) => number | null;
   /** Close the block row (op: resume) · false = not written (the sweep retries next tick). */
-  readonly release: (b: OpenBlockIn, reason: string) => boolean;
+  readonly release: (b: OpenBlockIn, reason: string, meta?: BlockReleaseMeta) => boolean;
   /** One evidence line on the cell (idempotent on the exact line) · false = not written. */
   readonly note: (b: OpenBlockIn, line: string) => boolean;
 }
@@ -79,18 +99,30 @@ export function syncBlockClock(blocks: readonly OpenBlockIn[], deps: BlockClockD
   const res: BlockClockResult = { opened: [], escalated: [], released: [], resolved: [], closed: [] };
   const before = new Map(readCases(stateRoot, BLOCK_CLOCK_CASE_DOMAIN).map((c) => [c.id, c] as const));
   const live = new Set<string>();
+  const metaOf = (b: OpenBlockIn, closeStatus: BlockCloseStatus): BlockReleaseMeta => ({
+    closeStatus,
+    cause: normalizeBlockQuestionCause(b.cause),
+    dependsOn: normalizeBlockQuestionTarget(b.dependsOn),
+    decisionOwner: normalizeDecisionOwner(b.decisionOwner),
+  });
   for (const b of blocks) {
     // BLOCK-CLOCK-CLOSE-ANSWERED (ops 11-29 20:2x: 242 open rows, 80 of them ≥90m but ANSWERED — answered rows never closed,
     // so «open blocks» never fell): a block on a closed/gone cell closes now · an answered block closes release_min after the
     // answer (its last holder kept the re-offer that long). Rows only — the doors already treat both as not holding.
     const answeredFor = b.answered && b.answeredAtMs !== undefined ? (now.getTime() - b.answeredAtMs) / 60_000 : -1;
     const closeWhy = b.cellClosed ? 'cell-closed' : answeredFor >= clock.releaseMin ? 'answered-close' : null;
-    if (closeWhy) { if (deps.release(b, closeWhy)) res.closed.push(blockCaseId(b)); continue; }
+    if (closeWhy) {
+      const closeStatus: BlockCloseStatus = closeWhy === 'answered-close' || b.answered ? 'closed-answered' : 'closed-unanswered';
+      if (deps.release(b, closeWhy, metaOf(b, closeStatus))) res.closed.push(blockCaseId(b));
+      continue;
+    }
     const stage = blockClockStage(b.at, now.getTime(), b.answered, clock);
     if (stage === 'fresh') continue;
     const id = blockCaseId(b);
-    const owner = blockCaseOwner(b.on, deps);
+    const decider = normalizeDecisionOwner(b.decisionOwner);
+    const owner = blockCaseOwner(decider !== 'unknown' ? decider : b.on, deps);
     const prev = before.get(id);
+    if (stage === 'released' && prev?.state === 'resolved') continue; // idempotent: already released for this exact block timestamp
     const subject = `${b.cell} (${b.version}) blocked on ${up(b.on)} by ${up(b.by)}`;
     if (!prev || prev.state === 'resolved') {
       const c = openCase(stateRoot, { domain: BLOCK_CLOCK_CASE_DOMAIN, id, subject, owner, slaMin: clock.escalateMin - clock.answerMin, by: clock.sender,
@@ -102,7 +134,7 @@ export function syncBlockClock(blocks: readonly OpenBlockIn[], deps: BlockClockD
       }
     }
     if (stage === 'released') {
-      if (!deps.release(b, 'clock-release')) { live.add(id); continue; }
+      if (!deps.release(b, 'clock-release', metaOf(b, 'closed-unanswered'))) { live.add(id); continue; }
       deps.note(b, releaseLine(b, now, clock));
       res.released.push(id);
       if (moveCase(stateRoot, BLOCK_CLOCK_CASE_DOMAIN, id, 'resolved', { by: clock.sender, why: `released by clock after ${ageMin(b, now)}m unanswered` }, now)) res.resolved.push(id);
@@ -133,12 +165,26 @@ export function syncBlockClock(blocks: readonly OpenBlockIn[], deps: BlockClockD
 }
 
 /** Every open block on every board (cell-blocks.jsonl · per version, the latest block row no resume closed). */
-export function openBlocksAllBoards(rows: readonly { op: string; version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string }[]): Array<{ version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string }> {
-  const open = new Map<string, { version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string }>();
+export function openBlocksAllBoards(
+  rows: readonly { op: string; version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string }[],
+): Array<{ version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string }> {
+  const open = new Map<string, { version: string; cell: string; by: string; on: string; at: string; reason?: string; kind?: string; cause?: BlockQuestionCause; dependsOn?: string; decisionOwner?: string }>();
   for (const r of rows) {
     const k = `${r.version}\u0000${r.cell}`;
-    if (r.op === 'block') open.set(k, { version: r.version, cell: r.cell, by: r.by, on: r.on, at: r.at, ...(r.reason ? { reason: r.reason } : {}), ...(r.kind ? { kind: r.kind } : {}) });
-    else open.delete(k);
+    if (r.op === 'block') {
+      open.set(k, {
+        version: r.version,
+        cell: r.cell,
+        by: r.by,
+        on: r.on,
+        at: r.at,
+        ...(r.reason ? { reason: r.reason } : {}),
+        ...(r.kind ? { kind: r.kind } : {}),
+        ...(r.cause ? { cause: r.cause } : {}),
+        ...(r.dependsOn ? { dependsOn: r.dependsOn } : {}),
+        ...(r.decisionOwner ? { decisionOwner: r.decisionOwner } : {}),
+      });
+    } else open.delete(k);
   }
   return [...open.values()];
 }
@@ -210,8 +256,17 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
     const out = syncBlockClock(inputs, {
       stateRoot: elanousStateRoot(), now, clock, isCoordinator, coordinatorOf,
       post: (key, to, body, meta) => { batch.push({ key, to: up(to), body, ...(meta ? { meta } : {}) }); return 0; },
-      release: (b, reason) => {
-        try { appendFileSync(blocksFile, `${JSON.stringify({ op: 'resume', at: now.toISOString(), version: b.version, cell: b.cell, by: clock.sender, on: b.on, reason })}\n`); return true; } catch { return false; }
+      release: (b, reason, meta) => {
+        try {
+          const row = buildResumeBlockRow(b, {
+            at: now.toISOString(),
+            by: clock.sender,
+            reason,
+            closeStatus: meta?.closeStatus ?? (reason === 'answered-close' || b.answered ? 'closed-answered' : 'closed-unanswered'),
+          });
+          appendFileSync(blocksFile, `${JSON.stringify(row)}\n`);
+          return true;
+        } catch { return false; }
       },
       note: (b, line) => {
         const i = items(b.version).find((x) => x.id === b.cell);
@@ -222,12 +277,14 @@ export function liveSyncBlockClock(now: Date): BlockClockResult | null {
     });
     let batchMs = 15 * 60_000;
     try { batchMs = (require('../kit/mail-route/steward-mail.js') as typeof import('../kit/mail-route/steward-mail.js')).readStewardMailPolicy().caseDigest.noticeBatchMs; } catch { /* the shipped 15 */ }
+    // RECIPE-REACH — each block card carries the recipe for the live signals ⊕ its own text (or the find door).
+    const withRecipe = (body: string): string => { try { return `${body}\n${(require('../kit/recipe-book/live.js') as typeof import('../kit/recipe-book/live.js')).liveRecipeReachLine({ text: body, door: true })}`; } catch { return body; } };
     for (const d of blockClockDigests(batch, inputs.filter((b) => !b.cellClosed), now, { clock, batchMs, owner: (on) => blockCaseOwner(on, { isCoordinator, coordinatorOf, clock }) })) {
-      try { store.appendWithProvenance({ from: clock.sender, to: d.to, kind: 'notice', intent: 'info', body: d.body, refs: [`case:${BLOCK_CLOCK_CASE_DOMAIN}`] }, d.key); } catch { /* next batch */ }
+      try { store.appendWithProvenance({ from: clock.sender, to: d.to, kind: 'notice', intent: 'info', body: withRecipe(d.body), refs: [`case:${BLOCK_CLOCK_CASE_DOMAIN}`] }, d.key); } catch { /* next batch */ }
     }
     // BLOCK-ANSWER-RUNNER-STATUS ③ — the climbs as ONE decision card per climb target (COS door tier ② · the card OP reads).
     for (const d of blockClimbCards(batch, now, { clock, batchMs })) {
-      try { store.appendWithProvenance({ from: clock.sender, to: d.to, kind: 'decision', intent: 'decision', body: d.body, refs: [`case:${BLOCK_CLOCK_CASE_DOMAIN}`] }, d.key); } catch { /* next batch */ }
+      try { store.appendWithProvenance({ from: clock.sender, to: d.to, kind: 'decision', intent: 'decision', body: withRecipe(d.body), refs: [`case:${BLOCK_CLOCK_CASE_DOMAIN}`] }, d.key); } catch { /* next batch */ }
     }
     // 관측: one row per sweep (`eln logs --category block-clock`) — 20:2x the releases lived only in cell-blocks.jsonl.
     debug.log('block-clock', 'sweep', { open: inputs.length, unanswered: inputs.filter((b) => !b.answered && !b.cellClosed).length,

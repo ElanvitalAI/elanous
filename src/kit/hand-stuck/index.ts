@@ -26,12 +26,13 @@ export const HAND_STUCK_POLICY_FILE = join(import.meta.dir, '../../../graphs/pol
 export interface HandStuckPolicy {
   readonly decision: { readonly ttlH: number; readonly maxH: number; readonly lookbackH: number; readonly reviewHandsMin: number; readonly deciderDepthMax: number; readonly sender: string };
   readonly supply: { readonly reasons: readonly string[]; readonly margin: number; readonly space: string };
+  readonly detection?: { readonly cardHandsMin: number; readonly cardWindowMin: number; readonly escalateUnansweredMin: number; readonly recentBlockWindowMin: number };
 }
 
 /** The policy from a parsed YAML document — a missing or malformed number is a loud error (the file is the only source). */
 export function handStuckPolicyFrom(doc: unknown): HandStuckPolicy {
   const o = (doc && typeof doc === 'object' ? doc : {}) as Record<string, Record<string, unknown> | undefined>;
-  const d = o.decision ?? {}; const s = o.supply ?? {};
+  const d = o.decision ?? {}; const s = o.supply ?? {}; const det = o.detection ?? {};
   const num = (v: unknown, k: string, min = 1): number => { if (typeof v !== 'number' || !Number.isFinite(v) || v < min) throw new Error(`hand-stuck.yaml: ${k} must be a number ≥ ${min}`); return v; };
   const str = (v: unknown, k: string): string => { if (typeof v !== 'string' || !v.trim()) throw new Error(`hand-stuck.yaml: ${k} must be a word`); return v.trim(); };
   const reasons = Array.isArray(s.reasons) && s.reasons.every((r) => typeof r === 'string') ? (s.reasons as string[]).map((r) => r.trim().toUpperCase()) : null;
@@ -40,6 +41,12 @@ export function handStuckPolicyFrom(doc: unknown): HandStuckPolicy {
     decision: { ttlH: num(d.ttl_h, 'decision.ttl_h'), maxH: num(d.max_h, 'decision.max_h'), lookbackH: num(d.lookback_h, 'decision.lookback_h'),
       reviewHandsMin: num(d.review_hands_min, 'decision.review_hands_min'), deciderDepthMax: num(d.decider_depth_max, 'decision.decider_depth_max'), sender: str(d.sender, 'decision.sender').toUpperCase() },
     supply: { reasons, margin: num(s.margin, 'supply.margin', 0), space: str(s.space, 'supply.space') },
+    detection: {
+      cardHandsMin: num(det.card_hands_min, 'detection.card_hands_min'),
+      cardWindowMin: num(det.card_window_min, 'detection.card_window_min'),
+      escalateUnansweredMin: num(det.escalate_unanswered_min, 'detection.escalate_unanswered_min'),
+      recentBlockWindowMin: num(det.recent_block_window_min, 'detection.recent_block_window_min'),
+    },
   };
 }
 
@@ -171,3 +178,11 @@ export function supplyEventLine(s: SupplySignal, version: string, next: string):
 
 /** The hour bucket of a key (one event / one OP line per hour). */
 export const hourKey = (nowMs: number): string => new Date(nowMs).toISOString().slice(0, 13);
+
+export {
+  classifyElsPaneState, evaluateStuckDecisionAndEscalation, queryRemotePanels,
+  REMOTE_CODEX_FUEL_INCIDENT_KEY, summarizeStuckHands, syncRemoteCodexFuelExhaustedIncident,
+  type CodexFuelIncidentSyncResult, type DecisionCardEmission, type ElsPaneSnapshot, type NormalizedElsState,
+  type RemoteHostPanelInput, type RemotePanelProbe, type RemotePanelProbeResult, type RemotePaneStatus,
+  type StuckDispatchResult, type StuckHandEventIn, type StuckHandsSummary, type StuckOwnerSummary, type StuckSummarySources,
+} from './detect.js';

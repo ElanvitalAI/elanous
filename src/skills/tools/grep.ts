@@ -36,17 +36,28 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // isError tool_result.
 
 import { spawnSync } from 'node:child_process';
-import { basename, isAbsolute, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 
 import { getSessionCwd } from '../../session/working-dir.js';
 import { getUserConfig } from '../../user-config/reader.js';
 import { debug } from '../../debug/log.js';
 import { rgListFiles } from '../../tool-runtime/ripgrep-core.js';
 import { mapToLatest, staleCwdFor, staleCwdHint } from '../../knowledge/stale-cwd.js';
+import {
+  citeRefSourcePath,
+  isPathInNonPublicRef,
+  resolveRefSearchRoots,
+  type ResolvedSearchSource,
+  type ResolveRefRootsOpts,
+} from '../../knowledge/search-roots.js';
 import { noteBroadSearch, noteNarrowingAction } from './search-loop-guard.js';
 import { expandHomePath, resolvePathWithPolicy, sensitiveRgExcludeArgs, type PathPolicy } from '../../agent/path-policy.js';
 import { expandGrepPattern } from './search-terms.js';
 import { findDefinitionFiles, identifierAlternatives } from './search-structural.js';
+
+export type GrepScope = 'repo' | 'ref' | 'both';
+const GREP_SCOPES: readonly GrepScope[] = ['repo', 'ref', 'both'];
 
 const DEFAULT_HEAD_LIMIT = 1000;
 const MAX_HEAD_LIMIT = 10_000;
@@ -58,6 +69,8 @@ export interface GrepArgs {
   /** Ignore rules를 무시해 .elanous-test 같은 관측 경로도 포함한다. */
   no_ignore?: boolean;
   path?: string;
+  /** Search scope: 'repo' (default cwd), 'ref' (configured knowledge.refRoots / default user ref dir), or 'both'. */
+  scope?: GrepScope;
   glob?: string;
   type?: string;
   output_mode?: 'files_with_matches' | 'content' | 'count';
@@ -77,6 +90,14 @@ export interface GrepResult {
   numFiles: number;
   numMatches: number;
   truncated: boolean;
+  /** Canonical `ref:<repo>/<path>` citations for ref-scoped matches. */
+  citations?: string[];
+}
+
+export interface DispatchGrepOpts {
+  pathPolicy?: PathPolicy;
+  /** Test seam for ref-root resolution (env / configRaw / exists / homeDir). */
+  sourcesOpts?: ResolveRefRootsOpts;
 }
 
 export function buildGrepTool(): LLMToolSpec {
@@ -93,14 +114,15 @@ export function buildGrepTool(): LLMToolSpec {
       'For precise references, `Lsp` findReferences / goToDefinition beat a regex. ' +
       'Three modes via output_mode: `files_with_matches` (paths only, default), ' +
       '`content` (matching lines, with -n/-A/-B/-C context), `count` (per-file ' +
-      `occurrence count). Results are bounded by head_limit (default ${DEFAULT_HEAD_LIMIT}); a cut result says ` +
+      `occurrence count). Pass \`scope: "ref"\` (or \`"both"\`) to search configured reference repositories (\`knowledge.refRoots\` / \`knowledge.sources\` / \`ELANOUS_REF_ROOTS\`) with \`ref:<repo>/<path>\` citations. Results are bounded by head_limit (default ${DEFAULT_HEAD_LIMIT}); a cut result says ` +
       '«truncated: N more» — call again with offset to paginate. Prefer --type over --glob when searching by language.',
     parameters: {
       type: 'object',
       properties: {
         pattern: { type: 'string', description: 'Regex pattern to search for.' },
         no_ignore: { type: 'boolean', description: 'Include paths excluded by .gitignore or .ignore, including hidden observation state. .git is always excluded.' },
-        path: { type: 'string', description: 'Directory or file to search. Default: current working directory.' },
+        path: { type: 'string', description: 'Directory or file to search. Default: current working directory (or subpath under ref roots when scope="ref").' },
+        scope: { type: 'string', enum: [...GREP_SCOPES], description: 'Search scope: "repo" (default cwd), "ref" (configured reference roots citing ref:<repo>/<path>), or "both".' },
         glob: { type: 'string', description: 'Filename glob (e.g., "*.ts"). Omit to search all files ripgrep considers indexable.' },
         type: { type: 'string', description: 'Language filter (e.g., "ts", "py", "rust"). Often cheaper than --glob.' },
         output_mode: {
@@ -122,12 +144,222 @@ export function buildGrepTool(): LLMToolSpec {
   };
 }
 
+function resolveRefGrepTargets(
+  available: readonly ResolvedSearchSource[],
+  subpath: string | undefined,
+): string[] {
+  if (!subpath) return available.map((s) => s.path);
+  const out: string[] = [];
+  for (const s of available) {
+    const base = resolve(s.path);
+    const candidate = resolve(base, subpath);
+    const rel = relative(base, candidate);
+    if (rel.startsWith('..') || (candidate !== base && !candidate.startsWith(base + sep))) {
+      continue;
+    }
+    if (existsSync(candidate)) out.push(candidate);
+  }
+  return out;
+}
+
+function runRefGrep(
+  args: Record<string, unknown>,
+  opts: DispatchGrepOpts,
+  subpath: string | undefined,
+): GrepResult {
+  const pattern = typeof args.pattern === 'string' ? args.pattern : '';
+  if (!pattern) throw new Error('Grep: pattern is required');
+
+  const mode = validateMode(args.output_mode) ?? 'files_with_matches';
+  const headLimit = clampInt(args.head_limit, DEFAULT_HEAD_LIMIT, 1, MAX_HEAD_LIMIT);
+  const offset = clampInt(args.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+
+  const policy = opts.pathPolicy ?? 'permissive';
+  if (policy !== 'permissive') {
+    throw new Error('Grep: scope "ref" and "both" are not permitted under strict path policy');
+  }
+
+  const resolved = resolveRefSearchRoots(opts.sourcesOpts);
+  const notes: string[] = [];
+  if (resolved.missing.length > 0) {
+    notes.push(`[ref-roots unavailable on this host: ${resolved.missing.map((s) => s.path).join(', ')}]`);
+  }
+  if (resolved.available.length === 0) {
+    const notePrefix = notes.length > 0 ? `${notes.join('\n')}\n` : '';
+    return {
+      output: `${notePrefix}No reference roots available on this host (configure knowledge.refRoots / knowledge.sources or ELANOUS_REF_ROOTS)`,
+      mode,
+      numFiles: 0,
+      numMatches: 0,
+      truncated: false,
+      citations: [],
+    };
+  }
+
+  const targets = resolveRefGrepTargets(resolved.available, subpath);
+  if (targets.length === 0) {
+    const notePrefix = notes.length > 0 ? `${notes.join('\n')}\n` : '';
+    return {
+      output: `${notePrefix}No reference path matched "${subpath}" under available ref roots`,
+      mode,
+      numFiles: 0,
+      numMatches: 0,
+      truncated: false,
+      citations: [],
+    };
+  }
+
+  if (!hasRipgrep()) {
+    throw new Error(
+      'Grep: `rg` (ripgrep) is not installed. Install it via `brew install ripgrep` ' +
+      '(macOS), `apt install ripgrep` (Ubuntu), `cargo install ripgrep` (any).',
+    );
+  }
+
+  const expansion = mode === 'files_with_matches' ? expandGrepPattern(pattern) : { pattern, added: [] as string[], from: [] as string[] };
+  if (expansion.added.length > 0) {
+    notes.push(`[expanded: ${expansion.from.join(', ')} → ${expansion.added.join(', ')}]`);
+  }
+  const rgArgs = buildRgArgs({ ...args, pattern, output_mode: mode });
+  if (mode !== 'files_with_matches' && !rgArgs.includes('--with-filename')) {
+    rgArgs.push('--with-filename');
+  }
+  rgArgs.push('--', expansion.pattern, ...targets);
+
+  const proc = spawnSync('rg', rgArgs, {
+    cwd: getSessionCwd(),
+    encoding: 'utf8',
+    timeout: RG_TIMEOUT_MS,
+    maxBuffer: RG_MAX_BUFFER,
+  });
+  if (proc.status === 2) {
+    const err = (proc.stderr ?? '').trim() || 'ripgrep reported an error';
+    throw new Error(`Grep: ${err}`);
+  }
+  if (proc.status === null) {
+    throw new Error(`Grep: ripgrep exited abnormally (timeout after ${RG_TIMEOUT_MS}ms or signal)`);
+  }
+
+  const rawLines = (proc.stdout ?? '').split('\n').filter(Boolean);
+  const extractFilePath = (line: string): string => {
+    if (mode === 'files_with_matches') return line;
+    if (mode === 'count') {
+      const m = line.match(/^(.+):(\d+)$/);
+      return m ? m[1]! : line;
+    }
+    const idx = line.indexOf(':');
+    return idx > 0 ? line.slice(0, idx) : line;
+  };
+
+  const filteredLines = rawLines.filter((line) => !isPathInNonPublicRef(extractFilePath(line), resolved.available));
+  const sliceStart = Math.min(filteredLines.length, offset);
+  const sliceEnd = Math.min(filteredLines.length, sliceStart + headLimit);
+  const kept = filteredLines.slice(sliceStart, sliceEnd);
+  const truncated = sliceEnd < filteredLines.length;
+  const noteBlock = notes.length > 0 ? `\n${notes.join('\n')}` : '';
+
+  if (mode === 'files_with_matches') {
+    const citations = kept.map((p) => citeRefSourcePath(p, resolved.available));
+    const formatted = kept.map((p, i) => `${citations[i]} (${p})`);
+    const header = kept.length === 0
+      ? 'No ref files matched'
+      : `Found ${kept.length}${truncated ? '+' : ''} ref file${kept.length === 1 ? '' : 's'}`;
+    const footer = truncated
+      ? `\n\n[truncated: ${filteredLines.length - sliceEnd} more matching ref files — offset:${sliceEnd} to paginate]`
+      : '';
+    return {
+      output: `${header}${noteBlock}${formatted.length > 0 ? `\n${formatted.join('\n')}` : ''}${footer}`,
+      mode,
+      numFiles: kept.length,
+      numMatches: kept.length,
+      truncated,
+      citations,
+    };
+  }
+
+  if (mode === 'count') {
+    let totalMatches = 0;
+    const citations: string[] = [];
+    const formatted: string[] = [];
+    for (const line of kept) {
+      const m = line.match(/^(.+):(\d+)$/);
+      if (m) {
+        const cite = citeRefSourcePath(m[1]!, resolved.available);
+        citations.push(cite);
+        totalMatches += Number(m[2]) || 0;
+        formatted.push(`${cite}:${m[2]}`);
+      }
+    }
+    const footer = truncated
+      ? `\n\n[truncated: ${filteredLines.length - sliceEnd} more ref files — offset:${sliceEnd} to paginate]`
+      : '';
+    const notePrefix = notes.length > 0 ? `${notes.join('\n')}\n` : '';
+    return {
+      output: `${notePrefix}${formatted.join('\n')}\n\nFound ${totalMatches} ref match${totalMatches === 1 ? '' : 'es'} across ${citations.length} file${citations.length === 1 ? '' : 's'}${truncated ? ' (partial)' : ''}${footer}`,
+      mode,
+      numFiles: citations.length,
+      numMatches: totalMatches,
+      truncated,
+      citations,
+    };
+  }
+
+  // content mode
+  const citationsSet = new Set<string>();
+  const formatted = kept.map((line) => {
+    const idx = line.indexOf(':');
+    if (idx <= 0) return line;
+    const file = line.slice(0, idx);
+    const rest = line.slice(idx + 1);
+    const cite = citeRefSourcePath(file, resolved.available);
+    citationsSet.add(cite);
+    return `${cite}:${rest}`;
+  });
+  const footer = truncated
+    ? `\n\n[truncated: ${filteredLines.length - sliceEnd} more ref matches — offset:${sliceEnd} to paginate]`
+    : '';
+  const notePrefix = notes.length > 0 ? `${notes.join('\n')}\n` : '';
+  return {
+    output: formatted.length === 0
+      ? `${notePrefix}No ref matches`
+      : `${notePrefix}${formatted.join('\n')}${footer}`,
+    mode,
+    numFiles: citationsSet.size,
+    numMatches: formatted.length,
+    truncated,
+    citations: [...citationsSet],
+  };
+}
+
 export async function dispatchGrep(
   args: Record<string, unknown>,
-  opts: { pathPolicy?: PathPolicy } = {},
+  opts: DispatchGrepOpts = {},
 ): Promise<GrepResult> {
+  const rawScope = args.scope === undefined ? 'repo' : String(args.scope);
+  if (!(GREP_SCOPES as readonly string[]).includes(rawScope)) {
+    throw new Error(`Grep: scope must be one of ${GREP_SCOPES.join('|')}`);
+  }
+  const scope = rawScope as GrepScope;
+
+  if (scope === 'ref') {
+    const subpath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : undefined;
+    return runRefGrep(args, opts, subpath);
+  }
+
   const result = await dispatchGrepCore(args, opts);
-  return withLatestTreeResults(result, args, opts);
+  const withLatest = withLatestTreeResults(result, args, opts);
+  if (scope === 'both') {
+    const refRes = runRefGrep(args, opts, undefined);
+    return {
+      ...withLatest,
+      output: `${withLatest.output}\n\n[ref scope]\n${refRes.output}`,
+      numFiles: withLatest.numFiles + refRes.numFiles,
+      numMatches: withLatest.numMatches + refRes.numMatches,
+      truncated: withLatest.truncated || refRes.truncated,
+      citations: refRes.citations,
+    };
+  }
+  return withLatest;
 }
 
 /**

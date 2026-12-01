@@ -9,6 +9,7 @@
  * (capsule host · completion frames), lane C (event bus · the door) and lane A (capsule policy) implement against it;
  * the SIM-WORLD-CAPSULE-EVENTS devices use the same names. Capsule behavior has no switch.
  */
+import { BACKGROUND_BUDGET } from './background-budget.js';
 
 // ── Capsules ──────────────────────────────────────────────────────────────────────────────────────────────
 export const CAPSULE_KINDS = ['shell', 'agent', 'harness', 'graph', 'mcp'] as const;
@@ -130,14 +131,17 @@ export interface TurnDoor {
 }
 
 // ── Capsule policy (lane A · CAPSULE-A1) ──────────────────────────────────────────────────────────────────
-/** Longest a capsule may hold the main turn synchronously before it is detached. 출처: CEO principle 11-18 18:1x («짧은 상한 · 예 10초»). */
-export const CAPSULE_SYNC_CAP_MS = 10_000;
+/** Longest a capsule may hold the main turn synchronously before it is detached. 출처: CEO principle 11-18 18:1x («짧은 상한 · 예 10초»).
+ *  SHELL-CLOCK-ONE: the value lives only in graphs/policies/background-budget.yaml (`budget_ms.default`). */
+export const CAPSULE_SYNC_CAP_MS = BACKGROUND_BUDGET.defaultMs;
 /**
  * RUNSHELL-BG-ENDS-TURN (0.3.37 P1) — a shell call (RunShell · Bash) holds the turn this long before it detaches.
  * 출처: codex keeps the turn while a command runs; Claude Code waits up to a timeout — 10s cut seat `eln` bundles,
  * focused tests and pregate mid-answer (opus «shell only» 8/12 runs ended early). Tuned by `turn.shellSyncCapMs`.
+ * SHELL-CLOCK-ONE: the value lives only in graphs/policies/background-budget.yaml (`budget_ms.shell`) — also the
+ * ShellRegistry foreground→background flip (the old 15s is gone).
  */
-export const SHELL_SYNC_CAP_MS = 60_000;
+export const SHELL_SYNC_CAP_MS = BACKGROUND_BUDGET.shellMs;
 
 /**
  * RUNSHELL-BG-ENDS-TURN ② — the repo's known long runners start in the background (completion wake armed) instead of
@@ -195,5 +199,5 @@ export interface CapsulePolicy {
   decide(input: CapsuleDecisionInput): CapsuleDecision;
 }
 
-// ── No switches (대표 11-18 21:5x CAPSULE-FLAGS-REMOVE-DEFAULT) ─────────────────────────────────────────────────
-// The capsule path is the only path: no `turn.capsuleMode`, no `turn.capsuleStages`, no env override. The way back is a revert PR.
+// ── No switches (CEO 11-18 21:5x CAPSULE-FLAGS-REMOVE-DEFAULT) ────────────────────────────────────────────────
+// The capsule path is the only path: no config flags, no stage switches, no env override. The way back is a revert PR.

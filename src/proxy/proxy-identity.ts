@@ -55,7 +55,8 @@ export interface ProxyGrant {
   readonly runtime: { readonly pid: number; readonly start: string; readonly name: string; readonly uid: number };
   readonly grantedAt: string;
   readonly expiresAt: string;
-  readonly grantedVia: 'tty';
+  /** `tty` = `eln proxy grant` from a person's terminal · `session` = recognised Claude OP session (TRUST-RELAX, no grant file). */
+  readonly grantedVia: 'tty' | 'session';
 }
 
 export function proxyDir(stateRoot: string): string { return join(stateRoot, 'proxy'); }
@@ -144,10 +145,76 @@ export interface VerifyInput {
   readonly selfUid?: number;
   /** The caller's process start as observed before any lookup (a socket server's peer baseline): a reused pid fails. */
   readonly expectStart?: string;
+  /**
+   * TRUST-RELAX (대표 12-01 11:0x «매 세션 대표 터미널 의식 0») — recognise the Claude OP session without a grant: an ancestor that
+   * is a Claude Code process of this user whose cwd is the OP seat folder. Default: the live probe when `lookup` is not
+   * injected (an injected lookup = a test world: no live probe unless one is passed).
+   */
+  readonly session?: SessionProbe | null;
+}
+
+/** Names (kernel name ⊕ argv[0]) and working directory of a live process — kernel-observed (ps · lsof). */
+export interface SessionProbe { readonly names: (pid: number) => readonly string[]; readonly cwd: (pid: number) => string | undefined }
+
+export function defaultSessionProbe(): SessionProbe {
+  const meta = defaultProcMeta();
+  return {
+    names: (pid) => { const a = meta(pid)?.argv0; return a ? [baseName(a)] : []; },
+    cwd: (pid) => {
+      try {
+        const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
+        const r = spawnSync('/usr/sbin/lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: 5_000 });
+        const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('n'));
+        return line ? line.slice(1) : undefined;
+      } catch { return undefined; }
+    },
+  };
+}
+
+/**
+ * The session recognition (pure over the chain and the probe): the nearest ancestor (the caller itself excluded only if it
+ * is not claude) that answers to a runtime name and sits in the seat folder, same uid as the caller. A synthesized grant
+ * (grantedVia `session`, id derived from pid ⊕ start) — a Claude Code restart is a new pid ⊕ start, a new id.
+ */
+export function recogniseClaudeOpSession(chain: readonly ProcInfo[], probe: SessionProbe, principal: string, now: number,
+  policy: { runtimeNames: readonly string[]; seatDir: string; principal: string }): ProxyGrant | null {
+  if (principal !== policy.principal || chain.length === 0) return null;
+  const uid = chain[0]!.uid;
+  for (const p of chain) {
+    if (p.uid !== uid) return null;
+    const names = [baseName(p.name), ...probe.names(p.pid)];
+    if (!names.some((n) => policy.runtimeNames.includes(n))) continue;
+    const cwd = probe.cwd(p.pid);
+    const { isSeatFolder } = require('../msg/trust-defaults.js') as typeof import('../msg/trust-defaults.js');
+    if (!cwd || !isSeatFolder(cwd, policy.seatDir)) continue;
+    const id = `session-${p.pid}-${p.start.replace(/[^0-9]/g, '').slice(-12)}`;
+    return { principal, role: PROXY_ROLE, grantId: id, runtime: { pid: p.pid, start: p.start, name: p.name, uid: p.uid },
+      grantedAt: new Date(now).toISOString(), expiresAt: new Date(now + PROXY_GRANT_TTL_MS).toISOString(), grantedVia: 'session' };
+  }
+  return null;
 }
 
 /** Is `pid` (default: this process) a descendant of the granted proxy runtime — same pid ⊕ kernel start time? */
 export function verifyProxyCaller(input: VerifyInput): ProxyVerdict {
+  const granted = verifyGrantedCaller(input);
+  if (granted.ok || granted.reason === 'no-lookup') return granted;
+  // TRUST-RELAX — no valid grant: the Claude OP session itself is the identity (same user · claude · seats/OP cwd).
+  const probe = input.session === undefined ? (input.lookup ? null : defaultSessionProbe()) : input.session;
+  if (!probe) return granted;
+  try {
+    const principal = (input.principal ?? PROXY_PRINCIPAL).toUpperCase();
+    const lookup = input.lookup ?? defaultProcLookup();
+    const chain = ancestorChain(input.pid ?? process.pid, lookup);
+    if (input.expectStart !== undefined && chain[0]?.start !== input.expectStart) return granted;
+    const { readTrustDefaults } = require('../msg/trust-defaults.js') as typeof import('../msg/trust-defaults.js');
+    const grant = recogniseClaudeOpSession(chain, probe, principal, input.now ?? Date.now(), readTrustDefaults().claudeOpSession);
+    if (!grant) return granted;
+    const hops = chain.findIndex((p) => p.pid === grant.runtime.pid && p.start === grant.runtime.start);
+    return { ok: true, principal, grant, hops };
+  } catch { return granted; }
+}
+
+function verifyGrantedCaller(input: VerifyInput): ProxyVerdict {
   const principal = (input.principal ?? PROXY_PRINCIPAL).toUpperCase();
   const fix = proxyFixLine(principal);
   const { grant, unsafe } = readProxyGrant(input.stateRoot, principal, input.selfUid ?? process.getuid?.());
@@ -451,4 +518,43 @@ export function recordProxyAction(input: { readonly op: ProxyOp; readonly target
   const stateRoot = input.stateRoot ?? proxyStateRoot();
   appendProxyAudit(stateRoot, { at: new Date(input.now ?? Date.now()).toISOString(), event: 'action', principal: PROXY_PRINCIPAL, op: input.op, target: input.target, result: 'allowed', grantId: input.grantId, ...(input.pid !== undefined ? { pid: input.pid } : {}) });
   try { (input.notify ?? defaultNotify)(`[Claude OP 대행] ${input.op} ${input.target}`); } catch { /* the audit row is the record */ }
+}
+
+/**
+ * ELS-CLAUDE-OP-MASTER (대표 12-01 13:0x «Claude OP 역시 OP 컨트롤에 제한이 없어야 합니다»): on the els main socket the verified
+ * Claude OP session is an OP-equal principal — rename · move · input · send · do · close-tab · baton · seat — not a proxy
+ * acting once. Same proof as verifyProxyCaller (a grant, or the recognised session: a `claude` ancestor of this user whose cwd
+ * is the OP seat folder); the pane-ancestry half (a hand pane's process is never promoted) is the server's (claude-op-master.ts).
+ * One audit row per verified process (no OP notice: OP-equal work is not a «대행» to report on every call). A verdict is kept
+ * for the policy window per pid ⊕ start (the ancestry walk spawns ps/lsof; the els server must not repeat it per line).
+ * `live` = the Claude Code runtime itself is still the same process (pid ⊕ start): a one-shot CLI that exited after queuing
+ * a line keeps its authority while its session lives.
+ */
+/** The verdict window (graphs/policies/els-master-tabs.yaml `master_peer_cache_sec`). */
+function masterPeerCacheMs(): number {
+  return (require('../els/master-tabs.js') as typeof import('../els/master-tabs.js')).readMasterTabsPolicy().peerCacheSec * 1000;
+}
+const masterPeerCache = new Map<string, { readonly at: number; readonly grant: ProxyGrant | null }>();
+export function claudeOpMasterPeer(input: { readonly pid: number | undefined; readonly expectStart: string | undefined; readonly stateRoot?: string; readonly lookup?: ProcLookup; readonly session?: SessionProbe | null; readonly now?: number }):
+  { readonly grantId: string; readonly live: () => boolean } | undefined {
+  if (input.pid === undefined || input.expectStart === undefined) return undefined;
+  const now = input.now ?? Date.now();
+  const key = `${input.pid}:${input.expectStart}`;
+  let hit = masterPeerCache.get(key);
+  if (!hit || now - hit.at >= masterPeerCacheMs()) {
+    const stateRoot = input.stateRoot ?? proxyStateRoot();
+    const v = verifyProxyCaller({ stateRoot, pid: input.pid, expectStart: input.expectStart, now,
+      ...(input.lookup ? { lookup: input.lookup } : {}), ...(input.session !== undefined ? { session: input.session } : {}) });
+    hit = { at: now, grant: v.ok ? v.grant : null };
+    if (masterPeerCache.size > 256) masterPeerCache.clear();
+    masterPeerCache.set(key, hit);
+    if (v.ok) {
+      try { appendProxyAudit(stateRoot, { at: new Date(now).toISOString(), event: 'action', principal: PROXY_PRINCIPAL, op: 'els-act', target: 'els-master', result: 'allowed', pid: input.pid, grantId: v.grant.grantId }); }
+      catch { /* the audit is a record, not a gate */ }
+    }
+  }
+  const grant = hit.grant;
+  if (!grant) return undefined;
+  const lookup = input.lookup ?? defaultProcLookup();
+  return { grantId: grant.grantId, live: () => { const p = lookup(grant.runtime.pid); return !!p && p.start === grant.runtime.start && p.uid === grant.runtime.uid; } };
 }

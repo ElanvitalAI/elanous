@@ -9,6 +9,7 @@ import chalk from 'chalk';
 import { renderMarkdown } from '../../render.js';
 import { nextTuiErrorCard } from './error-card.js';
 import { userTurnBandSgr } from './turn-band-theme.js';
+import { foldPersonLines } from './person-fold.js';
 import { machineGlyph, machineRowStyle, noticeFoldSummary, noticeOfRow, noticePartHead, noticePartLine, type NoticeDisplayRow } from './notice-fold.js';
 import type { QueueNoticeHead, QueueNoticePart } from '../../chat/interjection.js';
 
@@ -61,6 +62,25 @@ export function userTurnBandRow(row: string, columns: number): string {
   const pad = ' '.repeat(Math.max(0, columns - Bun.stringWidth(row)));
   const body = row.startsWith(USER_PROMPT_MARK) ? `\x1b[1m❯\x1b[22m${row.slice(1)}` : row;
   return `\x1b[${userTurnBandSgr()}m${body}${pad}\x1b[0m`;
+}
+
+/**
+ * A person's utterance as screen rows — the saved turn, a line that joined a running turn (live flow), anything the
+ * person said: «❯ » head, continuation indented, the first PERSON_FOLD_KEEP_LINES lines then «… +N줄» (unless `open`),
+ * one continuous band in the person's colour tokens (NO_COLOR: plain rows).
+ */
+export function personUtteranceRows(text: string, columns: number, open = false): string[] {
+  const content = safeLogText(text);
+  const folded = open ? { lines: content.split('\n'), more: null } : foldPersonLines(content);
+  const parts = folded.more === null ? folded.lines : [...folded.lines, folded.more];
+  const band = userTurnBandEnabled();
+  return parts.flatMap((part, i) => wrapLine(`${i === 0 ? USER_PROMPT_MARK : '  '}${part}`, columns))
+    .map((row) => (band ? userTurnBandRow(row, columns) : row));
+}
+
+/** True for a row already painted as a person's band (personUtteranceRows) — later layout passes it through as is. */
+export function isPersonBandRow(row: string): boolean {
+  return userTurnBandEnabled() && row.startsWith(`\x1b[${userTurnBandSgr()}m`);
 }
 
 export function safeLogText(text: string): string {
@@ -405,14 +425,8 @@ function messageLines(
   if (message.role === 'assistant') {
     lines.push(...assistantMarkdownLines(message.content, columns));
   } else {
-    const content = safeLogText(visibleUserText(message.content));
-    const parts = content.split('\n');
-    const band = userTurnBandEnabled();
-    for (let i = 0; i < parts.length; i++) {
-      const rows = wrapLine(`${i === 0 ? USER_PROMPT_MARK : '  '}${parts[i]}`, columns);
-      // A multi-line turn keeps one continuous band.
-      lines.push(...(band ? rows.map((row) => userTurnBandRow(row, columns)) : rows));
-    }
+    // PERSON-UTTERANCE-FOLD — the first lines as written, «… +N줄» for the rest; an opened row shows all of it.
+    lines.push(...personUtteranceRows(visibleUserText(message.content), columns, expandedToolIndexes?.has(index) === true));
   }
   lines.push('');
   return lines;

@@ -9,7 +9,7 @@
 //   cutAt passed, no cut.json (late cut)      → still the board
 //   cut done (cutAt passed ⊕ cut.json)        → working = next · hands claim exactly the next board's ready cells, none of
 //                                               the board's leftovers or the later board's · SeatAssign's target and the
-//                                               hand steward's board say next · the line names the cut and the reason
+//                                               DSP's board say next · the line names the cut and the reason
 //   publish flips the board to next           → working = next, reason board (one value before and after the flip)
 // Expected sets come from how the world was built (rule 11), never from the code under test.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -20,6 +20,8 @@ import { setBoard } from '../../../release-loop/current-board.js';
 import { writeSchedule } from '../../../release-loop/feature-store.js';
 import { liveWorkingVersion, workingBoardVersion } from '../../../release-loop/working-version.js';
 import { liveSeatAssignDeps } from '../../../seat/seat-assign-live.js';
+import { liveHandTitleReporter, shortCell } from '../../../seat/hand-tab-title.js';
+import { routeHandMail, workingBoardHandCellLookups } from '../../../kit/mail-route/index.js';
 import { workNext, type BoardCell } from '../../../steward/space/work-next.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -97,6 +99,28 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       const before = liveWorkingVersion();
       if (before.version !== board || before.reason !== 'board') return fail('before-cut-not-board', `seed ${seed}: ${before.line}`);
       if (liveSeatAssignDeps().targetVersion?.() !== board) return fail('before-cut-target', `seed ${seed}: ${liveSeatAssignDeps().targetVersion?.()}`);
+      // WORK-NEXT-AFTER-CUT-READERS: a hand seat holding a cell on the next board is still idle on the cut board,
+      // and mail-route lookups prime their cache on the cut board before the cut happens.
+      const readerSeat = 'WK-H-SIM-1';
+      mkdirSync(join(w.root, 'seat-state'), { recursive: true });
+      writeFileSync(
+        join(w.root, 'seat-state', 'seat-registry.json'),
+        `${JSON.stringify({ version: 1, seats: [{ address: readerSeat, host: 'local', wake: 'none', replyBody: 'agent', optIn: false }] })}\n`,
+      );
+      const readerCell = `WNAC-NXT-${seed}-READER`;
+      addItem(next, { id: readerCell, title: 'next board reader cell', owner: readerSeat, doneCriterion: 'title + mail route see next cell' });
+      const titleSent: Array<{ title: string; model?: string }> = [];
+      const titleReporter = liveHandTitleReporter({
+        cwd: w.root,
+        seat: () => readerSeat,
+        spaceOf: () => 'TC',
+        model: () => 'synth-terra',
+        emit: (m) => { titleSent.push(m); },
+      });
+      const mailLookups = workingBoardHandCellLookups();
+      const titleBeforeCut = await titleReporter.refresh('before-cut');
+      if (titleBeforeCut !== `${readerSeat} · idle · terra`) return fail('before-cut-tab-title', `seed ${seed}: ${String(titleBeforeCut)}`);
+      if (mailLookups.claimedCellOf(readerSeat) !== null) return fail('before-cut-mail-cell', `seed ${seed}: ${String(mailLookups.claimedCellOf(readerSeat))}`);
       const pre = pullAll(workingBoardVersion());
       if (!same(pre.claimed, [...w.ready[board]!].sort())) return fail('before-cut-claims', `seed ${seed}: ${pre.claimed.join(',')} ≠ ${w.ready[board]!.join(',')}`);
       // ② cutAt passed but no cut.json (the cut is late) — still the board
@@ -116,7 +140,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       if (target !== next) return fail('after-cut-target', `seed ${seed}: SeatAssign target ${target} (want ${next})`);
       const steward = (await import('../../../loop-agent/bodies/hand-steward.js')).liveDeps(join(w.root, 'state'));
       const cells = await steward.readCells();
-      if (cells?.version !== next) return fail('after-cut-hand-steward', `seed ${seed}: hand steward board ${cells?.version ?? 'null'} (want ${next})`);
+      if (cells?.version !== next) return fail('after-cut-dsp', `seed ${seed}: DSP board ${cells?.version ?? 'null'} (want ${next})`);
       const post = pullAll(workingBoardVersion());
       if (!same(post.claimed, [...w.ready[next]!].sort())) return fail('after-cut-claims', `seed ${seed}: ${post.claimed.join(',')} ≠ ${w.ready[next]!.join(',')}`);
       if (post.empty !== HANDS.length - w.ready[next]!.length) return fail('after-cut-empty', `seed ${seed}: ${post.empty} empty`);
@@ -124,11 +148,41 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       if (owners.some((o) => !HANDS.includes(o))) return fail('after-cut-ledger', `seed ${seed}: owners ${owners.join(',')}`);
       if (listChecklist(board).items.find((i) => i.id === `WNAC-CUT-${seed}-LEFT`)?.owner) return fail('after-cut-claimed-cut-board', `seed ${seed}`);
       if (listChecklist(later).items.some((i) => w.ready[later]!.includes(i.id) && i.owner)) return fail('after-cut-claimed-later', `seed ${seed}`);
+      // WORK-NEXT-AFTER-CUT-READERS: immediately after the cut (board still unflipped), both hand-tab-title and
+      // kit/mail-route/hand-cells must resolve the next scheduled board (invalidating any cut-board cache).
+      const titleAfterCut = await titleReporter.refresh('after-cut');
+      const expectedTitle = `${readerSeat} · TC · ${shortCell(readerCell)} · terra`;
+      if (titleAfterCut !== expectedTitle) return fail('after-cut-tab-title', `seed ${seed}: ${String(titleAfterCut)} ≠ ${expectedTitle}`);
+      const mailCellAfterCut = mailLookups.claimedCellOf(readerSeat);
+      if (mailCellAfterCut !== readerCell) return fail('after-cut-mail-cell', `seed ${seed}: ${String(mailCellAfterCut)} ≠ ${readerCell}`);
+      const mailOwnerAfterCut = mailLookups.cellOwnerOf(readerCell);
+      if (mailOwnerAfterCut !== readerSeat) return fail('after-cut-mail-owner', `seed ${seed}: ${String(mailOwnerAfterCut)} ≠ ${readerSeat}`);
+      const routed = await routeHandMail({
+        from: readerSeat,
+        to: 'TC',
+        body: 'need scope clarification on my claimed cell',
+        refs: ['block:blk-wnac', 'reason:HUMAN_DECISION', 'cause:cell-scope'],
+      }, null, {
+        claimedCellOf: mailLookups.claimedCellOf,
+        cellOwnerOf: mailLookups.cellOwnerOf,
+      });
+      if (!routed || !routed.refs.includes(`hand-ask:cell-scope:${readerCell}`)) {
+        return fail('after-cut-mail-route', `seed ${seed}: ${JSON.stringify(routed)}`);
+      }
       // ④ publish flips the board to next — the same answer, now from the board itself
       setBoard({ to: next, by: 'OP', cause: `sim publish s${seed}`, ledgerRoot: w.root });
       const flipped = liveWorkingVersion();
       if (flipped.version !== next || flipped.reason !== 'board') return fail('after-flip', `seed ${seed}: ${flipped.line}`);
-      rows.push({ seed, board, next, readyBoard: w.ready[board]!.length, readyNext: w.ready[next]!.length, claimedAfterCut: post.claimed.length });
+      rows.push({
+        seed,
+        board,
+        next,
+        readyBoard: w.ready[board]!.length,
+        readyNext: w.ready[next]!.length,
+        claimedAfterCut: post.claimed.length,
+        titleAfterCut,
+        mailCellAfterCut,
+      });
     }
   } finally { resetElanousConfigDir(); if (prev) setElanousConfigDir(prev, 'programmatic'); }
   ctx.recorder.event('work-next-after-cut', { rows });
@@ -137,6 +191,6 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'WORK-NEXT-AFTER-CUT',
-  title: 'cut done (cutAt passed ⊕ cut.json), board not flipped → work next · SeatAssign target · hand steward use the next scheduled board and hands claim its cells · before the cut / a late cut → the current board · after the publish flip → the same next board',
+  title: 'cut done (cutAt passed ⊕ cut.json), board not flipped → work next · SeatAssign target · DSP use the next scheduled board and hands claim its cells · before the cut / a late cut → the current board · after the publish flip → the same next board',
   run,
 }];

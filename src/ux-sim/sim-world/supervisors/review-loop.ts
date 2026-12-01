@@ -4,12 +4,14 @@
 // (reviewerModel · selfReviewArgsFor) ⊕ the REAL triage file writer and the REAL land graph reader (readTerraReview). Fakes: the land
 // ledger rows, the slot ledger (cap N), the review child (finishes as each scene says) and the mail door. Synthetic PR numbers only
 // (seed-shifted) · literal expectations (OPS-RULES 11) · LLM 0 · no network · no GitHub.
-//   SUP-REVIEW-MIX-CAP:      review-required 4 · cap 2 → 2 at once · reviewer by PR number (odd → claude-acp · even → terra) · a FAIL
+//   (12-01: the shipped mix is terra 0 · claude-acp 50 · gemini-acp 50 · when_blocked [grok, terra])
+//   SUP-REVIEW-MIX-CAP:      review-required 4 · cap 2 → 2 at once · reviewer by PR number (odd → gemini-acp · even → claude-acp) · a FAIL
 //                            with no security finding → clear (2 rejected with reason · triage file → the land graph reads warn) · a
 //                            security finding → author card (land graph refuses) · then the next 2 · REVIEW-1 tab mail 0 · GLM 0
-//   SUP-REVIEW-OVERLOAD:     Terra overloads twice on the same PR → the third run goes to Claude ACP (picks terra · terra · claude-acp)
-//   SUP-REVIEW-BOTH-BLOCKED: codex L3 ⊕ no Claude account → grok (usage under cap) · grok over cap → one 판정국 delta-waiver card to
-//                            JUD (one per head · no review) · GLM 0
+//   SUP-REVIEW-OVERLOAD:     Claude ACP overloads twice on the same PR → the third run goes to Gemini ACP (picks claude-acp · claude-acp ·
+//                            gemini-acp · its flags --acp --acp-backend agy)
+//   SUP-REVIEW-BOTH-BLOCKED: no Claude account ⊕ agy at its limit ⊕ codex L3 → grok (usage under cap) · grok over cap → one 판정국 delta-waiver card to
+//                            OP (the L0 since the JUD tabs retired 12-01 · one per head · no review) · GLM 0
 //   SUP-REVIEW-NO-RESULT:    a review with no result for no_result_min → stopped (exact pid) and retried once · again → incident key
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,7 +36,7 @@ const SEC_PATH = 'src/auth/session.ts';
 type Outcome = { kind: 'result'; verdict: string; mustFix?: string[]; shouldFix?: string[]; security?: string[] } | { kind: 'overload' } | { kind: 'stall' };
 interface Mail { key: string; to: string; body: string; kind: string }
 
-function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; codex: CodexLevel; claude: boolean; grok: boolean; outcome: (pr: number, reviewer: Reviewer, attempt: number) => Outcome }) {
+function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; codex: CodexLevel; claude: boolean; grok: boolean; gemini?: boolean; outcome: (pr: number, reviewer: Reviewer, attempt: number) => Outcome }) {
   const stateRoot = join(ctx.universeRoot, 'state'); mkdirSync(stateRoot, { recursive: true });
   const results = join(ctx.universeRoot, 'review-results'); mkdirSync(results, { recursive: true });
   let clock = T0;
@@ -61,6 +63,7 @@ function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; co
   const deps: ReviewLoopDeps = {
     landRows: () => rows,
     decide: pr => decideReviewer({ pr, policy, signals: { codexLevel: o.codex, grokUsable: o.grok,
+      geminiBlocked: o.gemini === false ? 'agy usage limit until 2026-11-30T05:00:00.000Z' : null,
       claude: o.claude ? { account: 'sim-a', home: '/sim/claude-a', looked: [], unmeasured: false } : { account: null, home: null, looked: [{ account: 'sim-a', resetAt: null, resetFrom: 'none', verdict: 'seven_day 99% ≥ 95% — skipped' }], unmeasured: false } } }),
     freeSlots: () => Math.max(0, o.cap - held.size),
     result: (pr, head) => readReviewResultView(results, pr, head),
@@ -130,7 +133,7 @@ async function mixCapScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
   const want = {
     acted: [['review:' + k(base + 1), 'review:' + k(base + 2)].sort(), ['review:' + k(base + 3), 'review:' + k(base + 4), 'settle:' + k(base + 1), 'settle:' + k(base + 2)].sort(),
       ['settle:' + k(base + 3), 'settle:' + k(base + 4)].sort(), []],
-    spawned: ['1:claude-acp', '2:terra', '3:claude-acp', '4:terra'],
+    spawned: ['1:gemini-acp', '2:claude-acp', '3:gemini-acp', '4:claude-acp'],
     concurrentMax: 2, held: 0,
     disposition: ['clear', 'author-card', 'clear', 'clear'], rejected: [true, true], edge: 1, must: 1,
     land: ['warn:0', 'fail:1', 'pass:0', 'pass:0'],
@@ -141,25 +144,25 @@ async function mixCapScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
 }
 
 async function overloadScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
-  const pr = 42000 + ctx.seed * 2; // even → terra primary
-  const w = world(ctx, { prs: [pr], cap: 2, codex: 'L0', claude: true, grok: true, outcome: (_pr, reviewer) => (reviewer === 'terra' ? { kind: 'overload' } : { kind: 'result', verdict: 'PASS' }) });
+  const pr = 42000 + ctx.seed * 2; // even → claude-acp primary
+  const w = world(ctx, { prs: [pr], cap: 2, codex: 'L0', claude: true, grok: true, outcome: (_pr, reviewer) => (reviewer === 'claude-acp' ? { kind: 'overload' } : { kind: 'result', verdict: 'PASS' }) });
   const reports: TickReport[] = [];
   for (const m of [0, 5, 10, 15, 20, 25, 30]) reports.push(await w.tick(m));
   const s = w.state();
-  const obs = { picks: w.spawned.map(x => x.reviewer), overload: s.overload.terra?.streak ?? null, settled: s.settled[`${pr}@${headOf(pr).slice(0, 12)}`]?.reviewer ?? null,
-    claudeArgs: w.spawned.find(x => x.reviewer === 'claude-acp')?.args.slice(0, 3) ?? null, glm: glmPicks(w.spawned), mails: w.mails.length };
+  const obs = { picks: w.spawned.map(x => x.reviewer), overload: s.overload['claude-acp']?.streak ?? null, settled: s.settled[`${pr}@${headOf(pr).slice(0, 12)}`]?.reviewer ?? null,
+    geminiArgs: w.spawned.find(x => x.reviewer === 'gemini-acp')?.args.slice(0, 3) ?? null, glm: glmPicks(w.spawned), mails: w.mails.length };
   ctx.recorder.event('sup:review-overload', obs);
-  // terra's streak is reset only by a terra success — it stays at 2 here; the settled reviewer is claude-acp
-  const want = { picks: ['terra', 'terra', 'claude-acp'], overload: 2, settled: 'claude-acp', claudeArgs: ['--acp', '--acp-backend', 'claude'], glm: 0, mails: 0 };
+  // claude-acp's streak is reset only by a claude-acp success — it stays at 2 here; the settled reviewer is gemini-acp
+  const want = { picks: ['claude-acp', 'claude-acp', 'gemini-acp'], overload: 2, settled: 'gemini-acp', geminiArgs: ['--acp', '--acp-backend', 'agy'], glm: 0, mails: 0 };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('overload-fallback', obs);
   return { ok: true };
 }
 
 async function bothBlockedScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const pr = 43000 + ctx.seed;
-  const g = world(ctx, { prs: [pr], cap: 2, codex: 'L3', claude: false, grok: true, outcome: () => ({ kind: 'result', verdict: 'PASS' }) });
+  const g = world(ctx, { prs: [pr], cap: 2, codex: 'L3', claude: false, gemini: false, grok: true, outcome: () => ({ kind: 'result', verdict: 'PASS' }) });
   await g.tick(0); await g.tick(5);
-  const n = world({ ...ctx, universeRoot: join(ctx.universeRoot, 'over') }, { prs: [pr], cap: 2, codex: 'L3', claude: false, grok: false, outcome: () => ({ kind: 'result', verdict: 'PASS' }) });
+  const n = world({ ...ctx, universeRoot: join(ctx.universeRoot, 'over') }, { prs: [pr], cap: 2, codex: 'L3', claude: false, gemini: false, grok: false, outcome: () => ({ kind: 'result', verdict: 'PASS' }) });
   const n1 = await n.tick(0); const n2 = await n.tick(5);
   const obs = {
     grok: { picks: g.spawned.map(x => x.reviewer), settled: Object.values(g.state().settled).map(v => v.disposition), glm: glmPicks(g.spawned) },
@@ -170,7 +173,7 @@ async function bothBlockedScene(ctx: SimWorldScenarioContext): Promise<SimWorldS
   ctx.recorder.event('sup:review-both-blocked', obs);
   const want = {
     grok: { picks: ['grok'], settled: ['clear'], glm: 0 },
-    none: { spawned: 0, mails: ['JUD:request:true:true'], kpi: [1, 1], acted: [[`waiver-card:${pr}@${headOf(pr).slice(0, 12)}`], []] },
+    none: { spawned: 0, mails: ['OP:request:true:true'], kpi: [1, 1], acted: [[`waiver-card:${pr}@${headOf(pr).slice(0, 12)}`], []] },
     reviewTab: 0,
   };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('both-blocked', obs);
@@ -178,7 +181,7 @@ async function bothBlockedScene(ctx: SimWorldScenarioContext): Promise<SimWorldS
 }
 
 async function noResultScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
-  const pr = 44001 + ctx.seed * 2; // odd → claude-acp
+  const pr = 44001 + ctx.seed * 2; // odd → gemini-acp
   const w = world(ctx, { prs: [pr], cap: 2, codex: 'L0', claude: true, grok: true, outcome: () => ({ kind: 'stall' }) });
   const marks: string[] = [];
   for (const m of [0, 10, 16, 21, 31, 37, 42]) { const r = await w.tick(m); marks.push(`${m}:${acted(r).map(a => a.split(':')[0]).join(',') || '-'}`); }
@@ -191,8 +194,8 @@ async function noResultScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'SUP-REVIEW-MIX-CAP', title: 'review-loop (review-loop.observe): review-required 4 · cap 2 → 2 at once · reviewer by PR number (Terra:Claude ACP) · FAIL without security → clear (rejected with reason · land graph reads warn) · security → author card · REVIEW-1 mail 0 · GLM 0', run: mixCapScene },
-  { id: 'SUP-REVIEW-OVERLOAD', title: 'review-loop: Terra overloads twice on the same PR → the third run goes to Claude ACP', run: overloadScene },
-  { id: 'SUP-REVIEW-BOTH-BLOCKED', title: 'review-loop: codex L3 ⊕ no Claude account → grok under cap · grok over cap → one 판정국 delta-waiver card to JUD · GLM 0', run: bothBlockedScene },
+  { id: 'SUP-REVIEW-MIX-CAP', title: 'review-loop (review-loop.observe): review-required 4 · cap 2 → 2 at once · reviewer by PR number (Claude ACP : Gemini ACP) · FAIL without security → clear (rejected with reason · land graph reads warn) · security → author card · REVIEW-1 mail 0 · GLM 0', run: mixCapScene },
+  { id: 'SUP-REVIEW-OVERLOAD', title: 'review-loop: Claude ACP overloads twice on the same PR → the third run goes to Gemini ACP (agy)', run: overloadScene },
+  { id: 'SUP-REVIEW-BOTH-BLOCKED', title: 'review-loop: no Claude account ⊕ agy limit ⊕ codex L3 → grok under cap · grok over cap → one 판정국 delta-waiver card to OP (L0 · JUD 탭 은퇴 12-01) · GLM 0', run: bothBlockedScene },
   { id: 'SUP-REVIEW-NO-RESULT', title: 'review-loop: no result for no_result_min → stop (exact pid) ⊕ retry once → again → incident', run: noResultScene },
 ];

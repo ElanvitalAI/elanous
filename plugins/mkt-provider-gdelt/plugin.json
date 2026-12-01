@@ -1,0 +1,54 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "mkt-provider-gdelt",
+  "name": "GDELT Market Event Provider",
+  "version": "0.4.13",
+  "description": "Free GDELT global event and tone provider plugin with zero secrets, strict gdeltproject.org egress allowlist, and 2022 scene fixture replay.",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [
+        "./graphs/gdelt-events.yaml"
+      ],
+      "graphManifests": {
+        "gdelt-events": {
+          "purpose": "Fetch or replay GDELT global event and tone rows under gdeltproject.org egress guard and emit event@1 records",
+          "allow": {
+            "recipes": [],
+            "skills": [],
+            "domainPacks": [
+              "gdelt-2022-scene"
+            ]
+          },
+          "hitl": [],
+          "observe": {
+            "categories": [
+              "market.provider.gdelt"
+            ]
+          }
+        }
+      },
+      "capabilities": [
+        "net:gdeltproject.org"
+      ],
+      "authoredTrust": "builtin",
+      "packs": [
+        {
+          "id": "gdelt-2022-scene",
+          "version": 1,
+          "path": "./fixtures/gdelt-2022-fed-krw.yaml"
+        }
+      ],
+      "ext": {
+        "category": "market-provider",
+        "providerId": "gdelt",
+        "requiredSecrets": [],
+        "allowedEgressDomains": [
+          "gdeltproject.org",
+          "api.gdeltproject.org",
+          "data.gdeltproject.org"
+        ],
+        "outputContract": "event@1"
+      }
+    }
+  }
+}

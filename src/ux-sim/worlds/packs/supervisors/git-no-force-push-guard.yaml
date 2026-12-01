@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-GIT-NO-FORCE-PUSH-GUARD
+    module: src/ux-sim/sim-world/supervisors/git-no-force-push-guard.ts

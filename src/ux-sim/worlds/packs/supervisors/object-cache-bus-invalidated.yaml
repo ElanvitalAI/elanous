@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OBJECT-CACHE-BUS-INVALIDATED, module: src/ux-sim/sim-world/supervisors/object-cache-bus-invalidated.ts }

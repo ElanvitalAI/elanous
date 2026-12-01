@@ -145,10 +145,10 @@ const NODE_SPECS: readonly NodeSpec[] = [
   {
     kind: 'iteration',
     category: 'iteration',
-    summary: 'Sequential bash iteration over an array · output = array of per-item stdout',
+    summary: 'Bash iteration over an array (lowered to a graph map · sequential by default) · output = array of per-item stdout',
     yamlKey: 'iteration',
     required: ['items', 'body'],
-    optional: [],
+    optional: ['max_parallel'],
     example: `- id: each
   iteration:
     items: $list.output

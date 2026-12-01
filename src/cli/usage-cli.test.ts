@@ -225,6 +225,21 @@ describe('usage runs', () => {
     await b.parseAsync(['usage', '--json'], { from: 'user' });
     expect(JSON.parse(json[0]!).codexCreditPlan).toEqual(plan);
   });
+
+  it('AUTHORING-PAYS-CREDITS: prints «오늘 저작» under codex 크레딧 and carries it in --json', async () => {
+    const report: Awaited<ReturnType<typeof collectUnifiedUsage>> = { rows: [], accountCounts: { codex: 0, grok: 0, openrouter: 0 } };
+    const day = { day: '2026-12-01', credit: 4, acp: 1, subscription: 0, byAccount: { default: 4 } };
+    const text: string[] = [];
+    const a = new Command();
+    registerUsageCommand(a, { collect: async () => report, creditPlan: () => null, authoringPay: () => day, out: { log: (line) => text.push(line) } });
+    await a.parseAsync(['usage'], { from: 'user' });
+    expect(text.join('\n')).toContain('  오늘 저작(2026-12-01 KST)  크레딧 4회 (default 4) · ACP 폴백 1회 · 구독 0회');
+    const json: string[] = [];
+    const b = new Command();
+    registerUsageCommand(b, { collect: async () => report, creditPlan: () => null, authoringPay: () => day, out: { log: (line) => json.push(line) } });
+    await b.parseAsync(['usage', '--json'], { from: 'user' });
+    expect(JSON.parse(json[0]!).authoringPay).toEqual(day);
+  });
 });
 
 describe('usage measured API spend', () => {

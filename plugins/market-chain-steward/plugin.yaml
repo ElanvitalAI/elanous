@@ -1,0 +1,4 @@
+apiVersion: elanous.dev/plugin/v2
+loopAgent: ./graphs/loop-agents/market-chain-steward/agent.yaml
+trust: builtin
+capabilities: [proc:elanous]

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeKnowledgeNode } from './knowledge.js';
 import { isKnowledgeNode, validateWorkflow } from '../schema.js';
-import { runWorkflowToCompletion } from '../executor.js';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../../graph-unify/wf-graph-native.js';
 import { getNodeSpec } from '../node-catalog.js';
 import type { KnowledgeNode, NodeExecContext, WorkflowDeps } from '../types.js';
 

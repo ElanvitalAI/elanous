@@ -67,6 +67,19 @@ afterEach(() => {
   registerDefaultConfirmChannels([]);
 });
 
+describe('modal delivery isolation', () => {
+  it('does not request HITL channels and resolves only through the PWA', async () => {
+    const channel = makeTestChannel('telegram');
+    registerDefaultConfirmChannels([channel]);
+    const approval = runApprovalAcrossChannels({ runId: 'modal-isolation', message: 'PWA only', delivery: 'modal' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(channel.requestCount).toBe(0);
+    expect(listPendingApprovals().map((p) => p.runId)).toContain('modal-isolation');
+    expect(resolveApproval('modal-isolation', 'approved')).toBe(true);
+    expect(await approval).toBe('approved');
+  });
+});
+
 // ── PWA-only path (no HITL channels wired) ─────────────────────────
 
 describe('runApprovalAcrossChannels — PWA-only path (no channels)', () => {

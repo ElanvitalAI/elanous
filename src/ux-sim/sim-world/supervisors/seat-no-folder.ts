@@ -2,7 +2,7 @@
 // 05:2x five hand tabs opened in seats/<SEAT> with no ~/elanous-hq/seat-state/<SEAT>: no manifest seat · no mail watch ·
 // 31–53 mails unread · 12 h without a turn · update-all skipped them · the steward's wake mails counted «sent»).
 // The REAL identity door (src/seat/seat-identity.ts) · the REAL boot mail snapshot / plan runtime / watcher read on a real
-// msg ledger in the universe · the REAL update-all ⊕ seat-control doors · the REAL hand-steward body on the REAL kit/incident
+// msg ledger in the universe · the REAL update-all ⊕ seat-control doors · the REAL dsp body on the REAL kit/incident
 // readback ledger with the SHIPPED policy. Only the outside is faked: the clock, the els pane list, the TUI's turn-boundary
 // answer, the hand pool and the board.
 //   SEAT-NO-FOLDER-BOOT          a hand tab in seats/<SEAT> with no seat-state folder → seat (cwd) · a tab outside any seat
@@ -25,7 +25,7 @@ import { runSeatControl } from '../../../cli/seat-control-cli.js';
 import { updateAllElsTabs, updateSummary, type UpdatePane, type UpdateSeatRow } from '../../../els/update-all.js';
 import { checkReadbacks, loadIncidentPolicy, readIncidents, readReadbacks, readback, type IncidentIo } from '../../../kit/incident/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
-import { createBody as handStewardBody, type Cell, type Hand, type HandStewardDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
+import { createBody as handStewardBody, type Cell, type Hand, type DspDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import type { AgentPorts } from '../../../loop-agent/runtime.js';
 import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
@@ -160,7 +160,7 @@ async function mailUnseen(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   const hands: Hand[] = [{ seat: 'SIM-HAND-A', state: 'idle', since: T0 - 30 * minute }, { seat: 'SIM-HAND-B', state: 'idle', since: T0 - 30 * minute }];
   const cells: Cell[] = [{ id: 'SIM-CELL-A', title: 'sim a', status: 'yellow', priority: 'P1', paths: [] }, { id: 'SIM-CELL-B', title: 'sim b', status: 'yellow', priority: 'P1', paths: [] }];
   const hints: Record<string, Hint> = {}; const mailOf = new Map<string, number>();
-  const deps: HandStewardDeps = {
+  const deps: DspDeps = {
     readHands: () => hands.slice(), readCells: () => ({ version: '0.4.1', cells: cells.slice() }), readHints: () => ({ ...hints }),
     hint: (cell, seat) => { hints[cell] = { seat, until: new Date(clock + 45 * minute).toISOString() }; },
     unhint: cell => { if (!hints[cell]) return false; delete hints[cell]; return true; },
@@ -170,9 +170,9 @@ async function mailUnseen(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     mailSeen: (id, seat) => store.listReceipts({ messageId: id }).some(r => r.recipient === seat && receiptReaches(r.state, 'seen')),
   };
   try {
-    const card = loadCard('hand-steward');
+    const card = loadCard('dsp');
     const body = handStewardBody({ stateRoot: u.root, card }, deps);
-    const memory = fileAgentMemory(u.root, 'hand-steward', card.supervisor); memory.setLevel('live', card.supervisor, 'sim: live');
+    const memory = fileAgentMemory(u.root, 'dsp', card.supervisor); memory.setLevel('live', card.supervisor, 'sim: live');
     const ports: AgentPorts = { memory, post: () => null, beat: () => undefined, llm: null, incidents: io };
     const seeA = () => { for (const [key, id] of mailOf) if (key.includes(':SIM-HAND-A:')) store.recordReceipt({ messageId: id, recipient: 'SIM-HAND-A', state: 'seen', source: 'tui-queue' }); };
     for (let m = 0; m <= 2 * DL + 2; m++) {
@@ -204,5 +204,5 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'SEAT-NO-FOLDER-BOOT', title: 'hand tab in seats/<SEAT> with no seat-state folder → seat (cwd) · registry names an els pane outside any seat folder → that seat · boot snapshot + plan runtime bind · watcher reads the first mail · seen within 1 min · no folder created', run: bootBinds },
   { id: 'UPDATE-ALL-SEATLESS-STAMP', title: 'update-all: a seatless TUI row (booted before the fix) on an older build → seat registered through the identity door · migrate reaches it · relaunch on desired → updated', run: seatlessStamp },
   { id: 'UPDATE-ALL-UNIDENTIFIED', title: 'update-all: an eln tab on an older build no fact names → one «unidentified tab» row + summary line (listed, not a failure) · seatless tab on the desired build → skipped', run: unidentified },
-  { id: 'MAIL-UNSEEN-INCIDENT', title: 'hand-steward pull mail counts as sent only on the seen receipt: seen inside 10 min → readback met · silent hand → one retry at 10 → P1 incident owned by DSP at 20', run: mailUnseen },
+  { id: 'MAIL-UNSEEN-INCIDENT', title: 'dsp pull mail counts as sent only on the seen receipt: seen inside 10 min → readback met · silent hand → one retry at 10 → P1 incident owned by DSP at 20', run: mailUnseen },
 ];

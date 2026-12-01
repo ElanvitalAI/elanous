@@ -1,0 +1,25 @@
+# L-JUDGE-OVERSTRICT — NOT_SIGNED 사유가 정책 근거 없음 — 판정이 필요 이상 빡빡
+schema: recipe/1
+id: L-JUDGE-OVERSTRICT
+title: "NOT_SIGNED 사유가 정책 근거 없음 — 판정이 필요 이상 빡빡"
+signals:
+  - { source: log, match: "NOT_SIGNED" }
+  - { source: log, match: "not-signed" }
+  - { source: ledger, match: "sign-refused" }
+  - { source: top-blocker, match: "green-judge" }
+words: ["서명 거부", "NOT_SIGNED", "판정", "근거", "빡빡"]
+check:
+  - "eln release checklist green-triage --version <v>"
+  - "eln logs --grep not-signed --since 2h"
+device:
+  state: present
+  name: "판정 제한 = judging.yaml 정책 ⊕ 만료 · 근거 없는 거부는 lint (JUD-RESTRICTION-AS-POLICY)"
+  evidence: "src/kit/restriction-policy/restriction-policy.ts"
+manual:
+  - "거부 사유가 정책 줄을 인용하지 않으면 같은 head 영수 ⊕ focused 0 으로 다시 서명 요청"
+owner: "JUDGE-BUTLER (판정 집사)"
+lesson: "정책에 없는 거부 사유는 판정이 아니라 의견 — 같은 head 영수 ⊕ focused 0 이면 서명"
+source:
+  date: "2026-12-01"
+  refs: ["#41054 JUD-RESTRICTION-AS-POLICY", "#41010 JUD-LOOP-STANDARDS"]
+related: [L-GREEN-MAIN-RED, L-GREEN-BATCH]

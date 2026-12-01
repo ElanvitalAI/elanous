@@ -42,7 +42,10 @@ export { parseWorkflowYaml } from './parser.js';
 
 export { evaluateWhen, interpolate } from './variables.js';
 
-export { runWorkflow, runWorkflowToCompletion } from './executor.js';
+export {
+  runWorkflowViaGraph as runWorkflow,
+  runWorkflowViaGraphToCompletion as runWorkflowToCompletion,
+} from '../graph-unify/wf-graph-native.js';
 
 export {
   NODE_CATALOG,

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LOOP-AGENT-MEMORY-5LAYER, module: src/ux-sim/sim-world/supervisors/loop-agent-memory.ts }
+  - { id: LOOP-AGENT-MEMORY-FAULTS, module: src/ux-sim/sim-world/supervisors/loop-agent-memory.ts }

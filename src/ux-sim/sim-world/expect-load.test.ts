@@ -64,3 +64,35 @@ test('#126458 테이블 부재(파일도 조각도 없음) → 러드 실패, �
   const root = scratch();
   expect(() => readSimWorldExpectTable(join(root, 'sim-world-expect.json'))).toThrow(/not found/u);
 });
+
+test('SIM-SUPERVISORS-SHARD: nested expect/<world>/*.json shards merge deterministically and reject empty, duplicate, and foreign keys', () => {
+  const root = scratch();
+  mkdirSync(join(root, 'expect', 'supervisors'), { recursive: true });
+  writeFileSync(join(root, 'expect', 'supervisors', 'alpha.json'), JSON.stringify({ schema: 1, entries: { 'supervisors/ALPHA-1': redRow } }));
+  writeFileSync(join(root, 'expect', 'supervisors', 'beta.json'), JSON.stringify({ schema: 1, entries: { 'supervisors/BETA-1': redRow } }));
+  const merged = readSimWorldExpectTable(join(root, 'sim-world-expect.json'));
+  expect(Object.keys(merged.entries).sort()).toEqual(['supervisors/ALPHA-1', 'supervisors/BETA-1']);
+
+  // Duplicate across shards throws loud error
+  const dupRoot = scratch();
+  mkdirSync(join(dupRoot, 'expect', 'supervisors'), { recursive: true });
+  writeFileSync(join(dupRoot, 'expect', 'supervisors', 'a.json'), JSON.stringify({ schema: 1, entries: { 'supervisors/DUP': redRow } }));
+  writeFileSync(join(dupRoot, 'expect', 'supervisors', 'b.json'), JSON.stringify({ schema: 1, entries: { 'supervisors/DUP': redRow } }));
+  expect(() => readSimWorldExpectTable(join(dupRoot, 'sim-world-expect.json'))).toThrow(/duplicated/u);
+
+  // Foreign key inside nested shard throws loud error
+  const foreignRoot = scratch();
+  mkdirSync(join(foreignRoot, 'expect', 'supervisors'), { recursive: true });
+  writeFileSync(join(foreignRoot, 'expect', 'supervisors', 'bad.json'), JSON.stringify({ schema: 1, entries: { 'memory/M1': redRow } }));
+  expect(() => readSimWorldExpectTable(join(foreignRoot, 'sim-world-expect.json'))).toThrow(/foreign/u);
+
+  // Empty shard directory or empty shard file throws loud error
+  const emptyDirRoot = scratch();
+  mkdirSync(join(emptyDirRoot, 'expect', 'supervisors'), { recursive: true });
+  expect(() => readSimWorldExpectTable(join(emptyDirRoot, 'sim-world-expect.json'))).toThrow(/empty/u);
+
+  const emptyShardRoot = scratch();
+  mkdirSync(join(emptyShardRoot, 'expect', 'supervisors'), { recursive: true });
+  writeFileSync(join(emptyShardRoot, 'expect', 'supervisors', 'empty.json'), JSON.stringify({ schema: 1, entries: {} }));
+  expect(() => readSimWorldExpectTable(join(emptyShardRoot, 'sim-world-expect.json'))).toThrow(/empty/u);
+});

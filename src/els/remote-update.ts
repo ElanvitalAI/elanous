@@ -18,15 +18,43 @@ function quote(word: string): string { return `'${word.replaceAll("'", "'\\''")}
 
 /** UPDATE-ALL-REMOTE-ACTOR (12-01 01:49 · #41020 aftermath): the rail ledger refuses an actor-less catch-up, and the SSH child
  *  has no ELANOUS_ACTOR of its own — so the parent names its caller: ELANOUS_ACTOR → ELANOUS_TRACK → «els-update-all:<seat>».
- *  A value the ledger would reject (shape) falls through to the next one; never empty. */
+ *  A value the ledger would reject (shape) emits one diagnostic line via `onInvalid` (never echoing raw input) and falls through; never empty. */
 const ACTOR_SHAPE = /^[A-Za-z][A-Za-z0-9._:/@-]{0,79}$/u;
-export function remoteUpdateActor(env: Readonly<Record<string, string | undefined>>, sender: string | null): string {
-  for (const value of [env.ELANOUS_ACTOR, env.ELANOUS_TRACK]) if (value && ACTOR_SHAPE.test(value.trim())) return value.trim();
+export function formatInvalidActorLine(source: string, reason: string, fallback?: string): string {
+  return `remote-update actor rejected (${source}): ${reason}${fallback ? ` — fallback ${fallback}` : ''}`;
+}
+export function remoteUpdateActor(
+  env: Readonly<Record<string, string | undefined>>,
+  sender: string | null,
+  onInvalid?: (line: string) => void,
+): string {
+  const candidates: readonly (readonly [string, string | undefined])[] = [
+    ['ELANOUS_ACTOR', env.ELANOUS_ACTOR],
+    ['ELANOUS_TRACK', env.ELANOUS_TRACK],
+  ];
+  const rejected: string[] = [];
+  for (const [source, raw] of candidates) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    if (ACTOR_SHAPE.test(trimmed)) {
+      for (const bad of rejected) onInvalid?.(formatInvalidActorLine(bad, 'invalid actor shape', trimmed));
+      return trimmed;
+    }
+    rejected.push(source);
+  }
   const seat = sender && /^[A-Z][A-Z0-9_-]{0,63}$/u.test(sender) ? sender : 'unknown';
-  return `els-update-all:${seat}`;
+  const resolved = `els-update-all:${seat}`;
+  if (sender && seat === 'unknown') rejected.push('sender');
+  for (const bad of rejected) onInvalid?.(formatInvalidActorLine(bad, 'invalid actor shape', resolved));
+  return resolved;
 }
 
-export function remoteUpdateCommand(host: FederatedHost, desired: string, actor?: string): { argv: string[]; script: string } {
+export function remoteUpdateCommand(
+  host: FederatedHost,
+  desired: string,
+  actor?: string,
+  onInvalidActor?: (line: string) => void,
+): { argv: string[]; script: string } {
   const update = host.update;
   if (!update) throw new Error(`${host.name}: remote SSH update transport not configured`);
   if (!SHA.test(desired)) throw new Error('invalid desired sha');
@@ -42,7 +70,10 @@ export function remoteUpdateCommand(host: FederatedHost, desired: string, actor?
   for (const value of [update.home, update.stateRoot, update.cwd, ...(update.bin ? [update.bin] : [])])
     if (value !== undefined && !isAbsolute(value)) throw new Error(`${host.name}: remote path must be absolute`);
   // The child executes only existing local CLI paths. The parent parses a single tagged JSON result.
-  if (actor !== undefined && !ACTOR_SHAPE.test(actor)) throw new Error(`${host.name}: invalid rail actor`);
+  if (actor !== undefined && !ACTOR_SHAPE.test(actor)) {
+    onInvalidActor?.(formatInvalidActorLine(`${host.name}:actor`, 'invalid actor shape'));
+    throw new Error(`${host.name}: invalid rail actor`);
+  }
   // The remote catch-up and update-all both pass the rail ledger door (RAIL-ACTOR-LEDGER): the caller's actor rides along.
   const env = [update.home ? `HOME=${quote(update.home)}` : '', update.stateRoot ? `ELANOUS_STATE_DIR=${quote(update.stateRoot)}` : '', 'COORD_ID=RES-INFRA',
     actor ? `ELANOUS_ACTOR=${quote(actor)}` : ''].filter(Boolean).join(' ');
@@ -79,7 +110,20 @@ export function remoteProgressLines(host: string, emit: (message: string) => voi
   return { write: (chunk: Buffer) => flush(decoder.write(chunk)), end: () => { flush(decoder.end()); } };
 }
 
-export async function runRemoteUpdate(host: FederatedHost, panes: readonly UpdatePane[], desired: string, progress?: (message: string) => void, actor?: string): Promise<{
+export type RemoteUpdateTransport = (
+  argv: readonly string[],
+  script: string,
+  onStderr?: (chunk: Buffer) => void,
+) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+
+export async function runRemoteUpdate(
+  host: FederatedHost,
+  panes: readonly UpdatePane[],
+  desired: string,
+  progress?: (message: string) => void,
+  actor?: string,
+  options?: { readonly transport?: RemoteUpdateTransport },
+): Promise<{
   result: UpdateResultRow['result']; detail: string; panes: UpdateResultRow[]; requested?: number;
 }> {
   if (!SHA.test(desired)) throw new Error('invalid desired sha');
@@ -88,24 +132,26 @@ export async function runRemoteUpdate(host: FederatedHost, panes: readonly Updat
   // A seatless remote pane is named by its folder on the remote side (SEAT-IDENTITY-WITHOUT-SEAT-STATE) — a seats/OP folder is OP.
   if (host.update?.catchUpSeat === 'OP' || panes.some(pane => pane.seat === 'OP' || (!pane.seat && seatOfFolder(pane.cwd) === 'OP')))
     throw new Error(`${host.name}: remote OP seat requires its own approved HITL path`);
-  const { argv, script } = remoteUpdateCommand(host, desired, actor);
-  const output = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn('ssh', argv, { stdio: ['pipe', 'pipe', 'pipe'] });
-    child.stdin.on('error', reject);
-    child.stdin.end(script);
-    let stdout = ''; let stderr = ''; let bytes = 0;
-    const lines = progress ? remoteProgressLines(host.name, progress) : undefined;
-    const timer = setTimeout(() => child.kill('SIGKILL'), REMOTE_TIMEOUT_MS);
-    const append = (chunk: Buffer, channel: 'stdout' | 'stderr') => {
-      bytes += chunk.length;
-      if (bytes > MAX_OUTPUT) { child.kill('SIGKILL'); return; }
-      if (channel === 'stdout') stdout += chunk.toString(); else stderr += chunk.toString();
-    };
-    child.stdout.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
-    child.stderr.on('data', (chunk: Buffer) => { append(chunk, 'stderr'); lines?.write(chunk); });
-    child.on('error', reject);
-    child.on('close', code => { clearTimeout(timer); lines?.end(); resolve({ code, stdout, stderr }); });
-  });
+  const { argv, script } = remoteUpdateCommand(host, desired, actor, progress);
+  const lines = progress ? remoteProgressLines(host.name, progress) : undefined;
+  const output = options?.transport
+    ? await options.transport(argv, script, chunk => lines?.write(chunk)).finally(() => lines?.end())
+    : await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn('ssh', argv, { stdio: ['pipe', 'pipe', 'pipe'] });
+      child.stdin.on('error', reject);
+      child.stdin.end(script);
+      let stdout = ''; let stderr = ''; let bytes = 0;
+      const timer = setTimeout(() => child.kill('SIGKILL'), REMOTE_TIMEOUT_MS);
+      const append = (chunk: Buffer, channel: 'stdout' | 'stderr') => {
+        bytes += chunk.length;
+        if (bytes > MAX_OUTPUT) { child.kill('SIGKILL'); return; }
+        if (channel === 'stdout') stdout += chunk.toString(); else stderr += chunk.toString();
+      };
+      child.stdout.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
+      child.stderr.on('data', (chunk: Buffer) => { append(chunk, 'stderr'); lines?.write(chunk); });
+      child.on('error', reject);
+      child.on('close', code => { clearTimeout(timer); lines?.end(); resolve({ code, stdout, stderr }); });
+    });
   if (output.code !== 0 && output.code !== 1) throw new Error(`${host.name}: SSH/local catch-up failed (${output.code}); ${remoteRefusal(output.stdout, output.stderr)}`);
   const oldLine = output.stdout.split(/\r?\n/).find(row => row.startsWith(beforeMarker));
   if (!oldLine) throw new Error(`${host.name}: remote installed-build before receipt absent`);

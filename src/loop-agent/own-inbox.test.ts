@@ -73,3 +73,23 @@ test('a voice that throws leaves the mail delivered (not seen · not acked) and 
     expect(readBus(dir, 'OP')).toEqual([]);
   } finally { store.close(); }
 });
+
+test('reverse direction: loop requests a tab, tab replies via reply_to, loop marks the reply seen/acked without ping-pong', async () => {
+  const { store } = fresh();
+  try {
+    const reqId = store.post({ from: 'COS', to: 'TC', kind: 'request', intent: 'request', body: '오늘 착지 병목 하나 확인?' }).id;
+    // Tab receives and replies through the exact same mail door (reply_to)
+    store.recordReceipt({ messageId: reqId, recipient: 'TC', state: 'delivered', source: 'tui-mail-wake' });
+    const tabReplyId = store.post({ from: 'TC', to: 'COS', kind: 'reply', replyTo: reqId, refs: [`msg:${reqId}`], body: `확인 완료 · 근거 msg:${reqId}` }).id;
+    store.recordReceipt({ messageId: reqId, recipient: 'TC', state: 'seen', source: 'tui-mail-wake' });
+    expect(store.listReplies(reqId).map(m => [m.from, m.replyTo])).toEqual([['TC', reqId]]);
+    // Next loop tick marks the inbound reply delivered → seen without spawning a reply-to-reply
+    let voiceCalled = false;
+    const rep = await answerOwnInbox({ address: 'COS', store, l0: 'OP', now: new Date(), voice: async () => { voiceCalled = true; return { reply: 'nope', refs: [], folded: false }; } });
+    expect(voiceCalled).toBe(false);
+    expect(rep).toMatchObject({ read: 0, answered: 0, seen: 1, failed: [] });
+    expect(states(store, tabReplyId)).toEqual(['posted:ledger', 'delivered:loop-agent', 'seen:loop-agent']);
+    expect(store.explicitAck('COS', tabReplyId)).toBe('acked');
+    expect(store.listReplies(tabReplyId)).toEqual([]);
+  } finally { store.close(); }
+});

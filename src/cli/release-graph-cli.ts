@@ -24,6 +24,7 @@ import { dispatchScheduledGraph } from '../release-loop/scheduled-graph-dispatch
 import { announceBoardFlip, flipBoardAfterPublish, nextBoardVersion } from '../release-loop/current-board.js';
 import { rolloverAtCutBoard } from '../release-loop/cut-rollover.js';
 import { nextScheduledVersion } from '../release-loop/working-version.js';
+import { deriveCadenceClock, deriveClockFromPublishAt, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import {
   compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
   releaseHome, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock,
@@ -192,16 +193,35 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
 
   graph.command('plan <version>').description('단계·needs·실행 명령·크리티컬 패스(기대 분) — 읽기 전용')
     .option('--rehearsal-at <iso>').option('--cut-at <iso>').option('--publish-at <iso>').option('--demo-at <iso>')
+    .option('--from-cadence', '주기 YAML(graphs/policies/release-cadence.yaml) 에서 시각 유도')
+    .option('--cadence <yaml>', '발행 주기 YAML 경로')
     .option('--full', 'L-0…L-9 전체(기본 = 퀵패스)').option('--json')
-    .action((version: string, o: { rehearsalAt?: string; cutAt?: string; publishAt?: string; demoAt?: string; full?: boolean; json?: boolean }) => {
+    .action((version: string, o: { rehearsalAt?: string; cutAt?: string; publishAt?: string; demoAt?: string; fromCadence?: boolean; cadence?: string; full?: boolean; json?: boolean }) => {
       try {
         const existing = loadRun(root(), version);
-        const clock: ReleaseClock = existing?.clock ?? { rehearsalAt: o.rehearsalAt ?? '', cutAt: o.cutAt ?? '', publishAt: o.publishAt ?? '', ...(o.demoAt ? { demoAt: o.demoAt } : {}) };
+        const cadence = o.fromCadence || o.cadence ? loadReleaseCadencePolicy(o.cadence) : undefined;
+        let clock: ReleaseClock;
+        if (existing?.clock) {
+          clock = existing.clock;
+        } else if (cadence) {
+          const derived = o.publishAt
+            ? deriveClockFromPublishAt(cadence, o.publishAt, { rehearsalAt: o.rehearsalAt, cutAt: o.cutAt, demoAt: o.demoAt })
+            : deriveCadenceClock(cadence, exec(root()).now());
+          clock = {
+            rehearsalAt: o.rehearsalAt ?? derived.rehearsalAt,
+            hardRehearsalAt: derived.hardRehearsalAt,
+            cutAt: o.cutAt ?? derived.cutAt,
+            publishAt: o.publishAt ?? derived.publishAt,
+            ...(o.demoAt ? { demoAt: o.demoAt } : {}),
+          };
+        } else {
+          clock = { rehearsalAt: o.rehearsalAt ?? '', cutAt: o.cutAt ?? '', publishAt: o.publishAt ?? '', ...(o.demoAt ? { demoAt: o.demoAt } : {}) };
+        }
         const files = existing ?? { notesFile: join(releaseHome(version), `notes-${version}-final.md`), prepDir: join(releaseHome(version), 'critpath-prepared') };
-        const planOpts = exec(root()).planOptions;
+        const planOpts = { ...exec(root()).planOptions, ...(cadence ? { cadence } : {}) };
         const steps = existing ? stepsFor(existing, planOpts) : releaseSteps(version, clock, files, planOpts).filter(s => o.full || s.quick);
         const cp = criticalPath(steps);
-        const value = { version, quick: !o.full, steps: steps.map(s => ({ id: s.id, phase: s.phase, needs: s.needs, host: s.host, hard: s.hard, always: !!s.always, expectMin: s.expectMin, clock: s.clock ?? null, cmd: s.cmd, checks: s.checks.map(c => c.id) })), criticalPath: cp };
+        const value = { version, quick: !o.full, ...(cadence ? { clock } : {}), steps: steps.map(s => ({ id: s.id, phase: s.phase, needs: s.needs, host: s.host, hard: s.hard, always: !!s.always, expectMin: s.expectMin, clock: s.clock ?? null, cmd: s.cmd, checks: s.checks.map(c => c.id) })), criticalPath: cp };
         out(value, o.json, () => {
           for (const s of value.steps) console.log(`${s.phase} ${s.id}${s.hard ? ' [hard]' : ''} ← ${s.needs.join(',') || '—'} @${s.host}${s.clock ? ` clock ${s.clock.anchor}${s.clock.offsetMin >= 0 ? '+' : ''}${s.clock.offsetMin}m` : ''}\n    ${s.cmd ?? '(gate · checks only)'}${s.checks.length ? `\n    advisory: ${s.checks.join(', ')}` : ''}`);
           console.log(`critical path: ${cp.path.join(' → ')} = ${cp.minutes} min of work (serial sum ${cp.serialMinutes} min)`);
@@ -209,8 +229,10 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
       } catch (e) { fail(e, o.json); }
     });
 
-  graph.command('run <version>').description('런 만들기(처음엔 시각 필수) ⊕ 한 틱 · --resume 단계/L-n 부터 · --watch 끝날 때까지')
+  graph.command('run <version>').description('런 만들기(처음엔 시각 필수 또는 --from-cadence) ⊕ 한 틱 · --resume 단계/L-n 부터 · --watch 끝날 때까지')
     .option('--rehearsal-at <iso>').option('--cut-at <iso>').option('--publish-at <iso>').option('--demo-at <iso>')
+    .option('--from-cadence', '주기 YAML(graphs/policies/release-cadence.yaml) 에서 시각 유도')
+    .option('--cadence <yaml>', '발행 주기 YAML 경로')
     .option('--notes-file <md>', '공개 노트(기본 ~/.elanous/release/<v>/notes-<v>-final.md · 없으면 release/<v>-draft.md → release/next.md)')
     .option('--prep-dir <dir>', 'prepare 산출 폴더(기본 <instance>/release/<v>/critpath-prepared)')
     .option('--quick', '퀵패스(기본)').option('--quick-surgery', '공식 퀵 서저리 발행(기본 프로필) — 비크리티컬 거부는 경고 · 병렬 · mark/skip 사유')
@@ -220,17 +242,34 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
     .option('--watch', '끝·정지까지 30초마다 틱')
     .option('--at <iso>', '가상 시각(그림자 전용 · 시험 우주 예행) — live 에서는 거부')
     .option('--json')
-    .action(async (version: string, o: { rehearsalAt?: string; cutAt?: string; publishAt?: string; demoAt?: string; notesFile?: string; prepDir?: string; full?: boolean; resume?: string; by: string; watch?: boolean; at?: string; json?: boolean; quickSurgery?: boolean; normal?: boolean }) => {
+    .action(async (version: string, o: { rehearsalAt?: string; cutAt?: string; publishAt?: string; demoAt?: string; fromCadence?: boolean; cadence?: string; notesFile?: string; prepDir?: string; full?: boolean; resume?: string; by: string; watch?: boolean; at?: string; json?: boolean; quickSurgery?: boolean; normal?: boolean }) => {
       try {
         const stateRoot = root();
         if (o.quickSurgery && o.normal) throw new Error('--quick-surgery and --normal are exclusive');
-        const d = virtualClock(exec(stateRoot), version, o.at);
+        const cadence = o.fromCadence || o.cadence ? loadReleaseCadencePolicy(o.cadence) : undefined;
+        const baseDeps = virtualClock(exec(stateRoot), version, o.at);
+        const d: ExecDeps = cadence ? { ...baseDeps, planOptions: { ...baseDeps.planOptions, cadence } } : baseDeps;
         if (!loadRun(stateRoot, version)) {
-          if (!o.cutAt || !o.publishAt) throw new Error('first run needs --cut-at and --publish-at (and --rehearsal-at)');
-          createRun(stateRoot, { version, quick: !o.full, clock: { rehearsalAt: o.rehearsalAt ?? o.cutAt, cutAt: o.cutAt, publishAt: o.publishAt, ...(o.demoAt ? { demoAt: o.demoAt } : {}) },
+          let clock: ReleaseClock;
+          if (cadence) {
+            const derived = o.publishAt
+              ? deriveClockFromPublishAt(cadence, o.publishAt, { rehearsalAt: o.rehearsalAt, cutAt: o.cutAt, demoAt: o.demoAt })
+              : deriveCadenceClock(cadence, d.now());
+            clock = {
+              rehearsalAt: o.rehearsalAt ?? derived.rehearsalAt,
+              hardRehearsalAt: derived.hardRehearsalAt,
+              cutAt: o.cutAt ?? derived.cutAt,
+              publishAt: o.publishAt ?? derived.publishAt,
+              ...(o.demoAt ? { demoAt: o.demoAt } : {}),
+            };
+          } else {
+            if (!o.cutAt || !o.publishAt) throw new Error('first run needs --cut-at and --publish-at (and --rehearsal-at)');
+            clock = { rehearsalAt: o.rehearsalAt ?? o.cutAt, cutAt: o.cutAt, publishAt: o.publishAt, ...(o.demoAt ? { demoAt: o.demoAt } : {}) };
+          }
+          createRun(stateRoot, { version, quick: !o.full, clock,
             ...(o.notesFile ? { notesFile: o.notesFile } : {}), ...(o.prepDir ? { prepDir: o.prepDir } : {}), profile: o.normal ? 'normal' : 'quick-surgery', by: o.by }, d.now());
-          // The rehearsal is the dry-run subset of the same DAG; the tick fires it at --rehearsal-at.
-          if (o.rehearsalAt) createRehearsal(stateRoot, { version, clock: loadRun(stateRoot, version)!.clock }, d.now());
+          // The rehearsal is the dry-run subset of the same DAG; the tick fires it at --rehearsal-at (or cadence rehearsalAt).
+          if (o.rehearsalAt || cadence) createRehearsal(stateRoot, { version, clock: loadRun(stateRoot, version)!.clock }, d.now());
         }
         else if (o.quickSurgery) enterQuickSurgery(stateRoot, version, o.by, d.now(), d.planOptions);
         if (o.resume) resumeFrom(stateRoot, version, o.resume, o.by, d.now(), d.planOptions);

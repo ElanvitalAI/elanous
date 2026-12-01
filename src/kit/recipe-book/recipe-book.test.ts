@@ -31,6 +31,11 @@ describe('recipe book — lint ratchet (graphs/recipes)', () => {
     const missing = Object.values(LEVERS).map(l => l.id).filter(id => id !== 'L-NONE' && !ids.has(id));
     expect(missing).toEqual([]);
   });
+  test('every pulse signal names a throughput constraint the controller emits (LEVERS key)', () => {
+    const kinds = new Set(Object.keys(LEVERS));
+    const bad = book.recipes.flatMap(r => r.signals.filter(s => s.source === 'pulse' && !kinds.has(s.match)).map(s => `${r.id}: ${s.match}`));
+    expect(bad).toEqual([]);
+  });
   test('every top-blocker kind with a recipe names a kind the policy ranks', () => {
     const kinds = Object.keys(((parseYaml(readFileSync(join(REPO, 'graphs/policies/op-world.yaml'), 'utf8')) as { top_blocker: { kinds: Record<string, unknown> } }).top_blocker.kinds));
     const bad = book.recipes.flatMap(r => r.signals.filter(s => s.source === 'top-blocker' && !kinds.includes(s.match)).map(s => `${r.id}: ${s.match}`));
@@ -53,27 +58,50 @@ describe('recipe find — a signal picks its recipe', () => {
   const first = (q: string) => findRecipes(book, q)[0]?.recipe.id;
   test('pulse constraint · incident key · ledger text · word', () => {
     expect(first('land-slots')).toBe('L-SLOTS');
-    expect(first('L-SLOT-FLOOR-PINNED')).toBe('L-SLOT-FLOOR-PINNED');
+    expect(first('L-HAND-WIP-PARKED')).toBe('L-HAND-WIP-PARKED');
     expect(first('subject-lost:cos:1a2b3c4d')).toBe('L-LOOP-SUBJECT-LOST');
     expect(first('database is locked')).toBe('L-MSG-LEDGER-LOCKED');
-    expect(first('RAIL_RC=78')).toBe('L-RAIL-RC-MASKED');
+    expect(first('RAIL_RC=78')).toBe('L-RAIL-TEMPLATE-FAILCLOSED');
     expect(findRecipes(book, 'zzzz-no-such-thing')).toEqual([]);
   });
   test('live signals → recipes (sources must agree)', () => {
     expect(signalMatches({ source: 'incident', match: 'subject-lost' }, { source: 'incident', value: 'subject-lost:cos:ab12' })).toBe(true);
     expect(signalMatches({ source: 'incident', match: 'subject-lost' }, { source: 'pulse', value: 'subject-lost' })).toBe(false);
-    expect(recipesForSignals(book, [{ source: 'pulse', value: 'ready-drought' }]).map(r => r.id)).toEqual(['L-SUPPLY', 'L-SUPPLY-ZERO-BRD']);
+    expect(recipesForSignals(book, [{ source: 'pulse', value: 'ready-drought' }]).map(r => r.id)).toEqual(['L-SUPPLY']);
     expect(recipesForSignals(book, [{ source: 'pulse', value: 'on-target' }])).toEqual([]);
   });
   test('show card carries device state, manual and source', () => {
     const card = renderRecipe(book.recipes.find(r => r.id === 'L-PROXY-LANE-P0-FOLDED')!);
     expect(card).toContain('장치: 장치 있음');
     expect(card).toContain('(src/msg/proxy-lane.ts)');
-    expect(card).toContain('칸 PROXY-LANE-P0-EXEMPT');
     expect(card).toContain('--crown-directive');
-    const gap = renderRecipe(book.recipes.find(r => r.id === 'L-WORK-CLAIM-MISSING')!);
+    const gap = renderRecipe(book.recipes.find(r => r.id === 'L-STALE-LOCK-FILE')!);
     expect(gap).toContain('장치: 장치 없음');
-    expect(gap).toContain('칸 WORK-CLAIM-ALIAS');
+    expect(gap).toContain('칸 STALE-LOCK-RECLAIM');
+  });
+});
+
+describe('recipe find — the 12-01 recipes by their representative words (한국어 · English)', () => {
+  const first = (q: string) => findRecipes(book, q)[0]?.recipe.id;
+  const cases: Array<[string, string, string]> = [
+    ['L-HAND-WIP-PARKED', '착지 대기', 'WIP'],
+    ['L-RECEIPT-DELTA', '영수 델타', 'patch-id'],
+    ['L-HOT-FILE-SMART-MERGE', '구조 병합', 'churn'],
+    ['L-RAIL-TEMPLATE-FAILCLOSED', '레일 막힘', 'RAIL_RC=78'],
+    ['L-STALE-LOCK-FILE', '잠금', 'stale lock'],
+    ['L-RELEASE-STATUS-STALE', '발행 상태', 'release status'],
+    ['L-STUCK-HAND-UNSEEN', '막힌 손 집계', 'unknown'],
+    ['L-AGY-PROMPT-STALL', '신뢰 화면', 'agy'],
+    ['L-JUDGE-OVERSTRICT', '서명 거부', 'NOT_SIGNED'],
+    ['L-A-NO-LEVER', '권한 밖', 'lever'],
+    ['L-REMOTE-FUEL-OUT', '연료', 'fuel'],
+    ['L-UPDATEALL-NO-ACTOR', '원격 행위자', 'catch-up failed'],
+  ];
+  for (const [id, ko, en] of cases) test(`${id} ← «${ko}» · «${en}»`, () => { expect(first(ko)).toBe(id); expect(first(en)).toBe(id); });
+  test('pruned and merged ids are gone (no stale recipe)', () => {
+    const ids = new Set(book.recipes.map(r => r.id));
+    for (const gone of ['L-SERIAL-SAME-FILE', 'L-SUPPLY-ZERO-BRD', 'L-SLOT-FLOOR-PINNED', 'L-WORK-CLAIM-MISSING', 'L-RAIL-RC-MASKED']) expect(ids.has(gone)).toBe(false);
+    expect(book.recipes.filter(r => r.related.some(x => !ids.has(x))).map(r => r.id)).toEqual([]);
   });
 });
 

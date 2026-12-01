@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { isDeclaredLoopTabSpace, isLoopTabTitle, loadLoopTabsPolicy, loopHomeSeat, loopsBySeat, loopsListCount, loopsListLines, loopsListTitle, loopTabLines, loopTabsTarget, loopTone, parseLoopTabsPolicy, planLoopTabs, type LoopAgent, type LoopTabsTarget } from './loop-agents.js';
+import { isDeclaredLoopTabSpace, isLoopTabTitle, loadLoopTabsPolicy, loopHomeSeat, loopsBySeat, loopsListCount, loopsListTitle, loopTabLines, loopTabsTarget, loopTone, parseLoopTabsPolicy, planLoopTabs, triggersListCount, triggersListTitle, type LoopAgent, type LoopTabsTarget } from './loop-agents.js';
 
 // Org as of 11-26: the release · resource supervision duties moved to OP; landing moved JUD → TC (JUD keeps veto).
 // KPI-OWNERS (11-29): the default holders of those duties are the loop agents RELEASE-ROCKET · GUARDIAN (REL · RES had no reader).
@@ -60,10 +60,11 @@ describe('loop tab view', () => {
   });
 });
 
-describe('loop-tabs reconciler plan: ONE «↻ loops (N)» tab in the declared space (LOOP-TABS-IN-SUP 11-29)', () => {
+describe('loop-tabs reconciler plan: «↻ loops (N)» ⊕ «⏱ triggers (M)» in the declared space (LOOP-TABS-IN-SUP 11-29 · CEO 12-01 split)', () => {
   // The declared space as `els ls` shows it: id «wsup1» · name «SUP» · the policy value the tab is opened with.
   const SUP: LoopTabsTarget = { id: 'wsup1', name: 'SUP', declared: 'SUP' };
-  const four = () => loopsBySeat([agent('release-rocket', 'REL'), agent('op-pulse', 'OP'), agent('res-ready-pool', 'RES'), agent('space-advisor-tc', 'TC')], DUTIES);
+  // four loop agents (agent.yaml) · no trigger tab in these cases (triggers 0) — the split cases are below
+  const four = () => ({ loops: 4, triggers: 0 });
 
   test('placed in SUP with the right count: open 0 · close 0 (rail and els start leave it alone)', () => {
     expect(planLoopTabs(four(), [
@@ -77,32 +78,73 @@ describe('loop-tabs reconciler plan: ONE «↻ loops (N)» tab in the declared s
       { tab: 'a', title: '↻ loops (3)', workspace: 'OP', address: 'els:wop/a/p1' },
       { tab: 'b', title: '↻ loops (1)', workspace: 'TC', address: 'els:wtc/b/p2' },
     ], SUP);
-    expect(plan).toEqual({ open: [{ ws: 'wsup1', count: 4, space: 'SUP' }], close: [{ tab: 'a', id: 'loops' }, { tab: 'b', id: 'loops' }] });
+    expect(plan).toEqual({ open: [{ ws: 'wsup1', kind: 'loops', count: 4, space: 'SUP' }], close: [{ tab: 'a', id: 'loops' }, { tab: 'b', id: 'loops' }] });
   });
 
   test('a list tab in a wrong space: one close · one open into SUP', () => {
     expect(planLoopTabs(four(), [{ tab: 'x', title: '↻ loops (4)', workspace: 'OP', address: 'els:wop/x/p1' }], SUP))
-      .toEqual({ open: [{ ws: 'wsup1', count: 4, space: 'SUP' }], close: [{ tab: 'x', id: 'loops' }] });
+      .toEqual({ open: [{ ws: 'wsup1', kind: 'loops', count: 4, space: 'SUP' }], close: [{ tab: 'x', id: 'loops' }] });
   });
 
   test('the space is matched by id: another space that happens to be named SUP is not it', () => {
     expect(planLoopTabs(four(), [{ tab: 'x', title: '↻ loops (4)', workspace: 'SUP', address: 'els:wother/x/p1' }], SUP))
-      .toEqual({ open: [{ ws: 'wsup1', count: 4, space: 'SUP' }], close: [{ tab: 'x', id: 'loops' }] });
+      .toEqual({ open: [{ ws: 'wsup1', kind: 'loops', count: 4, space: 'SUP' }], close: [{ tab: 'x', id: 'loops' }] });
   });
 
-  test('per-loop tabs, a stale count and a duplicate in SUP close; retired loops do not count; no loops = no tab', () => {
+  test('per-loop tabs and duplicates in SUP close, while a stale-count tab in SUP renames in place; no loops = no tab', () => {
     const plan = planLoopTabs(four(), [
       { tab: 't1', title: '↻ op-pulse', workspace: 'SUP', address: 'els:wsup1/t1/p1' },
       { tab: 't2', title: '↻ loops (2)', workspace: 'SUP', address: 'els:wsup1/t2/p2' },
     ], SUP);
-    expect(plan).toEqual({ open: [{ ws: 'wsup1', count: 4, space: 'SUP' }], close: [{ tab: 't1', id: 'op-pulse' }, { tab: 't2', id: 'loops' }] });
+    expect(plan).toEqual({
+      open: [],
+      close: [{ tab: 't1', id: 'op-pulse' }],
+      rename: [{ tab: 't2', kind: 'loops', count: 4, title: '↻ loops (4)' }],
+    });
     const dup = planLoopTabs(four(), [
       { tab: 'k', title: '↻ loops (4)', workspace: 'SUP', address: 'els:wsup1/k/p1' },
       { tab: 'd', title: '↻ loops (4)', workspace: 'SUP', address: 'els:wsup1/d/p2' },
     ], SUP);
     expect(dup).toEqual({ open: [], close: [{ tab: 'd', id: 'loops' }] });
-    expect(planLoopTabs(loopsBySeat([agent('old', 'OP', { stage: 'retired' })], DUTIES), [{ tab: 'z', title: '↻ loops (1)', workspace: 'SUP', address: 'els:wsup1/z/p1' }], SUP))
+    expect(planLoopTabs({ loops: 0, triggers: 0 }, [{ tab: 'z', title: '↻ loops (1)', workspace: 'SUP', address: 'els:wsup1/z/p1' }], SUP))
       .toEqual({ open: [], close: [{ tab: 'z', id: 'loops' }] });
+  });
+
+  test('split: existing stale loops tab renames in place and opens missing triggers tab; right counts stay', () => {
+    expect(planLoopTabs({ loops: 12, triggers: 118 }, [{ tab: 'old', title: '↻ loops (124)', workspace: 'SUP', address: 'els:wsup1/old/p1' }], SUP)).toEqual({
+      open: [{ ws: 'wsup1', kind: 'triggers', count: 118, space: 'SUP' }],
+      close: [],
+      rename: [{ tab: 'old', kind: 'loops', count: 12, title: '↻ loops (12)' }],
+    });
+    expect(planLoopTabs({ loops: 12, triggers: 118 }, [
+      { tab: 'l', title: '↻ loops (12)', workspace: 'SUP', address: 'els:wsup1/l/p1' },
+      { tab: 't', title: '⏱ triggers (118) [build abc]', workspace: 'SUP', address: 'els:wsup1/t/p2' },
+    ], SUP)).toEqual({ open: [], close: [] });
+  });
+
+  test('LOOP-TABS-RENAME-NOT-REOPEN: stale loop or trigger counts rename in place with zero close/open (tab ids invariant)', () => {
+    const tabs = (loops: number, triggers: number) => [
+      { tab: 'l', title: `↻ loops (${loops})`, workspace: 'SUP', address: 'els:wsup1/l/p1' },
+      { tab: 't', title: `⏱ triggers (${triggers})`, workspace: 'SUP', address: 'els:wsup1/t/p2' },
+    ];
+    expect(planLoopTabs({ loops: 12, triggers: 119 }, tabs(12, 118), SUP)).toEqual({
+      open: [],
+      close: [],
+      rename: [{ tab: 't', kind: 'triggers', count: 119, title: '⏱ triggers (119)' }],
+    });
+    expect(planLoopTabs({ loops: 13, triggers: 118 }, tabs(12, 118), SUP)).toEqual({
+      open: [],
+      close: [],
+      rename: [{ tab: 'l', kind: 'loops', count: 13, title: '↻ loops (13)' }],
+    });
+    expect(planLoopTabs({ loops: 13, triggers: 120 }, tabs(12, 118), SUP)).toEqual({
+      open: [],
+      close: [],
+      rename: [
+        { tab: 'l', kind: 'loops', count: 13, title: '↻ loops (13)' },
+        { tab: 't', kind: 'triggers', count: 120, title: '⏱ triggers (120)' },
+      ],
+    });
   });
 
   test('the declared space is found by id, then by name; missing = a named error', () => {
@@ -125,40 +167,8 @@ describe('loop-tabs reconciler plan: ONE «↻ loops (N)» tab in the declared s
     expect(loopsListCount('↻ op-pulse')).toBeUndefined();
     expect(isLoopTabTitle('↻ loops (10)')).toBeUndefined();
     expect(isLoopTabTitle('↻ op-pulse [build abc]')).toBe('op-pulse');
-  });
-});
-
-describe('list tab screen «↻ loops (N)»', () => {
-  const strip = (line: string) => line.replace(/\u001b\[[0-9;]*m/g, '');
-  const entries = [
-    { agent: agent('op-pulse', 'OP', { cron: '*/10 * * * *', timeZone: 'UTC' }), fireAtMs: [NOW - 3 * 60_000, NOW - 13 * 60_000] },
-    { agent: agent('res-ready-pool', 'RES', { lastStatus: 'exception', lastAt: '2026-11-26T07:10:00.000Z' }), fireAtMs: [] },
-    { agent: agent('op-retro', 'OP', { lastStatus: null, lastAt: null, cron: '0 * * * *', timeZone: 'UTC' }), fireAtMs: [] },
-  ];
-  test('literal: header names the exception count, one line per loop with heartbeat · last fire · next, cursor on row 2', () => {
-    const lines = loopsListLines('op', entries, 1, NOW, 100, false);
-    expect(lines).toEqual([
-      '● ↻ loops (3) · OP · 1 in exception',
-      '  read-only · ↑↓ select · Enter watch · Ctrl-C in a watch = back to this list',
-      '─'.repeat(100),
-      '  ● op-pulse       ▁▁▁▁▇▇  3m · done · next 07:50',
-      '› ● res-ready-pool ▁▁▁▁▁▁ 33m · exception · on cond',
-      '  ● op-retro       ▁▁▁▁▁▁   — · never fired · next 08:00',
-    ]);
-  });
-  test('red dot: header and the exception row\'s dot are red; a healthy row\'s dot is green, a never-fired one dim', () => {
-    const lines = loopsListLines('OP', entries, 0, NOW, 100, true);
-    expect(lines[0]!.startsWith('\u001b[31m● ↻ loops (3)')).toBe(true);
-    expect(lines[3]).toContain('\u001b[32m●\u001b[0m op-pulse');
-    expect(lines[4]).toContain('\u001b[31m●\u001b[0m res-ready-pool');
-    expect(lines[5]).toContain('\u001b[2m●\u001b[0m op-retro');
-    expect(lines.map(strip)).toEqual(loopsListLines('OP', entries, 0, NOW, 100, false));
-  });
-  test('no exception: header is not red; empty space says so; every line fits a narrow pane', () => {
-    const calm = loopsListLines('TC', [entries[0]!], 0, NOW, 80, true);
-    expect(calm[0]).toBe('\u001b[32m● ↻ loops (1) · TC\u001b[0m');
-    expect(loopsListLines('MK', [], 0, NOW, 80, false).slice(3)).toEqual(['  (no loops in this space)']);
-    for (const width of [12, 24, 40]) for (const line of loopsListLines('OP', entries, 2, NOW, width, false)) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(width);
+    expect(triggersListTitle(118)).toBe('⏱ triggers (118)');
+    expect([triggersListCount('⏱ triggers (118) [build abc]'), triggersListCount('↻ loops (12)'), loopsListCount('⏱ triggers (3)'), isLoopTabTitle('⏱ triggers (3)')]).toEqual([118, undefined, undefined, undefined]);
   });
 });
 

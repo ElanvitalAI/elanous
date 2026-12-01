@@ -8,7 +8,7 @@ signals:
   - { source: log, match: "merge-conflict" }
   - { source: log, match: "stale-base-revert" }
   - { source: log, match: "main-moved-overlap" }
-words: ["경합", "충돌", "hot file", "conflict"]
+words: ["경합", "충돌", "hot file", "conflict", "직렬", "핫파일"]
 check:
   - "eln pulse throughput"
 device:
@@ -16,12 +16,11 @@ device:
   name: "throughput-controller L-HOT-LANE ⊕ land-graph lane-order(landOrder)"
   evidence: "src/land-graph/lane-order.ts"
 manual:
-  - "레인의 열린 PR 마다 «git fetch && git merge origin/main → pregate light» · 그 파일에 새 PR 금지"
-  - "착지 순서 = 경합 피해 PR 먼저"
+  - "같은 파일은 한 틱 하나 — 직전 PR 착지 → main 병합 → pregate light → 다음 PR · 순서 = 경합 피해 PR 먼저"
 owner: "작성자 · 착지 그래프"
 lesson: "파일 하나에 쓰는 사람 하나 · pregate 직전에 main 병합"
 source:
   date: "2026-11-26"
-  refs: ["#40321", "11-26 els 요소 PR 15개 30분 손실"]
+  refs: ["#40321", "11-26 els 요소 PR 15개 30분 손실", "흡수 L-SERIAL-SAME-FILE (LANDING-KNOWHOW L1)"]
   absorbed: "FEATURE-SHIP-ACCELERATION §1d"
-related: [L-SERIAL-SAME-FILE]
+related: [L-HOT-FILE-SMART-MERGE]

@@ -11,12 +11,11 @@ check:
   - "eln msg hand list"
   - "eln fed snapshot"
 device:
-  state: pending
+  state: present
   name: "상시 결정 만료 · 답할 수 없는 상대를 기다리는 손 재경로 (HAND-STUCK)"
-  pr: 40999
+  evidence: "src/kit/hand-stuck/index.ts"
 manual:
-  - "오래된 결정은 eln msg hand <id> resolve '<결정 · 칸 · 만료>' 로 다시 적고 만료를 붙인다"
-  - "답할 수 없는 상대(닫힌 탭·없는 주소)를 기다리면 그 조율자로 돌린다"
+  - "만료 없는 옛 결정만 eln msg hand <id> resolve '<결정 · 칸 · 만료>' 로 다시 적는다"
 owner: "OP · 조율자"
 lesson: "만료 없는 결정은 다음 상황에서 금지로 굳는다"
 source:

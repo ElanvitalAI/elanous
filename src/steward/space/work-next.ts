@@ -47,6 +47,7 @@ import { dirname } from 'node:path';
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { LEASE_MINUTES } from './model.js';
 import { handLeaseMinutes, type CellLanes, type CellWait } from './cell-wait.js';
+import type { AutoPark } from '../../kit/work-pull/autopark.js';
 import { isNeverWork } from '../../kit/stage-ledger/assign.js';
 import { comparePull, legacyPullPolicy, liveWriter, priorityRankOf, pullClass, type PullPolicy } from '../../kit/work-pull/index.js';
 import { cellAreaOf, evaluateStimulus, type StimulusEvaluation } from '../../kit/work-pull/stimulus.js';
@@ -66,8 +67,10 @@ export interface BoardCell {
   readonly updatedAt: string;
   /** Skill tags (optional) — a hand lacking any of them skips the cell. */
   readonly skills?: readonly string[];
-  /** Evidence (its first line carries the roster class marker «[예비 …]» · «[WIP 잔류 …]»). */
+  /** Evidence (its first line carries «[WIP 잔류 …]» and the LEGACY reserve marker «[예비 …]»). */
   readonly evidence?: string;
+  /** CHECKLIST-RESERVE-MARKER — the native reserve mark (offered only when no roster cell is claimable). */
+  readonly reserve?: true;
   readonly updatedBy?: string;
   /** WORK-PULL-REACHES-ROSTER — the hand writing a coordinator-held cell (checklist `writer` event). */
   readonly writer?: { readonly seat: string; readonly at: string };
@@ -92,6 +95,12 @@ export interface WorkNextDeps {
   readonly lastActiveMs: (seat: string) => number | undefined;
   /** Why a cell waits on someone else (cell-wait.ts) — absent/undefined = active. */
   readonly waitOf?: (cell: BoardCell) => CellWait | null | undefined;
+  /** WIP-GUARD-AUTOPARK (cell-wait.ts autoParkOf) — the cell's evidence PR is ready with a same-head green receipt (local
+   *  facts only): parked from WIP 1 and named to its owner (TRAIN-MANAGER · JUDGE-BUTLER). Absent/throws = none. */
+  readonly parkOf?: (cell: BoardCell) => AutoPark | null | undefined;
+  /** WIP-GUARD-AUTOPARK — the caller's own non-active cells on the OTHER walked boards (board-walk.ts) · excluded from the
+   *  atomic WIP fence like this board's waiting cells. Absent = none. */
+  readonly walkedExcludes?: () => readonly string[];
   readonly swap: (id: string, input: { expectedOwner: string | null; to: string; actor: string; reason: string; wipGuard?: AtomicWipGuard }) => { outcome: 'swapped' | 'lost' | 'missing'; wipConflict?: string };
   readonly record?: (row: Record<string, unknown>) => void;
   /** Coordinator seats (ladder depth 2). Absent = only the caller's own scope counts as a coordinator (pre-pool shape). */
@@ -259,11 +268,25 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
   const holderOf = (c: BoardCell): string => writerOf(c) ?? ownerSeat(c.owner);
   // WIP 1 counts ACTIVE work: the caller's own yellow cells that wait on someone else do not block a claim.
   // ASSIGN-ONE-DOOR (HAND-23) — an umbrella / decision cell is never WIP (kit/stage-ledger never_dispatch_kinds).
-  const mine = cells.filter((c) => c.status === 'yellow' && !isNeverWork(c) && (!unowned(c.owner) || c.writer) && holderOf(c) === seat)
+  // WIP-GUARD-AUTOPARK — the caller's OWN writer row counts even after its 45-min writer lease ran out: the lease frees the
+  // cell for other hands, never hides it from its writer (12-01: HAND-AGY-2's lease-expired LOOP-TAB-PARITY was not «mine»,
+  // so it was neither continued nor excluded — and the atomic fence, which reads the raw writer, refused every claim).
+  const ownWriter = (c: BoardCell): boolean => !!c.writer?.seat && ownerSeat(c.writer.seat) === seat;
+  const mine = cells.filter((c) => c.status === 'yellow' && !isNeverWork(c) && (!unowned(c.owner) || c.writer) && (holderOf(c) === seat || ownWriter(c)))
     .sort((a, b) => priorityRankOf(a.priority, policy) - priorityRankOf(b.priority, policy) || Date.parse(a.updatedAt) - Date.parse(b.updatedAt) || a.id.localeCompare(b.id));
   // IDLE-WITH-WORK-CLAIM-FOR — a WAIT PARK (cell-blocks.jsonl park row · the hand keeps the cell) is a wait until its party answers.
   const parkedOf = (c: BoardCell): 'parked' | null => { try { return deps.blockOf?.(c) === 'blocked' ? 'parked' : null; } catch { return null; } };
-  const waits = new Map(mine.map((c) => [c.id, deps.waitOf?.(c) ?? parkedOf(c)]));
+  const autoParks = new Map<string, AutoPark>();
+  const autoParkOf = (c: BoardCell): CellWait | null => {
+    let p: AutoPark | null | undefined;
+    try { p = deps.parkOf?.(c); } catch { p = null; }
+    if (!p) return null;
+    autoParks.set(c.id, p);
+    return p.wait;
+  };
+  const waits = new Map(mine.map((c) => { const park = autoParkOf(c); return [c.id, deps.waitOf?.(c) ?? parkedOf(c) ?? park] as const; }));
+  // One park row per own parked cell (the ledger reader dedupes by cell ⊕ pr ⊕ head · peek writes none).
+  for (const [cell, p] of autoParks) record({ outcome: 'auto-park', cell, pr: p.pr, head12: p.head12, wait: p.wait, owner: p.owner, ...(p.readyAtMs ? { readyAt: new Date(p.readyAtMs).toISOString() } : {}) });
   const held = mine.find((c) => !waits.get(c.id));
   if (held) {
     const restriction = checkRestriction(seat, held.id);
@@ -350,9 +373,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
     });
   const hintRank = (cell: BoardCell) => { const h = hintOf(cell); return h === seat ? 0 : h ? 2 : 1; };
   const reoffered = candidates.filter(({ cell }) => blockOf(cell) === 'reoffer');
-  // Reserve («[예비 …]») only when no roster cell is claimable (the caller's own re-offered cell comes back whatever it is).
+  // Reserve (native `reserve` ⊕ legacy «[예비 …]») only when no roster cell is claimable (the caller's own re-offered cell comes back whatever it is).
   const others = candidates.filter(({ cell }) => blockOf(cell) !== 'reoffer');
-  const roster = others.filter(({ cell }) => pullClass(cell.evidence, policy) === 'roster');
+  const roster = others.filter(({ cell }) => pullClass(cell, policy) === 'roster');
   const rawRest = roster.length ? roster : others;
   const reserveHeld = roster.length ? others.length - roster.length : 0;
   // WORK-STIMULUS-PULL — Bonabeau·Theraulaz response threshold filter & ranking (when policy.stimulus.enabled).
@@ -407,12 +430,16 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
     }
     : {};
   // stable: within each hint rank the pool / stimulus order stands
-  const ordered = [...reoffered, ...[0, 1, 2].flatMap((r) => rest.filter(({ cell }) => hintRank(cell) === r))];
+  // WIP-GUARD-AUTOPARK — the caller's own waiting / parked cells are never «next work» (a lease-expired own writer row made the
+  // pool offer the hand its own parked cell back · sim SUP-WIP-AUTOPARK P1).
+  const mineIds = new Set(mine.map((c) => c.id));
+  const ordered = [...reoffered, ...[0, 1, 2].flatMap((r) => rest.filter(({ cell }) => hintRank(cell) === r))].filter(({ cell }) => !mineIds.has(cell.id));
   const wipGuard: AtomicWipGuard | undefined = !isCoordinator(seat)
     ? {
       versions: deps.walkedVersions ?? [deps.version],
       excludeCells: [
         ...mine.filter((c) => waits.get(c.id)).map((c) => c.id),
+        ...(() => { try { return deps.walkedExcludes?.() ?? []; } catch { return []; } })(),
         ...cells.filter((c) => c.status !== 'yellow').map((c) => c.id),
       ],
     }
@@ -455,7 +482,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: { scope?: st
     if (lend) { try { deps.lend?.(lend); } catch { /* observation never blocks a claim */ } }
     const stim = stimulusEvalByCell.get(cell.id);
     record({ outcome: 'claimed', cell: cell.id, from, tier, leaseUntil: new Date(nowMs + policy.writerLeaseMin * MIN).toISOString(), ...(asWriter ? { writer: seat, ...(priorWriter ? { replaced: priorWriter } : {}) } : {}),
-      class: pullClass(cell.evidence, policy), ...(rank?.has(cell.id) ? { rosterRank: rank.get(cell.id)! + 1 } : {}), ...(reserveHeld ? { reserveHeld } : {}),
+      class: pullClass(cell, policy), ...(rank?.has(cell.id) ? { rosterRank: rank.get(cell.id)! + 1 } : {}), ...(reserveHeld ? { reserveHeld } : {}),
       ...(stim ? { stimulus: { area: stim.area, score: Number(stim.score.stimulus.toFixed(4)), threshold: Number(stim.threshold.effective.toFixed(4)), responseRatio: Number(stim.responseRatio.toFixed(4)) } } : {}),
       ...(lend ? { event: 'pool.lend', lend } : {}), ...(waiting.length ? { waiting } : {}), ...skipped });
     return { code: 0, cell, from, line: cellLine(cell), ...(lend ? { lentTo: lend.to } : {}), ...(waiting.length ? { waiting } : {}) };
@@ -520,7 +547,7 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
     .filter((c) => (c.skills ?? []).every((t) => have.has(t.trim().toLowerCase())))
     // WORK-PULL-REACHES-ROSTER — «[WIP 잔류 …]» never · a cell with a live writer is that writer's (the caller's own one
     // is its WIP / waiting cell, never claimed twice).
-    .filter((c) => pullClass(c.evidence, policy) !== 'never')
+    .filter((c) => pullClass(c, policy) !== 'never')
     .filter((c) => {
       const held = liveWriter(c) !== undefined || (() => { try { return input.prProtected?.(c) === true; } catch { return false; } })();
       if (held) { try { input.onHeld?.(c); } catch { /* observation never blocks a claim */ } }

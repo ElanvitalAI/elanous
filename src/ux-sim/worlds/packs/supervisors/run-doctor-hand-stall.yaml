@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-RUN-DOCTOR-HAND-STALL, module: src/ux-sim/sim-world/supervisors/run-doctor-hand-stall.ts }

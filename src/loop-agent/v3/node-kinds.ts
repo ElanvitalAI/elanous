@@ -13,6 +13,7 @@ import { TAB_POLICY_NAMES } from '../../kit/tab-health/index.js';
 import { TA_LAND_POLICY_NAMES } from '../../kit/ta-land/index.js';
 import { ORG_CHANGE_POLICY_NAMES } from '../../kit/org-change/index.js';
 import { OBLIGATION_POLICY_NAMES } from '../../kit/obligation-ledger/policy-names.js';
+import { MEMORY_STEWARD_POLICY_NAMES } from '../../kit/memory-steward/policy-names.js';
 import { REVIEW_LOOP_POLICY_NAMES } from '../../kit/review-loop/policy-names.js';
 
 /** Policies each v3 hook node reads (LOOP-AGENT-V3-SMART) — lint refuses an agent.yaml with the hook but not the policy. */
@@ -28,8 +29,11 @@ export const HOOK_POLICIES = {
 export const EXECUTOR = { name: 'loop-agent', major: 3, minor: 2 } as const; // 3.2 = retro hook ⊕ soul block ⊕ shell plan (LOOP-AGENT-V3-SMART-2)
 export const EXECUTOR_TAG = `${EXECUTOR.name}@${EXECUTOR.major}.${EXECUTOR.minor}`;
 
-/** Kits installed with this executor (src/kit/<name>). bus-post = CONTEXT-BUS-FEDERATION ③ (the `bus-post` node's executor). */
-export const INSTALLED_KITS: readonly string[] = ['kpi', 'bus-post', 'fleet-audit'];
+/** Kits installed with this executor (src/kit/<name>). bus-post = CONTEXT-BUS-FEDERATION ③; receipt/host-pick/reap/mail-route/trigger-lock/secret-lease = KIT-AS-NODE-KIND. */
+export const INSTALLED_KITS: readonly string[] = [
+  'kpi', 'bus-post', 'fleet-audit', 'loop-scale-out',
+  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard',
+];
 
 export type NodeKindStatus = 'ready' | 'hook';
 export interface NodeKindDef {
@@ -50,25 +54,26 @@ export interface NodeKindDef {
 export const SUPERVISOR_BODY_POLICIES: Readonly<Record<string, readonly string[]>> = {
   'run-supervisor': ['pregate_zombie_min', 'stale_record_min', 'run_stall_min', 'run_zombie_min', 'run_window_h'],
   'run-doctor': ['window_h', 'settle_min', 'retry_max_age_h', 'loop_exception_min', 'rail_window_min', 'loop_normalize_attempts', 'loop_case_sla_min'],
-  autopsy: ['window_h', 'classify_batch', 'cell_repeat', 'cell_window_days', 'cells_per_day'],
+  autopsy: ['window_h', 'classify_batch', 'cell_repeat', 'cell_window_days', 'cells_per_day', 'hands_per_land_max'],
   macrophage: ['recent_reap_min', 'stale_worktree_days', 'stale_stash_days', 'oneshot_grace_h'],
   'watchers-check': ['recent_min'],
   'silence-watch': ['sla_min', 'sla_min_op', 'lookback_h', 'page_rows', 'pages_max', 'notice_close_max'],
   'train-manager': ['churn_window_min'],
   'release-rocket': ['grace_min', 'waiver_window_min'],
-  'hand-steward': ['claim_start_min', 'idle_floor_hands', 'idle_floor_min'],
+  dsp: ['claim_start_min', 'idle_floor_hands', 'idle_floor_min'],
   'fed-analyst': ['window_min', 'publish_slack_min', 'prose_llm_per_tick', 'op_inbound_per_h_max', 'machine_ratio_max_pct', 'edge_min_requests', 'edge_answer_min_pct',
     'dormant_edges_max', 'hand_to_tc_per_h_max', 'coord_eigen_max_pct', 'hand_stale_min', 'lands_per_h_min', 'greens_per_h_min', 'recheck_min'],
 };
 
 /** CODE-BODY-TO-KIND: the shared kinds a sub (agent.yaml `subs[].kind`) runs on → the params block named after the kind. A sub's
  *  flavour is that block (YAML); the kind's code is one per install, reused by every agent that declares it. */
-export const SUB_KINDS: Readonly<Record<string, string>> = { 'kpi-rollup': 'kpi_rollup', 'resource-check': 'resource_check' };
+export const SUB_KINDS: Readonly<Record<string, string>> = { 'kpi-rollup': 'kpi_rollup', 'resource-check': 'resource_check', 'state-converge': 'state_converge' };
 
 export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   gate: { kind: 'gate', status: 'ready', describe: 'graph-runner v2 terminal / join node (no work)' },
   // ── sub kinds (CODE-BODY-TO-KIND) — run inside the body node that spawns the sub (the guardian pulse) ──
   'kpi-rollup': { kind: 'kpi-rollup', status: 'ready', describe: 'sub kind — a read of other agents\' own KPI ticks ⊕ case ledgers → one KPI line naming who owns each breach (src/kit/kpi/rollup.ts · params kpi_rollup:)' },
+  'state-converge': { kind: 'state-converge', status: 'ready', describe: 'sub kind — desired state ⊕ deny-list rights profile from the plugin YAML: sense → expect → fix (backup · ledger · re-sense) on self and federation hosts (src/loop-agent/v3/state-converge.ts · params state_converge:)' },
   'resource-check': { kind: 'resource-check', status: 'ready', describe: 'sub kind — rows ⊕ normal_if ⊕ normalize act / cards / run steps (action ports) ⊕ KPI line, all from params resource_check: (src/loop-agent/v3/resource-check.ts)' },
   // CODE-BODY-TO-KIND: an agent whose body is the land graph (land-steward is one instance) — lane order = the package's
   // policies.yaml · metrics = src/land-graph/metrics.ts · the voice is the next node (kpi-voice). lands_per_hour = slot advice.
@@ -88,7 +93,7 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   //    TICK_STEPS). `<id>.observe` binds that agent's body (src/loop-agent/bodies/<id>.ts) and names the policies it reads.
   ...Object.fromEntries(Object.entries(SUPERVISOR_BODY_POLICIES).map(([id, pol]) => [`${id}.observe`, {
     kind: `${id}.observe`, status: 'ready' as const, step: 'observe' as const,
-    describe: `observe the ${id} subject (src/loop-agent/bodies/${id}.ts) · KPI vs target → ok | breach | unknown | off | error`,
+    describe: `observe the ${id} subject (src/loop-agent/bodies/<id>.ts · dsp → hand-steward.ts) · KPI vs target → ok | breach | unknown | off | error`,
     needsPolicies: ['subject_lost_ticks', ...pol],
   }])),
   'loop-agent.act': { kind: 'loop-agent.act', status: 'ready', step: 'act', describe: 'plan → run reversible actions inside the card rights (max per tick · cooldown)', needsPolicies: ['max_per_tick', 'cooldown_min'] },
@@ -176,6 +181,22 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     needsPolicies: ['subject_lost_ticks', ...OBLIGATION_POLICY_NAMES],
     acts: ['prep-card', 'overdue-card', 'questions'],
   },
+  // BRD-LOOP-AGENT (대표 12-01 11:3x) — a coordinator seat as a loop: situation KPI ⊕ the declared rights table (kit/agent-rights).
+  'rights-turn.observe': {
+    kind: 'rights-turn.observe', status: 'ready', step: 'observe',
+    describe: 'coordinator-grade loop (src/loop-agent/v3/rights-turn-kind.ts) — agent.yaml rights_turn: situation measure vs the card KPI target → one LLM turn picks commands from the rights table (graphs/policies/<file>#rights · kit/agent-rights: arg kinds · no shell · deny row = one L0 card) · the same table rides the voice · a live replaced tab (rights_turn.tab) = observe only',
+    needsPolicies: ['subject_lost_ticks', 'turn_every_min', 'turn_commands_max', 'context_chars_max'],
+    acts: ['rights-turn'],
+  },
+  // MEMORY-STEWARD-LOOP (0.4.2 P0): out-of-turn sleep-time memory consolidation & canary recall verification across coordinator
+  // seats (src/loop-agent/v3/memory-steward-kind.ts ⊕ kit/memory-steward ⊕ graphs/policies/<pack>.yaml).
+  'memory-steward.observe': {
+    kind: 'memory-steward.observe', status: 'ready', step: 'observe',
+    describe: 'sleep-time memory consolidation (kit/memory-steward) — atomic per-seat lock (crash recovery) → lossless dedup (N→1) · superseded/expired invalidation & archival · cap-compliant MEMORY.md core block rewrite · rollback on write failure · canary recall verification',
+    needsKpis: ['canary_recall_hit_rate', 'stale_cards'],
+    needsPolicies: ['subject_lost_ticks', ...MEMORY_STEWARD_POLICY_NAMES],
+    acts: ['consolidate', 'alert-card'],
+  },
   // JUD-LOOP-REVIEW (대표 11-30 18:4x · 판정국 루프화 · REVIEW-1 탭 흡수): the land graph's review-required PRs → one review each inside the
   // review slot cap (ReviewSlotLedger) with the review-mix reviewer minus overloaded ones · triage = security-4 real defects bind, the
   // rest is rejected as over-strict · none left → one delta-waiver card to the L0 (src/loop-agent/v3/review-loop-kind.ts ⊕ kit/review-loop).
@@ -210,6 +231,21 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   plan: { kind: 'plan', status: 'hook', describe: 'v3 plan — YAML default unless a lesson says it does not work · score actions by KPI gap × act rate − cost · LLM node only when ambiguous', needsPolicies: [...HOOK_POLICIES.plan] },
   'learn-knowhow': { kind: 'learn-knowhow', status: 'hook', describe: 'v3 learn — one lesson per pattern (dedupe · cap) → knowhow card after N windows (cap · marker dedupe)', needsPolicies: [...HOOK_POLICIES['learn-knowhow']] },
   retro: { kind: 'retro', status: 'hook', describe: 'v3 retro — every retro_every_h (and `eln loop agent <id> retro`): journal ⊕ KPI window → what worked · what failed and why · one change to try (memory · the voice quotes it)', needsPolicies: [...HOOK_POLICIES.retro] },
+  // LOOP-AGENT-SCALE-OUT: shared horizontal scale-out executor (kit/loop-scale-out) — one agent plans/dispatches, leased worker
+  // capsules run heavy items via WorkerRegistryStore (one writer per shard key · host slot cap · guardian budget gate · scale to 0).
+  // GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6): the desk agent's main tick — demand → scale request rows
+  // only (kit/gate-desk capacity.ts planScale · hysteresis numbers = graphs/policies/job-kinds.yaml capacity:) · the guardian pulse answers.
+  'gate-desk.scale': {
+    kind: 'gate-desk.scale', status: 'ready',
+    describe: 'gate desk scale tick (kit/gate-desk capacity.ts) — per lane need = ceil(Σ queued × est / target) − room − running · over 3 min → scale-up request (≤ step) · empty 20 min ⊕ lease ≥ 30 min → scale-down · lane cooldown · never leases or runs',
+    needsKpis: ['lanes_over_target'],
+    needsPolicies: ['tick_budget_sec', 'scale_slots_max'],
+    acts: ['scale-request'],
+  },
+  'loop-scale-out.dispatch': {
+    kind: 'loop-scale-out.dispatch', status: 'ready',
+    describe: 'shared horizontal scale-out dispatcher (kit/loop-scale-out · agent.yaml scale:) — queue-age sizing · WorkerRegistryStore atomic lease & generation fence · els tab projection · host slot & guardian budget caps · dead-capsule reassignment · scale-down to 0',
+  },
 };
 
 export const nodeKind = (kind: string): NodeKindDef | null => (Object.hasOwn(NODE_KINDS, kind) ? NODE_KINDS[kind]! : null);

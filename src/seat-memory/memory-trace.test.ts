@@ -1,11 +1,12 @@
 // MEMORY-OBSERVABILITY — `memory.write` / `memory.recall` are the one door for memory activity in `elanous logs`.
 // Expectations are literals (independent of the product's constants).
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
-import { pinSeatMemory, recallSeatMemoriesForTurn, resetSeatMemoryRecallForTest, saveSeatMemory, deleteSeatMemory } from './seat-memory.js';
+import { pinSeatMemory, recallSeatMemoriesForTurn, resetSeatMemoryRecallForTest, saveSeatMemory, deleteSeatMemory, seatMemoryLedgerRoot } from './seat-memory.js';
+import { memoryUsageDir, memoryUsageRef } from '../memory-triage/usage-ledger.js';
 import { traceMemoryRecall, traceMemoryWrite } from './memory-trace.js';
 import { buildSeatMemoryIndexSystemMessages, resetSeatBootCacheForTest, seatMemoryIndexStaleness } from '../seat/seat-boot-preamble.js';
 import { seatMemoryRecallText } from './seat-memory-layers.js';
@@ -32,7 +33,12 @@ const traced = (category: 'memory.write' | 'memory.recall') => events.filter(e =
 describe('memory.write — every store write is one line (names only, never the body)', () => {
   test('seat store: created · deduped-or-updated · pinned · deleted carry seat, name and origin', () => {
     const dir = join(temp('seat'), 'seats', 'OP');
-    saveSeatMemory({ name: 'crown-docs-only', description: 'MK = docs only', type: 'feedback', body: 'secret-free body text' }, dir, 'OP', { origin: 'memory-cli.add-seat' });
+    saveSeatMemory(
+      { name: 'crown-docs-only', description: 'MK = docs only', type: 'feedback', body: 'secret-free body text' },
+      dir,
+      'OP',
+      { origin: 'memory-cli.add-seat', meta: { kind: '교정', scope: 'seat', sourceEventId: 'decision:crown-docs-only', reason: 'test directive' } },
+    );
     pinSeatMemory('crown-docs-only', dir);
     deleteSeatMemory('crown-docs-only', dir, 'OP');
     const rows = traced('memory.write');
@@ -68,6 +74,42 @@ describe('memory.write — every store write is one line (names only, never the 
 });
 
 describe('memory.recall — session-start index and every turn, hit or miss with the reason', () => {
+  test('live turn quality is seat-scoped and agrees with the returned block and usage ledger', () => {
+    const root = temp('quality-live');
+    for (const seat of ['OP', 'BRD', 'TC', 'JUD']) {
+      const dir = join(root, 'seats', seat);
+      saveSeatMemory({ name: 'quartz', description: 'quartz launch plan', type: 'project', body: 'quartz launch plan body' }, dir, seat);
+      events = [];
+      const hit = recallSeatMemoriesForTurn({ seat, dir, text: 'quartz launch plan', sessionKey: `${seat}:quality`, trace: { session: 'quality' } });
+      expect(hit?.block).toContain('quartz launch plan body');
+      expect(recallSeatMemoriesForTurn({ seat, dir, text: 'quartz launch plan', sessionKey: `${seat}:quality`, trace: { session: 'quality' } })).toBeNull();
+      const rows = traced('memory.recall').filter(r => r.event === 'quality');
+      expect(rows.map(r => r.data)).toEqual([
+        { store: 'seat', via: 'turn', seat, turns: 1, hitTurns: 1, hitRatio: 1, recalled: 1, stale: 0, staleRatio: 0 },
+        { store: 'seat', via: 'turn', seat, turns: 1, hitTurns: 0, hitRatio: 0, recalled: 0, stale: 0, staleRatio: 0 },
+      ]);
+      const usageDir = memoryUsageDir(seatMemoryLedgerRoot(dir));
+      const usage = readdirSync(usageDir).flatMap(file => readFileSync(join(usageDir, file), 'utf8').trim().split('\n').map(line => JSON.parse(line))).filter(row => row.seat === seat && row.via === 'turn');
+      expect(usage.map(row => row.used)).toEqual([[memoryUsageRef('quartz.md')], []]);
+    }
+  });
+  test('turn usage records only actually injected cards, including the already-shown turn', () => {
+    const dir = join(temp('usage-injected'), 'seats', 'OP');
+    saveSeatMemory({ name: 'alpha', description: 'orbit launch decision', type: 'project', body: 'orbit launch alpha decision' }, dir, 'OP');
+    saveSeatMemory({ name: 'beta', description: 'orbit launch decision', type: 'project', body: 'orbit launch beta decision' }, dir, 'OP');
+    const query = { seat: 'OP', dir, text: 'orbit launch decision', sessionKey: 'usage-session', maxHits: 1 };
+    const first = recallSeatMemoriesForTurn(query);
+    expect(first?.names).toHaveLength(1);
+    const usageDir = memoryUsageDir(seatMemoryLedgerRoot(dir));
+    const readRows = () => readdirSync(usageDir).flatMap(file => readFileSync(join(usageDir, file), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)));
+    const firstRow = readRows().filter(row => row.via === 'turn').at(-1);
+    expect(firstRow.used).toEqual([memoryUsageRef(`${first!.names[0]}.md`)]);
+    const second = recallSeatMemoriesForTurn(query);
+    expect(second?.names).toHaveLength(1);
+    expect(readRows().filter(row => row.via === 'turn').at(-1).used).toEqual([memoryUsageRef(`${second!.names[0]}.md`)]);
+    expect(recallSeatMemoriesForTurn(query)).toBeNull();
+    expect(readRows().filter(row => row.via === 'turn').at(-1).used).toEqual([]);
+  });
   test('turn recall: a miss says no-match, a hit lists names, the same line again says already-shown', () => {
     const dir = temp('turn');
     saveSeatMemory({ name: 'zebra-marker', description: 'zebra marker', type: 'project', body: 'zebra body' }, dir, 'OP');
@@ -75,7 +117,7 @@ describe('memory.recall — session-start index and every turn, hit or miss with
     recallSeatMemoriesForTurn({ seat: 'OP', dir, text: 'release cut timing check', sessionKey: 'OP:s1', trace: { session: 's1' } });
     recallSeatMemoriesForTurn({ seat: 'OP', dir, text: 'zebra marker please', sessionKey: 'OP:s1', trace: { session: 's1' } });
     recallSeatMemoriesForTurn({ seat: 'OP', dir, text: 'zebra marker please', sessionKey: 'OP:s1', trace: { session: 's1' } });
-    const rows = traced('memory.recall');
+    const rows = traced('memory.recall').filter(r => r.event === 'turn');
     expect(rows.map(r => [r.event, r.data.hit, r.data.reason ?? null])).toEqual([
       ['turn', false, 'no-match'], ['turn', true, null], ['turn', false, 'already-shown'],
     ]);
@@ -92,7 +134,12 @@ describe('memory.recall — session-start index and every turn, hit or miss with
     saveSeatMemory({ name: 'old-fact', description: 'old fact', type: 'project', body: 'old body' }, dir, 'OP');
     const before = buildSeatMemoryIndexSystemMessages({ cwd, sessionId: 's1' }, deps).map(m => String(m.content)).join('');
     expect(seatMemoryIndexStaleness(cwd)?.staleIndex).toBe(false);
-    saveSeatMemory({ name: 'crown-new-pin', description: 'crown new pin', type: 'feedback', body: 'new pin body' }, dir, 'OP');
+    saveSeatMemory(
+      { name: 'crown-new-pin', description: 'crown new pin', type: 'feedback', body: 'new pin body' },
+      dir,
+      'OP',
+      { origin: 'test.stale-pin', meta: { kind: '교정', scope: 'seat', sourceEventId: 'decision:crown-new-pin', reason: 'test directive' } },
+    );
     pinSeatMemory('crown-new-pin', dir);
     const future = new Date(Date.now() + 5_000);
     utimesSync(join(dir, 'MEMORY.md'), future, future);

@@ -52,6 +52,10 @@ import {
   agentCacheKey, dedupeStub, logDedupHit, type SessionCache,
   DEDUP_CASCADE_HALT_THRESHOLD, CONSECUTIVE_DEDUP_BLOCK_THRESHOLD,
 } from '../../session/cache.js';
+import {
+  getActiveAgentWorkerBridge,
+  type AgentWorkerBridge,
+} from '../../nexus/worker-registry/agent-worker.js';
 
 /** Default maxTurns for sub-agents — much higher than the 6-turn
  *  chat default because a focused worker often needs 5–15 rounds of
@@ -527,6 +531,11 @@ export interface DispatchAgentOpts {
     outputChars: number;
     promptChars: number;
   }) => void;
+  /** AGENT-AS-WORKER: optional Nexus worker registry bridge for inline-agent/pane-agent registration,
+   *  background els child tab projection, and contract events. Defaults to getActiveAgentWorkerBridge(). */
+  workerBridge?: AgentWorkerBridge;
+  /** AGENT-AS-WORKER: calling turn id stamped as `parent` on the worker registry row. */
+  parentTurnId?: string;
 }
 
 // 검색 묶음(Glob·ListDir·AstGrep·DirectiveSearch·DocsSearch)까지 — src/agents/general-purpose.md 와 같은 순서.
@@ -1114,6 +1123,8 @@ async function dispatchAgentCore(
         provider: opts.provider,
         signal: opts.signal,
         cwd: childCwd,
+        ...(opts.workerBridge ? { workerBridge: opts.workerBridge } : {}),
+        ...(spawnedTaskId ? { parentTurnId: spawnedTaskId } : {}),
       });
     }
     if (!childDispatchTool) throw new Error(`No dispatcher for ${name}`);
@@ -1150,6 +1161,51 @@ async function dispatchAgentCore(
     ...(runInBackground ? { completionDelivery } : {}),
   });
   spawnedTaskId = handle.task.id;
+
+  // AGENT-AS-WORKER (WORKER-UNIFY §6-5): register every Agent spawn as 1 worker row
+  // (inline-agent foreground / pane-agent background with els child tab) and mirror
+  // tool/output/completion lifecycle into canonical contract events.
+  const workerBridge = opts.workerBridge ?? getActiveAgentWorkerBridge();
+  if (workerBridge) {
+    const workerParent = opts.parentTurnId ?? opts.parentTaskId ?? opts.parentCorrelationId ?? debugCorrelationId;
+    const workerGroup = opts.parentSessionId ?? debugCorrelationId;
+    workerBridge.spawnWorker(
+      {
+        workerId: handle.task.id,
+        kind: runInBackground ? 'pane-agent' : 'inline-agent',
+        goal: spawnName ?? description,
+        parent: workerParent,
+        fanout: workerGroup,
+        owner: opts.parentSessionId ?? opts.parentTaskId ?? null,
+        budget: JSON.stringify({ maxTurns: requestedMaxTurns }),
+        isolation: appliedIsolation ?? (runInBackground ? 'isolated-session' : 'inline-isolated'),
+        background: runInBackground,
+        eventId: debugCorrelationId,
+      },
+      () => {
+        globalAgentRegistry.abort(handle.task.id);
+      },
+    );
+    const workerDoneSub = globalAgentRegistry.onTaskDone((doneTask) => {
+      if (!doneTask || doneTask.id !== handle.task.id) return;
+      workerDoneSub.dispose();
+      if (doneTask.result) {
+        workerBridge.recordOutputEvent(
+          handle.task.id,
+          doneTask.result,
+          doneTask.state === 'done' ? 'stdout' : 'stderr',
+        );
+      }
+      const termState = doneTask.state === 'done' || doneTask.state === 'error' || doneTask.state === 'aborted'
+        ? doneTask.state
+        : 'error';
+      workerBridge.recordCompletion(handle.task.id, {
+        state: termState,
+        ...(doneTask.result !== undefined ? { summary: doneTask.result } : {}),
+        ...(doneTask.error !== undefined ? { error: doneTask.error } : {}),
+      });
+    });
+  }
 
   // Terminal release for this dispatch's reserved fan-out slot: the
   // registry fires this exactly once per task when it reaches a
@@ -1207,6 +1263,9 @@ async function dispatchAgentCore(
             debug.log('turn-life', 'capsule-tool-start', { capsuleId: handle.task.id, callIdx: toolCount, tool: ev.name });
             globalAgentRegistry.emitToolCall({ agentId: handle.task.id, correlationId: debugCorrelationId,
               callIdx: toolCount, tool: ev.name, args: {}, phase: 'start', ts: Date.now() });
+            workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'start' });
+          } else if (ev.type === 'tool_result') {
+            workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'end', ok: true });
           }
         }
         // ⭐ A0 (#7333) — the drain used to succeed with NO log at all, so a
@@ -1268,6 +1327,7 @@ async function dispatchAgentCore(
           tool: ev.name,
           callIdx: toolCalls,
         });
+        workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'start' });
         // Forward to the parent's log-pane renderer so the sub-agent's
         // tool activity appears nested under the `⏺ Agent(...)` header.
         // The callback is callback-tolerant: any exception in the
@@ -1298,6 +1358,7 @@ async function dispatchAgentCore(
           });
         }
       } else if (ev.type === 'tool_result') {
+        workerBridge?.recordToolEvent(handle.task.id, { name: ev.name, phase: 'end', ok: true });
         // P5.2: pair with the 'start' to compute durationMs. Only
         // fires when detail level saw the start, so trail/normal
         // remain zero-cost. Also captures a size-bounded stringified
@@ -1409,9 +1470,11 @@ async function dispatchAgentCore(
   })();
   if (opts.awaitResult === true) return await foreground;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // SHELL-CLOCK-ONE — the Agent detach clock is the contract budget (graphs/policies/background-budget.yaml `budget_ms.default`).
   const detached = new Promise<AgentToolResult>(resolve => {
     timer = setTimeout(() => {
       globalAgentRegistry.markBackground(handle.task.id);
+      workerBridge?.promoteToBackgroundTab(handle.task.id);
       emitTurnLife('turn-life:capsule-detached', {
         capsuleId: handle.task.id, eventId: randomUUID(), correlationId: debugCorrelationId,
         reason: 'capsule-sync-cap', syncCapMs: CAPSULE_SYNC_CAP_MS,

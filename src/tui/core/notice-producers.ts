@@ -6,7 +6,7 @@ import { modelContextHeader, seatMessageContextBlock, type ContextHeaderInput } 
 import type { MessageOrigin } from '../../msg/msg-store.js';
 import { legacyIntent } from '../../msg/msg-receipts.js';
 import { classifySeatMail } from '../queue-finish-first.js';
-import { FEDERATION_WORK_ORDER_NOTE, MAIL_DIGEST_CLOSE, MAIL_DIGEST_NOTE, federationWorkOrderFrame, isOrderMail, neutraliseFrameTags } from '../../chat/interjection.js';
+import { CROWN_RELAY_NOTE, FEDERATION_WORK_ORDER_NOTE, MAIL_DIGEST_CLOSE, MAIL_DIGEST_NOTE, federationWorkOrderFrame, isOrderMail, neutraliseFrameTags } from '../../chat/interjection.js';
 import { seatMailTrustFor } from '../../msg/seat-mail-trust.js';
 import { liveStewardRoute } from '../../kit/mail-route/steward-mail.js';
 import { COORD_QUESTION_RANK, isLiveCoordQuestion } from '../coord-question-lane.js';
@@ -150,7 +150,8 @@ export function seatMessageNoticeParts(message: SeatMessageNoticeInput, declared
     intent: message.intent ?? legacyIntent(message.kind), crownDirective: message.crownDirective ?? null });
   // Crown mail keeps the §5d origin on the first line as well as inside the work-order frame.
   const crownHeader = message.crownDirective ? modelContextHeader(message) : null;
-  const lead = `${crownHeader ? `${crownHeader}\n` : ''}${FEDERATION_WORK_ORDER_NOTE}\n${frame.open}\n`;
+  const relayNote = trust.reason === 'federation-relay' ? `${CROWN_RELAY_NOTE}\n` : '';
+  const lead = `${crownHeader ? `${crownHeader}\n` : ''}${FEDERATION_WORK_ORDER_NOTE}\n${relayNote}${frame.open}\n`;
   const block = seatMessageContextBlock({ ...message, body });
   return { text: `${lead}${block}\n${frame.close}${tail}`, bodyAt: lead.length + block.length - body.length, bodyLength: body.length };
 }

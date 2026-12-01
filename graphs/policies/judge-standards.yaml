@@ -34,9 +34,21 @@ veto:
 security4:
   finding: veto                       # Terra 보안 지적(실결함) 있음 → 거부권
   reviewed_clear: sign                # 같은 landed head 의 Terra PASS/WARN · 보안 지적 0 → 서명(착지 그래프와 같은 기준)
-  unreviewed: review                  # 리뷰 없음 → 작성자(칸 주인)에게 리뷰 명령 한 줄 — JUD 탭 아님
+  unreviewed: review                  # 리뷰 없음 → 리뷰 루프에 보안 판정 요청(review_request) · 문이 없으면 작성자에게 리뷰 명령 한 줄 — JUD 탭 아님
   review_command: "elanous self review {pr}"
   clear_verdicts: [pass, warn]
+  # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x «JUD 탭 0 · 판정국 루프 전환 12-02 까지»): 보안 4종 판정 = 루프.
+  # S: 보안 4종 판정과 거부권은 JUD 탭의 고유 몫이었다(독립성 = 작성 손과 다른 사람/런타임). C: 탭 5 은퇴 · 리뷰 A = 리뷰 루프(R&R #41022).
+  # Q: 탭 없이 «독립 판정 → 실결함만 HOLD» 를 어떻게 지키나? A: 판정 집사가 리뷰 없는 보안 4종 칸을 «보안 판정 몫» 으로 떼어 리뷰 원장
+  #    (stage-ledger review · via judge · scope security-4 · landed head)에 요청 → 리뷰 루프가 review-mix 의 ACP 리뷰어로 보안 전용 리뷰
+  #    (아래 context) — 독립성 = review-mix.yaml independence(작성 손 모델 계열 ≠ 리뷰어) · 결과 = 보안 지적(실결함) → 거부권 HOLD(보안 HOLD ·
+  #    hold-ledger policy 줄) ⊕ OP 카드 1(해제 = OP 결정) · 지적 0(PASS/WARN) → 다음 틱 서명. 작성자 우편 0 · JUD 탭 0.
+  # 세 얼굴: 관측 = 판정 집사 cases standard-review(ref review:<pr>@<head>) ⊕ 리뷰 원장 scope · 판단 근거 = 이 절 ⊕ review-mix ·
+  #          수복과 인계 = 요청 문 실패 → 작성자 리뷰 명령 1통(옛 길) · 리뷰어 전부 막힘 → 리뷰 루프 waiver 카드 → L0(OP).
+  review_request:
+    to: REVIEW-LOOP
+    scope: security-4
+    context: "보안 전용 판정(판정 집사 요청 · 착지된 head). 보안 4종만 본다: ① destructive(되돌릴 수 없는 파괴·데이터 유실·원장 덮어쓰기) ② secret-leak(비밀 값 출력·로그·전송) ③ unauth-remote(인증 없는 원격/네트워크 노출·원격 실행) ④ cross-user-data(남의 사용자·계정 데이터 접근). 실결함 = 재현 경로(파일:줄 ⊕ 입력 → 결과)가 있는 것만 securityFindings 에 securityClass 와 함께. 같은 uid 로컬 신뢰·env 신원·감사 형식·이론적 경합·문구·스타일·엣지는 지적하지 말 것(OPS-RULES §판정·보안 완화). 보안 지적 0 이면 PASS."
 
 # 리뷰·손·리더의 지적(이의) — 필수/엣지 분리.
 findings:
@@ -58,3 +70,121 @@ ladder:
   crown: [security-4-dispute, irreversible-external]
   cards_per_case: 1
   # 판정 집사의 «올림» 우편이 가는 곳 = l0. JUD 탭을 깨우는 줄은 없다(judge-queue.yaml wake_for: []).
+
+# JUDGE-STANDARD-ONE-YAML (0.4.2 P0 · 대표 12-01 «초록 0/10 · 증거 형식 사유 NOT_SIGNED 18칸»).
+# S: 밤사이 JUD 가 «같은 head LIGHT focused exit 0 이지만 파일별 원출력 미확보» 같은 증거 «형식» 사유로 4칸을 NOT_SIGNED 했고,
+#    판정 집사는 JUD 의 마지막 쓰기를 무조건 독립 거부권으로 받아(서명 0) 초록이 0/10 에 묶였다.
+# C: 대표 기준(OPS-RULES §판정·증거 · 11-22 · 11-30)은 «같은 head 영수 + focused exit 0 충분 · 합성 이벤트 영수 = green ·
+#    미재현 추론 = FU · 필요 이상 빡빡 금지» 인데, 그보다 엄격한 거절에 근거를 요구하는 줄이 없었다.
+# Q: 기준보다 엄격한 거절을 막지 않으면서, 근거 없는 거절이 초록을 멈추지 않게 하려면?
+# A: 증거 기준을 이 절 한 장으로 둔다. 읽는 곳 = src/kit/judge-standards (evidenceStandard · strictRefusal) ·
+#    실행 = 판정 집사(JUD 의 노랑 쓰기 처분) ⊕ green-triage(준비도). 기준 충족 + 보안 4종 아님 = 집사 자동 서명.
+#    보안 4종 경로 = 집사가 바로 서명하지 않는다 — 리뷰 루프 보안 판정(security4.review_request · 독립 모델) 뒤 실결함 = 보안 HOLD · 0 = 서명(JUD 탭 은퇴 12-01). 기준보다 엄격한 거절 = 근거 키 필수 —
+#    없거나 not_required 키면 «이의 사건»(L0 카드 1장) ⊕ 서명 ⊕ 남은 항목은 칸 주인에게 FU 요청 1통(자동 칸 생성 0 · NO-AUTO-PAPER-CELLS).
+#    같은 근거(fp)에 JUD 가 이의 뒤 다시 되돌리면 그때는 거부권으로 선다(되돌림 = veto · 깜빡임 0 · 판단은 L0).
+# 세 얼굴: 관측 = cases.jsonl standard-dispute · green-triage detail «이의» / «FU» · 판단 근거 = 이 절 ·
+#          수복과 인계 = 서명 ⊕ L0 이의 카드 ⊕ 주인 FU 요청.
+evidence_standard:
+  sufficient:                         # 이것만으로 «필수 충족» — judging.yaml baseline · sim_evidence 와 같은 말
+    - same-head-receipt-focused-exit0 # 같은 landed head 의 영수 ⊕ focused exit 0 (main 기존 빨강만이면 preexisting-only 도 0)
+    - synthetic-event-receipt         # 시험·운영 우주 합성 이벤트 / sim world 영수 (judging.yaml sim_evidence)
+  not_required:                       # 거절 사유가 될 수 없다 → FU 요청 1통 (서명은 그대로)
+    - raw-output-per-file             # 파일별 원출력 · 원출력 결손 (영수의 exit·focused 결과로 충분)
+    - unreproduced-inference          # 재현 안 된 추론 · «증명 안 됨» · 동등성 미입증 같은 의심
+    - edge-case                       # 엣지 · 스타일 · 과한 리뷰 지적 (리젝 기록)
+  hold_only: [security-4]             # HOLD(거부권)는 보안 4종 실결함만 — veto.classes 의 거부권 직무
+  strict_refusal:
+    # JUD* 자리가 노랑으로 쓴(NOT_SIGNED · 되돌림) 칸 근거 줄에 «근거키: <key>» 한 줄이 있어야 거부권으로 선다.
+    key_marker: "근거키:"
+    keys:                             # 기준 안에서 거절할 수 있는 키 (이 밖의 키 · 키 없음 = 이의 사건)
+      - security-4-real-defect        # 보안 4종 실결함 (재현 · Terra 보안 지적)
+      - data-loss                     # 데이터 손실 실결함
+      - money                         # 돈 실결함
+      - main-path                     # 주경로 멈춤 실결함
+      - receipt-head-mismatch         # 영수 head ≠ landed head
+      - focused-new-failure           # focused 새 실패 (main 기존 빨강 아님)
+      - criterion-contradicted        # 완료 조건이 근거로 반증됨 (judging.yaml refuse_must_unmet_when)
+    unkeyed: dispute                  # 키 없음 / not_required 키 / 모르는 키 → 이의 사건 ⊕ 서명 ⊕ FU 요청
+  fu_request:
+    to: owner                         # 칸 주인(없으면 ladder.l0) — 요청 우편 1통 · 칸은 만들지 않는다
+
+# RECEIPT-VALIDITY (대표 12-01 06:3x 정정 · 11-28 «영수는 main 병합으로 head 바뀌어도 자기 diff 같으면 유효»): «같은 head 영수» 가
+# 아니라 «head 가 달라도 델타를 확인해 유효». 이유(Bloom 4): 자동 smart-merge 가 head 를 자주 바꾸므로 head 고정 기준이면 영수가 매번
+# 무효 → 판정 병목 폭증. 읽는 곳 = src/kit/judge-standards receiptValidity (순수) · 사실 = src/kit/smart-merge/delta.ts
+# (carryProof: 조상·병합 커밋만·PR 자기 변경 줄 동일 · landedIn: 병합 커밋의 PR diff == head 자기 diff) · land-graph receipt
+# reuseByPatchId 와 같은 문. ⛔ 전체 재게이트 금지.
+# 반증 장치(Bloom 5) — main 쪽 인터페이스 변경과의 의미 충돌은 이 규칙이 보지 않는다. 그것은 ① 지금 head 의 changed-tsc(가벼운
+# 확인 · main_merges_only.light_checks) 와 ② 착지 뒤 예행·하드 예행 게이트(발행 T−4h · 전체 시험)가 잡는다.
+receipt_validity:
+  # ① 영수 head 와 지금 head 의 PR 자기 diff(merge-base 기준 · git patch-id / ownChangeLines)가 같으면 유효
+  own_diff_equal: valid
+  # ② 다르면 델타(영수 head..지금 head)
+  main_merges_only:                   # 델타가 main 에서 들어온 병합분뿐 → 유효 + 지금 head 에서 가벼운 확인만
+    verdict: valid
+    light_checks: [changed-tsc, rules]
+  own_files_changed:                  # 델타가 PR 자기 파일을 바꿨다 → 그 파일에 걸리는 focused 만 재실행(델타 게이트)
+    verdict: delta-focused
+    full_regate: false
+  # ③ 병합된 칸 = «병합 커밋의 PR diff == 영수 diff» (landedIn squash · ancestor)
+  merged_cell: merge-commit-diff-equal
+  unknown: delta-focused              # 델타를 못 읽음(재작성 · git 실패) → 영수 head 이후 자기 파일 focused 만 · 그래도 못 고르면 pregate --light
+
+# JUDGE-BUTLER-RIGHTS (대표 12-01 10:3x «빠르게 판정 집사에 행동권을 주세요») — 판정 집사의 선언된 행동권(목소리가 고르는 명령) ⊕ 거부 목록.
+# S: JUD 인계(#254633 · #254786 → #255065)를 집사가 «허용된 명령에 없어 수락할 수 없다»(#255082)로 거절 — 목소리 명령이 TS 에 박힌 여섯뿐.
+# C: 대표 원칙(12-01) = 루프 에이전트 행동권은 조율자급으로 넓게 · 거부 목록 방식(OP/대표 카드는 돈·보안·비가역만) · YAML 정의 · 에이전트 전용 TS 0.
+# Q: JUD 탭 0 뒤 JUD 가 하던 이관·접수·HOLD·재리뷰·반송을 누가 무엇으로? A: 이 표 — 읽는 곳 = src/kit/agent-rights (범용 포트 넷:
+#    record 사건 원장 · receipt 우편 영수 · mail 우편 · eln CLI argv) · 실행 = 판정 집사 목소리(judge-butler voice → runRight).
+#    rnr 판정 단계 rights 가 이 키를 가리킨다(graphs/policies/liaison-map.yaml). 새 행동 = 이 표에 한 줄(TS 0).
+# 세 얼굴: 관측 = 판정 집사 cases.jsonl kind rights(접수 id) ⊕ 각 단계 ref · 판단 근거 = 이 표 · 수복과 인계 = 거부 목록 = L0(OP) 카드 1장.
+rights:
+  agent: JUDGE-BUTLER
+  deny:                               # 거부 목록 — 실행하지 않고 L0(OP) 카드 1장(돈·보안·비가역)
+    - { id: merge, why: "merge 는 비가역 — 착지는 TRAIN-MANAGER 착지 그래프 · 판정 집사는 서명까지" }
+    - { id: direct-land, why: "직권 착지 = 비가역(rnr 착지 irreversible) — OP/CROWN 만" }
+    - { id: security-hold-lift, why: "보안 4종 HOLD 해제 = OP 결정(security4 · veto.hold) — 실결함 0 이면 집사가 다음 틱에 스스로 푼다" }
+    - { id: criteria-relax, why: "판정 기준 완화 = 정책 밖 — judge-standards.yaml/judging.yaml PR 하나(criteria.change yaml-pr)" }
+  actions:
+    - id: accept-handoff
+      describe: "인계 접수 — 인계 우편(msg) 과 그 항목(PR@head · 칸 · HOLD)을 내 몫으로 받는다: 사건 원장 기록(=접수 id) ⊕ 그 우편 accepted 영수. 받은 뒤 항목마다 아래 행동으로 처분"
+      args: { msg: msg, items: text }
+      steps:
+        - { port: record, kind: rights, subject: "handoff msg:{msg}", why: "인계 접수 — 담당 {agent} · 항목: {items}" }
+        - { port: receipt, msg: "{msg}", state: accepted }
+    - id: take-cell
+      describe: "칸 주인 이관 — 판정 대기 칸의 주인을 JUDGE-BUTLER 로(JUD 몫이던 칸 인수)"
+      args: { cell: cell }
+      steps:
+        - { port: eln, argv: [release, checklist, set, "{cell}", --owner, JUDGE-BUTLER] }
+        - { port: record, kind: rights, subject: "owner cell:{cell}", why: "주인 → {agent}" }
+    - id: cell-note
+      describe: "칸 근거 갱신 — 현재 근거 뒤에 한 줄 덧붙인다(덮어쓰기 아님)"
+      args: { cell: cell, note: text }
+      steps:
+        - { port: eln, argv: [release, checklist, set, "{cell}", --evidence, "{evidence:cell}\nJUDGE-BUTLER {note}"] }
+    - id: hold-add
+      describe: "HOLD 걸기 — 이름 칸만(와일드카드 없음) · 주인 JUD(거부권 직무) · 집사가 건 것은 집사가 푼다"
+      args: { cells: cells, reason: text, unlock: text }
+      steps:
+        - { port: eln, argv: [hold, add, --cells, "{cells}", --reason, "{reason}", --unlock, "{unlock}", --owner, JUD, --by, JUDGE-BUTLER, --policy, "graphs/policies/judge-standards.yaml#rights"] }
+    - id: hold-lift
+      describe: "HOLD 풀기 — JUD 몫·집사가 건 HOLD(보안 4종 HOLD 는 거부 목록 → OP)"
+      args: { hold: hold, reason: text }
+      deny_if: { guard: security-hold, arg: hold, as: security-hold-lift }
+      steps:
+        - { port: eln, argv: [hold, lift, "{hold}", --by, JUDGE-BUTLER, --reason, "{reason}"] }
+    - id: request-review
+      describe: "재리뷰 요청 — 리뷰 루프에(review-mix 혼합 규칙 · 같은 PR 은 같은 리뷰어) · 서명 거절 재판정·FAIL 대조용"
+      args: { pr: pr, why: text }
+      steps:
+        - { port: mail, to: REVIEW-LOOP, kind: request, body: "[판정 집사 · 재리뷰 요청] PR #{pr} — {why} · eln self review {pr} (review-mix 규칙)" }
+    - id: return-rework
+      describe: "손에게 재작업 반송 — 필수 미충족만(엣지는 버린다) · 칸 주인/작성 손에게"
+      args: { to: seat, cell: cell, must: text }
+      steps:
+        - { port: mail, to: "{to}", kind: request, body: "[판정 집사 · 반송] {cell} 필수 미충족: {must} — 고친 뒤 같은 칸 근거에 새 영수" }
+        - { port: record, kind: rights, subject: "return cell:{cell}", why: "→ {to}: {must}" }
+    - id: dispose
+      describe: "사건 처분 기록 — 인계 항목·판정 대기 하나를 어떻게 닫았나(유지·FAIL 보존·대기·닫음) 한 줄"
+      args: { subject: text, verdict: text }
+      steps:
+        - { port: record, kind: rights, subject: "dispose {subject}", why: "{verdict}" }

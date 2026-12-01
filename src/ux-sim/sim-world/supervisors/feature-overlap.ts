@@ -34,6 +34,8 @@ import { openCase, moveCase } from '../../../kit/case-ledger/index.js';
 import { putRuntimePin, readRuntimePins } from '../../../kit/lane-pins/index.js';
 import { parseLivenessPolicy, planRef, planWorktree, refSpec, sweepPins, worktreeSpec, type LivenessPolicy } from '../../../kit/pin-liveness/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+// 출처: #40886 (FEATURE-OVERLAP-MAP literal policy) ⊕ HOT-FILE-SPLIT-FROM-OVERLAP hot_file_split block (src/kit/feature-overlap/policy.yaml)
+const HOT_SPLIT_RULES = 'hot_file_split: { window_days: 7, levels: [medium, strong], min_weight_sum: 1.5, min_days: 3, min_pairs: 2, owner: TC, priority: P2, max_cells_per_tick: 2 }\n';
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-11-29T12:00:00.000Z');
@@ -56,7 +58,7 @@ merge_tree_pairs_max: 40
 symbol_heads_max: 30
 fetch_heads_max: 10
 git_timeout_ms: 30000
-`);
+${HOT_SPLIT_RULES}`);
 const LIVENESS: LivenessPolicy = parseLivenessPolicy(`schema: pin-liveness-policy/1
 kinds:
   overlap.claimed:       { grace_min: 60,   half_life_min: 60,   suspect_below: 0.25, unknown_weight: 0.5 }

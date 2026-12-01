@@ -44,6 +44,7 @@ import { spawnSync } from 'node:child_process';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { appendDiverted, type DivertedEntry } from '../msg/diverted-mail.js';
 import { expandTemplate, type TriggerRunInput } from './trigger-registry.js';
+import { currentAddressOf, withOldAddresses } from '../kit/mail-door/addresses.js';
 import { fedStatePath, readFacts } from '../fed-state/ledger.js';
 import { classifyTurns, turnOutcomeLines } from './op-turn-outcome.js';
 import { enforcePaths, enforceRetroLines } from './op-turn-enforce.js';
@@ -195,7 +196,8 @@ export async function idleWake(ctx: NodeContext, deps: IdleWakeDeps = {}): Promi
       const rows = escDeps.mailRows(t.seat, nowMs - Math.max(policy.askWindowMin, 4 * policy.stewardAnswerMin) * 60_000);
       const e = esc.idleEscalation({ held: [...escDeps.heldWip(t.seat)], parked: escDeps.parkedCount(t.seat), defers: esc.seatDeferrals(history, t.seat),
         missing: escDeps.waitingMissing(t.seat), nextWakeMs: escDeps.nextWakeMs(t.seat, nowMs),
-        stewardSilent: esc.unansweredAsk(rows, t.seat, policy.stewards, policy.stewardAnswerMin, 4 * policy.stewardAnswerMin, nowMs),
+        // DSP-RENAME: asks to a steward's old address count (the mail-door alias table) · the park names the current address
+        stewardSilent: ((a) => (a ? { ...a, to: currentAddressOf(a.to) } : null))(esc.unansweredAsk(rows, t.seat, withOldAddresses(policy.stewards), policy.stewardAnswerMin, 4 * policy.stewardAnswerMin, nowMs)),
         ask: esc.unansweredAsk(rows, t.seat, null, 0, policy.askWindowMin, nowMs), nowMs }, policy);
       if (e && 'refused' in e) skipped.push({ seat: t.seat, why: `escalate refused — ${e.refused}` }); // the plain wake below
       else if (e) {

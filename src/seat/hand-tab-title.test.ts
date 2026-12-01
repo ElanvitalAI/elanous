@@ -1,6 +1,7 @@
 // HAND-NAME-NEUTRAL-DYNAMIC ① — eln side: the title text and when it is sent. Expectations are independent literals.
 import { expect, test } from 'bun:test';
 import { claimedCellOf, createHandTitleReporter, formatHandTabTitle, isHandSeat, modelTail, shortCell } from './hand-tab-title.js';
+import { workingBoardHandCellLookups } from '../kit/mail-route/hand-cells.js';
 
 test('hand seats are <SPACE>-H-…; leaders, OP and judge hands are not', () => {
   expect(['TC-H-CX-1', 'TC-H-CC-2', 'TC-H-POOL-3', 'ux-h-cx-1'].map(isHandSeat)).toEqual([true, true, true, true]);
@@ -58,4 +59,27 @@ test('a throwing source is swallowed and nothing is sent', async () => {
   const r = createHandTitleReporter({ seat: () => 'TC-H-CX-2', cells: () => { throw new Error('ledger locked'); }, spaceOf: () => 'TC', model: () => undefined, emit: (m) => sent.push(m) });
   expect(await r.refresh('turn-end')).toBeNull();
   expect(sent).toEqual([]);
+});
+
+test('WORK-NEXT-AFTER-CUT-READERS: workingBoardHandCellLookups invalidates its cache immediately when working version advances after cut', () => {
+  let version = '0.3.39';
+  let reads = 0;
+  const boards: Record<string, Array<{ id: string; status: string; owner?: string }>> = {
+    '0.3.39': [{ id: 'OLD-CELL', status: 'yellow', owner: 'UX-1' }],
+    '0.3.40': [{ id: 'NEXT-CELL', status: 'yellow', owner: 'WK-H-SIM-1' }],
+  };
+  const lookups = workingBoardHandCellLookups({
+    now: () => 1_000,
+    readVersion: () => version,
+    list: (v) => { reads++; return boards[v] ?? []; },
+  });
+  // Before cut: cached on 0.3.39
+  expect(lookups.claimedCellOf('WK-H-SIM-1')).toBeNull();
+  expect(lookups.cellOwnerOf('OLD-CELL')).toBe('UX-1');
+  expect(reads).toBe(1);
+  // Cut completes -> working version advances to 0.3.40 within the same millisecond -> cache invalidates immediately
+  version = '0.3.40';
+  expect(lookups.claimedCellOf('WK-H-SIM-1')).toBe('NEXT-CELL');
+  expect(lookups.cellOwnerOf('NEXT-CELL')).toBe('WK-H-SIM-1');
+  expect(reads).toBe(2);
 });

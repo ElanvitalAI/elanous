@@ -1,0 +1,16 @@
+component: approval-card@1
+props:
+  request: { type: bind, required: true }
+defaults:
+  band: modal
+  focus: owns
+  blocking: true
+body:
+  - box:
+      chrome: { family: card, title: "{request}/title", titleRight: "{request}/risk" }
+      children:
+        - text: { bind: "{request}/summary", wrap: true }
+        - table: { bind: "{request}/evidence", columns: [source, value, fetched_at] }
+        - row:
+            - button: { label: Approve, key: y, onClick: { emit: decide, args: { id: "{request}/id", choice: approve } } }
+            - button: { label: Reject, key: n, onClick: { emit: decide, args: { id: "{request}/id", choice: reject } } }

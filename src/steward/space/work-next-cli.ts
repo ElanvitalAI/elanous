@@ -15,8 +15,10 @@ import { loadFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { livePullRequiresDoneWhen } from '../../seat/seat-assign-wip1.js';
 import { listChecklist, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
-import { liveWorkingVersion, type WorkingVersion } from '../../release-loop/working-version.js';
+import type { WorkingVersion } from '../../release-loop/working-version.js';
 import { cellWaitOf, prDoneTodo, prNamesCell, type AuthorTree, type CellLanes, type CellWait } from './cell-wait.js';
+import { autoParkOf, type AutoPark } from '../../kit/work-pull/autopark.js';
+import { autoParkMarksPath, markAutoPark } from '../../kit/work-pull/autopark-live.js';
 import { blockKindRefusal, hasCoordinatorAuthority, livePullPolicy, openPrHolder, recentDeclaredPr, rosterRank, type BlockResolve } from '../../kit/work-pull/index.js';
 import { blockWipRefusal, canonSeat, liveWriterPolicy, ownPrCells } from '../../kit/work-pull/seat-wip.js';
 import { liveSeatWip } from '../../kit/work-pull/seat-wip-live.js';
@@ -121,9 +123,16 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
   const { ladder, roles, pull } = ctx;
   const boardCells = (): readonly BoardCell[] => ctx.cells(version);
   const laneMap = (): CellLanes | undefined => ctx.lanes(version);
+  // WIP-GUARD-AUTOPARK — the cell's own evidence PR ready ⊕ same-head green receipt (local facts only · cell-wait.ts autoParkOf).
+  const parkOf = (cell: BoardCell): AutoPark | null => { const pf = ctx.parkFacts(); return pf ? autoParkOf(cell, pf) : null; };
   const waitOf = (cell: BoardCell): CellWait | null => {
     const f = ctx.waitFacts(); const l = laneMap();
-    return f || l ? cellWaitOf(cell.id, { prs: f?.prs ?? [], receipts: f?.receipts ?? [], verdicts: f?.verdicts ?? [], ...(l ? { lanes: l } : {}) }) : null;
+    const named = f || l ? cellWaitOf(cell.id, { prs: f?.prs ?? [], receipts: f?.receipts ?? [], verdicts: f?.verdicts ?? [], ...(l ? { lanes: l } : {}) }) : null;
+    if (named) return named;
+    // A cell the gh-side facts call active (or cannot read) but whose evidence PR waits on the land line / judge is parked:
+    // never offered to another hand, never the writer's WIP. Only when the gh facts do not name the cell's PR at all —
+    // a PR they read as red / FAIL keeps the cell active.
+    try { return f && f.prs.some((pr) => prNamesCell(pr, cell.id)) ? null : parkOf(cell)?.wait ?? null; } catch { return null; }
   };
   const prDone = (cell: BoardCell): string | null => { const f = ctx.waitFacts(); return f ? prDoneTodo(cell.id, f, authorTreeOf)?.line ?? null : null; };
   const blockOf = (cell: BoardCell) => ctx.blocks(version).stateOf(cell, seat, now);
@@ -178,10 +187,13 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     waitOf,
     prDone,
     swap: (id, input) => swapOwnerIf(version, id, input),
-    // HAND-TAB-ONE-CONTRACT ⓒ — the one pull row every door writes (CLI · TUI knock · hand steward · board walk; a peek writes
+    // HAND-TAB-ONE-CONTRACT ⓒ — the one pull row every door writes (CLI · TUI knock · DSP · board walk; a peek writes
     // none) also writes the hand work events: a claim = `claimed`, a row naming waiting cells = check them for `pr-opened`.
     // HAND-MODEL-MIX — a claim row first sets the hand's model for the cell, so the claim event carries runtime AND model.
+    parkOf,
     record: (row) => {
+      // WIP-GUARD-AUTOPARK — one park line per cell ⊕ PR ⊕ head (the marks file dedupes the row every pull would repeat).
+      if (row.outcome === 'auto-park' && !markAutoPark(autoParkMarksPath(effectiveInstanceRoot()), { at: String(row.at ?? new Date(now).toISOString()), seat, cell: String(row.cell), pr: Number(row.pr), head12: String(row.head12), wait: String(row.wait), owner: String(row.owner), ...(typeof row.readyAt === 'string' ? { readyAt: row.readyAt } : {}) })) return;
       appendJsonl(pullLedgerPath(effectiveInstanceRoot()), row);
       const claimed = row.outcome === 'claimed' && typeof row.cell === 'string' ? row.cell : null;
       const model = claimed ? claimModelDirective(seat, claimed, boardCells().find((c) => c.id === claimed), { root: effectiveInstanceRoot() })?.model : undefined;
@@ -239,6 +251,21 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
         { warn: (line) => { principleLines.push(line); } });
     } catch { principleLines = []; /* the claim never waits on the checker */ }
   }
+  // LAND-SMART-MERGE-NOT-REFUSE ③ (DSP · assignment): predict the cell's hot files onto the ONE overlap record (kit/feature-overlap
+  // hot-record) and give the hand one brief line — «registry → auto-merged» or «semantic risk → land after #N». Never blocks.
+  let hotLine: string | null = null;
+  if (result.code === 0) {
+    try {
+      const hr = await import('../../kit/feature-overlap/hot-record.js');
+      const { predictedPaths } = await import('../../kit/feature-overlap/live.js');
+      const { hotFileSets } = await import('../../kit/smart-merge/registry-merge.js');
+      const c = result.cell as { id: string; title?: string; doneCriterion?: string | null };
+      const sets = hotFileSets();
+      const root = effectiveInstanceRoot();
+      const p = hr.dspPredict(hr.readHotRows(root), { cell: c.id, seat, cellPaths: predictedPaths(`${c.title ?? ''}\n${c.doneCriterion ?? ''}`), hot: sets.hot, registries: sets.registries }, new Date());
+      if (p) { hr.appendHotRow(root, p.row); hotLine = p.line; }
+    } catch { hotLine = null; /* the prediction never blocks a claim */ }
+  }
   // MODEL-BY-DIFFICULTY: a claim sets the hand's model for the cell (applied at its next turn start · same tab) — written by the
   // claim row (HAND-MODEL-MIX · every door); here only its line, computed now if this result is not a fresh claim row.
   const modelLine: string | null = result.code === 0 ? claimModelDirective(seat, result.cell.id, result.cell, { root: effectiveInstanceRoot() })?.line ?? null : null;
@@ -249,9 +276,13 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
     if (result.tried.length > 1 && result.code !== 3) console.log(`(board ${result.version} — ${result.versionReason ?? 'fallthrough'})`);
     if (modelLine) console.log(modelLine);
     for (const line of principleLines) console.log(`⚠ ${line}`);
+    if (hotLine) console.log(`🔥 ${hotLine}`);
     if (result.code === 3 && result.breakdown) console.log(`(${result.breakdown})`);
     if (result.code === 0 && result.lentTo) console.log(`(pool.lend — borrowed into ${result.lentTo}; you return to the pool when the cell closes)`);
     if (result.code === 0 && result.waiting?.length) console.log(`(handed to land line: ${result.waiting.join(' · ')} — the land line takes the receipt and the main merge; you come back only if it is refused)`);
+    // RECIPE-REACH — every hand (eln · agy · Claude Code) reads this output: the recipes for the live signals ⊕ this result line,
+    // else the «막히면 eln recipe find» door (kit/recipe-book/live · fail-open).
+    try { console.log((await import('../../kit/recipe-book/live.js')).liveRecipeReachLine({ text: result.line, door: true })); } catch { /* fail-open */ }
   }
   return result.code;
 }
@@ -347,7 +378,8 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
   const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
   if (!seat) { console.error('work block: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
-  const version = opts.version ?? liveWorkingVersion().version;
+  // WORK-NEXT-ALL-ACTIVE-VERSIONS — no --version: the walked board that carries the cell (work next continues a WIP on any of them).
+  const version = opts.version ?? (await import('../../kit/work-pull/board-walk-live.js')).liveBoardCarrying(cellId);
   const ladder = loadFederationLadder();
   const blocksFile = cellBlocksPath(effectiveInstanceRoot());
   const pull = livePullPolicy().policy;
@@ -409,6 +441,8 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
     const d = answer?.decision;
     if (d?.verdict === 'answer') console.log(`${d.voice ?? 'steward:mail'} 자동 답 ${d.pattern} (${d.action === 'release' ? '칸은 풀로' : '칸은 너에게 먼저 돌아간다 — eln work next'}): ${d.text}`);
     else if (d?.verdict === 'crown') console.log(`steward:mail: ${(opts.on ?? '').toUpperCase()} 의 결정으로 올렸다 (${d.why}) — 다음 칸으로 간다(eln work next).`);
+    // RECIPE-REACH — the parked hand's answer carries the recipe for its own reason (or the find door).
+    try { console.log((await import('../../kit/recipe-book/live.js')).liveRecipeReachLine({ text: `${opts.reason ?? ''} ${result.line}`, door: true })); } catch { /* fail-open */ }
   }
   return result.code;
 }

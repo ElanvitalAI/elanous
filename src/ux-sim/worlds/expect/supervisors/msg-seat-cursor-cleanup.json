@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MSG-SEAT-CURSOR-CLEANUP-SAFE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MSG-SEAT-CURSOR-CLEANUP",
+      "reason": "Advances stale seat cursors safely to firstUnread - 1 (or MAX(id) when 0 unread remain) without skipping unread mail, supports dry-run and per-seat scope, and is strictly monotonic and idempotent across 5 seeds x legacy+graph"
+    }
+  }
+}

@@ -144,7 +144,7 @@ describe('handleSessionsStoreFork → real forkSessionById (PCH-11 daemon half)'
   });
 });
 
-describe('PATCH /v1/sessions/store/:id — project only', () => {
+describe('PATCH /v1/sessions/store/:id — projectId and title', () => {
   let root: string;
   let config: string;
   let previous: string | undefined;
@@ -173,7 +173,7 @@ describe('PATCH /v1/sessions/store/:id — project only', () => {
     if (!response) throw new Error('route missing');
     return response;
   }
-  it('assigns and clears only projectId; rejects other fields and unknown project/session and unauthenticated requests', async () => {
+  it('assigns projectId, renames title in shared session ledger, and rejects unknown/invalid fields', async () => {
     const session = createSession({ title: 'Keep', origin: 'pwa' }, root);
     appendMessage(session.id, { role: 'user', content: 'untouched', ts: new Date().toISOString() }, root);
     const original = loadSession(session.id, root)!;
@@ -184,12 +184,33 @@ describe('PATCH /v1/sessions/store/:id — project only', () => {
     expect(await missing.json()).toEqual({ ok: false, error: 'project-not-found' });
     expect((await patch(session.id, { projectId: 42 })).status).toBe(400);
     expect((await patch('absent', { projectId: project.id })).status).toBe(404);
-    expect((await patch(session.id, { projectId: project.id, title: 'Changed' })).status).toBe(400);
-    expect((await patch(session.id, { title: 'Changed' })).status).toBe(400);
-    expect((await patch(session.id, { projectId: project.id })).status).toBe(200);
-    expect(loadSession(session.id, root)).toEqual({ ...original, meta: { ...original.meta, projectId: project.id } });
+    expect((await patch(session.id, { unknownField: 'nope' })).status).toBe(400);
+    expect((await patch(session.id, {})).status).toBe(400);
+    expect((await patch(session.id, { title: '   ' })).status).toBe(400);
+    expect((await patch(session.id, { title: 'bad\nline' })).status).toBe(400);
+    expect((await patch(session.id, { title: 'x'.repeat(121) })).status).toBe(400);
+
+    // Owner can rename title directly (preserving transcript and other metadata)
+    const renameRes = await patch(session.id, { title: '  Renamed Session  ' });
+    expect(renameRes.status).toBe(200);
+    expect(loadSession(session.id, root)).toEqual({
+      ...original,
+      meta: { ...original.meta, title: 'Renamed Session' },
+    });
+
+    // Owner can update projectId and title together
+    expect((await patch(session.id, { projectId: project.id, title: 'Project Chat' })).status).toBe(200);
+    expect(loadSession(session.id, root)).toEqual({
+      ...original,
+      meta: { ...original.meta, projectId: project.id, title: 'Project Chat' },
+    });
+
+    // Clearing projectId leaves renamed title intact
     expect((await patch(session.id, { projectId: null })).status).toBe(200);
-    expect(loadSession(session.id, root)).toEqual(original);
+    expect(loadSession(session.id, root)).toEqual({
+      ...original,
+      meta: { ...original.meta, title: 'Project Chat' },
+    });
   });
 });
 

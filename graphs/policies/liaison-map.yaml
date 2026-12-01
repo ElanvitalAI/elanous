@@ -1,7 +1,7 @@
 # LIAISON-MAP · 연락 지도 (대표 11-30 11:3x «OP·조율자·감독의 유기적 관계 = 연락체계» · 19:3x «상황 진단 및 전파가 조율자와 루프 에이전트
 # 사이에 상호 소통이 잘 안 되는 구조 아닌가요» · 19:4x «KPI 정렬도 잘해야 하고 조직 문제 진단도 잘하는 게 OP 의 존재 이유»).
 #
-# S: 11-30 실측 — ① 손·BRD 가 HAND-STEWARD(=DSP) 회신을 무한 대기(목소리 예산이 답을 접음 · 원격 #3440) ② 같은 상황을 다섯 원천으로 봄
+# S: 11-30 실측 — ① 손·BRD 가 DSP 회신을 무한 대기(목소리 예산이 답을 접음 · 원격 #3440) ② 같은 상황을 다섯 원천으로 봄
 #    (OP=✋ 원장 · els=막힘 전체 · BRD=칸 · DSP=손 · 수호자=슬롯) ③ 착지 40분 정지가 관계자 누구에게도 안 감 ④ 이름·번호가 호스트마다 다름
 #    ⑤ 대기 계약 없음. 그리고 KPI 가 목표(착지 20·초록 10)와 이어져 있지 않아 «준비 칸 수» 같은 단계는 주인 KPI 가 없었다.
 # C: 연락 관계(누가 누구 위·옆·아래 · 답할 수 있나 · 몇 분 안에)와 «이 사건은 누가 알아야 하나» 가 코드·우편 습관에 흩어져 있었다.
@@ -24,26 +24,37 @@ actors:
   # ── 사람 ──
   CROWN:          { kind: person, area: 대표 · 마지막 결정, answerable: true, sla_min: 240, up: null }
   # ── 자리(탭) ──
-  OP:             { kind: seat, area: HQ 조율 · 교통·배분·판정 · KPI 정렬 · 조직 진단, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RELEASE-ROCKET, RAIL-CANARY, ADMIN] }
-  BRD:            { kind: seat, area: 판·피처 서브 조율 · 준비 칸 공급, answerable: true, sla_min: 15, up: OP, side: [DSP, TC], kpis: { ready_cells: at_least } }
-  TC:             { kind: seat, area: 기술 1차 응답 · 인프라 · 착지 의무(org duty landing), answerable: true, sla_min: 30, up: OP, side: [BRD], down: [TC-ADV, LAND-STEWARD, TRAIN-MANAGER, RUN-DOCTOR] }
-  TC-ADV:         { kind: seat, area: TC 판례 자문, answerable: true, sla_min: 60, up: TC }
+  OP:             { kind: seat, area: HQ 조율 · 교통·배분·판정 · KPI 정렬 · 조직 진단, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, JUDGE-BUTLER, REVIEW-LOOP, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, TC-SUPER-AGENT] }
+  TC:             { kind: seat, area: 기술 1차 응답 · 인프라 · 착지 의무(org duty landing), answerable: true, sla_min: 30, up: OP, side: [BRD, RUN-DOCTOR], down: [TRAIN-MANAGER] }
+  # TC-ADV 은퇴(11-30 · federation.yaml org.seats TC-ADV: null · 같은 일 = ✋ 답 기억 #41000) — 행 삭제(FEDERATION-YAML-1201)
   MK:             { kind: seat, area: 브랜드·마케팅, answerable: true, sla_min: 60, up: OP }
   UX:             { kind: seat, area: 표면 계약, answerable: true, sla_min: 60, up: OP }
-  JUD:            { kind: seat, area: 판정 기준·HOLD·거부권, answerable: true, sla_min: 30, up: OP, down: [JUDGE-BUTLER, REVIEW-LOOP] }
+  # JUD 탭 0(대표 12-01 «JUD 탭 0» · JUD·JUD-3·JUD-B·JUD-C·REVIEW-1 종료) — 주소는 판정 기준·거부권 원장 이름으로만 남는다 · 판정 집사·리뷰 루프의 L0 = OP
+  JUD:            { kind: seat, area: 판정 기준·HOLD·거부권(탭 0 · 기준 원장 주소), answerable: true, sla_min: 30, up: OP }
   CLAUDE-OP:      { kind: coach, area: 코치 노트 · 구조 PR, answerable: false, sla_min: 0, up: OP, side: [OP] }
   # ── 루프 에이전트 (주소 = agent.yaml identity.address) ──
+  # BRD-LOOP-AGENT (대표 12-01 11:3x «BRD 도 루프 에이전트 · 실행에 제약이 없도록»): 자리 탭 → 루프(graphs/loop-agents/brd · 같은 주소) · 탭이 살아 있는 동안은 탭이 답한다
+  BRD:            { kind: loop, area: 판·피처 서브 조율 · 준비 칸 공급, answerable: budget, sla_min: 15, up: OP, side: [DSP, TC], kpis: { ready_cells: at_least } }
   COS:            { kind: loop, area: OP 비서실장 · 우편 대기열, answerable: budget, sla_min: 10, up: OP }
   DSP:            { kind: loop, area: 배정 · 누가·언제·어떤 칸, answerable: budget, sla_min: 10, up: OP, side: [BRD, GUARDIAN] }
-  GUARDIAN:       { kind: loop, area: 자원 · 호스트 · 슬롯 · 손 풀, answerable: budget, sla_min: 15, up: OP, side: [DSP, TRAIN-MANAGER] }
-  JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록, answerable: budget, sla_min: 15, up: JUD, side: [LAND-STEWARD] }
-  LAND-STEWARD:   { kind: loop, area: 착지 기록 · 거절 다음 손, answerable: false, sla_min: 0, up: TC, side: [TRAIN-MANAGER] }
-  TRAIN-MANAGER:  { kind: loop, area: 착지 열차 · 핫파일 직렬 · 착지 A(R&R), answerable: budget, sla_min: 15, up: TC, side: [LAND-STEWARD, GUARDIAN], kpis: { lands_per_hour: at_least } }
-  REVIEW-LOOP:    { kind: loop, area: 보안 4종 리뷰 슬롯 · 리뷰어 혼합, answerable: budget, sla_min: 30, up: JUD, side: [JUDGE-BUTLER] }
-  RUN-DOCTOR:     { kind: loop, area: 런 실패 진단, answerable: budget, sla_min: 30, up: TC }
+  # GUARDIAN-CAPACITY-DOOR (대표 12-01 «수호자가 자원 관리 책임을 지고 답을»): 머신·슬롯·VM·현황 = GUARDIAN 에 던진다 — 자원 문
+  # (graphs/policies/doors/resource.yaml: res:status · res:gate:<n> · res:need · res:release:<host>) 이 같은 틱(1분 맥박)에 집행·영수 답
+  GUARDIAN:       { kind: loop, area: 자원 · 호스트 · 슬롯 · 손 풀 · 머신 요구·현황(자원 문), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER] }
+  JUDGE-BUTLER:   { kind: loop, area: 판정 집사 · 초록, answerable: budget, sla_min: 15, up: OP, side: [TRAIN-MANAGER, REVIEW-LOOP] }
+  # LAND-STEWARD 는 12-01 기차 매니저 안으로 흡수됐다(graphs/loop-agents/land-steward/RETIRED.yaml · 옛 주소 → TRAIN-MANAGER 전달).
+  TRAIN-MANAGER:  { kind: loop, area: 착지 열차 · 착지 몸(옛 착지 집사) · 핫파일 직렬 · 거절 다음 손 · 착지 A(R&R), answerable: budget, sla_min: 15, up: TC, side: [JUDGE-BUTLER, GUARDIAN], kpis: { lands_per_hour: at_least, landable_ratio: at_least, needs_finisher_wait_p50: at_most, refusals_without_next: at_most } }
+  REVIEW-LOOP:    { kind: loop, area: 보안 4종 리뷰 슬롯 · 리뷰어 혼합, answerable: budget, sla_min: 30, up: OP, side: [JUDGE-BUTLER] }
+  # RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 18:0x «손이 멈춰 있는 것은 누가 확인? 런닥터» · 18:5x «런닥터 상으로»): 손 정지 확인·해소 A · 등급 상(uses.yaml super) · L0 = OP
+  RUN-DOCTOR:     { kind: loop, area: 런 실패 진단 · 손 정지 확인·해소, answerable: budget, sla_min: 30, up: OP, side: [TC, DSP], kpis: { re_success_ratio: at_least, hand_stall_p50_min: at_most, stalled_hands_over_10m: at_most } }
   RELEASE-ROCKET: { kind: loop, area: 발행, answerable: budget, sla_min: 30, up: OP, side: [RAIL-CANARY] }
   RAIL-CANARY:    { kind: loop, area: 레일 카나리 · 되돌림, answerable: budget, sla_min: 15, up: OP, side: [RELEASE-ROCKET] }
   ADMIN:          { kind: loop, area: 행정 의무 · 기한, answerable: budget, sla_min: 60, up: OP }
+  MEMORY-STEWARD: { kind: loop, area: 메모리 집사 · 기억 정리·회상 카나리, answerable: budget, sla_min: 60, up: OP }
+  # TC-SUPER-AGENT (#41188 · 그림자 · agent.yaml levels.start shadow): TC 기술·착지·수리 판단 그림자 일치율 측정 — 실행 A 없음(배정 = DSP)
+  TC-SUPER-AGENT: { kind: loop, area: TC 판단 그림자 · 일치율 측정, answerable: budget, sla_min: 60, up: OP, side: [TC] }
+  # AUD (SUP 대표 · 감독 감사관 그래프 몸 supervisor-auditor-agent) 는 행위자가 아니다 — addresses.yaml 이 AUD → JUDGE-BUTLER 로 전달(주인 = 판정 집사)
+  # GATE-DESK (게이트 접수처 · 수호자 산하 · 내부 문서 `GATE-INTAKE` · 2b 착지 = 루프 에이전트 v4 graphs/loop-agents/gate-desk): 수요 → 증설·축소 요청 행 · 집행은 GUARDIAN
+  GATE-DESK:      { kind: loop, area: 게이트 접수처 · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: GUARDIAN, side: [JUDGE-BUTLER, TRAIN-MANAGER] }
 
 # 사건 종류 → 주인 ⊕ 구독자. match = kit/incident 사건 키(정규식). 사건이 열리면 구독자마다 버스 한 줄(같은 사건은 접힘 · 해소도 같은
 # 줄의 짝) · 구독자인 루프는 이 사건에 대한 답을 목소리 예산으로 접지 못한다.
@@ -69,11 +80,43 @@ events:
     match: '^land-refusal:'
     domain: 착지
     also: [DSP]                 # 거절 다음 손 = DSP 가 재배정
+  hand-switch-slow:     # WIP-GUARD-AUTOPARK (대표 12-01 06:1x) — a hand not claiming its next cell past hand_switch_incident_min after its PR went ready ⊕ green (or block)
+    match: '^hand-switch-slow:'
+    domain: 배정
+  hq-standby-not-ready: # HQ-STANDBY-READINESS (대표 12-01 08:4x «본부 이사는 누가 책임지고 점검 태세가 있나») — 상황판 «대기 본부» 줄이 빨강
+    match: '^hq-standby-not-ready(:|$)'   # 원천 = hq-survival-backup.sh ready(5분 거울 원장 LEDGER.tsv ⊕ 연습 원장 DRILL.tsv) · 한 칸이라도 빨강이면 열림 · 전부 초록이면 해소
+    domain: 임시 본부·비상 승격           # A = GUARDIAN(대기 본부 준비) · 이사 계획 A/D = OP(본부 이사 영역)
+    also: [OP]
   rail-actor-missing:   # RAIL-ACTOR-LEDGER — an install/rollback/update request with no actor (graphs/policies/stage-ledger/rail.yaml)
     match: '^rail-actor-missing:'
     domain: ~                   # 운영 메타(설치 문 거절) — 손 표 그대로 · rail.yaml 과 한 목록
     owner: RELEASE-ROCKET
     subscribers: [RAIL-CANARY, OP]
+  els-update-all:       # UPDATE-ALL-GRAPH (대표 12-01 09:5x «REL 이 하게 해주세요») — every update-all incident has ONE repair owner:
+    match: '^(els-update-all(-remote)?:|unidentified-tab-stale:)'   # 원격 호스트 실패 · 로컬 els 주인 없음 · 대상 수 모름 · 대기 소진 · 식별 안 된 탭
+    domain: ~                   # 운영 메타(레일 뒤 자리 이동) — src/els/update-all-incident.ts 가 주인을 여기서 읽는다(상수 0)
+    owner: RELEASE-ROCKET       # 레일 A = 발행 매니저 · 그래프 graphs/triggers/els-update-all.yaml 감독도 같은 주인
+    subscribers: [GUARDIAN, OP] # GUARDIAN = C(준비 풀·이미지 갱신 · 구독만) · OP = 알림
+  baton-return-missed:  # BATON-RETURN-NOT-TIED-TO-UPDATE-ALL (대표 12-01 10:2x «TC 가 OP 대행인데 왜 해소 안 되나») — 자동 OP 대행 임대가
+    match: '^els-baton-return-missed:'   # 기한 안에 안 돌아옴 · 반납될 때까지 열려 있다(src/els/baton-watch.ts) · 서버가 OP 가 desired 빌드로 살아 있음을 보면 스스로 반납
+    domain: ~
+    owner: RELEASE-ROCKET       # 레일 뒤 자리 이동(update-all)과 한 주인
+    subscribers: [OP]
+  remote-build-lag:     # UPDATEALL-PIN-TARGET (#41230) — 원격 eln 탭이 설치본보다 60분 넘게 뒤처짐 · 호스트 맥박·갱신 = 수호자 몫
+    match: '^remote-build-lag:'
+    domain: ~                   # src/els/update-all-incident.ts recordRemoteBuildLagIncidents 가 주인을 여기서 읽는다(상수 0)
+    owner: GUARDIAN
+    subscribers: [RELEASE-ROCKET, OP]
+  unregistered-ops-script:  # OPS-SCRIPTS-TO-GRAPHS «인지될 때마다» — 원장(그래프 머리 ops.replaces)에 없는 운영 스크립트 실행(graphs/ops/ops-script-census.yaml)
+    match: '^unregistered-ops-script:'
+    domain: ~                   # 운영 메타(세계 원장 원칙 «미등록 실행 = 이상») — 수호자가 제안 주인(ops-work.yaml census.owners)에게 카드
+    owner: GUARDIAN
+    subscribers: [OP]
+  hq-or-balance-low:    # OR-BALANCE-ALERT (0.4.3 P1) — OpenRouter 잔액 경보 (graphs/policies/llm/uses.yaml alerts.openrouter_balance)
+    match: '^hq-or-balance-low(:|$)'
+    domain: ~                   # 운영 메타(연료관 잔액 경보) — owner GUARDIAN · subscribers OP
+    owner: GUARDIAN
+    subscribers: [OP]
 
 # KPI 나무 — 뿌리 = throughput-targets.yaml(착지 20·초록 10). 단계마다 주인 하나 · 그 주인의 KPI 하나 · 부호(+ = 커질수록 목표에 이롭다 →
 # KPI 는 at_least · − = 작을수록 이롭다 → at_most). measure = 상황판 숫자(src/kit/liaison situation) · want = 그 숫자의 기준
@@ -86,12 +129,65 @@ kpi_tree:
   stages:
     - { stage: 공급,     kpi: ready_cells,                  sign: '+', measure: readyCells,     want: { at_least: $targets.lands_per_hour } }
     - { stage: 배정,     kpi: idle_hands_with_ready_cells,  sign: '-', measure: idleHands,      want: { at_most: 0 } }
+    - { stage: 배정-전환, owner: DSP, kpi: hand_switch_p50_min, sign: '-', measure: handSwitchP50, want: { at_most: 3 } }   # 손 전환 지연(PR ready+영수·block → 같은 손 다음 claim) p50 · 10분 넘는 손 = hand-switch-slow 사건 · kit/work-pull/hand-switch
     - { stage: 구현,     kpi: re_success_ratio,             sign: '+', measure: null,           want: null }   # A = RUN-DOCTOR · 상황판에 재성공 비율 숫자가 아직 없다(미측정)
+    - { stage: 손 정지,  kpi: stalled_hands_over_10m,        sign: '-', measure: null,           want: null }   # A = RUN-DOCTOR · 10분+ 정지 손 0 (graphs/policies/hand-stall.yaml · <agentHome>/hand-stall-kpi.json)
     - { stage: pregate,  kpi: land_slot_wait_p50,           sign: '-', measure: awaitingPregate, want: { at_most: 3 } }
     - { stage: 리뷰,     kpi: review_waiting,               sign: '-', measure: null,           want: null }   # 상황판에 리뷰 대기 숫자가 아직 없다(미측정 · 가장 모자란 단계 계산에서 빠짐)
     - { stage: 판정,     kpi: greens_per_hour,              sign: '+', measure: greensPerH,     want: { at_least: $targets.greens_per_hour } }
     - { stage: 착지,     kpi: lands_per_hour,               sign: '+', measure: landsPerH,      want: { at_least: $targets.lands_per_hour } }
     - { stage: 레일,     kpi: late_milestones,              sign: '-', measure: null,           want: null }   # A = RELEASE-ROCKET(발행 매니저)
+
+    # ── KPI-ORPHAN-CLEANUP 이음 — 지원 KPI(기존 구현·레일 중복 제외) 상황판 미측정(measure:null · want:null → 가장 모자란 단계 계산에서 빠짐 · 리뷰/레일과 같은 선례) · 각 처분 근거는 PR 본문 표 ──
+    - { stage: op-대기열,     owner: COS,           kpi: op_queue_depth,               sign: '-', measure: null, want: null }
+    - { stage: op-결정비율,   owner: COS,           kpi: op_inbound_decision_ratio,    sign: '+', measure: null, want: null }
+    - { stage: op-자동닫힘,   owner: COS,           kpi: auto_closed_share,            sign: '+', measure: null, want: null }
+    - { stage: op-깨움,       owner: COS,           kpi: op_wakes_per_hour,            sign: '-', measure: null, want: null }
+    - { stage: op-차단자동답, owner: COS,           kpi: block_auto_answer_share,      sign: '+', measure: null, want: null }
+    - { stage: op-COS유입,    owner: COS,           kpi: op_inbound_from_cos_per_hour, sign: '-', measure: null, want: null }
+    - { stage: 자원-정규화,   owner: GUARDIAN,      kpi: unnormalized_cases,           sign: '-', measure: null, want: null }   # 미측정 — 사건 원장(kit/case-ledger) 숫자를 상황판에 아직 안 올림(GUARDIAN-CAPACITY-DOOR 는 부하·구독·버스트 셋만 연결)
+    - { stage: 자원-부하,     owner: GUARDIAN,      kpi: host_load_per_cpu,            sign: '-', measure: resLoadPerCpuMax, want: { at_most: 1 } }   # 수호자 맥박 world 호스트 load/ncpu 최댓값(guardian agent.yaml host_load_per_cpu_max)
+    - { stage: 자원-고아,     owner: GUARDIAN,      kpi: orphans_over_2h,              sign: '-', measure: null, want: null }
+    - { stage: 자원-구독KPI,  owner: GUARDIAN,      kpi: subs_kpi_breached,            sign: '-', measure: resSubsBreached, want: { at_most: 0 } }   # 맥박 kpi[] 중 ok:false 서브 수
+    - { stage: 자원-손준비,   owner: GUARDIAN,      kpi: hand_ready_per_idle,          sign: '-', measure: null, want: null }
+    - { stage: 자원-첫턴,     owner: GUARDIAN,      kpi: hand_first_turn_fail_rate,    sign: '-', measure: null, want: null }
+    - { stage: 자원-버스트,   owner: GUARDIAN,      kpi: burst_hosts_ready,            sign: '+', measure: resBurstReady, want: { at_least: 1 } }   # res-burst-lease mark 노드 burst-ready.json ready
+    - { stage: 판정-대기,     owner: JUDGE-BUTLER,  kpi: judge_queue_median_wait,      sign: '-', measure: null, want: null }
+    - { stage: 판정-동결,     owner: JUDGE-BUTLER,  kpi: frozen_hands,                 sign: '-', measure: null, want: null }
+    - { stage: 판정-답SLA,    owner: JUDGE-BUTLER,  kpi: hand_answer_sla,              sign: '-', measure: null, want: null }
+    - { stage: 판정-대기칸,   owner: JUDGE-BUTLER,  kpi: live_wait_cells,              sign: '-', measure: null, want: null }
+    - { stage: 착지-가능비율, owner: TRAIN-MANAGER, kpi: landable_ratio,               sign: '+', measure: null, want: null }
+    - { stage: 착지-마무리,   owner: TRAIN-MANAGER, kpi: needs_finisher_wait_p50,      sign: '-', measure: null, want: null }
+    - { stage: 착지-거부,     owner: TRAIN-MANAGER, kpi: refusals_without_next,        sign: '-', measure: null, want: null }
+    - { stage: 열차-체인거부, owner: TRAIN-MANAGER, kpi: hot_file_churn_refusals,      sign: '-', measure: null, want: null }
+    - { stage: 레일-거짓롤백, owner: RAIL-CANARY,   kpi: false_rollbacks,              sign: '-', measure: null, want: null }
+    - { stage: 운영-기한,     owner: ADMIN,         kpi: deadline_missed,              sign: '-', measure: null, want: null }
+    - { stage: 운영-d7준비,   owner: ADMIN,         kpi: d7_ready_pct,                 sign: '+', measure: null, want: null }
+
+# 상황판 줄 정의 (SITUATION-AWARE · 대표 12-01 07:4x) — 상황판(<snapshots>/situation.json · kit/liaison situationLine)의 줄마다 이름·뜻·주인을
+# 여기 한 곳에만 적는다. 모든 루프 에이전트 판단 프롬프트의 고정 앞부분(kit/liaison/agent-situation situationPrimer)이 이 표를 그대로
+# 싣는다(프롬프트 캐시 — 뜻은 짧게 · 표 전체 600자 이하 · 시험이 잰다). 새 줄(착지 천장 · 클라우드 오늘 $ · 원격 탭 판 지연 · 대기 본부
+# 지연 …)이 생기면 여기 한 줄 → 모두에게 퍼진다. stage = kpi_tree 단계(주인 = 그 단계 주인 = R&R A) · owner = 단계 밖 줄의 주인.
+# 사람용 설명: 상황판은 연방 전체가 같은 숫자를 보는 한 장(원천 situation.json · pulse throughput 이 쓴다). 에이전트 턴 맨 끝 «## 연방
+#   상황» 에 ① 상황 한 줄(10분 버킷 · 구간 숫자 «10~14») ② 가장 모자란 단계 → 주인(A) ③ «너(주소)의 영역 줄»(⚠ = 그 단계 A 가 너)이
+#   들어간다. 직접 보기 eln pulse throughput · eln fed snapshot · 내 영역 eln rnr show <주소>. «?» = 못 읽음(0 아님).
+#   캐시 검증 = eln usage cache --site loop-agent: --since 24h (SITUATION-CACHE-VERIFY).
+situation_board:
+  - { key: lands,     label: 착지,       stage: 착지,          means: '1h 착지 PR/목표' }
+  - { key: greens,    label: 초록,       stage: 판정,          means: '1h 판정 통과 칸/목표' }
+  - { key: slots,     label: 슬롯,       owner: GUARDIAN,      means: '빈 착지·게이트 슬롯' }
+  - { key: ready_prs, label: ready PR,   owner: TRAIN-MANAGER, means: '착지 가능 PR' }
+  - { key: review_w,  label: 리뷰 대기,  owner: REVIEW-LOOP,   means: '리뷰 기다리는 PR' }
+  - { key: review_s,  label: 리뷰 슬롯,  owner: REVIEW-LOOP,   means: '동시 리뷰 수' }
+  - { key: idle,      label: 쉬는 손,    stage: 배정,          means: '준비 칸 두고 쉬는 손(0 이어야)' }
+  - { key: blocked,   label: 막힌 손,    owner: DSP,           means: '✋·대기로 멈춘 손(괄호=누구 때문)' }
+  - { key: ready,     label: 준비 칸,    stage: 공급,          means: '바로 집을 칸' }
+  - { key: incidents, label: 열린 사건,  owner: OP,            means: '연락 지도 사건 중 열린 것' }
+  - { key: switch,    label: 손 전환,    stage: 배정-전환,     means: '손이 다음 칸 잡기까지 p50분' }
+  # 대기 본부 = 대기 본부 호스트의 승격 준비도 한 줄: 거울 지연 ≤30분 · 무결성(dbs N/N) · lint(본부보다 나빠지지 않음) · 자격(agy·claude·codex) · 승격 도구 · 마지막 연습 ≤7일
+  #   → 준비됨/안 됨(빨강 칸 이름) · 원천 seat-state/RES/evidence/hq-backup/{LEDGER,DRILL}.tsv · 빨강 = 사건 hq-standby-not-ready(수호자)
+  - { key: hq_standby, label: 대기 본부, owner: GUARDIAN,    means: '승격 준비도' }
+  - { key: weakest,   label: 가장 모자란 단계, owner: OP,      means: '목표를 가장 깎는 단계→주인(A) · 너면 그것부터' }
 
 # R&R 지도 · 책임 지도 (대표 11-30 21:2x «R&R 지도를 바탕으로 KPI 정렬 · 연락체계 정비 · 조직 정비까지 한 번에 · 책임은 누가 지는가» ·
 # 앞서 «칸보다 R&R 먼저»). ⚠ 제안값 = seat-state/OP/retro/AGENDA-20261130-2100-RnR.md 그대로 — eln OP 21:00 회고 확정 전.
@@ -105,6 +201,8 @@ kpi_tree:
 #    상황판 «가장 모자란 단계 → 주인»(KPI 나무 주인 = A).
 #    duty = org duty 이름(federation.yaml org.duties 의 그 duty 가 A 와 같아야 한다 · org-map 기본값과 다르면 경고) ·
 #    space = org space 이름(그 공간 leader 가 A 와 같아야 한다) · kpis = 단계 밖 영역에서 A 가 지는 KPI(KPI 나무 밖 · 그래도 A 의 것이어야 한다).
+#    action_rights = RNR-ACTION-RIGHTS · A 의 허용 명령(commands)·쓰는 원장(ledgers)·정책 키(policies) 선언(또는 비실행 역할은
+#    non_executing: true + reason). 선언 전용이며 기존 승인·보안 경계를 확장하거나 권한을 부여하지 않는다(누락된 A = lint 빨강).
 #    R 이 없으면 A 가 실행한다. 묶음(groups)은 사람·손 무리 — 지도에 보이지만 버스 구독으로 파생되지 않는다(각자 칸·PR 우편으로 듣는다).
 rnr:
   groups:
@@ -114,41 +212,518 @@ rnr:
     ALL-SEATS: 전 자리
     COORDINATORS: 전 조율자
   domains:
+    # KPI-ORPHAN-CLEANUP: 지원 KPI 단계별 책임(회고 전 제안값).
+    op-대기열:
+      kind: stage
+      A: COS
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [op_queue_depth]
+      action_rights:
+        commands: [eln msg list, eln msg post, eln msg ack, eln msg clear]
+        ledgers: [msg-ledger, context-bus]
+        policies: [graphs/policies/cos-door.yaml, graphs/policies/steward-mail-queue.yaml]
+    op-결정비율:
+      kind: stage
+      A: COS
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [op_inbound_decision_ratio]
+      action_rights:
+        commands: [eln msg list, eln msg post, eln msg upward-kpi]
+        ledgers: [msg-ledger, context-bus]
+        policies: [graphs/policies/cos-door.yaml, graphs/policies/upward-mail.yaml]
+    op-자동닫힘:
+      kind: stage
+      A: COS
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [auto_closed_share]
+      action_rights:
+        commands: [eln msg list, eln msg ack, eln msg clear]
+        ledgers: [msg-ledger]
+        policies: [graphs/policies/cos-door.yaml, graphs/policies/steward-mail-queue.yaml]
+    op-깨움:
+      kind: stage
+      A: COS
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [op_wakes_per_hour]
+      action_rights:
+        commands: [eln msg list, eln msg post, eln msg wait-list]
+        ledgers: [msg-ledger, context-bus]
+        policies: [graphs/policies/cos-door.yaml, graphs/policies/upward-mail.yaml]
+    op-차단자동답:
+      kind: stage
+      A: COS
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [block_auto_answer_share]
+      action_rights:
+        commands: [eln msg list, eln msg post, eln msg hand list]
+        ledgers: [msg-ledger]
+        policies: [graphs/policies/cos-door.yaml, graphs/policies/coord-question-lane.yaml]
+    op-COS유입:
+      kind: stage
+      A: COS
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [op_inbound_from_cos_per_hour]
+      action_rights:
+        commands: [eln msg list, eln msg post, eln msg upward-kpi]
+        ledgers: [msg-ledger, context-bus]
+        policies: [graphs/policies/cos-door.yaml, graphs/policies/upward-mail.yaml]
+    자원-정규화:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [unnormalized_cases]
+      action_rights:
+        commands: [eln world facts, eln seat contract, eln msg post]
+        ledgers: [resource-facts, seat-registry]
+        policies: [graphs/policies/seat-roles.yaml, graphs/policies/steward-hq.yaml]
+    자원-부하:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [host_load_per_cpu]
+      action_rights:
+        commands: [eln world facts, eln msg post]
+        ledgers: [resource-facts, stage-slots]
+        policies: [graphs/policies/stage-slots.yaml, graphs/policies/steward-caps.yaml]
+    자원-고아:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [orphans_over_2h]
+      action_rights:
+        commands: [eln world facts, eln seat pool, eln msg post]
+        ledgers: [resource-facts, seat-registry]
+        policies: [graphs/policies/steward-hq.yaml, graphs/policies/session-rotation.yaml]
+    자원-구독KPI:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [subs_kpi_breached]
+      action_rights:
+        commands: [eln world facts, eln msg post]
+        ledgers: [resource-facts, fed-state]
+        policies: [graphs/policies/llm-accounts.yaml, graphs/policies/authoring-llm.yaml]
+    자원-손준비:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [hand_ready_per_idle]
+      action_rights:
+        commands: [eln seat pool, eln seat boot, eln msg post]
+        ledgers: [seat-registry, resource-facts]
+        policies: [graphs/policies/seat-roles.yaml, graphs/policies/burst-actuators.yaml]
+    자원-첫턴:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [hand_first_turn_fail_rate]
+      action_rights:
+        commands: [eln seat contract, eln seat boot, eln msg post]
+        ledgers: [seat-registry, fed-state]
+        policies: [graphs/policies/seat-roles.yaml, graphs/policies/session-rehydrate.yaml]
+    자원-버스트:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [burst_hosts_ready]
+      action_rights:
+        commands: [eln world facts, eln seat pool, eln msg post]
+        ledgers: [resource-facts, seat-registry]
+        policies: [graphs/policies/burst-actuators.yaml, graphs/policies/vm-actuator.yaml]
+    판정-대기:
+      kind: stage
+      A: JUDGE-BUTLER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [judge_queue_median_wait]
+      action_rights:
+        commands: [eln release checklist list, eln release checklist status, eln msg post]
+        ledgers: [release-checklist, judge-queue]
+        policies: [graphs/policies/judge-queue.yaml, graphs/policies/judge-standards.yaml]
+    판정-동결:
+      kind: stage
+      A: JUDGE-BUTLER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [frozen_hands]
+      action_rights:
+        commands: [eln release checklist list, eln msg post]
+        ledgers: [release-checklist, judge-queue]
+        policies: [graphs/policies/judge-queue.yaml, graphs/policies/hand-stuck.yaml]
+    판정-답SLA:
+      kind: stage
+      A: JUDGE-BUTLER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [hand_answer_sla]
+      action_rights:
+        commands: [eln msg list, eln msg post]
+        ledgers: [msg-ledger, judge-queue]
+        policies: [graphs/policies/hand-answer-memory.yaml, graphs/policies/judge-queue.yaml]
+    판정-대기칸:
+      kind: stage
+      A: JUDGE-BUTLER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [live_wait_cells]
+      action_rights:
+        commands: [eln release checklist list, eln release checklist evidence, eln msg post]
+        ledgers: [release-checklist, judge-queue]
+        policies: [graphs/policies/judge-standards.yaml, graphs/policies/judging.yaml]
+    착지-가능비율:
+      kind: stage
+      A: TRAIN-MANAGER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [TRAIN-MANAGER]
+      kpis: [landable_ratio]
+      action_rights:
+        commands: [eln release checklist list, eln work block, eln msg post]
+        ledgers: [land-graph, fed-state]
+        policies: [graphs/policies/ta-land.yaml, graphs/policies/stage-slots.yaml]
+    착지-마무리:
+      kind: stage
+      A: TRAIN-MANAGER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [TRAIN-MANAGER]
+      kpis: [needs_finisher_wait_p50]
+      action_rights:
+        commands: [eln work who, eln work block, eln msg post]
+        ledgers: [land-graph, fed-state]
+        policies: [graphs/policies/ta-land.yaml, graphs/policies/pr-aging.yaml]
+    착지-거부:
+      kind: stage
+      A: TRAIN-MANAGER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [TRAIN-MANAGER]
+      kpis: [refusals_without_next]
+      action_rights:
+        commands: [eln work block, eln msg post]
+        ledgers: [land-graph, fed-state]
+        policies: [graphs/policies/ta-land.yaml, graphs/policies/sim-at-land.yaml]
+    열차-체인거부:
+      kind: stage
+      A: TRAIN-MANAGER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [hot_file_churn_refusals]
+      action_rights:
+        commands: [eln work who, eln msg post]
+        ledgers: [land-graph, fed-state]
+        policies: [graphs/policies/ta-land.yaml, graphs/policies/stage-slots.yaml]
+    레일-거짓롤백:
+      kind: stage
+      A: RAIL-CANARY
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [false_rollbacks]
+      action_rights:
+        commands: [eln release status, eln msg post]
+        ledgers: [stage-ledger/rail, fed-state]
+        policies: [graphs/policies/rail-canary.yaml, graphs/policies/stage-ledger/rail.yaml]
+    운영-기한:
+      kind: stage
+      A: ADMIN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [deadline_missed]
+      action_rights:
+        commands: [eln msg list, eln msg post]
+        ledgers: [admin-obligations, msg-ledger]
+        policies: [graphs/policies/admin-obligations.yaml]
+    운영-d7준비:
+      kind: stage
+      A: ADMIN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      kpis: [d7_ready_pct]
+      action_rights:
+        commands: [eln msg list, eln msg post]
+        ledgers: [admin-obligations, msg-ledger]
+        policies: [graphs/policies/admin-obligations.yaml]
     # ── 8단계 ──
-    공급:    { kind: stage, A: BRD, R: [BRD, OP], D: { 판 범위: OP }, C: [DSP, TC], I: [HANDS], space: board,
-               note: R BRD(우산 쪼개기·칸 등록) · OP(CROWN 지시 칸) }
-    배정:    { kind: stage, A: DSP, R: [DSP], D: { 강제 배정: OP }, C: [BRD, GUARDIAN], I: [HANDS, OP], space: dispatch,
-               note: 강제 배정은 사유 필수 · C BRD(순번) · 수호자(LLM 배분) }
-    구현:    { kind: stage, A: RUN-DOCTOR, R: [HANDS, TA], D: { 범위 변경: BRD }, C: [TC], I: [DSP],
-               note: A = 구현 단계 감독 · C TC(기술 막힘) }
-    pregate: { kind: stage, A: GUARDIAN, R: [GUARDIAN, HANDS], C: [TRAIN-MANAGER], I: [HANDS],
-               note: R 수호자(호스트·슬롯) · 손(실행) · D 없음 }
-    리뷰:    { kind: stage, A: REVIEW-LOOP, R: [REVIEW-LOOP], D: { 보안 실결함 HOLD: JUDGE-BUTLER }, C: [GUARDIAN], I: [AUTHOR],
-               note: R Terra/Claude ACP · C 수호자(리뷰 슬롯·LLM) }
-    판정:    { kind: stage, A: JUDGE-BUTLER, R: [JUDGE-BUTLER], D: { 정책 밖·보안 이의: OP }, C: [REVIEW-LOOP], I: [BRD, AUTHOR],
-               note: CROWN 은 비가역만 }
-    착지:    { kind: stage, A: TRAIN-MANAGER, R: [TRAIN-MANAGER, LAND-STEWARD], D: { 직권 착지: [OP, CROWN] }, irreversible: [직권 착지],
-               C: [GUARDIAN], I: [JUDGE-BUTLER, RELEASE-ROCKET], duty: landing, space: landing,
-               note: R 기차 매니저(착지 집사 병합) · 직권 착지는 요청 문으로 · C 수호자(슬롯) }
-    레일:    { kind: stage, A: RELEASE-ROCKET, R: [RELEASE-ROCKET, RAIL-CANARY], D: { 되돌림: RELEASE-ROCKET, 판 발행: OP }, irreversible: [판 발행],
-               C: [GUARDIAN], I: [ALL-SEATS], duty: release-supervision, space: release,
-               note: A REL(발행 매니저) · R 레일 카나리(되돌림 실행) · C 수호자(준비 풀·이미지 갱신) }
+    공급:
+      kind: stage
+      A: BRD
+      R: [BRD, OP]
+      D: { 판 범위: OP }
+      C: [DSP, TC]
+      I: [HANDS]
+      space: board
+      note: R BRD(우산 쪼개기·칸 등록) · OP(CROWN 지시 칸)
+      # BRD-LOOP-AGENT (대표 12-01): the loop's declared rights (칸 등록·완료조건·선행 비우기·당김·우선순위·근거·닫기·배정 요청) ⊕ deny list (L0 card)
+      rights: [graphs/policies/brd.yaml#rights]
+      action_rights:
+        commands: [eln release checklist add, eln release checklist list, eln release checklist set, eln release checklist move, eln release checklist retitle, eln release checklist evidence, eln bus post, eln msg post, eln msg receipt]
+        ledgers: [release-checklist, msg-ledger, context-bus, brd-cases]
+        policies: [graphs/policies/brd.yaml, graphs/policies/throughput-targets.yaml, graphs/policies/work-pull.yaml, graphs/policies/seat-roles.yaml]
+    배정:
+      kind: stage
+      A: DSP
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [DSP]
+      D: { 강제 배정: OP }
+      C: [BRD, GUARDIAN]
+      I: [HANDS, OP]
+      space: dispatch
+      note: 강제 배정은 사유 필수 · C BRD(순번) · 수호자(LLM 배분)
+      action_rights:
+        commands: [eln work next, eln seat assign, eln msg post]
+        ledgers: [stage-ledger/assign, release-checklist, seat-registry]
+        policies: [graphs/policies/dispatch.yaml, graphs/policies/work-pull.yaml, graphs/policies/seat-assign.yaml, graphs/policies/stage-ledger/assign.yaml]
+    배정-전환:
+      kind: stage
+      A: DSP
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [DSP]
+      C: [BRD, GUARDIAN]
+      I: [HANDS, OP]
+      note: 손 전환 지연(PR ready+영수·block → 같은 손 다음 claim) 감독
+      action_rights:
+        commands: [eln work next, eln work block, eln msg post]
+        ledgers: [stage-ledger/assign, release-checklist]
+        policies: [graphs/policies/work-pull.yaml, graphs/policies/dispatch.yaml]
+    구현:
+      kind: stage
+      A: RUN-DOCTOR
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [HANDS, TA]
+      D: { 범위 변경: BRD }
+      C: [TC]
+      I: [DSP, TC-SUPER-AGENT]   # TC-SUPER-AGENT = TC 판단 그림자(일치율 측정)
+      note: A = 구현 단계 감독 · C TC(기술 막힘)
+      action_rights:
+        commands: [eln work who, eln recipe find, eln msg post]
+        ledgers: [fed-state, msg-ledger]
+        policies: [graphs/policies/hand-stuck.yaml, graphs/policies/hand-release.yaml, graphs/policies/work-pull.yaml]
+    # RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 18:0x «손이 멈춰 있는 것은 누가 확인? 런닥터 · 의무를 추가로») — 멈춘 손의 확인·해소 A.
+    # 감지 → 안전 승인 자동 → 대상 바꾸기 → 결정 주인 기한 카드 → 사람. 배정(다음 칸)은 그대로 DSP · 기술 막힘 C = TC.
+    손 정지:
+      kind: stage
+      A: RUN-DOCTOR
+      rights: [graphs/policies/agent-rights/coordinator.yaml]
+      R: [RUN-DOCTOR]
+      D: { 손 교체·회수: DSP }
+      C: [TC, DSP, GUARDIAN]
+      I: [OP]
+      kpis: [hand_stall_p50_min, stalled_hands_over_10m]
+      note: A = 멈춘 손 확인·해소(정지 원인 진단 · 안전 승인 · 대상 바꾸기 · 결정 주인 기한 카드)
+      action_rights:
+        commands: [eln work who, eln msg post, eln msg hand list]
+        ledgers: [fed-state, msg-ledger, hand-stall]
+        policies: [graphs/policies/hand-stall.yaml, graphs/policies/hand-stuck.yaml, graphs/policies/hand-release.yaml]
+    pregate:
+      kind: stage
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [GUARDIAN, HANDS]
+      C: [TRAIN-MANAGER]
+      I: [HANDS]
+      note: R 수호자(호스트·슬롯) · 손(실행) · D 없음
+      action_rights:
+        commands: [eln world facts, eln seat pool, eln msg post]
+        ledgers: [pregate-receipts, stage-slots, resource-facts]
+        policies: [graphs/policies/stage-slots.yaml, graphs/policies/steward-caps.yaml]
+    리뷰:
+      kind: stage
+      A: REVIEW-LOOP
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [REVIEW-LOOP]
+      D: { 보안 실결함 HOLD: JUDGE-BUTLER }
+      C: [GUARDIAN]
+      I: [AUTHOR]
+      note: R Terra/Claude ACP · C 수호자(리뷰 슬롯·LLM)
+      action_rights:
+        commands: [eln release checklist list, eln msg post]
+        ledgers: [stage-ledger/review, fed-state]
+        policies: [graphs/policies/review-mix.yaml, graphs/policies/security4-paths.yaml, graphs/policies/stage-ledger/review.yaml, graphs/policies/review-exempt.yaml]
+    판정:
+      kind: stage
+      A: JUDGE-BUTLER
+      R: [JUDGE-BUTLER]
+      D: { 정책 밖·보안 이의: OP }
+      C: [REVIEW-LOOP]
+      I: [BRD, AUTHOR]
+      note: CROWN 은 비가역만
+      # JUDGE-BUTLER-RIGHTS (대표 12-01 10:3x): the voice's declared rights (인계 접수·칸 이관·HOLD·재리뷰·반송·처분) ⊕ deny list (L0 card)
+      rights: [graphs/policies/agent-rights/coordinator.yaml, graphs/policies/judge-standards.yaml#rights]
+      action_rights:
+        commands: [eln release checklist status, eln release checklist evidence, eln release checklist set, eln hold add, eln hold lift, eln msg post, eln msg receipt]
+        ledgers: [release-checklist, judge-queue, pregate-receipts, hold-ledger, msg-ledger, judge-butler-cases]
+        policies: [graphs/policies/judge-standards.yaml, graphs/policies/judge-queue.yaml, graphs/policies/judging.yaml]
+    착지:
+      kind: stage
+      A: TRAIN-MANAGER
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [TRAIN-MANAGER]
+      D: { 직권 착지: [OP, CROWN] }
+      irreversible: [직권 착지]
+      C: [GUARDIAN]
+      I: [JUDGE-BUTLER, RELEASE-ROCKET]
+      duty: landing
+      space: landing
+      note: R 기차 매니저(착지 집사 흡수 12-01 · 착지 몸 = land-graph) · 직권 착지는 요청 문으로 · C 수호자(슬롯)
+      action_rights:
+        commands: [eln work block, eln release checklist list, eln msg post]
+        ledgers: [land-graph, fed-state, pregate-receipts]
+        policies: [graphs/policies/ta-land.yaml, graphs/policies/stage-slots.yaml, graphs/policies/sim-at-land.yaml]
+    레일:
+      kind: stage
+      A: RELEASE-ROCKET
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [RELEASE-ROCKET, RAIL-CANARY]
+      D: { 되돌림: RELEASE-ROCKET, 판 발행: OP }
+      irreversible: [판 발행]
+      C: [GUARDIAN]
+      I: [ALL-SEATS]
+      duty: release-supervision
+      space: release
+      note: A REL(발행 매니저) · R 레일 카나리(되돌림 실행) · C 수호자(준비 풀·이미지 갱신)
+      action_rights:
+        commands: [eln release status, eln release checklist list, eln msg post]
+        ledgers: [stage-ledger/rail, release-checklist, fed-state]
+        policies: [graphs/policies/stage-ledger/rail.yaml, graphs/policies/release-proof.yaml, graphs/policies/rail-canary.yaml]
     # ── 자원 ──
-    LLM 배분:        { kind: resource, A: GUARDIAN, D: { 비용 상한: CROWN, 새 공급자: CROWN }, irreversible: [비용 상한, 새 공급자],
-                       C: [DSP, REVIEW-LOOP], I: [OP], duty: resource-supervision, space: resource,
-                       note: 수호자 = 연료·열쇠지기 · 배분 결정 = 수호자(A) · DSP·리뷰 루프 = C(요청) }
-    머신 관리:       { kind: resource, A: GUARDIAN, D: { 편입·방출: OP }, irreversible: [편입·방출], I: [DSP, TRAIN-MANAGER], kpis: [host_load_per_cpu],
-                       note: 수호자 = 맥박·임대 }
-    휴식·재정비:     { kind: resource, A: GUARDIAN, I: [TRAIN-MANAGER, REVIEW-LOOP], note: 정비 창 · 슬롯 반영 }
-    Pod 관리·재활용: { kind: resource, A: GUARDIAN, C: [RUN-DOCTOR], kpis: [orphans_over_2h], note: 임대·고아 정리 }
-    준비 자원 풀:    { kind: resource, A: GUARDIAN, D: { 상시 규모: OP }, C: [DSP, RELEASE-ROCKET], note: C DSP(수요) · REL(새 sha) }
-    cloud VM 이미지: { kind: resource, A: GUARDIAN, D: { 비용 상한: CROWN }, irreversible: [비용 상한], C: [RELEASE-ROCKET] }
-    본부 이사:       { kind: resource, A: OP, R: [GUARDIAN], D: { 이사: OP }, irreversible: [이사], I: [COORDINATORS, CROWN],
-                       note: 계획 · R 수호자(federation up) · 이사(OP 결정) ↔ 승격(수호자 준비·OP 승인) 구분 }
-    임시 본부·비상 승격: { kind: resource, A: GUARDIAN, D: { 승격: OP }, irreversible: [승격], I: [ALL-SEATS, CROWN],
-                       note: 임시 본부(대기 호스트) · 수호자 = 대기·복제 · 클라우드 2단 = CROWN 알림 }
+    # LLM-ROUTING-POLICY-PACK (대표 12-01 08:0x): rights = 수호자의 행동권 = LLM 라우팅 정책 팩(구독·크레딧·예산·바닥 · 쓰임별 주 경로·폴백·
+    # 비율·지불 · 손 런타임 배분). 수호자는 이 키(⊕ 라이브 덧씌움 · eln policy override)로만 배분을 바꾼다 · 비용 상한·새 공급자 = 대표.
+    LLM 배분:
+      kind: resource
+      A: GUARDIAN
+      D: { 비용 상한: CROWN, 새 공급자: CROWN }
+      irreversible: [비용 상한, 새 공급자]
+      C: [DSP, REVIEW-LOOP]
+      I: [OP]
+      duty: resource-supervision
+      space: resource
+      rights: [graphs/policies/agent-rights/coordinator.yaml, graphs/policies/llm/accounts.yaml, graphs/policies/llm/uses.yaml, graphs/policies/llm/hands.yaml]
+      note: 수호자 = 연료·열쇠지기 · 배분 결정 = 수호자(A) · DSP·리뷰 루프 = C(요청)
+      action_rights:
+        commands: [eln world facts, eln seat boot, eln msg post]
+        ledgers: [resource-facts, seat-registry]
+        policies: [graphs/policies/authoring-llm.yaml, graphs/policies/llm-accounts.yaml, graphs/policies/claude-hands.yaml]
+    # STATE-CONVERGE (대표 12-01 09:5x·10:2x): rights = 수호자의 행동권 = 원격 포함 연방 전 호스트 기준선(host-baseline.yaml) ⊕ 거부 목록 프로필(rights.yaml) —
+    # 기본 허용 · 돈·보안·비가역만 OP 카드. 둘 다 수호자 플러그인 안의 파일(플러그인 밖 정책 0).
+    게이트 실행:
+      kind: resource
+      A: GATE-DESK
+      D: { 증설·임대: GUARDIAN, 예산 상한: CROWN }
+      irreversible: [예산 상한]
+      C: [GUARDIAN]
+      I: [JUDGE-BUTLER, TRAIN-MANAGER]
+      kpis: [lanes_over_target, pending_requests]
+      note: 접수처 = kind 줄·디스패치·수요 → 증설·축소 요청 행(capacity.jsonl) · 수호자 = 서명된 자원 계획·월 예산 안에서 응답·임대 · 예산 상한 = 사람(res-budget.yaml)
+      action_rights:
+        commands: [eln job status, eln job capacity, eln job dispatch, eln msg post]
+        ledgers: [gate-desk-jobs, gate-desk-capacity]
+        policies: [graphs/policies/job-kinds.yaml]
+    머신 관리:
+      kind: resource
+      A: GUARDIAN
+      D: { 편입·방출: OP }
+      irreversible: [편입·방출]
+      I: [DSP, TRAIN-MANAGER, RELEASE-ROCKET]
+      kpis: [host_load_per_cpu, host_baseline_drift]
+      rights: [graphs/policies/agent-rights/coordinator.yaml, graphs/loop-agents/guardian/host-baseline.yaml, graphs/loop-agents/guardian/rights.yaml]
+      note: 수호자 = 맥박·임대·기준선 수렴(원격 포함) · REL = I(els 재기동 대기 알림)
+      action_rights:
+        commands: [eln world facts, eln msg post]
+        ledgers: [resource-facts, stage-slots]
+        policies: [graphs/policies/burst-actuators.yaml, graphs/policies/stage-slots.yaml, graphs/loop-agents/guardian/host-baseline.yaml, graphs/loop-agents/guardian/rights.yaml]
+    휴식·재정비:
+      kind: resource
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      I: [TRAIN-MANAGER, REVIEW-LOOP]
+      note: 정비 창 · 슬롯 반영
+      action_rights:
+        commands: [eln world facts, eln msg post]
+        ledgers: [resource-facts, stage-slots]
+        policies: [graphs/policies/stage-slots.yaml, graphs/policies/steward-caps.yaml]
+    Pod 관리·재활용:
+      kind: resource
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      C: [RUN-DOCTOR]
+      kpis: [orphans_over_2h]
+      note: 임대·고아 정리
+      action_rights:
+        commands: [eln world facts, eln seat pool, eln msg post]
+        ledgers: [resource-facts, seat-registry]
+        policies: [graphs/policies/steward-hq.yaml, graphs/policies/session-rotation.yaml]
+    준비 자원 풀:
+      kind: resource
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      D: { 상시 규모: OP }
+      C: [DSP, RELEASE-ROCKET]
+      note: C DSP(수요) · REL(새 sha)
+      action_rights:
+        commands: [eln seat pool, eln seat boot, eln msg post]
+        ledgers: [seat-registry, resource-facts]
+        policies: [graphs/policies/burst-actuators.yaml, graphs/policies/seat-roles.yaml]
+    cloud VM 이미지:
+      kind: resource
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      D: { 비용 상한: CROWN }
+      irreversible: [비용 상한]
+      C: [RELEASE-ROCKET]
+      action_rights:
+        commands: [eln world facts, eln msg post]
+        ledgers: [resource-facts]
+        policies: [graphs/policies/vm-actuator.yaml, graphs/policies/burst-actuators.yaml]
+    본부 이사:
+      kind: resource
+      A: OP
+      R: [GUARDIAN]
+      D: { 이사: OP }
+      irreversible: [이사]
+      I: [COORDINATORS, CROWN]
+      note: 계획 · R 수호자(federation up) · 이사(OP 결정) ↔ 승격(수호자 준비·OP 승인) 구분
+      action_rights:
+        non_executing: true
+        reason: 실행은 R(GUARDIAN · federation up)에 위임 · A(OP)는 이사 계획과 비가역 결정(D)만 담당
+    임시 본부·비상 승격:
+      kind: resource
+      A: GUARDIAN
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      D: { 승격: OP }
+      irreversible: [승격]
+      I: [ALL-SEATS, CROWN]
+      note: 임시 본부(대기 호스트) · 수호자 = 대기·복제 · 클라우드 2단 = CROWN 알림
+      action_rights:
+        commands: [eln federation up, eln world facts, eln msg post]
+        ledgers: [resource-facts, fed-state]
+        policies: [graphs/policies/federation-up.yaml, graphs/policies/vm-actuator.yaml]
     # ── 운영 (OP 직속 메타 일) ──
-    연락:            { kind: ops, A: OP, R: [COS], I: [CROWN],
-                       note: R 비서실장(OP 우편 문 · 대기열 · 연락 지도 팬아웃) }
-    행정:            { kind: ops, A: OP, R: [ADMIN], I: [CROWN],
-                       note: R 행정 루프(의무·기한) }
+    연락:
+      kind: ops
+      A: OP
+      R: [COS]
+      I: [CROWN]
+      note: R 비서실장(OP 우편 문 · 대기열 · 연락 지도 팬아웃)
+      action_rights:
+        commands: [eln rnr show, eln federation lint, eln msg post]
+        ledgers: [msg-ledger, context-bus]
+        policies: [graphs/policies/liaison-map.yaml, graphs/policies/cos-door.yaml, graphs/policies/context-bus.yaml]
+    행정:
+      kind: ops
+      A: OP
+      R: [ADMIN]
+      I: [CROWN]
+      note: R 행정 루프(의무·기한)
+      action_rights:
+        non_executing: true
+        reason: 실행은 R(ADMIN)에 위임 · A(OP)는 행정 의무 감독과 예외 승인만 담당
+    # QA-RETRO-APPLY (대표 12-01 09:1x «OP 의 가장 큰 책임 = 조직·KPI 진단과 조정») — 질문 회고(qa-retro · COS 몸)의 처방을 적용하는 책임.
+    qa-retro 처방 적용:
+      kind: ops
+      A: OP
+      R: [COS]
+      D: { 조직·KPI 안건: OP }
+      C: [BRD]
+      I: [CROWN]
+      note: R 비서실장(qa-retro — 기계적 고정 답 자동 승격 · 상류 칸 등록 · 하루 회고 안건을 OP 결정 대기열로) · A OP(안건 결정 기록 eln decisions record-seat --ref qa-agenda:… · 2창 넘기면 반응·책임 감점 신호) · C BRD(상류 칸 순번)
+      action_rights:
+        non_executing: true
+        reason: 실행은 R(COS)에 위임 · A(OP)는 처방 안건 결정과 예외 승인만 담당
+    기억:
+      kind: ops
+      A: OP
+      R: [MEMORY-STEWARD]
+      I: [CROWN]
+      note: R 메모리 집사(기억 정리·회상 카나리)
+      action_rights:
+        non_executing: true
+        reason: 실행은 R(MEMORY-STEWARD)에 위임 · A(OP)는 기억 정리 감독과 예외 승인만 담당

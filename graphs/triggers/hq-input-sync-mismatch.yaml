@@ -1,0 +1,51 @@
+# PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — replaces the legacy `hq-input-sync` cron/launchd poller.
+# Condition `mismatch`: HQ input source revision != synced mirror revision for 3 consecutive evaluations.
+graph_id: hq-input-sync-mismatch
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: hq input sync drift — source rev != mirror rev for 3 consecutive evaluations (mismatch · replaces hq-input-sync)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `mismatch`: `{stateRoot}/loops/hq-input-source.json` rev != `{stateRoot}/loops/hq-input-mirror.json` rev
+    for 3 consecutive evaluations. Replaces legacy `hq-input-sync` cron/launchd with a declarative trigger and cutover marker.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: mismatch
+        name: hq-input-sync-drift
+        a: { json: '{stateRoot}/loops/hq-input-source.json', field: rev }
+        b: { json: '{stateRoot}/loops/hq-input-mirror.json', field: rev }
+        for: 3
+      cooldown_min: 15
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/hq-input-sync-mismatch'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-mismatch
+      to: RES
+      kind: alert
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '[불일치 · hq-input-sync 3회 연속 어긋남] HQ 입력 원본과 동기화 본이 어긋났다 — eln loop trigger list 의 hq-input-sync-mismatch 줄 확인.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

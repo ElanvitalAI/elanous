@@ -1,0 +1,66 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "market-playbooks",
+  "name": "Market Playbooks",
+  "version": "0.4.13",
+  "description": "General market playbook graph and Fed-to-KRW causal chain seed with confirming, diverging, and inconclusive exits for card and paper outputs.",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [
+        "./graphs/playbook-general.yaml"
+      ],
+      "graphManifests": {
+        "playbook-general": {
+          "purpose": "Evaluate a declarative market causal chain seed and route to confirming, diverging, or inconclusive exits for card and paper outputs",
+          "allow": {
+            "recipes": [],
+            "skills": [],
+            "domainPacks": [
+              "fed-krw-seed"
+            ]
+          },
+          "hitl": [
+            "paper_proposal"
+          ],
+          "observe": {
+            "categories": [
+              "market.playbook.fed-krw"
+            ]
+          }
+        }
+      },
+      "capabilities": [
+        "graph:read",
+        "memory:read",
+        "card:emit",
+        "paper:propose"
+      ],
+      "authoredTrust": "builtin",
+      "packs": [
+        {
+          "id": "fed-krw-seed",
+          "version": 1,
+          "path": "./packs/fed-krw-seed.yaml"
+        }
+      ],
+      "ext": {
+        "category": "market-playbook",
+        "exits": [
+          "confirming",
+          "diverging",
+          "inconclusive"
+        ],
+        "outputs": [
+          "card",
+          "paper"
+        ],
+        "forbiddenCapabilities": [
+          "order:submit",
+          "order:live",
+          "broker:order",
+          "trade:execute"
+        ]
+      }
+    }
+  }
+}

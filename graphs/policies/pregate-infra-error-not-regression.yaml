@@ -1,0 +1,18 @@
+# PREGATE-INFRA-ERROR-NOT-REGRESSION declarative policy (0.4.12)
+# Structured pregate outcome classification and sim host capability filtering (zero string matching).
+schema: 1
+infraOutcomeKinds:
+  - sandbox-failed
+  - infra-error
+  - unmeasured
+regressionOutcomeKinds:
+  - fail
+  - regression
+  - assertion-failed
+  - timeout
+simRequiredCapabilities:
+  - network-isolation
+infraVerdictCode: UNMEASURED_HOST_DEFECT
+regressionVerdictCode: FOCUSED_NEW_FAILURE
+passVerdictCode: PREGATE_FOCUSED_PASS
+mixedFailureTakesPrecedence: true

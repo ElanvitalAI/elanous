@@ -36,9 +36,14 @@ export const TURN_FAILURE_CAUSE_LABELS: readonly string[] = [
   'Authentication was denied', 'Rate limit exceeded or provider overloaded', 'Provider server error',
   'No response; timed out', 'Response stream was cut', 'Network connection failed',
   'A tool schema was rejected by the provider',
+  'No config yet — run `elanous` once interactively before using the Next TUI REPL.',
 ];
 
 export function classifyTurnFailure(error: string | undefined): string | null {
+  // Only the exact, fixed child diagnostic may cross the public boundary; arbitrary stderr can contain secrets.
+  if (error === 'No config yet — run `elanous` once interactively before using the Next TUI REPL.') {
+    return 'No config yet — run `elanous` once interactively before using the Next TUI REPL.';
+  }
   const text = (error ?? '').toLowerCase();
   if (!text) return null;
   if (/tool schema has unsupported top-level composition|tool-schema-rejected/.test(text)) return 'A tool schema was rejected by the provider';

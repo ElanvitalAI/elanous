@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-IMPL-EXISTING-PRECHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Pre-implementation duplicate check classifies merged PR, open PR, and main code into already_exists, partial, and none with checklist evidence lines"
+    }
+  }
+}

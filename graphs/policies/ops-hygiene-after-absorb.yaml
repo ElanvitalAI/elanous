@@ -1,0 +1,22 @@
+# OPS-HYGIENE-AFTER-ABSORB — post-absorption legacy trigger retirement & false-red policy.
+# Every PR that absorbs an older routine (declaring `absorbs:` or `replaces:`) must provide
+# an exit-code 0 retirement receipt for each retired legacy trigger (`launchd`, `cron`, `schedule`)
+# and leave zero active legacy triggers for absorbed targets.
+schema: 1
+template_path: templates/absorb-pr-checklist.md
+
+required_trigger_kinds:
+  - launchd
+  - cron
+  - schedule
+
+op_cron_fire_1:
+  # Updated from stale 20/h to 10/h (OCCAM-OPS-REVIEW §6) to eliminate false-red alerts at 10..19 lands/h.
+  lands_per_hour_target: 10
+  greens_per_hour_target: 10
+  previous_stale_target: 20
+  forbid_prompt_tokens:
+    - "20/h"
+    - "gh pr list"
+    - "직권 서브"
+  stopped_vm_is_red: false

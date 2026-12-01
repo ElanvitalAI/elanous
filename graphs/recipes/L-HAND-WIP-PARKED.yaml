@@ -1,0 +1,26 @@
+# L-HAND-WIP-PARKED — 손이 착지 대기 칸 때문에 work next exit 4 — 새 칸을 못 집음
+schema: recipe/1
+id: L-HAND-WIP-PARKED
+title: "손이 착지 대기 칸 때문에 work next exit 4 — 새 칸을 못 집음"
+signals:
+  - { source: cli, match: "your open PR" }
+  - { source: cli, match: "WIP 1 —" }
+  - { source: log, match: "work next exit 4" }
+  - { source: status-board, match: "WIP" }
+  - { source: cli, match: "착지 대기" }
+words: ["WIP", "착지 대기", "exit 4", "주차", "park"]
+check:
+  - "eln work next"
+  - "eln land graph status"
+device:
+  state: missing
+  name: "착지 줄에 넘긴(ready · 영수 있음) 칸은 WIP 에서 자동 주차 — 손은 다음 칸 · 거절이면 그 손에게 먼저 돌아옴"
+  cell: "WIP-LAND-WAIT-PARK"
+manual:
+  - "영수 있는 ready PR 이면 착지 줄 몫 — eln work block <칸> --on TRAIN-MANAGER --kind receipt --reason \"착지 대기\" 뒤 eln work next"
+owner: "DSP"
+lesson: "착지를 기다리는 칸은 손의 일이 아니라 착지 줄의 일 — WIP 1 은 손이 쓰는 칸만 센다"
+source:
+  date: "2026-12-01"
+  refs: ["src/steward/space/work-next.ts WIP 1 open PR", "#41037 WORK-STIMULUS-PULL"]
+related: [L-SUPPLY]

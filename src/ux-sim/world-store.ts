@@ -62,11 +62,51 @@ function validateWorldId(id: string): string {
   return id;
 }
 
+/**
+ * Resolve the physical path of the explicit `--test` state root.
+ * On a fresh checkout (`eln --test` with default `<repo>/.elanous-test`), the root directory
+ * may not exist yet. When `create` is true, create it non-recursively ONLY if its immediate
+ * parent already exists as a real directory (never creating arbitrary parents or following a
+ * symlink outside the test universe).
+ */
+export function resolvePhysicalTestRoot(logicalTestRoot: string, create: boolean): string | undefined {
+  try {
+    const info = lstatSync(logicalTestRoot);
+    if (!info.isDirectory() && !info.isSymbolicLink()) {
+      throw new Error(`sim test root is not a directory: ${logicalTestRoot}`);
+    }
+    const physical = realpathSync(logicalTestRoot);
+    if (!lstatSync(physical).isDirectory()) {
+      throw new Error(`sim test root is not a directory: ${logicalTestRoot}`);
+    }
+    return physical;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (!create) return undefined;
+    const parent = dirname(logicalTestRoot);
+    const parentPhysical = realpathSync(parent);
+    if (!lstatSync(parentPhysical).isDirectory()) {
+      throw new Error(`sim test root parent is not a directory: ${parent}`);
+    }
+    try {
+      mkdirSync(logicalTestRoot, { mode: 0o700 });
+    } catch (mkdirErr) {
+      if ((mkdirErr as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirErr;
+    }
+    const createdInfo = lstatSync(logicalTestRoot);
+    if (createdInfo.isSymbolicLink() || !createdInfo.isDirectory()) {
+      throw new Error(`sim test root is not a directory: ${logicalTestRoot}`);
+    }
+    return realpathSync(logicalTestRoot);
+  }
+}
+
 function configuredWorldsDir(options: SimWorldOptions, create: boolean): string | undefined {
   const testRoot = getTestStateRoot();
   if (!testRoot) throw new Error('sim worlds require an explicit --test universe');
   const logicalTestRoot = resolve(testRoot);
-  const physicalTestRoot = realpathSync(logicalTestRoot);
+  const physicalTestRoot = resolvePhysicalTestRoot(logicalTestRoot, create);
+  if (!physicalTestRoot) return undefined;
   const requested = resolve(options.worldsDir ?? join(physicalTestRoot, 'sim', 'worlds'));
   const isChild = (root: string, candidate: string): boolean => {
     const path = relative(root, candidate);

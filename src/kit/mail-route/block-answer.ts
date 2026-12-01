@@ -27,7 +27,7 @@ import { prNamesCell } from '../../steward/space/cell-wait.js';
 
 // ── policy ─────────────────────────────────────────────────────────────────────────────
 
-export type BlockPattern = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+export type BlockPattern = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
 export type BlockRuleAction = 'release' | 'proceed';
 export type WriterState = 'none' | 'live' | 'stale';
 
@@ -69,7 +69,7 @@ export interface BlockAnswerPolicy {
   readonly successor: string;
 }
 
-const PATTERNS = new Set<string>(['A', 'B', 'C', 'D', 'E', 'F']);
+const PATTERNS = new Set<string>(['A', 'B', 'C', 'D', 'E', 'F', 'G']);
 const ACTIONS = new Set<string>(['release', 'proceed']);
 const low = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 const up = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');

@@ -1,5 +1,7 @@
 import { isRecord } from '../primitives/guards.js';
-/** Shared, deterministic retrieval contract for TUI and task-agent knowhow. */
+/** Compatibility retrieval contract (KNOWHOW-SWEEP-INTO-LEARN-NODE: duplicate pack reading retired;
+ *  runtime knowhow reading uses `src/loops/orchestrator/knowhow-pack.ts` and `src/loop-agent/v3/learn-knowhow-node.ts`). */
+export const KNOWHOW_PACK_DUPLICATE_RETIRED = true;
 
 import type { KnowhowClause } from './clauses.js';
 

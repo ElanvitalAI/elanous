@@ -12,19 +12,16 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
 import { capOf } from '../kit/resource-facts/index.js';
+import { llmDifficultyRules, type DifficultyRules } from '../kit/resource-facts/llm-pack.js';
 
 export type DifficultyTier = 'hard' | 'medium' | 'easy';
 
-/** Files whose changes collide and break most often (CEO 11-27 list). A path matches by suffix or by a directory segment. */
-export const HOT_FILES: readonly string[] = [
-  'src/attach/attach-app.ts', 'attach-app.ts', 'src/els/server.ts', 'elements/index.ts', 'src/land-graph/', 'src/tui/entry.ts',
-];
-
-// 출처: MODEL-BY-DIFFICULTY brief (coordinator 11-27 07:4x) — «hot files touched → hard»: a hot file alone reaches hard;
-// security-4 · RED/tsc · prior attempts are one real risk each (medium), two of them reach hard; a wide change adds one.
-export const DIFFICULTY_HARD_AT = 5;
-export const DIFFICULTY_MEDIUM_AT = 2;
-export const WIDE_CHANGE_FILES = 5;
+// LLM-ROUTING-POLICY-PACK (대표 12-01 08:0x): the thresholds and the hot-file list are graphs/policies/llm/hands.yaml `difficulty`
+// (were the code constants DIFFICULTY_HARD_AT 5 · DIFFICULTY_MEDIUM_AT 2 · WIDE_CHANGE_FILES 5 · HOT_FILES — source: the
+// MODEL-BY-DIFFICULTY brief, coordinator 11-27 07:4x · CEO 11-27 hot list). Read through kit/resource-facts/llm-pack (cached by
+// the files' stat signature). `rules` lets a test or a sim pass its own.
+export type { DifficultyRules } from '../kit/resource-facts/llm-pack.js';
+export const difficultyRules = (): DifficultyRules => llmDifficultyRules();
 
 export interface DifficultyFacts {
   readonly cellId: string;
@@ -37,24 +34,24 @@ export interface DifficultyFacts {
 
 export interface Difficulty { readonly score: number; readonly tier: DifficultyTier; readonly reasons: readonly string[] }
 
-const isHot = (p: string) => HOT_FILES.some(h => (h.endsWith('/') ? p.includes(h) : p === h || p.endsWith(`/${h}`)));
+const isHot = (p: string, hot: readonly string[]) => hot.some(h => (h.endsWith('/') ? p.includes(h) : p === h || p.endsWith(`/${h}`)));
 const isEasyPath = (p: string) => p.startsWith('docs/') || p.endsWith('.md') || /\.test\.tsx?$/u.test(p) || p.startsWith('test/');
 
 /** The difficulty of a cell from facts. Docs/tests-only cells with no other risk are easy. */
-export function cellDifficulty(f: DifficultyFacts): Difficulty {
+export function cellDifficulty(f: DifficultyFacts, rules: DifficultyRules = difficultyRules()): Difficulty {
   const reasons: string[] = []; let score = 0;
-  const hot = f.paths.filter(isHot);
-  if (hot.length) { score += DIFFICULTY_HARD_AT + Math.min(2, hot.length - 1); reasons.push(`hot ${hot.slice(0, 3).join(',')}`); }
+  const hot = f.paths.filter(p => isHot(p, rules.hotFiles));
+  if (hot.length) { score += rules.hardAt + Math.min(2, hot.length - 1); reasons.push(`hot ${hot.slice(0, 3).join(',')}`); }
   const sec = security4Hits(f.paths);
   if (sec.length) { score += 3; reasons.push(`security-4 ${sec[0]}`); }
-  if (f.paths.length > WIDE_CHANGE_FILES) { score += 2; reasons.push(`${f.paths.length} files`); }
+  if (f.paths.length > rules.wideChangeFiles) { score += 2; reasons.push(`${f.paths.length} files`); }
   else if (f.paths.length > 2) { score += 1; reasons.push(`${f.paths.length} files`); }
   const tokens = f.cellId.toUpperCase().split(/[-_]/u);
   if (tokens.includes('RED') || tokens.includes('TSC')) { score += 3; reasons.push('RED/tsc fix'); }
   if (f.staleBase) { score += 1; reasons.push('stale base'); }
   if ((f.priorAttempts ?? 0) > 0) { score += 2 * Math.min(2, f.priorAttempts!); reasons.push(`${f.priorAttempts} prior attempt(s)`); }
   const easyOnly = f.paths.length > 0 && f.paths.every(isEasyPath);
-  const tier: DifficultyTier = score >= DIFFICULTY_HARD_AT ? 'hard' : score >= DIFFICULTY_MEDIUM_AT && !(easyOnly && score < 3) ? 'medium' : 'easy';
+  const tier: DifficultyTier = score >= rules.hardAt ? 'hard' : score >= rules.mediumAt && !(easyOnly && score < 3) ? 'medium' : 'easy';
   if (!reasons.length) reasons.push(easyOnly ? 'docs/tests only' : f.paths.length ? 'small change' : 'no target paths');
   return { score, tier, reasons };
 }
@@ -71,7 +68,7 @@ const GLM = { provider: 'glm', model: 'glm-5.3' } as const;
 const OR_GLM = { provider: 'openrouter', model: 'z-ai/glm-5.3' } as const;
 
 /** Tier → the models to try — the code default used only when the pack has no `hand_models` (the pre-11-30 plan). The live
- *  order is graphs/policies/llm-accounts.yaml `hand_models.tiers` (HAND-MODEL-MIX 대표 11-30: flash · glm before codex). */
+ *  order is graphs/policies/llm/hands.yaml `tiers` (HAND-MODEL-MIX 대표 11-30: flash · glm before codex). */
 export const TIER_CHAIN: Readonly<Record<DifficultyTier, readonly { provider: string; model: string }[]>> = {
   hard: [TERRA, LUNA, GLM, OR_GLM],
   medium: [LUNA, GLM, OR_GLM, TERRA],
@@ -97,7 +94,7 @@ export interface HandPlan {
   /** codex 보호 (pack hand_models.protect_subscription): in `tiers`, the models `payers` bill come after every other model's steps. */
   readonly protect?: { readonly payers: readonly string[]; readonly tiers: readonly DifficultyTier[] } | null;
 }
-const ALL_USES = { implementation: true, review: true, judge: true, chat: true } as const;
+const ALL_USES = { implementation: true, review: true, judge: true, chat: true, authoring: true } as const;
 const NO_REVIEW = { ...ALL_USES, review: false } as const;
 const payerOf = (m: { provider: string }) => (m.provider === GLM.provider ? 'zai' : m.provider);
 const codeModel = (m: { provider: string; model: string }): HandPlanModel => ({ ...m, accounts: payerOf(m), uses: m.model.includes('glm') ? NO_REVIEW : ALL_USES });
@@ -271,7 +268,7 @@ export function directiveFor(input: { seat: string; cell: string; facts: Difficu
 }
 
 // HAND-MODEL-MIX (대표 11-30 08:0x «난이도별로 배정») — the model directive is written by the ONE claim row every `work next` door
-// shares (CLI · TUI knock · hand-steward/steward/idle-wake claim-for · board walk — steward/space/work-next-cli record), not only
+// shares (CLI · TUI knock · dsp/steward/idle-wake claim-for · board walk — steward/space/work-next-cli record), not only
 // by the CLI: before, the knock and claim-for doors claimed a cell and left the hand on its previous model, and the claim
 // event's fingerprint had no model.
 // 세 얼굴: 관측 = seat-model/<SEAT>.json ⊕ `seat.model-directive` (via claim) ⊕ the claim work event's `model` ·

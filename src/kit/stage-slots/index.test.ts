@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { carriedSignalOf, hostRoom, isBehind, landSignalOf, landSlotsFrom, parseStageSlotsPolicy, planRemoteLane, planStageCap, ratchetOrder, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, sustainedOver, waitP50, type LaneHost, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview } from './index.js';
+import { CONFLICT_SIGNAL_CLASSES, LAND_LOSS_CLASS, carriedSignalOf, hostRoom, implSignalOf, implSlotsFrom, isBehind, landSignalOf, landSmartMergeSignalOf, landSlotsFrom, parseStageSlotsPolicy, planRemoteLane, planStageCap, ratchetOrder, releaseSignalOf, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, stageWaitP50Map, sustainedOver, testSignalOf, testSlotsFrom, waitP50, type LaneHost, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview, type StageSlotsSnapshotStage } from './index.js';
 
 const root = join(import.meta.dir, '../../..');
 const doc = () => parse(readFileSync(join(root, 'graphs/policies/stage-slots.yaml'), 'utf8')) as Record<string, Record<string, Record<string, unknown>>>;
@@ -11,25 +11,34 @@ const M = 60_000; // one minute in ms (test clock unit)
 const T = Date.UTC(2026, 10, 29, 12, 0);
 
 describe('policy (graphs/policies/stage-slots.yaml)', () => {
-  test('the live file: land ⊕ review wired with the YAML numbers · release/impl/test «미배선»', () => {
+  test('the live file: all five stages (land · test · impl · review · release) are wired with YAML numbers', () => {
     const p = parseStageSlotsPolicy(doc());
     expect(Object.keys(p.stages)).toEqual(['review', 'land', 'release', 'impl', 'test']);
-    expect([p.stages.release, p.stages.impl, p.stages.test]).toEqual([null, null, null]);
+    expect([p.stages.release, p.stages.impl, p.stages.test].every((s) => s !== null)).toBe(true);
+    const t = p.stages.test!;
+    expect([t.start, t.floor, t.ceiling, t.stepUp, t.stepDown, t.remoteLane?.routePurpose]).toEqual([4, 1, 12, 2, 2, 'pregate']);
+    const im = p.stages.impl!;
+    expect([im.start, im.floor, im.ceiling, im.stepUp, im.stepDown, im.remoteLane?.routePurpose]).toEqual([4, 1, 16, 2, 2, 'hand-placement']);
+    const rel = p.stages.release!;
+    expect([rel.start, rel.floor, rel.ceiling, rel.stepUp, rel.stepDown, rel.ghMinShareLeft]).toEqual([1, 1, 4, 1, 1, 0.1]);
     const r = p.stages.review!;
     expect([r.start, r.floor, r.ceiling, r.waitPerSlotUp, r.sustainMin, r.stepUp, r.conflictRateDown, r.stepDown, r.cooldownMin, r.perReviewerSlots, r.remoteLane]).toEqual([2, 1, 8, 2, 10, 2, 0.3, 2, 10, 4, null]);
     expect(r.conflictClasses).toEqual(['overload']);
-    expect([r.silence, r.behind]).toEqual([{ incidentAfterMin: 15, owner: 'GUARDIAN', severity: 'P3' }, { gapRatio: 0.5, waitPerSlotUp: 1, target: 'lands_per_hour' }]);
+    expect([r.silence, r.behind]).toEqual([{ incidentAfterMin: 15, owner: 'GUARDIAN', severity: 'P3' }, { gapRatio: 0.5, waitPerSlotUp: 1, target: 'lands_per_hour', holdDown: false }]);
     const l = p.stages.land!;
+    // LAND-SLOTS-NO-FIXED-BOUNDS: no ceiling · floor 1 · proportional steps (null) · sustain = cooldown = the 5-min signal period.
     expect([l.start, l.floor, l.ceiling, l.waitPerSlotUp, l.sustainMin, l.stepUp, l.conflictRateDown, l.conflictWindowMin, l.conflictMinAttempts, l.stepDown, l.cooldownMin, l.signalMaxAgeMin, l.ghMinShareLeft])
-      .toEqual([4, 1, 12, 2, 10, 2, 0.3, 30, 3, 2, 10, 12, 0.2]);
-    expect(l.conflictClasses).toEqual(['stale-base-revert', 'merge-conflict', 'main-moved-overlap']);
-    expect(Object.values(l.remoteLane!)).toEqual(['tsc', 4, 1, 'P2']); // route_purpose · slots_per_host · min_open_hosts · incident_severity
-    expect([l.silence, l.behind, l.perReviewerSlots]).toEqual([{ incidentAfterMin: 15, owner: 'TRAIN-MANAGER', severity: 'P2' }, { gapRatio: 0.5, waitPerSlotUp: 1, target: 'lands_per_hour' }, null]);
+      .toEqual([4, 1, Infinity, 2, 5, null, 0.3, 30, 3, null, 5, 12, 0.2]);
+    expect(l.conflictClasses).toEqual(['unmerged-conflict']);
+    expect(Object.values(l.remoteLane!)).toEqual(['tsc', null, null, 0.25, 1, 'P2']); // route_purpose · slots_per_host (measured) · headroom (live fills) · unmeasured_cpu_share · min_open_hosts · incident_severity
+    expect([l.silence, l.behind, l.perReviewerSlots]).toEqual([{ incidentAfterMin: 15, owner: 'TRAIN-MANAGER', severity: 'P2' }, { gapRatio: 0.5, waitPerSlotUp: 1, target: 'lands_per_hour', holdDown: true }, null]);
     expect([p.snapshotMaxAgeMin, p.kpiWindowMin, p.signalsKeepRows]).toEqual([15, 60, 2000]);
   });
   test('a missing number of a wired stage is refused · an undeclared stage is refused', () => {
-    const a = doc(); delete a.stages!.land!.ceiling;
-    expect(() => parseStageSlotsPolicy(a)).toThrow('stage-slots policy: invalid stages.land.ceiling');
+    const a = doc(); delete a.stages!.land!.signal_period_min;
+    expect(() => parseStageSlotsPolicy(a)).toThrow('stage-slots policy: invalid stages.land.sustain_min (or declare signal_period_min)');
+    const w = doc(); delete w.stages!.land!.wait_per_slot_up;
+    expect(() => parseStageSlotsPolicy(w)).toThrow('stage-slots policy: invalid stages.land.wait_per_slot_up');
     const b = doc(); delete b.stages!.release;
     expect(() => parseStageSlotsPolicy(b)).toThrow('stage-slots policy: stages.release missing (declare it, wired: false when not connected)');
   });
@@ -49,9 +58,19 @@ describe('lane', () => {
   const h = (host: string, o: Partial<LaneHost> = {}): LaneHost => ({ host, ok: true, why: 'ok', capacity: null, active: 0, ...o });
   /** A host with a RES host-slot capacity row (`total`) and `used` active leases. */
   const leased = (host: string, total: number, used: number): LaneHost => h(host, { capacity: total, active: used });
-  const lanePolicy = parseStageSlotsPolicy(doc()).stages.land!.remoteLane!; // the shipped slots_per_host 4 · min_open_hosts 1
+  // 출처: R-TST36 장면 리터럴(독립 · ⌊ncpu × headroom − load1⌋ 손계산 · 충돌 40% → cap 10 × 0.6 = 6)
+  const lanePolicy = { slotsPerHost: 4, minOpenHosts: 1 }; // a fixed-room lane (fixture · the shipped lane is measured)
   test('room = min(slots_per_host, free leases) · unhealthy = 0', () => {
     expect([hostRoom(h('a'), lanePolicy), hostRoom(leased('a', 6, 4), lanePolicy), hostRoom(h('a', { ok: false }), lanePolicy)]).toEqual([4, 2, 0]);
+  });
+  test('measured room (shipped lane): ⌊ncpu × headroom − load1⌋ · over the headroom = 0 · nothing known = 1 · cores known, headroom unknown = ⌊10 × 0.25⌋ = 2 · leases still bound it', () => {
+    const shipped = parseStageSlotsPolicy(doc()).stages.land!.remoteLane!;
+    const live = { ...shipped, headroom: 0.6 };
+    // 출처: R-TST36 장면 리터럴(독립 · ⌊ncpu × headroom − load1⌋ 손계산 · 충돌 40% → cap 10 × 0.6 = 6)
+    expect([hostRoom(h('a', { ncpu: 10, load1: 2 }), live), hostRoom(h('a', { ncpu: 10, load1: 7 }), live), hostRoom(h('a'), live), hostRoom(h('a', { ncpu: 10, load1: 2, capacity: 5, active: 4 }), live), hostRoom(h('a', { ncpu: 10, load1: 2 }), shipped)])
+      .toEqual([4, 0, 1, 1, 2]);
+    const l = planRemoteLane({ hosts: [h('a', { ncpu: 10, load1: 7 })], need: 1, prevOpen: ['a'], policy: live });
+    expect(l.dropped).toEqual([{ host: 'a', why: 'host load 7/10 over the headroom' }]);
   });
   test('the least busy hosts the need asks for · the rest closed with why', () => {
     const l = planRemoteLane({ hosts: [leased('a', 4, 3), h('b'), h('c')], need: 5, prevOpen: [], policy: lanePolicy });
@@ -66,13 +85,20 @@ describe('lane', () => {
 });
 
 describe('cap plan · signals · KPI · consumer read', () => {
+  test('down in proportion to the loss: 40 % losses (conflicts smart-merge could not merge) at cap 10 → 6 · no fixed step', () => {
+    const lp = parseStageSlotsPolicy(doc()).stages.land!;
+    // 출처: R-TST36 장면 리터럴(독립 · ⌊ncpu × headroom − load1⌋ 손계산 · 충돌 40% → cap 10 × 0.6 = 6)
+    const sig = stageSignals([0, 5, 10].map((m) => ({ at: new Date(T + m * M).toISOString(), stage: 'land', waiting: 3, cap: 10, done: 3, refused: { 'unmerged-conflict': 2 } })), 'land');
+    const r = planStageCap({ now: T + 10 * M, stage: 'land', policy: lp, signals: sig, current: 10, lastChangeAt: null, laneRoom: 40, ghShareLeft: null });
+    expect([r.cap, r.conflictRate]).toEqual([6, 0.4]);
+  });
   const p = parseStageSlotsPolicy(doc()).stages.land!;
   /** One land signal row: `min` after T, `waiting` for a slot, run with `slots`. */
   const row = (min: number, waiting: number, slots: number, stage = 'land') => ({ at: new Date(T + min * M).toISOString(), stage, waiting, cap: slots, done: 1, refused: {} });
   const rows = [row(0, 9, 4), row(5, 9, 4), row(10, 9, 4)];
-  test('waiting 9 ÷ 4 for 10 min → +2', () => {
+  test('waiting 9 ÷ 4 for one signal period → one jump to ⌈9 ÷ 2⌉ = 5', () => {
     const r = planStageCap({ now: T + 10 * M, stage: 'land', policy: p, signals: stageSignals(rows, 'land'), current: 4, lastChangeAt: null, laneRoom: 12, ghShareLeft: null });
-    expect([r.cap, r.delta, r.blocked ?? null, r.waitPerSlot]).toEqual([6, 2, null, 2.25]);
+    expect([r.cap, r.delta, r.blocked ?? null, r.waitPerSlot]).toEqual([5, 1, null, 2.25]);
   });
   test('the lane room bounds the cap whatever the rule says', () => {
     const r = planStageCap({ now: T + 10 * M, stage: 'land', policy: p, signals: stageSignals(rows, 'land'), current: 8, lastChangeAt: null, laneRoom: 3, ghShareLeft: null });
@@ -105,16 +131,16 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
   test('behind = measured under target × 0.5 · unmeasured is never behind', () => {
     expect([isBehind({ measured: 5, target: 20 }, 0.5), isBehind({ measured: 10, target: 20 }, 0.5), isBehind(null, 0.5)]).toEqual([true, false, false]);
   });
-  test('behind target: waiting 6 at cap 3 (2 per slot, not over 2) still steps +2 · on target it holds', () => {
+  test('behind target: waiting 6 at cap 3 (2 per slot, not over 2) jumps to ⌈6 ÷ 1⌉ = 6 · on target it holds', () => {
     const sig = stageSignals([row(0, 6, 3), row(5, 6, 3), row(10, 6, 3)], 'land');
     const behind = planStageCap({ now: T + 10 * M, stage: 'land', policy: p, signals: sig, current: 3, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 5, target: 20 } });
     const onTarget = planStageCap({ now: T + 10 * M, stage: 'land', policy: p, signals: sig, current: 3, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 18, target: 20 } });
-    expect([behind.cap, onTarget.cap]).toEqual([5, 3]);
+    expect([behind.cap, onTarget.cap]).toEqual([6, 3]);
   });
-  test('behind target: a long queue steps by the queue (19 waiting at cap 1 → 10)', () => {
+  test('behind target: a long queue jumps by the queue (19 waiting at cap 1 → 19 · the lane room 16 bounds it)', () => {
     const sig = stageSignals([row(0, 19, 1), row(5, 19, 1), row(10, 19, 1)], 'land');
     const r = planStageCap({ now: T + 10 * M, stage: 'land', policy: p, signals: sig, current: 1, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 5, target: 20 } });
-    expect([r.cap, r.delta]).toEqual([10, 9]);
+    expect([r.cap, r.delta, r.blocked]).toEqual([16, 15, 'host-room']);
   });
   test('carried row = the last waiting, done 0, marked · none without a prior row', () => {
     const c = carriedSignalOf([{ ...row(0, 6, 1), reviewWaiting: 2 }], 'land', new Date(T + 5 * M), 'land tick holds the lock');
@@ -124,6 +150,30 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
   test('the land signal counts the review-required holds', () => {
     const s = landSignalOf({ landed: [], decisions: [{ action: 'wait', cls: 'review-required', why: 'security-4' }, { action: 'wait', why: 'slots 1 full' }] }, [], 1, new Date(T), new Date(T));
     expect([s.waiting, s.reviewWaiting]).toEqual([1, 1]);
+  });
+  test('LAND-TICK-CEILING: a conflict counts only after the PR took a slot (12-01 replay: 4 zombie conflicts, 1 land)', () => {
+    const at = new Date(T).toISOString();
+    const rows = [
+      { at, event: 'refused', cls: 'merge-conflict', pr: 39998 }, { at, event: 'refused', cls: 'merge-conflict', pr: 40515 },
+      { at, event: 'refused', cls: 'merge-conflict', pr: 40558 }, { at, event: 'refused', cls: 'merge-conflict', pr: 40655 },
+      { at, event: 'decision', action: 'wait', cls: 'main-moved-overlap', pr: 41090 },
+      { at, event: 'landing', pr: 41082 }, { at, event: 'landed', pr: 41082 },
+      { at, event: 'landing', pr: 41083 }, { at, event: 'refused', cls: 'merge-conflict', pr: 41083 },
+      { at, event: 'decision', action: 'refuse', cls: 'tsc', pr: 41084 },
+    ];
+    const s = landSignalOf({ landed: [41082], decisions: [] }, rows, 3, new Date(T), new Date(T));
+    expect(s.refused).toEqual({ 'unmerged-conflict': 1, tsc: 1 });
+  });
+  test('SLOTS-SMART-MERGE-AWARE: the YAML land loss class is the one the signal writes · the churn classes stay detection only', () => {
+    const yamlClasses = (doc().stages!.land as Record<string, unknown>).conflict_classes as string[];
+    expect(yamlClasses).toEqual([LAND_LOSS_CLASS]);
+    expect([...CONFLICT_SIGNAL_CLASSES]).toEqual(['stale-base-revert', 'merge-conflict', 'main-moved-overlap']);
+  });
+  test('LAND-TICK-CEILING: zombie conflicts no longer pin the cap — 25 waiting at cap 1 for 10 min → up', () => {
+    const p = parseStageSlotsPolicy(doc()).stages.land!;
+    const sig = stageSignals([0, 5, 10].map(m => ({ at: new Date(T + m * M).toISOString(), stage: 'land', waiting: 25, cap: 1, done: 1, refused: {} })), 'land'); // 출처: #41128 (12-01 실측 stage-slots.json 대기 25 · cap 1)
+    const r = planStageCap({ now: T + 10 * M, stage: 'land', policy: p, signals: sig, current: 1, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 6, target: 20 } });
+    expect(r.cap).toBeGreaterThanOrEqual(4); // 출처: #41128 (천장 ≥ 24/h = 슬롯 4 × 틱 10분)
   });
   test('silence ≥ 15 min → incident flag on the snapshot · fresh rows → none', () => {
     const policy = parseStageSlotsPolicy(doc());
@@ -140,5 +190,88 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
     expect([st.cap, st.room, st.reviewers]).toEqual([4, 4, ['claude-acp']]);
     expect(rv(0, 1, 2)).toEqual({ at: new Date(T).toISOString(), stage: 'review', waiting: 1, inflight: 2, cap: 2, done: 1, refused: {} }); // 출처: #41001 literal fixture (STAGE-SLOTS-AUTO)
     expect([reviewSlotsFrom(t.snapshot, T + 11 * M, 15)?.cap, reviewSlotsFrom(t.snapshot, T + 30 * M, 15)]).toEqual([4, null]);
+  });
+  test('all 5 stages live: test, impl, release scale up on sustained waiting, down on failures, respect bounds, and report per-stage waitP50', () => {
+    const policy = parseStageSlotsPolicy(doc());
+    const mkHost = (host: string, capacity: number): LaneHost => ({ host, ok: true, why: 'ok', capacity, active: 0 });
+    const mkLand = (m: number, waiting: number, cap: number, done: number) => ({ at: new Date(T + m * M).toISOString(), stage: 'land', waiting, cap, done, refused: {} });
+    const mkTest = (m: number, waiting: number, cap: number, done: number, refused?: Record<string, number>) => testSignalOf({ waiting, cap, done, ...(refused ? { refused } : {}) }, new Date(T + m * M));
+    const mkImpl = (m: number, waiting: number, cap: number, done: number, refused?: Record<string, number>) => implSignalOf({ waiting, cap, done, ...(refused ? { refused } : {}) }, new Date(T + m * M));
+    const mkRev = (m: number, waiting: number, cap: number, done: number) => reviewSignalOf({ waiting, inflight: cap, cap, done, overload: 0 }, new Date(T + m * M));
+    const mkRel = (m: number, waiting: number, cap: number, done: number, refused?: Record<string, number>) => releaseSignalOf({ waiting, cap, done, ...(refused ? { refused } : {}) }, new Date(T + m * M));
+    const hosts: LaneHost[] = [mkHost('gate-a', 4), mkHost('gate-b', 4)];
+    const implHosts: LaneHost[] = [mkHost('hand-a', 6), mkHost('hand-b', 6)];
+    const rows = [0, 5, 10].flatMap((m) => [
+      mkLand(m, 3, 4, 2),
+      mkTest(m, 10, 4, 2),
+      mkImpl(m, 12, 4, 2),
+      mkRev(m, 2, 2, 2),
+      mkRel(m, 3, 1, 1),
+    ]);
+    const r = stageSlotsTick({ now: T + 10 * M, policy, signalRows: rows, prev: null, hosts, testHosts: hosts, implHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } });
+    const stTest = r.snapshot.stages.test as StageSlotsSnapshotStage;
+    const stImpl = r.snapshot.stages.impl as StageSlotsSnapshotStage;
+    const stRel = r.snapshot.stages.release as StageSlotsSnapshotStage;
+    expect([stTest.cap, stImpl.cap, stRel.cap]).toEqual([6, 6, 2]);
+    expect([testSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap, implSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap, releaseSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap]).toEqual([6, 6, 2]);
+    expect(stageWaitP50Map(r.snapshot)).toEqual({ land: 3, test: 10, impl: 12, review: 2, release: 3 });
+
+    // Failure surge steps down test/impl/release
+    const failRows = [0, 5, 10].flatMap((m) => [
+      mkTest(20 + m, 10, 6, 1, { 'pregate-timeout': 2 }),
+      mkImpl(20 + m, 12, 6, 1, { 'first-turn-fail': 2 }),
+      mkRel(20 + m, 3, 2, 1, { 'rehearsal-red': 1 }),
+    ]);
+    const rDown = stageSlotsTick({ now: T + 30 * M, policy, signalRows: failRows, prev: r.snapshot, hosts, testHosts: hosts, implHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } });
+    expect([
+      (rDown.snapshot.stages.test as StageSlotsSnapshotStage).cap,
+      (rDown.snapshot.stages.impl as StageSlotsSnapshotStage).cap,
+      (rDown.snapshot.stages.release as StageSlotsSnapshotStage).cap,
+    ]).toEqual([4, 4, 1]);
+  });
+});
+
+describe('SLOTS-SMART-MERGE-AWARE (12-01 16:3x «스마트 머지 정책이 있는데 너무 구시대적»)', () => {
+  const p = parseStageSlotsPolicy(doc()).stages.land!;
+  const at = new Date(T).toISOString();
+  test('a post-slot conflict handed to smart-merge = overlap detail · one no refresh can take = the loss', () => {
+    const rows = [
+      { at, event: 'landing', pr: 1, head: 'a' }, { at, event: 'refused', cls: 'merge-conflict', pr: 1, head: 'a', autoMerge: true },
+      { at, event: 'landing', pr: 2, head: 'b' }, { at, event: 'refused', cls: 'stale-base-revert', pr: 2, head: 'b', autoMerge: true },
+      { at, event: 'landing', pr: 3, head: 'c' }, { at, event: 'refused', cls: 'merge-conflict', pr: 3, head: 'c' },
+      { at, event: 'decision', action: 'wait', cls: 'main-moved-overlap', pr: 4, head: 'd' },
+    ];
+    const s = landSignalOf({ landed: [], decisions: [] }, rows, 4, new Date(T), new Date(T));
+    expect([s.refused, s.overlap]).toEqual([{ 'unmerged-conflict': 1 }, { 'merge-conflict': 1, 'stale-base-revert': 1 }]);
+  });
+  test('smart-merge outcomes of slot-taking heads: semantic-conflict = loss · auto-merged = detail · persist / no-slot / synthetic skipped', () => {
+    const ledger = [{ at, event: 'landing', pr: 1, head: 'a' }, { at, event: 'landing', pr: 2, head: 'b' }, { at, event: 'landing', pr: 5, head: 'e' }];
+    const outcomes = [
+      { at, event: 'smart-merge', pr: 1, head: 'a', result: 'auto-merged' }, { at, event: 'smart-merge', pr: 2, head: 'b', result: 'semantic-conflict' },
+      { at, event: 'smart-merge', pr: 5, head: 'e', result: 'semantic-conflict', persist: true }, { at, event: 'smart-merge', pr: 9, head: 'z', result: 'semantic-conflict' },
+      { at, event: 'smart-merge', pr: 1, head: 'a', result: 'semantic-conflict', synthetic: true },
+    ];
+    expect(landSmartMergeSignalOf(outcomes, [...ledger, ...outcomes], 3, 4, new Date(T))).toEqual({ at, stage: 'land', waiting: 3, cap: 4, done: 0, refused: { 'unmerged-conflict': 1 }, smartMerged: 1, outcome: 'smart-merge' }); // 출처: #41415 SLOTS-SMART-MERGE-AWARE literal fixture
+    expect(landSmartMergeSignalOf([{ at, event: 'refused', cls: 'tsc', pr: 1, head: 'a' }], ledger, 3, 4, new Date(T))).toBe(null);
+  });
+  test('합성: overlap 10 (smart-merged) · real 1 · landed 8 at cap 8 → 1 ÷ 9 = 11 % → the cap holds', () => {
+    const sig = stageSignals([
+      { at, stage: 'land', waiting: 2, cap: 8, done: 8, refused: {}, overlap: { 'merge-conflict': 10 } }, // 출처: #41415 SLOTS-SMART-MERGE-AWARE literal fixture
+      { at: new Date(T + M).toISOString(), stage: 'land', waiting: 2, cap: 8, done: 0, refused: { 'unmerged-conflict': 1 }, smartMerged: 9, outcome: 'smart-merge' }, // 출처: #41415 SLOTS-SMART-MERGE-AWARE literal fixture
+    ], 'land');
+    const r = planStageCap({ now: T + 5 * M, stage: 'land', policy: p, signals: sig, current: 8, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 13, target: 20 } });
+    expect([r.cap, r.conflictRate, r.attempts]).toEqual([8, 0.11, 9]);
+  });
+  test('real losses high (5 of 8 attempts) → shrink · far behind target with a queue → hold', () => {
+    const sig = stageSignals([{ at, stage: 'land', waiting: 6, cap: 8, done: 3, refused: { 'unmerged-conflict': 5 } }], 'land'); // 출처: #41415 SLOTS-SMART-MERGE-AWARE literal fixture
+    const onPace = planStageCap({ now: T + 5 * M, stage: 'land', policy: p, signals: sig, current: 8, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 13, target: 20 } });
+    const behind = planStageCap({ now: T + 5 * M, stage: 'land', policy: p, signals: sig, current: 8, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 4, target: 20 } });
+    expect([onPace.cap, onPace.conflictRate, behind.cap]).toEqual([2, 0.63, 8]);
+    expect(behind.why.endsWith('목표 미달 큼 · 대기 6 → 축소 보류(손실은 작성자 사건으로)')).toBe(true);
+  });
+  test('the old raw classes (merge-conflict rows from before this change) no longer shrink the cap', () => {
+    const sig = stageSignals([{ at, stage: 'land', waiting: 5, cap: 12, done: 3, refused: { 'merge-conflict': 3 } }], 'land'); // 출처: #41415 SLOTS-SMART-MERGE-AWARE literal fixture
+    const r = planStageCap({ now: T + 5 * M, stage: 'land', policy: p, signals: sig, current: 12, lastChangeAt: null, laneRoom: 16, ghShareLeft: null, throughput: { measured: 13, target: 20 } });
+    expect([r.cap, r.conflictRate]).toEqual([12, 0]);
   });
 });

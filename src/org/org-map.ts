@@ -59,7 +59,7 @@ export interface OrgMap {
 /** Today's organization (11-25), unchanged: OP = COO runs HQ and holds every HQ duty; REL/RES/JUD hold their kingdoms. */
 // KPI-OWNERS (OP 11-29): the release · resource kingdoms are loop agents — RELEASE-ROCKET · GUARDIAN hold their seats, spaces and
 // duties (the REL · RES seats have no reader · kit/mail-door addresses.yaml). A federation.yaml that maps a duty elsewhere still wins.
-// DSP-DISPATCHER (대표 11-30 10:0x · 10:1x): DSP (배정자 · loop agent hand-steward) is the ONE assigner for every worker kind —
+// DSP-DISPATCHER (대표 11-30 10:0x · 10:1x): DSP (배정자 · loop agent dsp) is the ONE assigner for every worker kind —
 // OP's direct loop agent (space `dispatch` → its ladder parent is OP · its els space is OP, like COS). TC keeps its space on the
 // ladder (TC-ADV still answers TC's precedents) but its tab sits in the OP space (workspace OP) — HQ = OP · BRD · TC · (JUD) ·
 // COS · DSP · MK · UX; HND = workers only; SUP = infra loop agents (내부 문서 `FEDERATION-ORG` 공간 원칙).

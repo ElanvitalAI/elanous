@@ -24,6 +24,9 @@ test('the public failure message keeps its prefix, adds the cause class, and hid
   expect(message).toContain('Rate limit exceeded');
   expect(message).not.toContain('sk-SECRET');
   expect(turnReplyFailureMessage('t1', true, undefined, 'odd')).toBe('요청을 처리하지 못했습니다.');
+  const onboarding = 'No config yet — run `elanous` once interactively before using the Next TUI REPL.';
+  expect(turnReplyFailureMessage('t1', true, undefined, onboarding)).toContain(onboarding);
+  expect(turnReplyFailureMessage('t1', true, undefined, `${onboarding} sk-SECRET123456`)).not.toContain('sk-SECRET');
   expect(turnReplyFailureMessage('t1', false, undefined, 'x')).toBeNull();
   expect(nextTuiErrorCard(message)[0]).toContain('✘ Could not process the request. (');
 });

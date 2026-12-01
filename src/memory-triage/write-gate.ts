@@ -49,8 +49,16 @@ export const MEMORY_SHINGLE_CHARS = 3;
 
 export type MemoryWriteGateMode = 'shadow' | 'on';
 export type MemoryWriteStore = 'global' | 'seat';
+/** Mem0 (arXiv 2504.19413 · MEMORY-CONTRACT §7②) four-way write decision. */
+export type MemoryWriteOperation = 'ADD' | 'UPDATE' | 'DELETE' | 'NOOP';
 export type MemoryWriteRefusalCode =
   | 'missing-source' | 'missing-field' | 'daily-cap' | 'jev-not-durable' | 'store-read-failed';
+
+/** Contract §7② / E-4: directive card candidates (`crown-*`) always require a trusted source id. */
+export function isDirectiveCardName(name: string | undefined): boolean {
+  const crownDirectivePrefix = 'crown-';
+  return typeof name === 'string' && name.trim().toLowerCase().startsWith(crownDirectivePrefix);
+}
 
 /** 호출부가 주는 필수 칸. 하나라도 빠지면 «출처 없는 쓰기»로 본다. */
 export interface MemoryWriteMeta {
@@ -219,6 +227,7 @@ const nonEmpty = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 
 export type MemoryGateVerdict =
   | { kind: 'create' }
+  | { kind: 'delete'; targetId: string }
   | { kind: 'refuse'; code: MemoryWriteRefusalCode }
   | { kind: 'increment'; target: MemoryGateRow; match: 'exact' | 'near' | 'jev'; jaccard?: number }
   | { kind: 'supersede'; target: MemoryGateRow; match: 'near' | 'jev'; jaccard?: number };
@@ -228,14 +237,64 @@ export interface MemoryGateInput {
   /** 어느 호출부인가(라벨) — 관측용. */
   origin: string;
   text: string;
+  /** 후보 기억 이름(예: `crown-*` 지시 카드) — 지시 카드 후보는 그림자 모드에서도 출처(`meta.sourceEventId`) 필수(§7②). */
+  candidateName?: string;
   meta?: MemoryWriteMeta;
   seat?: string | null;
   /** 이미 있는 줄을 고치는 쓰기(같은 id·같은 name) — 새 기억이 아니므로 중복·상한을 보지 않는다. */
   updateTargetId?: string | null;
+  /** 명시 삭제 대상 id — Mem0 DELETE 판정. */
+  deleteTargetId?: string | null;
   jev?: JevMemoryJudgement;
   mode?: MemoryWriteGateMode;
   now?: Date;
   dailyCap?: number;
+}
+
+/** Map a write-gate verdict or outcome into Mem0's four-way ADD/UPDATE/DELETE/NOOP operation. */
+export function classifyMemoryWriteOperation(
+  decision: MemoryGateVerdict | MemoryGateOutcome,
+): MemoryWriteOperation {
+  if ('kind' in decision) {
+    if (decision.kind === 'create') return 'ADD';
+    if (decision.kind === 'supersede') return 'UPDATE';
+    if (decision.kind === 'delete') return 'DELETE';
+    return 'NOOP';
+  }
+  if (decision.action === 'create') return 'ADD';
+  if (decision.action === 'update' || decision.action === 'supersede') return 'UPDATE';
+  return 'NOOP';
+}
+
+/** Pure Mem0 ADD/UPDATE/DELETE/NOOP classifier over existing rows (enforces source requirement on `crown-*` directives). */
+export function decideMem0WriteOperation(
+  input: MemoryGateInput,
+  getRows: () => readonly MemoryGateRow[],
+  getDailyCount?: (seat: string | null, day: string) => number,
+): { operation: MemoryWriteOperation; verdict: MemoryGateVerdict; reason: string } {
+  if (input.deleteTargetId) {
+    const verdict: MemoryGateVerdict = { kind: 'delete', targetId: input.deleteTargetId };
+    return { operation: 'DELETE', verdict, reason: 'explicit-delete' };
+  }
+  if (input.updateTargetId) {
+    const verdict: MemoryGateVerdict = { kind: 'create' };
+    return { operation: 'UPDATE', verdict, reason: 'update-existing' };
+  }
+  if (isDirectiveCardName(input.candidateName) && !nonEmpty(input.meta?.sourceEventId)) {
+    const verdict: MemoryGateVerdict = { kind: 'refuse', code: 'missing-source' };
+    return { operation: 'NOOP', verdict, reason: 'directive-missing-source' };
+  }
+  const mode = input.mode ?? resolveMemoryWriteGateMode();
+  const verdict = decideMemoryWrite(input, getRows, getDailyCount, { skipFieldCheck: mode !== 'on' });
+  const operation = classifyMemoryWriteOperation(verdict);
+  const reason = verdict.kind === 'refuse'
+    ? verdict.code
+    : verdict.kind === 'increment'
+    ? `duplicate-${verdict.match}`
+    : verdict.kind === 'supersede'
+    ? `supersede-${verdict.match}`
+    : verdict.kind;
+  return { operation, verdict, reason };
 }
 
 /** 필수 칸이 모두 있나 — 트리아지 기록(종류·범위·출처·이유)을 줄에 남길 수 있는지만 정한다. 강제 여부는 mode 만 정한다. */
@@ -263,6 +322,7 @@ export function decideMemoryWrite(
   /** 그림자: 필수 칸 누락은 따로 기록했으니 건너뛰고, 중복·상한을 «했을 일»로 계속 잰다. */
   opts: { skipFieldCheck?: boolean } = {},
 ): MemoryGateVerdict {
+  if (input.deleteTargetId) return { kind: 'delete', targetId: input.deleteTargetId };
   if (input.updateTargetId) return { kind: 'create' };
   const fieldCode = opts.skipFieldCheck ? undefined : memoryFieldRefusal(input.meta);
   if (fieldCode) return { kind: 'refuse', code: fieldCode };
@@ -458,6 +518,13 @@ export function applyMemoryWriteGate(input: MemoryGateInput, store: MemoryGateSt
     emitMemoryTriage('write-accepted', { ...base, action: 'update', target: memoryRowRef(input.updateTargetId) }, log);
     return { action: 'update', enforced };
   }
+  // MEMORY-WRITE-SOURCE-REQUIRED (MEMORY-CONTRACT §7② · E-4):
+  // A `crown-*` directive card candidate without a sourceEventId is ALWAYS NOOP (refused `missing-source`),
+  // even when the global write gate runs in shadow mode.
+  if (isDirectiveCardName(input.candidateName) && !nonEmpty(meta.sourceEventId)) {
+    emitMemoryTriage('refused', { ...base, enforced: true, code: 'missing-source' }, log);
+    throw new MemoryWriteRefusedError('missing-source');
+  }
   let cached: MemoryGateRow[] | undefined;
   let readFailed = false;
   const getRows = (): MemoryGateRow[] => {
@@ -535,7 +602,7 @@ export function applyMemoryWriteGate(input: MemoryGateInput, store: MemoryGateSt
       ...(enforced ? {} : { would: 'increment' }),
     }, log);
     if (enforced) return { action: 'increment', target: verdict.target, triage, match: verdict.match };
-  } else {
+  } else if (verdict.kind === 'refuse') {
     emitMemoryTriage(verdict.code === 'daily-cap' ? 'capped' : 'refused', { ...base, code: verdict.code, ...(enforced ? {} : { would: 'refuse' }) }, log);
     if (enforced) throw new MemoryWriteRefusedError(verdict.code);
   }

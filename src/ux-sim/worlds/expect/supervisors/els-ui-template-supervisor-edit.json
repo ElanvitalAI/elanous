@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-UI-TEMPLATE-SUPERVISOR-EDIT": {
+      "expect": "green",
+      "greenSince": "ELS-UI-TEMPLATE-SUPERVISOR-EDIT (this PR)",
+      "reason": "cap:L3 supervisor YAML template edit validates schema + els ui lint + 3-size simulated render, publishes new @rev, refuses invalid diffs, rolls back cleanly, and records audit ledger across 5 seeds on legacy+graph engines"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+schema: 1
+policyId: chat-evidence-cards
+cellId: CHAT-EVIDENCE-CARDS
+fileSpaceHostPrefix: files--
+fileSpaceBaseDomain: elanous.ai
+defaultShareTtlMs: 604800000
+requireInlineDisposition: true
+maxArtifactsPerCard: 8
+allowedEventKinds:
+  - landed
+  - green
+  - demo_ready
+  - published
+allowedArtifactKinds:
+  - els_snapshot
+  - pdf
+  - recording
+mimeTypes:
+  els_snapshot: image/svg+xml
+  pdf: application/pdf
+  recording: video/mp4

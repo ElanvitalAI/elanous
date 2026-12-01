@@ -850,6 +850,10 @@ export function validateWorkflow(raw: unknown): ValidationResult {
         if (typeof variantValue['body'] !== 'string' || !variantValue['body'].trim()) {
           push(`${path}.iteration.body`, "'iteration.body' is required and must be a non-empty bash string");
         }
+        const window = variantValue['max_parallel'];
+        if (window !== undefined && (!Number.isSafeInteger(window) || (window as number) < 1)) {
+          push(`${path}.iteration.max_parallel`, "'iteration.max_parallel' must be a positive integer (1 = sequential)");
+        }
       }
     } else if (variant === 'switch') {
       // Node-catalog N1.2 (2026-05-11) — N-way branch.

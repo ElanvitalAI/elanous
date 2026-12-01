@@ -1,0 +1,121 @@
+# HAND-STALL · RUN-DOCTOR-HAND-STALL-OWNER (0.4.3 P0 · 대표 12-01 17:xx «손이 멈춰 있는 것은 누가 확인? 런닥터 · 의무 추가» ·
+# 20:5x «손 도는 곳이 10곳인데 상태 세분화 착지 안 했나»).
+#
+# S: 12-01 20:00 실측 — els status-board 에 WORKING 15 손 · 실제 진행 8 · 나머지 7 = 승인 창 1(HAND-02 4분+) · pregate 대기 3 ·
+#    착지 대기 1 · DSP 결정 대기 2. 보드는 «✋ 막힌 손 2» 만 보였다. 18:02 에는 HAND-CC-2 승인 창 14분 · agy 손 «JUD 판정 대기» 주차.
+# C: 신호는 이미 있다 — 자리 상태 코드(els ls status · WAITING_APPROVAL/BLOCKED+reason) · 열린 ✋ 우편(받는 자리 = 결정 주인) ·
+#    열린 work block(칸 · 기다리는 자리 · kind) · 자리 TUI 의 «[승인 요청 · <SEAT>]» request 우편(OP 영수 = 승인 문) · 마지막 출력 시각.
+# Q: «working» 으로 보이는 손이 실제로 무엇을 기다리는지(누구 · 몇 분) 하나의 판정으로 나누고, 런 닥터가 풀 수 있는 것은 풀고
+#    못 푸는 것은 결정 주인에게 기한을 거는 사다리는?
+# A: 분류 9종(아래 kinds) — 구조화 신호 먼저(승인 요청·상태 코드 → ✋ 받는 자리 → work block → 상태 사유) · 화면 글은 마지막 보조
+#    (screen_hints: 고정 글자 조각 «모두 포함» · 정규식 아님). 사다리(ladder) = 안전 승인 자동 → 대상 바꾸기 → 결정 주인 기한 카드 →
+#    사람(OP). 행동은 원장(<stateRoot>/loop-agents/run-doctor/hand-stall.jsonl) 한 줄씩. 판정 함수 = src/kit/hand-stall/index.ts.
+# 숫자·목록은 여기서만 바꾼다(TypeScript 아님).
+version: 1
+
+# 분류 9종(표시 순서 · 라벨) — idle 은 «일감 있음/없음/모름» 을 함께 적는다.
+kinds:
+  working: "▶ 진행"
+  approval: "⏸ 승인 창"
+  pregate: "🧪 pregate 대기"
+  landing: "🛬 착지 대기"
+  judge: "⚖ 판정/리뷰 대기"
+  decision: "⏳ 외부 결정 대기"
+  dependency: "🔗 의존 대기"
+  silent: "💤 무출력"
+  idle: "⚪ 유휴"
+
+# 진행 손이 이 분 넘게 출력이 없으면 무출력 정지(els dump staleMin 과 같은 값).
+silent_min: 15
+
+# ── 구조화 신호 → 종류 ────────────────────────────────────────────────
+# 자리 상태 코드의 사유(agent-events/protocol BLOCK_REASONS) → 종류.
+reason_kinds:
+  APPROVAL_PENDING: approval
+  TOOL_DENIED: approval
+  HUMAN_DECISION: decision
+  DEPENDENCY_WAIT: dependency
+  PROVIDER_ERROR: dependency
+  OWNER_UNKNOWN: idle
+  NO_WORK: idle
+# work block 의 kind(work-pull.yaml block.kinds) → 종류. 목록에 없는 kind 는 기다리는 자리(on)로 판정.
+block_kinds:
+  review: judge
+  verdict: judge
+  land: landing
+  pregate: pregate
+  decision: decision
+  question: decision
+  dependency: dependency
+# 기다리는 자리(✋ 받는 자리 · block on) → 종류. 앞머리 일치 · 위에서부터 첫 줄.
+owner_kinds:
+  - { prefix: JUDGE-BUTLER, kind: judge }
+  - { prefix: REVIEW, kind: judge }
+  - { prefix: JUD, kind: judge }
+  - { prefix: TRAIN-MANAGER, kind: landing }
+  - { prefix: LAND, kind: landing }
+  - { prefix: RES, kind: pregate }
+  - { prefix: GUARDIAN, kind: dependency }
+# 목록에 없는 자리를 기다리면 = 외부 결정.
+owner_default: decision
+
+# ── 화면 보조(마지막) — 아래 글자 조각이 화면 끝 tail_lines 줄 안에 «모두» 있으면 그 종류(정규식 없음 · 대소문자 그대로) ──
+screen_hints:
+  tail_lines: 14
+  rules:
+    - { kind: pregate, all: ["Waiting for process", "pregate"], owner: RES }
+    - { kind: landing, all: ["LAND-GRAPH", "병합"], owner: TRAIN-MANAGER }
+    - { kind: judge, all: ["판정 대기"], owner: JUDGE-BUTLER }
+    - { kind: dependency, all: ["정비 호스트"], owner: GUARDIAN }
+    - { kind: dependency, all: ["maintenance", "host"], owner: GUARDIAN }
+
+# ── 사다리(손 종류별 · 분 = 그 상태에 들어온 뒤 경과) ─────────────────
+ladder:
+  # 승인 창: 안전 명령이면 즉시 자동 승인(OP 영수 문) · 아니면 card_min 뒤 OP 카드.
+  approval: { safe_approve: true, card_min: 5, owner: OP }
+  # 외부 결정·의존(정비 호스트 포함): 10분 안 해소/대체 또는 결정 주인 기한 카드 · 기한 넘으면 사람(escalate_to).
+  decision: { card_min: 10, deadline_min: 30 }
+  dependency: { retarget_min: 10, card_min: 10, deadline_min: 30 }
+  # 판정·착지·pregate 대기: 손은 놀지 않는다 — retarget_min 뒤 같은 손에 다른 일(work next) · card_min 뒤 그 줄 주인 카드.
+  judge: { retarget_min: 10, card_min: 30, deadline_min: 60 }
+  landing: { retarget_min: 10, card_min: 30, deadline_min: 60 }
+  pregate: { retarget_min: 10, card_min: 30, deadline_min: 60 }
+  # 무출력: card_min 뒤 손 배정 주인(DSP)에게 카드 · 기한 넘으면 사람.
+  silent: { card_min: 0, deadline_min: 30, owner: DSP }
+  # 유휴인데 일감 있음: 바로 대상 바꾸기(work next). 일감 없음/모름 = 공급 몫(hand-stuck.yaml supply · BRD) — 런 닥터는 보기만.
+  idle: { retarget_min: 0 }
+# 대상 바꾸기 = 손 입력칸에 한 줄(els 1급 문 federation do · 바쁘면 줄 서기). 같은 상태에 한 번만.
+retarget_text: "[RUN-DOCTOR] 지금 칸은 다른 자리를 기다리는 중입니다 — 주차(eln work block) 상태를 확인하고 eln work next 로 다음 칸을 잡으세요"
+# 기한을 넘긴 카드는 이 자리로 한 번 올린다.
+escalate_to: OP
+
+# ── 안전 승인(자리 TUI 의 «[승인 요청 · <SEAT>]» 우편에 OP 대신 accepted 영수 · 키 입력 없음) ──
+# 왜 영수 문인가: els 서버는 승인 창에 기계 키 입력을 거부한다(core machineInputRefusal «HITL approval pending») — 승인은 자리
+# TUI 의 ELN-SEAT-APPROVAL-POLICY 가 OP 영수를 callId 에 묶어 읽는 문 하나. 이미 닫힌 창의 영수는 아무 데도 닿지 않는다
+# (키를 넣지 않으므로 «닫힌 창에 y → 입력칸에 글자» 사고가 구조적으로 없다). 영수 직전 재확인: OP 결정 영수 없음 ⊕ 그 자리의
+# 가장 새 승인 요청 ⊕ 그 자리 상태가 아직 WAITING_APPROVAL. 영수 뒤 확인: 다음 관측에서 그 자리가 승인 창을 벗어났는지.
+safe_approval:
+  # 이 사유(자리 TUI 의 relaxHold 판정 «class: reason» 앞머리)만 자동 승인 후보 — 나머지(secret · exposure · guardian-off ·
+  # op-only · graph approval)는 절대 자동 승인하지 않는다.
+  allow_reasons:
+    - "destructive: recursive rm outside temp dirs"
+    - "destructive: find deletion outside temp dirs"
+  # 후보라도 이 글자 조각이 명령에 하나라도 있으면 거부(파괴·권한·돈 · 정규식 아님).
+  deny_literals: ["gh pr merge", "pkill", "killall", "--force", "push -f", "mkfs", "dd if=", "DROP ", "TRUNCATE", "gh repo delete", "kubectl delete", "sudo ", "launchctl bootout", "--no-preserve-root"]
+  # 명령 안에서 이 앞머리 값으로 할당된 변수($X · ${X} · "$X")는 임시 경로로 보고 다시 판정한다(relaxHold 재판정이 통과해야 승인).
+  temp_prefixes: ["/tmp/", "/private/tmp/", "/var/folders/", "$TMPDIR", "${TMPDIR", "$(mktemp", "\"$(mktemp", "\"/tmp/", "\"/private/tmp/", "\"/var/folders/", "'/tmp/", "'/var/folders/"]
+  # 이보다 오래된 승인 요청은 보지 않는다(자리 TUI 창 시간 밖).
+  lookback_min: 60
+
+# 런 닥터 행동권(rights.also) — 실행 표가 아니라 거부 목록: 이 행동들은 몸(body)이 위 판정을 거친 뒤에만 한다.
+rights:
+  agent: RUN-DOCTOR
+  deny:
+    - { id: approve-destructive, why: "파괴·비밀·노출·가디언 끔·OP 전용 문 승인 = 사람(OP) — 런 닥터는 safe_approval 통과분만" }
+    - { id: type-into-approval, why: "승인 창에 키 입력 금지 — 승인은 OP 영수 문 하나(els 서버도 거부)" }
+  actions:
+    - id: hand-stall-note
+      describe: "멈춘 손 판정 한 줄을 런 닥터 원장에 남긴다(행동 근거 · 되돌릴 것 없음)"
+      args: { seat: text, note: text }
+      steps:
+        - { port: record, kind: rights, subject: "hand-stall seat:{seat}", why: "{note}" }

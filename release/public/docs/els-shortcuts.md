@@ -1,43 +1,43 @@
 # els keyboard shortcuts
 
-Press **ctrl+b**, then the key. Inside els, **ctrl+b ?** shows this list.
+For chords beginning with **ctrl+b**, press that prefix and then the listed key. Tile-grid keys do not use the prefix. Inside els, **ctrl+b ?** shows this list. Popup and tile contexts can change what a key does.
 
 ## Panes & tabs
 
 | Keys | What it does | Where |
 |---|---|---|
-| `ctrl+b j / l / n` | Next tab | anywhere |
-| `ctrl+b k / h / p` | Previous tab | anywhere |
-| `ctrl+b 1…9` | Go to tab 1 to 9 | anywhere |
-| `ctrl+b c` | New tab (shell) | anywhere |
-| `ctrl+b a` | New Elanous chat tab | anywhere |
-| `ctrl+b ,` | Rename the tab | anywhere |
-| `ctrl+b m` | Move the tab to a workspace | anywhere |
-| `ctrl+b x` | Close the tab | anywhere |
-| `ctrl+b b / s` | Show or hide the side list | anywhere |
-| `ctrl+b g` | Group or sort the agent list | anywhere |
-| `ctrl+b Space / Enter` | Fold the selected tab's group | anywhere |
-| `ctrl+b + / -` | Expand / collapse every group | anywhere |
-| `ctrl+b A` | Show active tabs only | anywhere |
+| `ctrl+b j / l / n` | Next tab | normal view |
+| `ctrl+b k / h / p` | Previous tab | normal view |
+| `ctrl+b 1…9` | Go to tab 1 to 9 | normal view |
+| `ctrl+b c` | New tab (shell) | normal view |
+| `ctrl+b a` | New Elanous chat tab | normal view |
+| `ctrl+b ,` | Rename the tab | normal view |
+| `ctrl+b m` | Move the tab to a workspace | normal view |
+| `ctrl+b x` | Close the tab | normal view |
+| `ctrl+b b / s` | Show or hide the side list | normal view |
+| `ctrl+b g` | Group or sort the agent list | normal view |
+| `ctrl+b Space / Enter` | Fold the selected tab's group | normal view |
+| `ctrl+b + / -` | Expand / collapse every group | normal view |
+| `ctrl+b A` | Show active tabs only | normal view |
 
 ## Workspaces
 
 | Keys | What it does | Where |
 |---|---|---|
-| `ctrl+b w` | Next workspace | anywhere |
-| `ctrl+b N` | New workspace | anywhere |
-| `ctrl+b D` | Close the workspace | anywhere |
+| `ctrl+b w` | Next workspace | normal view |
+| `ctrl+b N` | New workspace | normal view |
+| `ctrl+b D` | Close the workspace | normal view |
 
 ## Views
 
 | Keys | What it does | Where |
 |---|---|---|
-| `ctrl+b t` | Tile view (every tab, live) | anywhere |
-| `ctrl+b f` | File browser | anywhere |
-| `ctrl+b o` | Obsidian notes | anywhere |
-| `ctrl+b :` | Tell els what to do | anywhere |
-| `ctrl+b /` | Side chat | anywhere |
-| `ctrl+b M` | Memo pad | anywhere |
+| `ctrl+b t` | Tile view (every tab, live) | normal view |
+| `ctrl+b f` | File browser | normal view |
+| `ctrl+b o` | Obsidian notes | normal view |
+| `ctrl+b :` | Tell els what to do | normal view |
+| `ctrl+b /` | Side chat | normal view |
+| `ctrl+b M` | Memo pad | normal view |
 | `ctrl+b Tab` | Move the keys: popups ↔ tab | with a popup open |
 | `ctrl+b r` | Move / resize the focused popup | with a popup open |
 
@@ -45,7 +45,7 @@ Press **ctrl+b**, then the key. Inside els, **ctrl+b ?** shows this list.
 
 | Keys | What it does | Where |
 |---|---|---|
-| `` ctrl+b ` `` | Show or hide the popup terminal | anywhere |
+| `` ctrl+b ` `` | Show or hide the popup terminal | normal view |
 | `ctrl+b q / Esc` | On it: hide (keeps running) | on the popup terminal |
 | `ctrl+b x` | On it: close the terminal | on the popup terminal |
 | `ctrl+b m` | On it: turn it into a tab | on the popup terminal |
@@ -54,18 +54,18 @@ Press **ctrl+b**, then the key. Inside els, **ctrl+b ?** shows this list.
 
 | Keys | What it does | Where |
 |---|---|---|
-| `ctrl+b [ / ]` | Scroll the tab's history | anywhere |
-| `ctrl+b PgUp / PgDn` | Side list: page up / down | anywhere |
-| `ctrl+b Home / End` | Side list: top / bottom | anywhere |
-| `ctrl+b ← / →` | Scroll the tab row | anywhere |
+| `ctrl+b [ / ]` | Scroll the tab's history | normal view |
+| `ctrl+b PgUp / PgDn` | Side list: page up / down | normal view |
+| `ctrl+b Home / End` | Side list: top / bottom | normal view |
+| `ctrl+b ← / →` | Scroll the tab row | normal view |
 
 ## Session
 
 | Keys | What it does | Where |
 |---|---|---|
-| `ctrl+b ?` | Show or hide these shortcuts | anywhere |
-| `ctrl+b q` | Leave els (all keeps running) | anywhere |
-| `ctrl+b Q` | Quit and close this workspace | anywhere |
+| `ctrl+b ?` | Show or hide these shortcuts | normal view |
+| `ctrl+b q` | Leave els (all keeps running) | normal view |
+| `ctrl+b Q` | Quit and close this workspace | normal view |
 
 ## Tile view
 
@@ -75,3 +75,9 @@ Press **ctrl+b**, then the key. Inside els, **ctrl+b ?** shows this list.
 | `Enter` | Back to the pane (open the tile) | on the tile grid |
 | `[ / ]` | Previous / next page | on the tile grid |
 | `Esc` | Up: space → spaces → all | on the tile grid |
+
+## In-app shortcuts popup
+
+Press **ctrl+b ?** inside ELS to open the live shortcuts overlay. The popup automatically places the active context (normal view, tile grid, popup terminal, or focused overlay) at the top.
+
+![ELS shortcuts popup opened with ctrl+b ? displaying generated binding groups](/img/els/04-shortcuts-popup.svg)

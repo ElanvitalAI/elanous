@@ -280,15 +280,26 @@ export function registerResCommands(program: Command): void {
     });
   lease.command('ask <line...>').description('natural-language capacity request («128GB 머신 하나 4시간») → structured fields → planner')
     .option('--reason <text>', 'why (else the line itself)').option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP')
+    .option('--budget <usd>', 'cloud spend cap for this request (the lower of this and the line\'s own budget) — over → needs-ceo')
     .option('--discover').option('--dry-run').option('--json').option('--root <dir>')
-    .action(async (words: string[], opts: { reason?: string; requester: string; discover?: boolean; dryRun?: boolean; json?: boolean; root?: string }) => {
+    .action(async (words: string[], opts: { reason?: string; requester: string; budget?: string; discover?: boolean; dryRun?: boolean; json?: boolean; root?: string }) => {
       const { classifyCapacityRequest } = await import('../res-graphs/capacity-intake.js');
       const line = words.join(' ');
       const f = await classifyCapacityRequest(line);
       if (!f) { console.error(`could not read a size and a duration from «${line}» — use: eln res lease request --ram 128G --ttl 4h --reason …`); process.exitCode = 2; return; }
       if (!opts.json) console.log(`intake: ${f.count}× ${f.ramGiB} GB${f.cpu ? `/${f.cpu} cpu` : ''} · ttl ${f.ttlMin}m${f.budgetUsd ? ` · budget $${f.budgetUsd}` : ''} · ${f.urgency}`);
-      await capacityRun({ ramGiB: f.ramGiB, cpu: f.cpu, ttlMin: f.ttlMin, count: f.count, budgetUsd: f.budgetUsd, urgency: f.urgency,
+      const cap = opts.budget === undefined ? null : Number(opts.budget);
+      const budgetUsd = cap !== null && Number.isFinite(cap) && cap >= 0 ? (f.budgetUsd == null ? cap : Math.min(cap, f.budgetUsd)) : f.budgetUsd;
+      await capacityRun({ ramGiB: f.ramGiB, cpu: f.cpu, ttlMin: f.ttlMin, count: f.count, budgetUsd, urgency: f.urgency,
         reason: opts.reason ?? f.reason ?? line, requester: opts.requester }, opts);
+    });
+  res.command('spend').description('this month\'s estimated machine spend (lease ledger) vs the monthly cap (graphs/policies/res-budget.yaml)')
+    .option('--json').option('--root <dir>')
+    .action(async (opts: { json?: boolean; root?: string }) => {
+      const sp = await import('../res-graphs/spend.js'); const b = await import('../res-graphs/burst.js');
+      const s = sp.monthSpend(b.loadLeases(await leaseRoot(opts)), new Date(), sp.readResBudget());
+      if (opts.json) { await writeStdoutJson(`${JSON.stringify(s)}\n`); return; }
+      console.log(sp.spendLine(s));
     });
   res.command('catalog').description('host catalog: ram/cpu/kind/cost/ready/lease (defaults ⊕ discovered cache ⊕ config)')
     .option('--discover', 'refresh by ssh sysctl/proc and cloud-vm.sh map').option('--json').option('--root <dir>')
@@ -324,9 +335,9 @@ export function registerResCommands(program: Command): void {
     });
   lease.command('list').description('leases, ready rows and the node-b reservation').option('--json').option('--all', 'include stopped/failed').option('--root <dir>')
     .action(async (opts: { json?: boolean; all?: boolean; root?: string }) => {
-      const { loadLeases, loadReady, loadReservation, spentUsd } = await import('../res-graphs/burst.js');
+      const { isLeaseLiveAt, loadLeases, loadReady, loadReservation, spentUsd } = await import('../res-graphs/burst.js');
       const r = await leaseRoot(opts); const now = new Date();
-      const leases = loadLeases(r).filter(l => opts.all || ['requested', 'active', 'draining'].includes(l.state));
+      const leases = loadLeases(r).filter(l => opts.all || isLeaseLiveAt(l, now));
       if (opts.json) { await writeStdoutJson(JSON.stringify({ leases, ready: loadReady(r), reservation: loadReservation(r) }, null, 2) + '\n'); return; }
       if (!leases.length) console.log('no live lease');
       for (const l of leases) {

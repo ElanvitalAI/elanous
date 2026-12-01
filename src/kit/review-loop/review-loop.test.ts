@@ -5,8 +5,12 @@ import type { ReviewDecision } from '../review-mix/index.js';
 
 const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, reviewWaitingMax: 0 };
 const H = 'a'.repeat(40);
-const dec = (pr: number, primary: 'terra' | 'claude-acp', blocked: ReviewDecision['blocked'] = {}): ReviewDecision =>
-  ({ pr, primary, reviewer: null, order: [], blocked, claudeAccount: null, env: {}, slot: 0, total: 2, fingerprint: '', line: '' });
+// A decision shaped as decideReviewer builds it for a two-reviewer mix with grok as the one when_blocked fallback.
+const dec = (pr: number, primary: 'terra' | 'claude-acp', blocked: ReviewDecision['blocked'] = {}): ReviewDecision => {
+  const weighted = ([primary, primary === 'terra' ? 'claude-acp' : 'terra'] as const).filter(r => !blocked[r]);
+  const fb = blocked.grok ? [] : ['grok' as const];
+  return { pr, primary, reviewer: null, order: weighted.length ? [...weighted] : fb, fallback: weighted.length ? fb : [], blocked, claudeAccount: null, env: {}, slot: 0, total: 2, fingerprint: '', line: '' };
+};
 
 describe('review-loop kit', () => {
   test('waits = the latest decision per PR is review-required · oldest first', () => {

@@ -133,11 +133,14 @@ function assertApprovedReviewBeforeApproval(state: GraphRunState,
     || claim.inputSha256 !== inputSha256 || claim.decidedAt !== review!.decidedAt) refuse();
 }
 
-/** The generic `graph runs resume` binds no owner window. Only a restart that begins AT the saved
- * graph's owner-approval node is refused before any node runs, naming the trusted CLI command.
- * Earlier restarts (e.g. materialize) keep the generic path; if they reach approval at runtime the
- * untrusted provider records APP_BUILD_APPROVAL_UNTRUSTED_RESUME, which the trusted CLI accepts.
- * Later restarts (e.g. publish after an approved visit) are left alone. */
+/** 일반 resume 경계 (APP-BUILD-RESUME-DOC-BOUNDARY · #38153 P2 후속):
+ * The generic `graph runs resume` binds no owner window. ONLY a restart that begins AT the saved
+ * graph's owner-approval node (`requires: app-build.publish-approval@1`) is refused before any node
+ * runs, naming the trusted CLI command. Pre-approval failures (e.g. `materialize` or `verify-repair`)
+ * ARE executed by generic resume (승인 이전 실패는 일반 재개로 노드 실행 · 승인 노드만 사전 거절);
+ * if execution subsequently reaches the approval node at runtime, the untrusted provider records
+ * `APP_BUILD_APPROVAL_UNTRUSTED_RESUME`, which the trusted CLI accepts. Post-approval restarts
+ * (e.g. `publish` after an approved visit) are left alone. */
 export function genericResumeApprovalRefusal(state: GraphRunState, startNodeId?: string,
   readSaved: (path: string, encoding: 'utf8') => string = (path, encoding) => readFileSync(path, encoding)): string | undefined {
   if (!state.graphSnapshot || !state.statePath) return undefined;

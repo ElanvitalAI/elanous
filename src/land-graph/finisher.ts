@@ -110,7 +110,11 @@ export interface FinishDeps {
 export type AutofixOutcome = 'fixed' | 'semantic' | 'author-active' | 'head-moved' | 'closed' | 'busy' | 'error';
 export type RefreshResult = 'merged' | 'rebuilt' | 'up-to-date' | 'conflict' | 'guard' | 'needs-llm' | 'head-moved' | 'closed' | 'busy' | 'error' | 'hand-busy' | 'needs-force';
 
-export interface FinishOutcome { pr: number; head: string; kind: FinishKind; state: FinishState | 'queued' | 'would-run' | 'busy' | 'author-active'; why: string }
+export interface FinishOutcome { pr: number; head: string; kind: FinishKind; state: FinishState | 'queued' | 'would-run' | 'busy' | 'author-active'; why: string;
+  /** The book's earlier outcome for this PR·head re-reported (no new run this tick) — a «persisting» state, not a new event. */
+  cached?: true;
+  /** Pushed head SHA when a refresh / rebuild / autofix moved the branch this tick (LAND-DECIDE-INCREMENTAL). */
+  newHead?: string }
 
 /** Settle running jobs: dead pid / too old → pass (receipt on file) or failed. Returns the jobs that just finished. */
 export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasReceipt' | 'now'> & { headNow?(pr: number): string | undefined }): FinishJob[] {
@@ -155,7 +159,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
     const legacy = (kind === 'refresh' || kind === 'rebuild') ? book.jobs[jobKey(pr.number, pr.head)] : undefined;
     let prev: FinishJob | undefined = book.jobs[key] ?? (legacy && (legacy.kind === 'refresh' || legacy.kind === 'rebuild') ? legacy : undefined);
     if (prev && staleRefreshJob(prev, d.now().getTime())) prev = undefined;
-    if (prev) { out.push({ pr: pr.number, head: pr.head, kind: prev.kind, state: prev.state, why: prev.why ?? prev.state }); continue; }
+    if (prev) { out.push({ pr: pr.number, head: pr.head, kind: prev.kind, state: prev.state, why: prev.why ?? prev.state, cached: true }); continue; }
     if (kind === 'autofix') {
       if (!red || !d.autofix) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'autofix dep or RED receipt missing' }); continue; }
       if (autofixes >= FINISH_CONCURRENCY) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'autofix cap this tick' }); continue; }
@@ -165,7 +169,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
       if (r.result === 'fixed') {
         const why = `autofix pushed → ${r.newHead?.slice(0, 12)}${r.why ? ` · ${r.why}` : ''}`;
         book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'fixed', at, why, ...(r.newHead ? { newHead: r.newHead } : {}) };
-        out.push({ pr: pr.number, head: pr.head, kind, state: 'fixed', why });
+        out.push({ pr: pr.number, head: pr.head, kind, state: 'fixed', why, ...(r.newHead ? { newHead: r.newHead } : {}) });
       } else if (r.result === 'semantic') {
         const why = `not mechanical: ${r.why ?? '?'}`;
         book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'failed', at, why };
@@ -211,7 +215,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
               : r.result === 'needs-force' ? `the push would need a force — never forced${r.why ? `: ${r.why}` : ''}`
               : kind === 'rebuild' ? 'already on main' : 'branch already contains main — the refusal is not stale base';
       book.jobs[key] = { pr: pr.number, head: pr.head, kind, state, at, why, smart: true, ...(r.newHead ? { newHead: r.newHead } : {}) };
-      out.push({ pr: pr.number, head: pr.head, kind, state, why });
+      out.push({ pr: pr.number, head: pr.head, kind, state, why, ...(r.newHead ? { newHead: r.newHead } : {}) });
     }
   }
   return out;

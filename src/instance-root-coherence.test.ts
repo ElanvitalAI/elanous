@@ -184,10 +184,12 @@ describe('detectShadowRootEnvs (Phase F)', () => {
     expect(detectShadowRootEnvs()).toEqual([{ name: 'ELANOUS_TASKS_DB', value: '/tmp/rogue/tasks.db' }]);
   });
 
-  test('shadow env 설정돼도 assert 는 throw 안 함(warn-first)', () => {
+  test('ELANOUS_HOME(표준 설치 뿌리)은 shadow-root 경고가 아니다 · ELANOUS_DIR 설정 시 warn-first', () => {
     resetElanousConfigDir();
     delete process.env.ELANOUS_STATE_DIR;
-    process.env.ELANOUS_HOME = '/tmp/shadow';
+    process.env.ELANOUS_HOME = '/tmp/install-root';
+    expect(detectShadowRootEnvs()).toEqual([]);
+    process.env.ELANOUS_DIR = '/tmp/shadow';
     expect(() => assertInstanceRootCoherence()).not.toThrow();
   });
 });

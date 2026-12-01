@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CODEX-ACCOUNT-EXCLUDE-DEFAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CODEX-ACCOUNT-EXCLUDE-DEFAULT",
+      "reason": "Codex rotation excludes accounts outside configured accountOrder and treats per-account threshold 0 as do-not-use across subscription, reset-credit, and credit paths"
+    }
+  }
+}

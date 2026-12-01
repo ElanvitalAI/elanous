@@ -1,0 +1,13 @@
+component: chain-graph-view@1
+props:
+  kg: { type: string, required: true }
+  run: { type: string, required: true }
+  light: { type: string, default: propagate }
+slots: [legend]
+body:
+  - box:
+      chrome: { family: card, title: "Chain Graph · {kg}" }
+      children:
+        - canvas: { bind: "{kg}", run: "{run}", light: "{light}" }
+        - text: { value: "run={run} · mode={light}" }
+        - slot: legend

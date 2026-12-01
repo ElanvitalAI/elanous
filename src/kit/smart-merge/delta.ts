@@ -104,6 +104,40 @@ export function carryProof(git: GitRun, oldHead: string, newHead: string, mainRe
   return { ok: true, merges: commits.length };
 }
 
+/** ownChangeLines per file («diff --git a/x b/x» section → its own change lines). */
+const ownByFile = (diff: string): Map<string, string> => {
+  const m = new Map<string, string>(); let cur: string | null = null; let buf: string[] = [];
+  const flush = () => { if (cur !== null) m.set(cur, buf.join('\n')); };
+  for (const l of ownChangeLines(diff).split('\n')) {
+    if (l.startsWith('diff --git ')) { flush(); cur = l.replace(/^diff --git a\/(.*?) b\/.*$/u, '$1'); buf = [l]; continue; }
+    if (cur !== null) buf.push(l);
+  }
+  flush();
+  return m;
+};
+
+/** RECEIPT-VALIDITY (judge-standards.yaml receipt_validity · 대표 12-01 06:3x): the git facts for «does the receipt of `oldHead`
+ *  stand for `newHead`» — ① PR-own change lines equal · ② the delta is only main merges · the PR-own files whose own change
+ *  differs (the delta gate re-runs only their focused tests). Null fields = not readable (the judge never guesses them). */
+export function receiptDeltaFacts(git: GitRun, oldHead: string, newHead: string, mainRef = 'origin/main'): { ownDiffEqual: boolean | null; mainMergesOnly: boolean | null; ownFilesChanged: string[] | null } {
+  const o = rev(git, oldHead); const n = rev(git, newHead); const m = rev(git, mainRef);
+  if (!o || !n || !m) return { ownDiffEqual: null, mainMergesOnly: null, ownFilesChanged: null };
+  const a = prDelta(git, o, mainRef); const b = prDelta(git, n, mainRef);
+  let ownDiffEqual: boolean | null = null; let ownFilesChanged: string[] | null = null;
+  if (!('error' in a) && !('error' in b)) {
+    const fa = ownByFile(a.diff); const fb = ownByFile(b.diff);
+    ownFilesChanged = [...new Set([...fa.keys(), ...fb.keys()])].filter(f => fa.get(f) !== fb.get(f)).sort();
+    ownDiffEqual = ownFilesChanged.length === 0;
+  }
+  let mainMergesOnly: boolean | null = null;
+  if (git(['merge-base', '--is-ancestor', o, n]).status !== 0) mainMergesOnly = false;
+  else {
+    const rl = git(['rev-list', '--parents', n, `^${o}`, `^${m}`]);
+    if (rl.status === 0) mainMergesOnly = rl.stdout.split('\n').map(x => x.trim()).filter(Boolean).every(x => x.split(/\s+/).length === 3);
+  }
+  return { ownDiffEqual, mainMergesOnly, ownFilesChanged };
+}
+
 const carries = new Map<string, CarryProof>();
 /** LAND10-FINISHER-WAIT · SIM-RECEIPT-CARRY: `carryProof` on the repo at `repo`, memo per process (heads are immutable; main
  *  only matters through the merges between them) — the one door the land graph (pregate receipts) and the judge (sim world

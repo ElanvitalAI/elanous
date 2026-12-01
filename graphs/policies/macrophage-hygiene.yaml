@@ -1,0 +1,37 @@
+# MACROPHAGE-HYGIENE-MERGE (0.4.8 P2) — Unified hygiene policy absorbing tmp-gc, wt-hygiene,
+# host-orphan-pty, and host-gc into macrophage (kit:reap + maintenance window).
+# All thresholds live here (YAML-first; zero hardcoded policy constants in TS).
+version: 1
+absorbed_triggers:
+  - id: tmp-gc
+    tokens: ['tmp-gc', 'tmp-gc.sh']
+    target: macrophage.tmp_gc
+  - id: wt-hygiene
+    tokens: ['wt-hygiene', 'wt-hygiene.sh']
+    target: macrophage.wt_hygiene
+  - id: host-orphan-pty
+    tokens: ['host-orphan-pty', 'host-orphan-pty-sweep']
+    target: macrophage.host_orphan_pty
+  - id: host-gc
+    tokens: ['host-gc', 'host-gc.sh']
+    target: macrophage.host_gc
+maintenance_window:
+  start_hour_utc: 2
+  end_hour_utc: 6
+  allow_emergency_tmp_gc: true
+tmp_gc:
+  max_disk_used_pct: 85
+  stale_age_hours: 24
+  max_entries_per_tick: 20
+wt_hygiene:
+  stale_days: 14
+  require_clean: true
+  max_prune_per_tick: 10
+host_orphan_pty:
+  zombie_min_age_hours: 24
+  orphan_shell_min_age_hours: 2
+  max_reap_per_tick: 5
+  delegate_to: kit:reap
+host_gc:
+  stale_cache_days: 7
+  max_entries_per_tick: 20

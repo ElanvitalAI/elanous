@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-MKT-ONTO-MACRO-NODES
+    module: src/ux-sim/sim-world/supervisors/mkt-onto-macro-nodes.ts

@@ -17,7 +17,7 @@ import { pregateHosts } from '../../../loops/throughput-controller-live.js';
 import { resolveResPolicy } from '../../../res-policy/policy.js';
 import { preapprovedPool } from '../../../seat/resource-preapproval.js';
 import { dashboardHosts } from '../../../ops-dashboard/operating-dashboard.js';
-import { filterPlacementCandidates, type PlacementSnapshot } from '../../../guardian/placement-shadow.js';
+import { filterPlacementCandidates, type PlacementSnapshot } from '../../../kit/guard/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const fail = (reason: string, detail: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof detail === 'string' ? detail : JSON.stringify(detail) });

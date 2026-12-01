@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/MKT-PORTFOLIO-ISOLATION": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-MEMBER-PORTFOLIO-MEMORY",
+      "reason": "Member A portfolio cards have 0 recall/citation in Member B and delete/purge stay strictly within member scope across seeds 1-5 on legacy and graph"
+    }
+  }
+}

@@ -39,7 +39,7 @@ export interface RecipeCatalogIssue {
 export function inspectRecipesAgainstCatalog(template: GraphTemplateSpec, catalog: NodeCatalog): RecipeCatalogIssue[] {
   const issues: RecipeCatalogIssue[] = [];
   for (const { nodeId, kind, recipe } of template.nodes) {
-    if (recipe === 'none' || recipe.startsWith('cmd:') || recipe.startsWith('approval:') || recipe.startsWith('wf:')) continue;
+    if (recipe === 'none' || recipe.startsWith('cmd:') || recipe.startsWith('approval:') || recipe.startsWith('wf:') || recipe.startsWith('handler:')) continue;
     const role = catalog.roles.get(recipe);
     if (!role) issues.push({ nodeId, recipe, problem: 'unknown-role' });
     else if (kind !== role.kind) issues.push({ nodeId, recipe, problem: 'kind-mismatch' });

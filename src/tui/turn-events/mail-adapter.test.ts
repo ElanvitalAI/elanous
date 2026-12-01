@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { createSeatMailAdapter, mailTurnEvent } from './mail-adapter.js';
+import { createSeatMailAdapter, createSeatMailBusBridge, mailTurnEvent } from './mail-adapter.js';
+import { createTurnEventBus } from './bus.js';
+import { createNextTuiQueue } from '../core/queue.js';
 
 function fixture() {
   let at = 1_000_000;
@@ -171,5 +173,81 @@ describe('mailTurnEvent', () => {
     expect(mailTurnEvent({ msgId: 89028, text: 'TC: 당신 칸', arrivedAt: 5, urgent: false }))
       .toEqual({ id: 'mail-89028', source: 'mail', dedupeKey: 'mail:89028', arrivedAt: 5, text: 'TC: 당신 칸' });
     expect(mailTurnEvent({ msgId: 1, text: 'x', arrivedAt: 5, urgent: true }).source).toBe('urgent-mail');
+  });
+});
+
+describe('createSeatMailBusBridge — 자리 우편 → bus → 턴 종단 (INBOX-1E-A)', () => {
+  function busFixture() {
+    let at = 10_000;
+    const logs: Array<[string, Record<string, unknown>]> = [];
+    const bus = createTurnEventBus({ now: () => at, log: (event: string, data: Record<string, unknown>) => { logs.push([event, data]); } });
+    const bridge = createSeatMailBusBridge({ bus, now: () => at });
+    return { bus, bridge, logs, advance: (ms: number) => { at += ms; }, now: () => at };
+  }
+
+  test('1) 우편 도착 → bus enqueue(dedupeKey) → take()가 턴 시작과 1회 종단 → settle 영수', () => {
+    const { bus, bridge, logs } = busFixture();
+    bridge.arrive({ msgId: 501, text: 'TC: 칸', urgent: false }); // 우편 도착 → bus
+    expect(bus.pending().map((event) => event.dedupeKey)).toEqual(['mail:501']); // dedupeKey 로 enqueue
+    expect(logs.find(([name]) => name === 'turn-life:event-queued')?.[1]).toMatchObject({ eventId: 'mail-501' });
+    bridge.turnStarted([501]); // 자리 턴 시작 → take()
+    expect(bus.pending()).toEqual([]); // in-flight 로 이동
+    expect(logs.filter(([name]) => name === 'turn-life:event-dequeued')).toHaveLength(1); // take 는 종단 1회
+    bridge.turnEnded('responded'); // 턴 종료 → settle
+    const acked = logs.filter(([name]) => name === 'turn-life:event-acked');
+    expect(acked).toHaveLength(1);
+    expect(acked[0][1]).toMatchObject({ eventId: 'mail-501', outcome: 'responded' }); // ack 영수
+    bridge.turnStarted([501]); // 같은 우편이 다시 턴을 열지 않는다
+    expect(bus.pending()).toEqual([]);
+    expect(logs.filter(([name]) => name === 'turn-life:event-dequeued')).toHaveLength(1); // 종단은 1회로 닫힘
+  });
+
+  test('동시 도착 2건 · 중복 도착: dedupe 로 1건, 다른 턴의 우편은 bus 로 돌아간다', () => {
+    const { bus, bridge } = busFixture();
+    bridge.arrive({ msgId: 502, text: 'a', urgent: false });
+    bridge.arrive({ msgId: 502, text: 'a', urgent: false }); // 같은 msgId 재도착
+    expect(bus.pending()).toHaveLength(1); // dedupe
+    bridge.arrive({ msgId: 999, text: '다른 턴 우편', urgent: false }); // 동시 도착한 다른 우편
+    bridge.turnStarted([502]); // 502 의 턴이 시작 — 999 는 이 턴의 것이 아니다
+    expect(bus.pending().map((event) => event.dedupeKey)).toEqual(['mail:999']); // 돌려보냄, 잃지 않는다
+    bridge.turnEnded('responded');
+    expect(bus.pending().map((event) => event.dedupeKey)).toEqual(['mail:999']); // 여전히 대기 — 502 턴이 건드리지 않음
+  });
+
+  test('2)+3) 동시 도착 2건의 정렬: queue deliveryOrder 한 곳이 결정 — bus 는 재판단하지 않는다', () => {
+    const { bus, bridge } = busFixture();
+    const queue = createNextTuiQueue({ now: () => 10_000 }); // 실제 queue — 유일한 정렬 경로
+    bridge.arrive({ msgId: 601, text: '보통 우편', urgent: false }); // 먼저 도착
+    bridge.arrive({ msgId: 602, text: '긴급 우편', urgent: true }); // 나중 도착, 기존 등급상 우선
+    queue.enqueueNotice('보통 우편', 'seat-mail', { msgId: 601, occurredAt: 10_000 });
+    queue.enqueueNotice('긴급 우편', 'seat-mail', { msgId: 602, occurredAt: 10_000, urgent: true });
+    const first = queue.dequeue(); // 기존 등급 그대로: urgent 우편이 먼저
+    if (first.kind !== 'submit') throw new Error(`expected submit, got ${first.kind}`);
+    expect([first.msgId, first.text]).toEqual([602, '긴급 우편']);
+    bridge.turnStarted([first.msgId!]); // queue 가 고른 턴만 take
+    expect(bus.pending().map((event) => event.dedupeKey)).toEqual(['mail:601']); // 안 뽑힌 우편은 bus 에 대기
+    bridge.turnEnded('responded');
+    const second = queue.dequeue();
+    if (second.kind !== 'submit') throw new Error(`expected submit, got ${second.kind}`);
+    expect([second.msgId, second.text]).toEqual([601, '보통 우편']);
+    bridge.turnStarted([601]);
+    expect(bus.pending()).toEqual([]);
+    bridge.turnEnded('responded');
+  });
+
+  test('4) 처리 실패 → ack(back-off): 우편은 bus 에서 백오프 뒤 다시 take 된다 (HEAD fc0c3cb 정책과 자연 연결)', () => {
+    const { bus, bridge, logs, advance } = busFixture();
+    bridge.arrive({ msgId: 701, text: 'x', urgent: false });
+    bridge.turnStarted([701]);
+    bridge.turnEnded('failed'); // 자리 턴 실패
+    const acked = logs.filter(([name]) => name === 'turn-life:event-acked');
+    expect(acked[acked.length - 1][1]).toMatchObject({ eventId: 'mail-701', outcome: 'failed' });
+    expect(bus.pending()).toEqual([]); // 즉시 재주입 아님 — 백오프
+    advance(600_000);
+    expect(bus.pending().map((event) => event.id)).toEqual(['mail-701']); // 백오프 지나면 다시 대기
+    bridge.turnStarted([701]); // 재시도 턴이 다시 take
+    expect(bus.pending()).toEqual([]);
+    bridge.turnEnded('responded');
+    expect(logs.filter(([name]) => name === 'turn-life:event-acked')).toHaveLength(2); // failed → responded 2회 ack 관측
   });
 });

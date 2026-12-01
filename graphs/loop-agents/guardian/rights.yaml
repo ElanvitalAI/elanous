@@ -1,0 +1,40 @@
+# 수호자 · 행동권 프로필 (STATE-CONVERGE · 대표 12-01 10:2x «수호자는 행동권이 굉장히 넓어야 한다 · 조율자만큼의 권한 · 더더욱 넓게»).
+# S: 손발 = agent.yaml actions 고정 목록(허용 목록) → 목록 밖은 전부 OP 카드 → OP 신호 폭주.
+# C: 허용 목록은 PR 없이 못 넓힌다 — 수호자는 «할 수 있는 일» 보다 «못 하는 일» 이 훨씬 적다.
+# Q: 무엇을 사람에게 남기나?
+# A: 기본 허용 · 거부만 좁게(돈 · 보안 · 비가역). 거부에 걸린 변경은 실행하지 않고 그 범주의 결정자에게 카드 한 장.
+#    규칙 = 변경 한 줄(fixText: run 의 argv · file-env 파일·변수=값 · launchctl · plist 키=값)에 대한 정규식(대소문자 무시).
+#    같은 꼴은 다른 루프 에이전트 플러그인도 쓴다(kind state-converge · rights: <자기 파일>).
+# VM-BUDGET-MONTHLY-CAP (0.4.3 P0): monthly VM spend cap policy (3,000,000 KRW · 80% OP card · 100% 대표/OP card)
+vm_budget: graphs/policies/vm-budget.yaml
+rights:
+  default: allow
+  allows:   # 기술(記述)용 — 거부에 안 걸리면 전부 된다
+    - 연방 전 호스트(els/hosts.json · VM 포함) ssh 명령 실행
+    - 설정 파일 · 환경 변수 · launchd · crontab 수정 (백업 자동 · 원장)
+    - 서비스(els 서버 포함) 재기동 — 정비 창 또는 손 턴 경계 gate 뒤
+    - codex/agy 미러 · 임대
+    - 손 탭 열기 · 닫기 · 재배치
+    - VM 켜기 · 끄기 (예산 안)
+    - 큐 · 사건 처분
+  deny:
+    money:
+      to: OP   # OP 가 대표 에 올린다 (예산 상한 · 새 공급자)
+      rules:
+        - { re: 'compute\s+instances\s+create|ec2\s+run-instances|machine-type|instance-type', why: 새 VM 생성·사양 변경 = 예산 }
+        - { re: '\b(budget|spend|credit)[-_ ]?(cap|limit|max)\b', why: 예산 상한 변경 }
+        - { re: '\b(provider|providers)\s+(add|connect|enable)\b|billing|purchase|topup|top-up', why: 새 공급자·결제 }
+    security:
+      to: OP
+      rules:
+        - { re: '(^|[\s;|&])sudo\b|\bsu\s+-|chmod\s+(-R\s+)?[0-7]?[0-7][0-7]7\b|chmod\s+\S*o\+w|chown\s+root|visudo|/etc/sudoers', why: 권한 상승 }
+        - { re: '(TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY)\w*\s*=', why: 비밀 값을 설정·환경에 쓴다(노출) }
+        - { re: 'auth\.json|\.ssh/id_|id_ed25519|security\s+find-(generic|internet)-password|refresh_token', why: 비밀 파일·토큰 읽기·이동 }
+        - { re: 'authorized_keys|sshd_config|ufw\s|pfctl|tailscale\s+(up|logout|down)', why: 접근 경로 변경 }
+    irreversible:
+      to: OP
+      rules:
+        - { re: '\brm\s+(-[a-z]*[rf]|--recursive|--force)|\bshred\b|\btruncate\b|DROP\s+(TABLE|DATABASE)|\bdelete\s+from\b|instances\s+delete|terminate-instances', why: 데이터 삭제 }
+        - { re: 'push\s+.*(--force|-f\b|--mirror|\+refs)|reset\s+--hard|branch\s+-D', why: force push · 이력 파괴 }
+        - { re: '\bpr\s+merge\b|\bmerge\b.*--admin|pr\s+land', why: merge·착지 (판정국·기차 몫) }
+        - { re: '\bpkill\b|\bkillall\b|kill\s+-9\s+-1', why: pkill (정확 PID kill 만) }

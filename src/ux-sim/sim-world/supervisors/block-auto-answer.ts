@@ -9,7 +9,7 @@
 //      · a block on TC (not a steward recipient) → waits · the hand's answer mail per answered block, once (idempotent key)
 //   T2 answer row — OP answers by changing the cell (cell-touch) → the block view persists a row · the hand changes the
 //      cell again → the block is STILL answered (the 11-29 20:2x loss) · control: a block nobody answered stays blocked
-//   T3 trust — every shipped system sender (BLOCK-CLOCK · JUDGE-BUTLER · HAND-STEWARD · LAND-GRAPH · ORCHESTRATOR · GUARDIAN ·
+//   T3 trust — every shipped system sender (BLOCK-CLOCK · JUDGE-BUTLER · DSP ⊕ its old address · LAND-GRAPH · ORCHESTRATOR · GUARDIAN ·
 //      FED-SNAPSHOT · STEWARD-MAIL) derived from the declarations → trusted «system-sender» · an undeclared address →
 //      «unknown-sender» · a person posting as BLOCK-CLOCK (origin human) → «external-origin» · not via the ledger → untrusted
 //   T4 digest — 12 clock notices + 2 climbs to OP in one sweep → ONE mail (literal head) · the same window again → the same
@@ -118,7 +118,9 @@ function persistScene(seed: number, root: string): SimWorldScenarioOutcome | Rec
 function trustScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
   const sys = deriveSystemSenders(policy.systemSenders);
   const seats = new Set(['OP', 'TC', 'JUD']);
-  for (const s of ['BLOCK-CLOCK', 'JUDGE-BUTLER', 'HAND-STEWARD', 'LAND-GRAPH', 'ORCHESTRATOR', 'GUARDIAN', 'FED-SNAPSHOT', 'COS', 'STEWARD-MAIL']) { // COS = the chief of staff · STEWARD-MAIL = its old address (identity.voices)
+  // COS = the chief of staff · STEWARD-MAIL = its old address (identity.voices) · HAND-STEWARD = DSP's old address — no agent.yaml
+  // names it any more: its old rows stay system mail through the mail-door alias table (kit/mail-door addresses.yaml · DSP-RENAME)
+  for (const s of ['BLOCK-CLOCK', 'JUDGE-BUTLER', 'DSP', 'HAND-STEWARD', 'LAND-GRAPH', 'ORCHESTRATOR', 'GUARDIAN', 'FED-SNAPSHOT', 'COS', 'STEWARD-MAIL']) {
     const t = decideSeatMailTrust({ from: s, viaLedger: true }, seats, sys);
     if (!t.trusted || t.reason !== 'system-sender') return fail('trust-system', `seed ${seed} ${s}: ${JSON.stringify(t)}`);
   }

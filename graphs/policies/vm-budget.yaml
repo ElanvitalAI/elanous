@@ -1,0 +1,17 @@
+# VM-BUDGET-MONTHLY-CAP (0.4.3 P0 · GUARDIAN)
+# Single policy source of truth for Guardian's within-budget VM start judgment.
+# Rule:
+#   monthly_accumulated_krw (from alloc ledger) + vm_hourly_rate * planned_hours <= monthly_cap_krw
+#     -> allowed under Guardian action rights (VM 켜기 · 예산 안)
+#   projected > warn_ratio (80% = 2,400,000 KRW) -> raise OP warning card
+#   projected > crown_ratio (100% = 3,000,000 KRW) -> deny start + raise OP / CEO (대표) decision card
+schema: vm-budget/1
+currency: KRW
+monthly_cap_krw: 3000000
+warn_ratio: 0.8
+crown_ratio: 1.0
+krw_per_usd: 1400
+default_planned_hours: 4
+warn_card_to: OP
+over_cap_card_to: OP
+over_cap_crown_to: CEO

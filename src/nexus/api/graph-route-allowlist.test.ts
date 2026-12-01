@@ -16,42 +16,18 @@ function graphFile(id: string, path: string, auth?: string): string {
   return file;
 }
 
-test('only an active exact graph route with its own auth crosses the bearer gate', async () => {
+test('TRIGGER-WEBHOOK-ONE-DOOR: webhook-router graph path is retired and never bypasses the bearer gate', async () => {
   const source = createWebhookSource();
-  source.subscribeGraph(graphFile('secured', '/hooks/secured', 'graph-token'), async () => ({ ok: true, runId: 'graph-run' }));
-  source.subscribeGraph(graphFile('open', '/hooks/open'), async () => ({ ok: true, runId: 'open-run' }));
-  source.subscribeGraph(graphFile('empty', '/hooks/empty', ''), async () => ({ ok: true, runId: 'empty-run' }));
-  const daemon = { isSelfVerifiedGraphWebhookRoute: source.isSelfVerifiedGraphRoute };
-  const allowed = (method: string, path: string) => isSelfVerifiedGraphWebhookRequest(method, path, daemon);
-  expect(allowed('POST', '/v1/workflows/webhooks/hooks/secured')).toBe(false);
+  expect(() => source.subscribeGraph(graphFile('secured', '/hooks/secured', 'graph-token'), async () => ({ ok: true, runId: 'graph-run' })))
+    .toThrow(/TRIGGER-WEBHOOK-ONE-DOOR/);
   await source.start();
-  expect(allowed('POST', '/v1/workflows/webhooks/hooks/secured')).toBe(true);
-  expect(allowed('GET', '/v1/workflows/webhooks/hooks/secured')).toBe(false);
-  expect(allowed('POST', '/v1/workflows/webhooks/hooks/secured/extra')).toBe(false);
-  expect(allowed('POST', '/v1/workflows/webhooks/hooks/open')).toBe(false);
-  expect(allowed('POST', '/v1/workflows/webhooks/hooks/empty')).toBe(false);
-  expect(allowed('POST', '/v1/graph-plugins/secured/run')).toBe(false);
-  expect((await source.dispatch({ method: 'POST', path: '/hooks/secured', body: '{}', headers: {} }))?.status).toBe(401);
-  expect((await source.dispatch({ method: 'POST', path: '/hooks/secured', body: '{}',
-    headers: { authorization: 'Bearer graph-token' } }))?.status).toBe(202);
+  expect(source.isSelfVerifiedGraphRoute('POST', '/hooks/secured')).toBe(false);
+  expect(isSelfVerifiedGraphWebhookRequest('POST', '/v1/workflows/webhooks/hooks/secured', {
+    isSelfVerifiedGraphWebhookRoute: () => true,
+  })).toBe(false);
+  expect(isSelfVerifiedGraphWebhookRequest('POST', '/v1/workflows/webhooks/hooks/secured', {
+    isSelfVerifiedGraphWebhookRoute: source.isSelfVerifiedGraphRoute,
+  })).toBe(false);
+  expect((await source.dispatch({ method: 'POST', path: '/hooks/secured', body: '{}', headers: { authorization: 'Bearer graph-token' } }))?.status).toBe(404);
   await source.stop();
-  expect(allowed('POST', '/v1/workflows/webhooks/hooks/secured')).toBe(false);
-});
-
-test('colliding graph routes never acquire a self-verified gate exemption', async () => {
-  const source = createWebhookSource();
-  source.subscribeGraph(graphFile('one', '/hooks/shared', 'one'), async () => ({ ok: true, runId: 'one' }));
-  await source.start();
-  expect(source.isSelfVerifiedGraphRoute('POST', '/hooks/shared')).toBe(true);
-  source.subscribeGraph(graphFile('two', '/hooks/shared', 'two'), async () => ({ ok: true, runId: 'two' }));
-  expect(source.isSelfVerifiedGraphRoute('POST', '/hooks/shared')).toBe(false);
-  await source.stop();
-
-  const bootCollision = createWebhookSource();
-  bootCollision.subscribeGraph(graphFile('three', '/hooks/shared', 'three'), async () => ({ ok: true, runId: 'three' }));
-  bootCollision.subscribeGraph(graphFile('four', '/hooks/shared', 'four'), async () => ({ ok: true, runId: 'four' }));
-  await bootCollision.start();
-  expect(bootCollision.collisions()).toEqual([{ method: 'POST', path: '/hooks/shared' }]);
-  expect(bootCollision.isSelfVerifiedGraphRoute('POST', '/hooks/shared')).toBe(false);
-  await bootCollision.stop();
 });

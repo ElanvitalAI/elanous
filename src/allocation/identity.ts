@@ -11,6 +11,7 @@ import { validAllocId } from './alloc-events.js';
 
 const SEAT_ID = /^[A-Z][A-Z0-9_-]{0,63}$/;
 const SEAT_IN_PATH = /(?:^|\/)seats\/([A-Za-z][A-Za-z0-9_-]{0,63})(?=\/|$)/g;
+const SEAT_STATE_IN_PATH = /(?:^|\/)seat-state\/([A-Za-z][A-Za-z0-9_-]{0,63})(?=\/|$)/g;
 const clean = (v: string | undefined) => (v ?? '').trim();
 
 /** The process environment as identity reads it (process.env fits; tests pass a plain object). */
@@ -27,7 +28,10 @@ function seatLink(env: AllocEnv, cwd: string): AllocIdentityLink | null {
   const childPane = !!clean(env.ELANOUS_ELS_PARENT_PANE);
   return (clean(env.ELANOUS_TRACK) ? pick(clean(env.ELANOUS_TRACK), 'env:ELANOUS_TRACK') : null)
     ?? (clean(env.ELANOUS_SEAT) ? pick(clean(env.ELANOUS_SEAT), 'env:ELANOUS_SEAT') : null)
+    ?? (clean(env.ELANOUS_SEAT_ID) ? pick(clean(env.ELANOUS_SEAT_ID), 'env:ELANOUS_SEAT_ID') : null)
+    ?? (clean(env.ELANOUS_ACTOR) ? pick(clean(env.ELANOUS_ACTOR), 'env:ELANOUS_ACTOR') : null)
     ?? (() => { if (childPane) return null; const m = [...cwd.matchAll(SEAT_IN_PATH)].at(-1)?.[1]; return m ? pick(m, 'cwd:seats') : null; })()
+    ?? (() => { if (childPane) return null; const m = [...cwd.matchAll(SEAT_STATE_IN_PATH)].at(-1)?.[1]; return m ? pick(m, 'cwd:seat-state') : null; })()
     ?? (clean(env.COORD_ID) ? pick(clean(env.COORD_ID), 'env:COORD_ID') : null);
 }
 
@@ -40,8 +44,11 @@ function link(kind: AllocIdentityLink['kind'], raw: string | undefined, source: 
 export function resolveCallerIdentity(env: AllocEnv = process.env, cwd: string = process.cwd()): AllocIdentity {
   const chain = [
     seatLink(env, cwd),
-    link('loop-agent', env.ELANOUS_LOOP_ID, 'env:ELANOUS_LOOP_ID') ?? link('loop-agent', env.ELANOUS_LOOP_NAME, 'env:ELANOUS_LOOP_NAME'),
-    link('graph-run', env.ELANOUS_GRAPH_RUN_ID, 'env:ELANOUS_GRAPH_RUN_ID'),
+    link('loop-agent', env.ELANOUS_LOOP_ID, 'env:ELANOUS_LOOP_ID')
+      ?? link('loop-agent', env.ELANOUS_LOOP_NAME, 'env:ELANOUS_LOOP_NAME')
+      ?? link('loop-agent', env.ELANOUS_AGENT_ID, 'env:ELANOUS_AGENT_ID'),
+    link('graph-run', env.ELANOUS_GRAPH_RUN_ID, 'env:ELANOUS_GRAPH_RUN_ID')
+      ?? link('graph-run', env.ELANOUS_RUN_ID, 'env:ELANOUS_RUN_ID'),
     link('capsule', env.ELANOUS_PARENT_RUN_ID, 'env:ELANOUS_PARENT_RUN_ID'),
     link('ta-card', env.ELANOUS_TASK_CARD_ID, 'env:ELANOUS_TASK_CARD_ID'),
   ].filter((l): l is AllocIdentityLink => l !== null);

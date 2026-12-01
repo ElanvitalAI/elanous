@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MSG-THREAD-AUTO": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MSG-THREAD-AUTO (this PR)",
+      "reason": "Structured-field automatic thread binding (same counterparty, overlapping cell:/pr: ref, within policy window_ms, zero body regex) binds 10/10 new-mail replies with 0 unrelated false bindings across 5 seeds on legacy+graph engines"
+    }
+  }
+}

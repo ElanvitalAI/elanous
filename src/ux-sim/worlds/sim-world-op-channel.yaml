@@ -13,3 +13,5 @@ scenarios:
   - { id: OP-PLAN-LIMIT, module: src/ux-sim/sim-world/op-channel/plan-limit.ts }
   - { id: OP-QUEUE-RESET, module: src/ux-sim/sim-world/op-channel/queue-reset.ts }
   - { id: OP-UPWARD-MAIL, module: src/ux-sim/sim-world/op-channel/upward-mail.ts }
+  - { id: OP-BUS-QOS-LANES, module: src/ux-sim/sim-world/op-channel/bus-qos.ts }
+  - { id: OP-SIGNAL-OWNER-BATCH, module: src/ux-sim/sim-world/op-channel/signal-owner-batch.ts }

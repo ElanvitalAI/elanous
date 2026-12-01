@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SITUATION-GRAPH-SYNTHESIS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SITUATION-GRAPH-SYNTHESIS",
+      "reason": "Unseen event cluster opens 1 ephemeral investigation graph instance, enforces 0 budget overruns, and leaves only immutable ledger receipts after TTL expiry"
+    }
+  }
+}

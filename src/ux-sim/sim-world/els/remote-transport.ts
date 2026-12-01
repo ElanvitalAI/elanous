@@ -103,7 +103,7 @@ const seatlessMigrate: SimWorldScenario = {
 
 const failIncident: SimWorldScenario = {
   id: 'E-REMOTE-FAIL-INCIDENT',
-  title: 'a failed remote host raises one guardian incident (merged on re-run) and the run that updates it resolves the key',
+  title: 'a failed remote host raises one update-all incident owned by RELEASE-ROCKET (liaison map) (merged on re-run) and the run that updates it resolves the key',
   async run(ctx) {
     const io = simIncidentIo(ctx.universeRoot);
     const door = { raise: (input: Parameters<typeof raise>[1], now: Date) => raise(io, input, now), resolve: (key: string, m: { by: string; why: string }, now: Date) => resolve(io, key, m, now) };
@@ -132,9 +132,9 @@ const failIncident: SimWorldScenario = {
     lines.push(...recordRemoteUpdateIncidents(healed.rows, door, new Date(t += 60_000)));
     const after = readIncidents(io).filter(i => i.key === key);
     ctx.recorder.event('els-remote-fail-incident', { failures, lines, open: open.length, owner: open[0]?.owner ?? null, after: after.map(i => i.state) });
-    const ok = open.length === 1 && open[0]?.owner === 'GUARDIAN' && healed.ok && after.length >= 1 && after.every(i => i.state === 'resolved')
+    const ok = open.length === 1 && open[0]?.owner === 'RELEASE-ROCKET' && healed.ok && after.length >= 1 && after.every(i => i.state === 'resolved')
       && lines.filter(l => l.endsWith('resolved')).length === 1;
-    return ok ? { ok: true } : { ok: false, reason: 'remote host failure not owned as one guardian incident, or not resolved on update', diff: JSON.stringify({ lines, open, after }) };
+    return ok ? { ok: true } : { ok: false, reason: 'remote host failure not owned as one RELEASE-ROCKET incident, or not resolved on update', diff: JSON.stringify({ lines, open, after }) };
   },
 };
 

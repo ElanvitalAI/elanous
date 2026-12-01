@@ -3,6 +3,9 @@
 // the trigger's goal · the land graph reads it as its slot count and ratchet host order) → live stage: one incident per
 // dropped lane host ⊕ one incident per silent stage (STAGE-SLOTS-AUTO). Any other stage (a manual run): the snapshot only. Prints one outcome JSON line for the graph runner.
 import { existsSync, readFileSync } from 'node:fs';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { expireFast } from './fast.js';
+import { stageWaitP50Map } from './index.js';
 import { measureStageSlots, raiseLaneIncidents, raiseSilenceIncidents, recordAllocatorSignals, writeStageSlotsSnapshot } from './live.js';
 
 function stageOf(): string {
@@ -17,12 +20,25 @@ function stageOf(): string {
 export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
   // Live: the allocator's own rows first (a carried land row while the land tick is busy · the review row it measures itself).
   const signals = stage === 'live' ? recordAllocatorSignals() : [];
+  // THROUGHPUT-FAST-MODE: a window past its end closes here (one `expired` ledger row) before the measure reads it.
+  if (stage === 'live') { try { const x = expireFast(elanousStateRoot(), new Date()); if (x) signals.push(x); } catch { /* the window check never stops the tick */ } }
   const m = measureStageSlots();
   const actions = stage === 'live' ? [...signals, ...raiseLaneIncidents(m), ...raiseSilenceIncidents(m.snapshot)] : [];
   const wrote = writeStageSlotsSnapshot({ ...m.snapshot, stage, actions });
   const land = m.snapshot.stages.land as { cap?: number; blocked?: string | null } | undefined;
+  const test = m.snapshot.stages.test as { cap?: number; blocked?: string | null } | undefined;
+  const impl = m.snapshot.stages.impl as { cap?: number; blocked?: string | null } | undefined;
   const review = m.snapshot.stages.review as { cap?: number; blocked?: string | null } | undefined;
-  return { outcome: wrote ? 'ok' : 'fail', stage, line: m.snapshot.line, landCap: land?.cap ?? null, blocked: land?.blocked ?? null, reviewCap: review?.cap ?? null, reviewBlocked: review?.blocked ?? null, open: m.open, dropped: m.dropped.length, actions };
+  const release = m.snapshot.stages.release as { cap?: number; blocked?: string | null } | undefined;
+  return {
+    outcome: wrote ? 'ok' : 'fail', stage, line: m.snapshot.line,
+    landCap: land?.cap ?? null, blocked: land?.blocked ?? null,
+    testCap: test?.cap ?? null, implCap: impl?.cap ?? null,
+    reviewCap: review?.cap ?? null, reviewBlocked: review?.blocked ?? null,
+    releaseCap: release?.cap ?? null,
+    waitP50: stageWaitP50Map(m.snapshot),
+    open: m.open, dropped: m.dropped.length, actions,
+  };
 }
 
 if (import.meta.main) {

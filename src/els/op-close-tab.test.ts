@@ -6,7 +6,9 @@ import { createConnection, createServer, type Server, type Socket } from 'node:n
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { ElsPty } from './core.js';
-import { runElsControl } from './els-control-tool.js';
+import type { ConfirmChannel } from '../hitl/confirm.js';
+import { dispatchElsControl, runElsControl } from './els-control-tool.js';
+import { elsControlRuntime } from '../tool-runtime/els-control-runtime.js';
 import { authorizeRequest, closeTabAuditLine, PaneRegistry, resolveTabCloseScope, type ServerRole } from './server-auth.js';
 import { elsSocketPath, startElsServer } from './server.js';
 
@@ -68,7 +70,7 @@ describe('server socket: OP closes a seat tab, logged', () => {
     socket.on('error', reject);
   });
 
-  test('OP (registered owner) closes a non-OP tab unconfirmed → closed + els.close line; its own tab is refused', async () => {
+  test('OP (registered owner) refuses unconfirmed scratch tab, closes it with confirmed:true + els.close line; its own tab is refused unconfirmed', async () => {
     const root = tempDir('els-op-close-');
     const killed: string[] = [];
     let n = 0;
@@ -79,20 +81,26 @@ describe('server socket: OP closes a seat tab, logged', () => {
     if ('exitCode' in started) throw new Error(started.message);
     cleanups.push(() => started.close());
     const ownerAuth = { op: 'auth', token: readFileSync(join(root, 'els', 'owner-token'), 'utf8').trim() };
-    // A seat tab made by a no-credential caller (hand role, no seat) and the OP's own tab made by the OP.
+    // A seat-less tab made by a no-credential caller and the OP's own tab made by the OP.
     const seatTab = JSON.parse((await askRaw(root, { op: 'new', ws: 'W', cwd: '/w', command: ['sh'], title: 'JUD-A' })).message) as { pane: string };
     expect((await askRaw(root, { op: 'seat-set', seat: 'OP' }, ownerAuth)).exitCode).toBe(0);
     const opTab = JSON.parse((await askRaw(root, { op: 'new', ws: 'W', cwd: '/w', command: ['sh'], title: 'OP' }, ownerAuth)).message) as { pane: string };
     const listed = JSON.parse((await askRaw(root, { op: 'ls' })).message) as { panes: Array<{ pane: string; tab: string }> };
     const tabOf = (pane: string): string => listed.panes.find((row) => row.pane === pane)!.tab;
 
-    const closed = await askRaw(root, { op: 'close-tab', tab: tabOf(seatTab.pane) }, ownerAuth);
+    // ELS-HERDR-CLI-PARITY ② (#39999): a seat-less tab is refused unconfirmed even by the OP owner.
+    const unconfirmed = await askRaw(root, { op: 'close-tab', tab: tabOf(seatTab.pane) }, ownerAuth);
+    expect(unconfirmed.exitCode).toBe(1);
+    expect(unconfirmed.message).toBe("els: close-tab denied — a tab no seat owns closes only with confirm:true (a person's confirmation)");
+    expect(killed).toEqual([]);
+
+    const closed = await askRaw(root, { op: 'close-tab', tab: tabOf(seatTab.pane), confirmed: true }, ownerAuth);
     expect(closed.exitCode, closed.message).toBe(0);
     expect(killed).toEqual(['JUD-A']);
     const audit = readFileSync(join(root, 'els', 'control-audit.jsonl'), 'utf8').split('\n').filter(Boolean).map((row) => JSON.parse(row) as Record<string, unknown>);
     const closeLine = audit.find((row) => row.event === 'els.close')!;
     expect({ principal: closeLine.principal, tab: closeLine.tab, label: closeLine.label, panes: closeLine.panes, confirmed: closeLine.confirmed })
-      .toEqual({ principal: 'els-pane:server-owner(OP)', tab: tabOf(seatTab.pane), label: 'JUD-A', panes: 1, confirmed: false });
+      .toEqual({ principal: 'els-pane:server-owner(OP)', tab: tabOf(seatTab.pane), label: 'JUD-A', panes: 1, confirmed: true });
 
     const refused = await askRaw(root, { op: 'close-tab', tab: tabOf(opTab.pane) }, ownerAuth);
     expect(refused.exitCode).toBe(1);
@@ -167,5 +175,121 @@ describe('ElsControl tool: close', () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.code).toBe('op-tab');
     expect(fake.received).toEqual([]);
+  });
+
+  test('OP caller closing the OP tab itself succeeds only with explicit human confirmation', async () => {
+    const dir = tempDir('elsctl-op-self-confirm-');
+    const fake = await fakeEls(dir);
+    const denied = await runElsControl(
+      { action: 'close', pane: 'p-op', confirm: true },
+      { socketPath: join(dir, 's.sock'), stateDir: dir, seat: { name: 'OP' }, ask: async () => false },
+    );
+    expect(denied.ok).toBe(false);
+    expect(denied.code).toBe('op-tab');
+    expect(fake.received).toEqual([]);
+
+    const approved = await runElsControl(
+      { action: 'close', pane: 'p-op', confirm: true },
+      { socketPath: join(dir, 's.sock'), stateDir: dir, seat: { name: 'OP' }, ask: async () => true },
+    );
+    expect(approved.ok).toBe(true);
+    expect(fake.received).toEqual([{ op: 'close-tab', tab: 't-op', confirmed: true }]);
+  });
+});
+
+describe('ELS-CLOSE-CONFIRM-TOOL: isolated server simulation (unconfirmed deny · human-confirmed exact tab close · sibling preserved · audit)', () => {
+  const askRaw = (root: string, request: object, authLine?: object): Promise<{ exitCode: number; message: string }> => new Promise((resolve, reject) => {
+    const socket = createConnection(elsSocketPath(root));
+    let data = '';
+    socket.on('connect', () => { if (authLine) socket.write(`${JSON.stringify(authLine)}\n`); socket.write(`${JSON.stringify(request)}\n`); });
+    socket.on('data', (chunk) => { data += chunk.toString(); });
+    socket.on('end', () => resolve(JSON.parse(data.split('\n').filter(Boolean).pop()!) as { exitCode: number; message: string }));
+    socket.on('error', reject);
+  });
+
+  test('unconfirmed close denied · human-confirmed close kills only exact target tab · preserves sibling tab · audits both door and server', async () => {
+    const root = tempDir('els-close-confirm-sim-');
+    const killed: string[] = [];
+    let n = 0;
+    let callerPane = 'p-caller';
+    const started = await startElsServer({
+      stateRoot: root,
+      seatLookup: async () => ({ seat: 'HAND-22', pane: callerPane, workspace: 'W' }),
+      spawn: (_command, _cwd, title): ElsPty => {
+        const id = `pty_${n++}`;
+        return { id, isAlive: () => true, write: () => {}, renderScreen: async () => '', onExit: () => {}, kill: () => { killed.push(String(title)); } };
+      },
+    });
+    if ('exitCode' in started) throw new Error(started.message);
+    cleanups.push(() => started.close());
+
+    const target = JSON.parse((await askRaw(root, { op: 'new', ws: 'W', cwd: '/w', command: ['sh'], title: 'TARGET-TAB' })).message) as { pane: string };
+    const keep = JSON.parse((await askRaw(root, { op: 'new', ws: 'W', cwd: '/w', command: ['sh'], title: 'KEEP-TAB' })).message) as { pane: string };
+    callerPane = keep.pane;
+    const listedBefore = JSON.parse((await askRaw(root, { op: 'ls' })).message) as { workspaces: Array<{ id: string }>; panes: Array<{ pane: string; tab: string }> };
+    const targetTab = listedBefore.panes.find((row) => row.pane === target.pane)!.tab;
+    const keepTab = listedBefore.panes.find((row) => row.pane === keep.pane)!.tab;
+    const workspaceId = listedBefore.workspaces[0]!.id;
+    writeFileSync(join(root, 'els', 'control-allow.json'), JSON.stringify({
+      version: 1,
+      rules: [{ principal: 'eln:tool', seat: 'HAND-22', workspace: workspaceId, pane: '*', actions: ['close'] }],
+    }));
+
+    const prevSocket = process.env.ELANOUS_ELS_SOCKET;
+    const prevTrack = process.env.ELANOUS_TRACK;
+    const prevSeat = process.env.ELANOUS_SEAT;
+    const prevPaneToken = process.env.ELANOUS_ELS_PANE_TOKEN;
+    const prevOwnerToken = process.env.ELANOUS_ELS_OWNER_TOKEN;
+    const prevPane = process.env.ELANOUS_ELS_PANE;
+    try {
+      process.env.ELANOUS_ELS_SOCKET = elsSocketPath(root);
+      process.env.ELANOUS_SEAT = 'HAND-22';
+      delete process.env.ELANOUS_TRACK;
+      delete process.env.ELANOUS_ELS_PANE_TOKEN;
+      delete process.env.ELANOUS_ELS_OWNER_TOKEN;
+      delete process.env.ELANOUS_ELS_PANE;
+
+      const prompts: string[] = [];
+      const channel = (answer: boolean): ConfirmChannel => ({
+        name: 'terminal',
+        request: async (req) => { prompts.push(req.prompt); return answer; },
+        cancel: () => {},
+      });
+
+      // 1. Unconfirmed close is denied without prompting and kills nothing.
+      const deniedUnconfirmed = JSON.parse(await dispatchElsControl({ action: 'close', pane: target.pane, kind: 'tab' }, { confirmChannels: [channel(true)] })) as { allowed: boolean; ok: boolean; reason?: string };
+      expect(deniedUnconfirmed).toMatchObject({ allowed: false, ok: false, reason: 'close needs confirm:true (human confirmation)' });
+      expect(prompts).toEqual([]);
+      expect(killed).toEqual([]);
+
+      // 2. Human decline refuses close and kills nothing.
+      const declined = JSON.parse((await elsControlRuntime.run({ action: 'close', pane: target.pane, kind: 'tab', confirm: true }, { surface: 'dashboard', confirmChannels: [channel(false)] })).output) as { allowed: boolean; ok: boolean; reason?: string };
+      expect(declined).toMatchObject({ allowed: false, ok: false, reason: 'close needs confirm:true (human confirmation)' });
+      expect(prompts).toHaveLength(1);
+      expect(killed).toEqual([]);
+
+      // 3. Explicit human approval closes only TARGET-TAB and preserves KEEP-TAB.
+      const approved = JSON.parse((await elsControlRuntime.run({ action: 'close', pane: target.pane, kind: 'tab', confirm: true }, { surface: 'dashboard', confirmChannels: [channel(true)] })).output) as { allowed: boolean; ok: boolean; exitCode: number };
+      expect(approved).toMatchObject({ allowed: true, ok: true, exitCode: 0 });
+      expect(prompts).toHaveLength(2);
+      expect(killed).toEqual(['TARGET-TAB']);
+
+      const listedAfter = JSON.parse((await askRaw(root, { op: 'ls' })).message) as { tabs: Array<{ id: string }>; panes: Array<{ pane: string; tab: string }> };
+      expect(listedAfter.tabs.some((t) => t.id === targetTab)).toBe(false);
+      expect(listedAfter.tabs.some((t) => t.id === keepTab)).toBe(true);
+      expect(listedAfter.panes.some((p) => p.pane === keep.pane)).toBe(true);
+
+      const audit = readFileSync(join(root, 'els', 'control-audit.jsonl'), 'utf8').trim().split('\n').map((row) => JSON.parse(row) as Record<string, unknown>);
+      expect(audit.some((row) => row.action === 'close' && row.tab === targetTab && row.confirmed === false && row.result === 'denied')).toBe(true);
+      expect(audit.some((row) => row.action === 'close' && row.tab === targetTab && row.confirmed === true && row.result === 'executed')).toBe(true);
+      expect(audit.some((row) => row.event === 'els.close' && row.tab === targetTab && row.confirmed === true && row.result === 'allowed')).toBe(true);
+    } finally {
+      if (prevSocket === undefined) delete process.env.ELANOUS_ELS_SOCKET; else process.env.ELANOUS_ELS_SOCKET = prevSocket;
+      if (prevTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prevTrack;
+      if (prevSeat === undefined) delete process.env.ELANOUS_SEAT; else process.env.ELANOUS_SEAT = prevSeat;
+      if (prevPaneToken === undefined) delete process.env.ELANOUS_ELS_PANE_TOKEN; else process.env.ELANOUS_ELS_PANE_TOKEN = prevPaneToken;
+      if (prevOwnerToken === undefined) delete process.env.ELANOUS_ELS_OWNER_TOKEN; else process.env.ELANOUS_ELS_OWNER_TOKEN = prevOwnerToken;
+      if (prevPane === undefined) delete process.env.ELANOUS_ELS_PANE; else process.env.ELANOUS_ELS_PANE = prevPane;
+    }
   });
 });

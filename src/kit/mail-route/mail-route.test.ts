@@ -107,8 +107,9 @@ test('hand-block root: structured cause/reason codes only — no keyword rules o
   expect(classifyHandBlock({ cause: 'writer-handover', detail: 'who owns src/a.ts' })).toEqual({ root: 'wip-handoff', by: 'cause' });
   expect(classifyHandBlock({ cause: 'res-approval', detail: 'x' })).toEqual({ root: 'env', by: 'cause' });
   expect(classifyHandBlock({ reason: 'HUMAN_DECISION', detail: 'JUD PARTIAL' })).toEqual({ root: 'design-decision', by: 'reason' });
-  expect(classifyHandBlock({ reason: 'OWNER_UNKNOWN', detail: 'x' })).toEqual({ root: 'wip-handoff', by: 'reason' });
-  expect(classifyHandBlock({ reason: 'DEPENDENCY_WAIT', detail: 'JUD verdict PARTIAL on #40300 — what now' })).toEqual({ root: 'ambiguous', by: 'none' });
+  expect(classifyHandBlock({ reason: 'OWNER_UNKNOWN', detail: 'x' })).toEqual({ root: 'fixed-answer', by: 'reason' });
+  expect(classifyHandBlock({ reason: 'DEPENDENCY_WAIT', detail: 'x' })).toEqual({ root: 'fixed-answer', by: 'reason' });
+  expect(classifyHandBlock({ reason: 'DEPENDENCY_WAIT', detail: 'JUD verdict PARTIAL on #40300 — what now' })).toEqual({ root: 'fixed-answer', by: 'reason' });
 });
 
 test('Jev classifier: max-probability word → root · below threshold / unclear / throw / timeout / no injected call → null (old rung)', async () => {
@@ -140,17 +141,24 @@ test('Jev classifier: max-probability word → root · below threshold / unclear
 
 test('hand-block route: only OP/TC are relieved; design and unclear keep the old rung; WIP to TC carries the takeover rule', async () => {
   expect(routeHandBlock({ seat: 'UX', defaultTo: 'OP', reason: 'DEPENDENCY_WAIT', detail: 'x' }, { root: 'jud-verdict', by: 'classifier' })).toEqual({ to: 'JUDGE-BUTLER', root: 'jud-verdict', by: 'classifier', rerouted: true });
-  expect(routeHandBlock({ seat: 'UX', defaultTo: 'OP', reason: 'DEPENDENCY_WAIT', detail: 'JUD verdict PARTIAL' }).to).toBe('OP');
+  // AUTHOR-RESOLVE: with no classifier a DEPENDENCY_WAIT takes its fixed-answer root → the chief of staff
+  expect(routeHandBlock({ seat: 'UX', defaultTo: 'OP', reason: 'DEPENDENCY_WAIT', detail: 'JUD verdict PARTIAL' }).to).toBe('COS');
   expect(routeHandBlock({ seat: 'UX', defaultTo: 'OP', reason: 'HUMAN_DECISION', detail: 'which layout' }).to).toBe('OP');
   expect(routeHandBlock({ seat: 'JUD-B', defaultTo: 'JUD', reason: 'TOOL_DENIED', detail: 'host down' }).to).toBe('JUD');
-  const wip = routeHandBlock({ seat: 'MK', defaultTo: 'OP', reason: 'OWNER_UNKNOWN', detail: 'uncommitted files of UX in my path' });
+  // AUTHOR-RESOLVE: OWNER_UNKNOWN → the chief of staff (steward-mail-queue owner-unknown → the writer-check door) · a writer-handover
+  // cause still goes to TC with the takeover rule
+  expect(routeHandBlock({ seat: 'MK', defaultTo: 'OP', reason: 'OWNER_UNKNOWN', detail: 'uncommitted files of UX in my path' }).to).toBe('COS');
+  const wip = routeHandBlock({ seat: 'MK', defaultTo: 'OP', cause: 'writer-handover', reason: 'OWNER_UNKNOWN', detail: 'uncommitted files of UX in my path' });
   expect(wip.to).toBe('TC');
   expect(wip.attach).toContain('30분 무응답이면 보존 사본');
   const hand = { from: 'TC-H-1', to: 'TC', body: 'node-b disk full', refs: ['block:b1', 'reason:DEPENDENCY_WAIT'] };
   expect((await routeHandMail(hand, async () => 'env'))?.to).toBe('GUARDIAN');
-  // unclear / no classifier: the address stays (TC = the fallback) and the ✋ still gets its ask identity
-  expect(await routeHandMail(hand, async () => null)).toMatchObject({ to: 'TC', rerouted: false, refs: ['block:b1', 'reason:DEPENDENCY_WAIT', 'hand-ask:ambiguous:*'] });
-  expect(await routeHandMail(hand, null)).toMatchObject({ to: 'TC', rerouted: false });
+  // AUTHOR-RESOLVE: unclear / no classifier → the reason's own root (fixed-answer → COS) · a TC-bound pick (run state · writer) keeps it
+  expect(await routeHandMail(hand, async () => null)).toMatchObject({ to: 'COS', rerouted: true, root: 'fixed-answer' });
+  expect(await routeHandMail(hand, null)).toMatchObject({ to: 'COS', rerouted: true });
+  expect(await routeHandMail(hand, async () => 'design-decision')).toMatchObject({ to: 'COS', root: 'fixed-answer' });
+  expect(await routeHandMail(hand, async () => 'wip-handoff')).toMatchObject({ to: 'COS', root: 'fixed-answer' });
+  expect(await routeHandMail(hand, async () => 'jud-verdict')).toMatchObject({ to: 'JUDGE-BUTLER', root: 'jud-verdict' });
   expect(await routeHandMail({ ...hand, replyTo: 9 }, async () => 'env')).toBeNull();
   expect(await routeHandMail({ ...hand, refs: ['seat:TC-H-1'] }, async () => 'env')).toBeNull();
   expect(await routeHandMail({ ...hand, refs: ['block:b1', 'reason:PROVIDER_ERROR'] }, null)).toMatchObject({ to: 'GUARDIAN', root: 'env', rerouted: true });
@@ -270,7 +278,7 @@ test('ask identity cell: explicit cell · named cells (not mail ids · not the s
   expect(handAskCell({ seat: 'TC-H-1', detail: 'nothing named' })).toBeNull();
 });
 
-test('plan-limit is structured: cause plan-limit → auto-continue root (no classifier) · goes to DSP (the dispatcher · was HAND-STEWARD), not the leader', async () => {
+test('plan-limit is structured: cause plan-limit → auto-continue root (no classifier) · goes to DSP (the dispatcher), not the leader', async () => {
   const input = { seat: 'TC-H-CX-7', defaultTo: 'TC', reason: 'HUMAN_DECISION', cause: 'plan-limit', detail: 'plan-limit · auto-continue cap 10/10' };
   expect(classifyHandBlock(input)).toEqual({ root: 'auto-continue', by: 'cause' });
   expect(await resolveHandRoot(input, async () => 'env')).toEqual({ root: 'auto-continue', by: 'cause' }); // Jev never asked

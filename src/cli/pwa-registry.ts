@@ -163,7 +163,7 @@ const REGISTRY_VERSION = 1;
 /** Default path: `~/.elanous/pwa-registry.json`. Override via env for
  *  tests or alternate user roots. */
 export function pwaRegistryPath(): string {
-  const root = process.env.ELANOUS_HOME || join(homedir(), '.elanous');
+  const root = process.env.ELANOUS_STATE_DIR?.trim() || process.env.ELANOUS_CONFIG_DIR?.trim() || join(homedir(), '.elanous');
   return join(root, 'pwa-registry.json');
 }
 

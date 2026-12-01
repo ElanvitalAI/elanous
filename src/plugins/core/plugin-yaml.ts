@@ -1,4 +1,5 @@
 import { parseCapabilityDiscovery, parseCapabilityRequirements } from './capability-discovery.js';
+import { compilePluginUiSection } from './plugin-ui.js';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -69,7 +70,7 @@ export function compilePluginYaml(pluginDir: string): string {
   const raw = record(parseYaml(source), 'plugin.yaml');
   if (raw.apiVersion !== 'elanous.dev/plugin/v2') throw new Error('plugin.yaml apiVersion must be elanous.dev/plugin/v2');
   const allowedKeys = new Set(['apiVersion', 'id', 'name', 'version', 'description', 'loopAgent', 'graphs', 'graphProviders', 'capabilities', 'ext',
-    'trust', 'contributes', 'skills', 'packs', 'sims', 'handlers', 'dependencies', 'httpGet',
+    'trust', 'contributes', 'skills', 'packs', 'sims', 'handlers', 'dependencies', 'httpGet', 'ui',
     'whenToUse', 'inputs', 'outputs', 'examples', 'requires']);
   const unknownKeys = Object.keys(raw).filter(key => !allowedKeys.has(key));
   if (unknownKeys.length) throw new Error(`plugin.yaml has unsupported keys: ${unknownKeys.join(', ')}`);
@@ -91,7 +92,8 @@ export function compilePluginYaml(pluginDir: string): string {
     || !Object.hasOwn(record(raw.handlers, 'plugin.yaml handlers'), httpGet.handler))) {
     throw new Error('plugin.yaml httpGet requires a /v1/ path and a declared handler');
   }
-  if (!graphAssets.length && !httpGet && !loopAgent) throw new Error('plugin.yaml must declare at least one graph');
+  const uiManifest = raw.ui === undefined ? undefined : compilePluginUiSection(root, raw.ui, id);
+  if (!graphAssets.length && !httpGet && !loopAgent && !uiManifest) throw new Error('plugin.yaml must declare at least one graph');
   const graphProviders = raw.graphProviders === undefined ? {} : record(raw.graphProviders, 'plugin.yaml graphProviders');
   for (const [graphAsset, value] of Object.entries(graphProviders)) {
     const normalizedGraphAsset = graphAsset.replace(/^\.\//, '');
@@ -201,6 +203,7 @@ export function compilePluginYaml(pluginDir: string): string {
       ...(sims.length ? { sims } : {}),
       ...(Object.keys(handlers).length ? { handlers } : {}),
       ...(httpGet ? { httpGet } : {}),
+      ...(uiManifest ? { ui: uiManifest } : {}),
       ...(raw.ext === undefined ? {} : { ext: record(raw.ext, 'plugin.yaml ext') }),
       ...(loopAgent ? { loopAgents: [{ id: loopAgent.id, agent: loopAgent.agent, trigger: loopAgent.trigger, kpis: loopAgent.kpis }] } : {}),
     } },

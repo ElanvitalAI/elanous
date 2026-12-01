@@ -17,7 +17,7 @@ const fresh = () => { const dir = join(root, `u${++n}`); return { dir, store: ne
 const HOUR = 3_600_000;
 
 test('loopVoiceLine: lines fold to one · an id already named adds nothing · no id → « · 근거 <first ref>» · capped', () => {
-  expect(loopVoiceLine('[행정관] 손 3 배정\n칸 A · 칸 B\n', ['hand-steward:assign:1'])).toBe('[행정관] 손 3 배정 · 칸 A · 칸 B · 근거 hand-steward:assign:1');
+  expect(loopVoiceLine('[행정관] 손 3 배정\n칸 A · 칸 B\n', ['dsp:assign:1'])).toBe('[행정관] 손 3 배정 · 칸 A · 칸 B · 근거 dsp:assign:1');
   expect(loopVoiceLine('#4012 착지 뒤 다시 본다', ['k:1'])).toBe('#4012 착지 뒤 다시 본다');
   expect(loopVoiceLine('그냥 한 줄')).toBe('그냥 한 줄');
   expect(loopVoiceLine('가나다라마바사', ['x'], 12)).toBe('가나다라… · 근거 x');

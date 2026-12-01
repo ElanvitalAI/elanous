@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncO
 import { resolve } from 'node:path';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { effectiveInstanceRoot } from './resolve.js';
+import { resolveHandWorkRoots } from './work-root.js';
 
 const DEFAULT_BIN = resolve(import.meta.dir, '../../bin/elanous.mjs');
 
@@ -27,17 +28,24 @@ export interface ElanousInvocation {
 export function elanousInvocation(args: readonly string[], opts: SpawnElanousOptions = {}): ElanousInvocation {
   const root = opts.stateDir?.trim() || effectiveInstanceRoot();
   const base = opts.env ?? process.env;
+  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: base });
   return {
     command: opts.executable?.trim() || process.execPath,
     args: opts.executable?.trim() ? [...args] : [opts.bin ?? DEFAULT_BIN, ...args],
-    env: { ...base, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root, base) },
+    env: {
+      ...base,
+      ...(workRoots ? workRoots.env : {}),
+      ELANOUS_STATE_DIR: root,
+      ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root, base),
+    },
   };
 }
 
 export function spawnElanous(args: readonly string[], opts: SpawnElanousOptions & Omit<SpawnOptions, 'env' | 'cwd'> = {}): ChildProcess {
   const { stateDir: _s, bin: _b, executable: _x, env: _e, ...rest } = opts;
   const inv = elanousInvocation(args, opts);
-  return spawn(inv.command, inv.args, { ...rest, cwd: opts.cwd, env: inv.env });
+  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env });
+  return spawn(inv.command, inv.args, { ...rest, cwd: workRoots ? workRoots.effectiveCwd : opts.cwd, env: inv.env });
 }
 
 /** Bun IPC callers use the same child universe stamp as Node child processes. */
@@ -47,11 +55,13 @@ export function spawnElanousBun(
 ): Bun.Subprocess<'pipe', 'pipe', 'pipe'> {
   const { stateDir: _s, bin: _b, executable: _x, env: _e, ...spawnOptions } = opts;
   const inv = elanousInvocation(args, opts);
-  return Bun.spawn({ ...spawnOptions, cmd: [inv.command, ...inv.args], env: inv.env });
+  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env });
+  return Bun.spawn({ ...spawnOptions, ...(workRoots && !opts.cwd ? { cwd: workRoots.effectiveCwd } : {}), cmd: [inv.command, ...inv.args], env: inv.env });
 }
 
 export function spawnElanousSync(args: readonly string[], opts: SpawnElanousOptions & Omit<SpawnSyncOptions, 'env' | 'cwd'> = {}): SpawnSyncReturns<string | Buffer> {
   const { stateDir: _s, bin: _b, executable: _x, env: _e, ...rest } = opts;
   const inv = elanousInvocation(args, opts);
-  return spawnSync(inv.command, inv.args, { ...rest, cwd: opts.cwd, env: inv.env });
+  const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env });
+  return spawnSync(inv.command, inv.args, { ...rest, cwd: workRoots ? workRoots.effectiveCwd : opts.cwd, env: inv.env });
 }

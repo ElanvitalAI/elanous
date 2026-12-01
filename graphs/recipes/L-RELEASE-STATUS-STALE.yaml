@@ -1,0 +1,22 @@
+# L-RELEASE-STATUS-STALE — release status 가 옛 원장을 읽음 — 발행 매니저 원장과 다름
+schema: recipe/1
+id: L-RELEASE-STATUS-STALE
+title: "release status 가 옛 원장을 읽음 — 발행 매니저 원장과 다름"
+signals:
+  - { source: cli, match: "release status" }
+  - { source: mail, match: "발행 상태 불일치" }
+words: ["발행", "release status", "원장", "옛 상태", "stale"]
+check:
+  - "eln release checklist status"
+  - "eln loop guardian world"
+device:
+  state: missing
+  name: "release status = 발행 매니저 원장 한 곳에서 읽음 (옛 원장 경로 제거)"
+  cell: "RELEASE-STATUS-ONE-LEDGER"
+manual:
+  - "발행 판단은 발행 매니저(RELEASE-ROCKET) 원장·우편으로 — release status 출력만 믿지 않는다"
+owner: "RELEASE-ROCKET (발행 매니저)"
+lesson: "같은 사실을 두 원장이 들고 있으면 늦은 쪽이 거짓말을 한다 — 읽는 문은 정본 하나"
+source:
+  date: "2026-12-01"
+  refs: ["#41078 REL-LOOP-STABLE"]

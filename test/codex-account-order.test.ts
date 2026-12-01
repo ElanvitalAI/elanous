@@ -41,13 +41,14 @@ describe('회전 순서', () => {
     expect(r.to?.name).toBe('default');
   });
 
-  /** ⭐ 목록에 «없는» 계정을 버리면 그 계정으로 영영 못 넘어간다. */
-  test('목록에 없는 계정은 버리지 않는다 — 뒤로 가서 이름순으로 붙는다', () => {
+  /** CODEX-ACCOUNT-EXCLUDE-DEFAULT: 비어 있지 않은 순서 목록 밖 계정은 후보로 쓰지 않는다. */
+  test('목록에 없는 계정은 제외한다 — 후보가 목록 밖이면 no-candidate', () => {
     const r = decideCodexRotation({
       ...base,
       candidates: [cand('zulu'), cand('alpha')],
       accountOrder: ['third'],
     } as never);
-    expect(r.to?.name, '목록에 없어도 후보로 남는다').toBe('alpha');
+    expect(r.reason).toBe('no-candidate');
+    expect(r.to).toBeUndefined();
   });
 });

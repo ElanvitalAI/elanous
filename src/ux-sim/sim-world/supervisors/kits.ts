@@ -21,7 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'KIT-ROLE-LLM',
     title: 'one role LLM: each loop voice is one streamLLM call carrying its usage site · no configured role → no LLM · stream failure surfaces',
     async run(ctx) {
-      const SITES = ['loop-agent:judge-butler', 'loop-agent:guardian', 'loop-agent:run-doctor', 'loop-agent:hand-steward', 'loop-agent:autopsy'];
+      const SITES = ['loop-agent:judge-butler', 'loop-agent:guardian', 'loop-agent:run-doctor', 'loop-agent:dsp', 'loop-agent:autopsy'];
       for (const seed of seeds(ctx.seed)) {
         const site = SITES[((seed % 5) + 5) % 5]!;
         const calls: Array<Record<string, unknown>> = [];

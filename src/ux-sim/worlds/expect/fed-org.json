@@ -75,6 +75,21 @@
       "expect": "green",
       "greenSince": "0.4.1 RELAY-ORIGIN-ID-TAG",
       "reason": "remote ledger mail relayed into HQ carries ref origin:<host>:<id> (and threads replies); HQ `eln msg list --thread <host>:<id>` opens the local relayed thread with 0 SSH calls across seeds 1..5 and both engines"
+    },
+    "fed-org/FED-DECISION-FENCE-AT-CUT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (DECISION-FENCE-AT-CUT)",
+      "reason": "monotonic decision epoch advances on DecisionLedger.decide; 4 seats with 1 unconfirmed produces 1 cut warning card and passes once confirmed (real tickRelease cut node); concurrent confirm+cut linearizes cleanly; stale directives after epoch switch execute 0 actions across seeds 1..5 on both legacy and graph engines"
+    },
+    "fed-org/FED-EVAL-SCORE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (FED-EVAL-CMD-E4)",
+      "reason": "shipped 6-axis weights (30/20/15/15/10/10) produce deterministic per-axis literal scores and totals across healthy (100), active-breach (75), watch-only (40), tick-error (80), and disk-backed home (88) with 0 LLM calls across seeds 1..5"
+    },
+    "fed-org/FED-EVAL-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (FED-EVAL-CMD-E4)",
+      "reason": "missing/unknown/unbooted axes (kpi-missing 85, kpi-unknown 73, tick-missing 85, all-missing 58, withListed unknown 73 / breach-no-since 78, uninitialized disk home 58) degrade deterministically via partial credit without fabricating ok or 0 across seeds 1..5 with 0 LLM calls"
     }
   }
 }

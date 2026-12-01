@@ -6,30 +6,37 @@
 const { shouldRunCliEntry } = await import('../src/harness/progress-worker-runtime.ts');
 if (!shouldRunCliEntry()) {
   // 워커 문맥: 이 스레드는 하위 조회만 한다 — 대시보드·provider 선택·명령 디스패치를 다시 걸면 관측이 멈춘다.
-} else if (process.argv.length === 3 && (process.argv[2] === '--version' || process.argv[2] === '-V')) {
-  // `<version> <YYMMDD_HHMM in KST> <sha>`. The stamp is omitted for legacy packages without build time.
-  const { cliVersionLine } = await import('../src/version/build-stamp.ts');
-  console.log(cliVersionLine());
-} else if (process.argv[2] === 'gh' && (process.env.ELN_GH_SHIM_ACTIVE === '1' || process.argv[3] === '--eln-door-probe')) {
-  // GH-PROXY-LAYER: the PATH gh shim (bin/gh-shim/gh) lands here — the transparent governed door, before any registry loads.
-  const { runGhShimDoorCli } = await import('../src/cli/gh-door-cli.ts');
-  process.exitCode = await runGhShimDoorCli(process.argv.slice(3));
-} else if (process.env.ELANOUS_HQ_ELN && (await import('../src/kit/remote-hand/cli-forward.ts')).remoteHandCliForward(process.argv.slice(2), process.env)) {
-  // REMOTE-HAND-HQ-STATE: a remote hand's msg|work|release|checklist go to HQ through its wrapper (a nested zsh hid it on PATH).
-  const forward = await import('../src/kit/remote-hand/cli-forward.ts');
-  process.exitCode = forward.runRemoteHandCliForward(forward.remoteHandCliForward(process.argv.slice(2), process.env));
 } else {
-  // `els` is the argv0 alias of `elanous side` (same package, same entry).
-  const invokedAsEls = process.argv[1]?.split(/[\\/]/).pop()?.replace(/\.(mjs|cjs|js)$/, '') === 'els';
-  if (invokedAsEls && process.argv[2] !== 'side') process.argv.splice(2, 0, 'side');
-  const route = process.env.ELANOUS_FAST_ROUTER === '0'
-    ? undefined
-    : (await import('../src/cli/light-entry-route.ts')).selectLightCliRoute(process.argv.slice(2));
-  if (route) {
-    const { runLightCli } = await import('../src/light-cli.ts');
-    await runLightCli(route);
+  const { prependElanousBinToPath } = await import('../src/instance/cli-bin.ts');
+  prependElanousBinToPath(process.env);
+  // REMOTE-HAND-HQ-LEDGER-VIEW: a remote hand's seat folder wrapper (.hq-bin/eln) is its HQ mark even when the tab was reopened
+  // with a plain command (loop-stall restart · host move · reboot) — adopt it before anything reads a ledger.
+  if (!process.env.ELANOUS_HQ_ELN && process.cwd().includes('/seats/')) (await import('../src/kit/remote-hand/cli-forward.ts')).adoptRemoteHandMark(process.env);
+  if (process.argv.length === 3 && (process.argv[2] === '--version' || process.argv[2] === '-V')) {
+    // `<version> <YYMMDD_HHMM in KST> <sha>`. The stamp is omitted for legacy packages without build time.
+    const { cliVersionLine } = await import('../src/version/build-stamp.ts');
+    console.log(cliVersionLine());
+  } else if (process.argv[2] === 'gh' && (process.env.ELN_GH_SHIM_ACTIVE === '1' || process.argv[3] === '--eln-door-probe')) {
+    // GH-PROXY-LAYER: the PATH gh shim (bin/gh-shim/gh) lands here — the transparent governed door, before any registry loads.
+    const { runGhShimDoorCli } = await import('../src/cli/gh-door-cli.ts');
+    process.exitCode = await runGhShimDoorCli(process.argv.slice(3));
+  } else if (process.env.ELANOUS_HQ_ELN && (await import('../src/kit/remote-hand/cli-forward.ts')).remoteHandCliForward(process.argv.slice(2), process.env)) {
+    // REMOTE-HAND-HQ-STATE: a remote hand's msg|work|release|checklist go to HQ through its wrapper (a nested zsh hid it on PATH).
+    const forward = await import('../src/kit/remote-hand/cli-forward.ts');
+    process.exitCode = forward.runRemoteHandCliForward(forward.remoteHandCliForward(process.argv.slice(2), process.env));
   } else {
-    const { runCli } = await import('../src/index.ts');
-    await runCli();
+    // `els` is the argv0 alias of `elanous side` (same package, same entry).
+    const invokedAsEls = process.argv[1]?.split(/[\\/]/).pop()?.replace(/\.(mjs|cjs|js)$/, '') === 'els';
+    if (invokedAsEls && process.argv[2] !== 'side') process.argv.splice(2, 0, 'side');
+    const route = process.env.ELANOUS_FAST_ROUTER === '0'
+      ? undefined
+      : (await import('../src/cli/light-entry-route.ts')).selectLightCliRoute(process.argv.slice(2));
+    if (route) {
+      const { runLightCli } = await import('../src/light-cli.ts');
+      await runLightCli(route);
+    } else {
+      const { runCli } = await import('../src/index.ts');
+      await runCli();
+    }
   }
 }

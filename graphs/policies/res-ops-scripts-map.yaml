@@ -1,0 +1,66 @@
+# RES-OPS-SCRIPTS-ABSORB (0.4.2 P1 · 내부 문서 `FEDERATION-SHARED-STATE` §3a):
+# Authoritative script -> kit mapping table and operational thresholds.
+# Every mapped thin wrapper under `scripts/res-ops/*.ts` MUST have 0 logic lines (enforced by RES-OPS-ZERO-LOGIC-RATCHET).
+schema: res-ops-scripts-map/1
+version: 1
+policies:
+  vm_auto:
+    queue_waiters_min: 3
+    load_threshold: 1.2
+    persist_min: 15
+    idle_stop_min: 30
+    idle_load_max: 0.1
+    overflow_load_min: 0.8
+    overflow_poll_gap_max_min: 7
+    lease_duration_min: 120
+  train_manager:
+    heartbeat_stale_min: 10
+    max_lane_concurrency: 4
+  res_util:
+    warn_util_pct: 80
+    critical_util_pct: 95
+scripts:
+  - script_id: host-maint
+    title: "Host maintenance window drain and atomic admission restore"
+    owner: RES
+    legacy_paths:
+      - "seat-state/OP/tools/host-maint-window.sh"
+      - "seat-state/OP/tools/host-maint-restore.py"
+    thin_wrapper: "scripts/res-ops/host-maint.ts"
+    kit_module: "src/kit/res-ops/host-maint.ts"
+    ledger_actions:
+      - "host-maint.drain"
+      - "host-maint.restore"
+      - "host-maint.refused"
+  - script_id: vm-auto
+    title: "Cloud VM auto-start, overflow check, idle-stop, and lease adoption"
+    owner: RES
+    legacy_paths:
+      - "seat-state/RES/tools/vm-auto.py"
+    thin_wrapper: "scripts/res-ops/vm-auto.ts"
+    kit_module: "src/kit/res-ops/vm-auto.ts"
+    ledger_actions:
+      - "vm-auto.start"
+      - "vm-auto.stop"
+      - "vm-auto.noop"
+  - script_id: res-util
+    title: "Fleet resource utilization collection and TSV report"
+    owner: RES
+    legacy_paths:
+      - "seat-state/RES/tools/res-util"
+      - "seat-state/RES/tools/collect-util"
+    thin_wrapper: "scripts/res-ops/res-util.ts"
+    kit_module: "src/kit/res-ops/res-util.ts"
+    ledger_actions:
+      - "res-util.collect"
+  - script_id: train-manager
+    title: "Legacy train-manager lane admission and heartbeat supervision"
+    owner: TRAIN-MANAGER
+    legacy_paths:
+      - "scripts/train/legacy/train-manager.py"
+      - "seat-state/OP/tools/train-manager.py"
+    thin_wrapper: "scripts/res-ops/train-manager.ts"
+    kit_module: "src/kit/res-ops/train-manager.ts"
+    ledger_actions:
+      - "train-manager.tick"
+      - "train-manager.stale-lock"

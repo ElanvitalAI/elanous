@@ -1,0 +1,18 @@
+apiVersion: elanous.dev/plugin/v2
+id: mkt-provider-gdelt
+name: GDELT Market Event Provider
+version: 0.4.13
+description: Free GDELT global event and tone provider plugin with zero secrets, strict gdeltproject.org egress allowlist, and 2022 scene fixture replay.
+graphs: [./graphs/gdelt-events.yaml]
+capabilities: [net:gdeltproject.org]
+trust: builtin
+packs:
+  - id: gdelt-2022-scene
+    version: 1
+    path: ./fixtures/gdelt-2022-fed-krw.yaml
+ext:
+  category: market-provider
+  providerId: gdelt
+  requiredSecrets: []
+  allowedEgressDomains: [gdeltproject.org, api.gdeltproject.org, data.gdeltproject.org]
+  outputContract: event@1

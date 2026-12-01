@@ -1,0 +1,75 @@
+# 수호자 · 기준선관 — 연방 호스트의 «원하는 상태» (STATE-CONVERGE · 대표 12-01 09:5x «수호자는 본부뿐 아니라 원격 머신 전체의 새너타이징» ·
+# 10:1x «yaml 내에서 · 플러그인 내의 정의로써»).
+# S: 12-01 원격 드리프트 실례 — node-b ~/.zshenv·launchctl 에 ELANOUS_CODEX_ACCOUNT=third 고정(계정 회전 막힘) · minim5 에
+#    ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1 없음(미러 대신 기기 로그인) · 원격 els 서버 plist 에 COLORTERM 없음(원격 탭 색 깨짐) ·
+#    node-c 는 els 서버 없음(--http 수기 편입).
+# C: 각각 사람이 ssh 로 고쳤고, 수호자는 «허용 명령 밖» 이라 OP 로 올렸다.
+# Q: 새 기준선 한 줄을 어떻게 코드 0 으로 더하나?
+# A: 아래 items 에 한 줄. 어휘 = src/loop-agent/v3/state-converge.ts 머리(sense · expect · fix · gate · restart · applies · notify).
+#    무엇을 하면 안 되는지는 rights.yaml(거부 목록) 하나. 변경마다 대상 호스트에 백업 ⊕ 원장 한 줄(아래 ledger) ⊕ 재탐침.
+apiVersion: elanous/state-converge@1
+ledger: '{stateRoot}/loop-agents/guardian/host-baseline/LEDGER.jsonl'   # 되돌리기 = 줄의 backup 복원 (revertConvergeEntry)
+targets:
+  self: hq          # 본부 표지 (self 로 실행 · equals_on 의 기준) — 실이름은 자원 원장의 본부 호스트(resource facts hqHosts)
+  ledger: els-hosts # 연방 호스트 원장 els/hosts.json (herdr 제외 · VM 포함) — 호스트 이름은 코드에 없다
+items:
+  # ── 터미널 색 ──
+  - id: colorterm-zshenv
+    why: 비대화 ssh·launchd 자식이 truecolor 를 모르면 원격 탭 색이 깨진다
+    sense: { file-env: { file: ~/.zshenv, var: COLORTERM } }
+    expect: { equals: truecolor }
+    fix: { file-env: { file: ~/.zshenv, var: COLORTERM, value: truecolor } }
+  - id: els-plist-colorterm
+    why: els 서버(launchd dev.elanous.els) 환경에 COLORTERM 없음 = 원격 탭 색 깨짐
+    sense: { plist-key: { file: ~/Library/LaunchAgents/dev.elanous.els.plist, key: EnvironmentVariables.COLORTERM } }
+    expect: { equals: truecolor }
+    when: { sense: { file-exists: { file: ~/Library/LaunchAgents/dev.elanous.els.plist } }, expect: { equals: true } }   # els 서버 없는 호스트 = 해당 없음(설치는 els-server-installed)
+    fix: { plist-key: { file: ~/Library/LaunchAgents/dev.elanous.els.plist, key: EnvironmentVariables.COLORTERM, value: truecolor } }
+    applies: next-restart   # 디스크만 고친다 · 재기동은 정비 창 표식이 있을 때만(손 PTY 끊김) — 없으면 레일 주인에게 알림
+    restart:
+      gate: { sense: { file-exists: { file: ~/.elanous/maintenance-window } }, expect: { equals: true } }
+      fix: { run: { argv: [sh, -c, 'launchctl kickstart -k gui/$(id -u)/dev.elanous.els'] } }
+    notify: { to: REL, body: "[수호자·기준선관 · 재기동 대기] {target} els 서버 plist 를 고쳤다({item} · {why}) — 다음 레일 재기동 때 적용." }
+  # ── codex 계정 회전 (고정 금지) ──
+  - id: no-codex-account-pin-zshenv
+    why: ELANOUS_CODEX_ACCOUNT 고정 = 계정 회전이 막힌다(원격 한 대 12-01)
+    sense: { file-env: { file: ~/.zshenv, var: ELANOUS_CODEX_ACCOUNT } }
+    expect: { absent: true }
+    fix: { file-env: { file: ~/.zshenv, var: ELANOUS_CODEX_ACCOUNT, unset: true } }   # 옛 줄은 지우지 않고 주석
+  - id: no-codex-account-pin-launchctl
+    why: launchd 세션 환경의 고정도 같은 회전 막힘
+    sense: { launchctl-env: { var: ELANOUS_CODEX_ACCOUNT } }
+    expect: { absent: true }
+    fix: { launchctl-env: { var: ELANOUS_CODEX_ACCOUNT, unset: true } }   # 원장에 이전 값 · 되돌리기 = setenv 이전 값
+  # ── 원격 = 주인 미러만 (기기 로그인 금지) ──
+  - id: remote-codex-access-only-zshenv
+    on: remote
+    why: 없으면 원격이 미러 대신 로컬 ~/.codex 기기 로그인을 쓴다(원격 한 대 12-01)
+    sense: { file-env: { file: ~/.zshenv, var: ELANOUS_REMOTE_CODEX_ACCESS_ONLY } }
+    expect: { equals: '1' }
+    fix: { file-env: { file: ~/.zshenv, var: ELANOUS_REMOTE_CODEX_ACCESS_ONLY, value: '1' } }
+  - id: remote-codex-access-only-launchctl
+    on: remote
+    why: launchd 로 뜬 els 서버·손 탭도 같은 값을 봐야 한다
+    sense: { launchctl-env: { var: ELANOUS_REMOTE_CODEX_ACCESS_ONLY } }
+    expect: { equals: '1' }
+    fix: { launchctl-env: { var: ELANOUS_REMOTE_CODEX_ACCESS_ONLY, value: '1' } }
+  - id: codex-mirror-complete
+    on: remote
+    why: 원격의 미러 계정 수 = 주인 계정 수 (모자라면 회전이 그 계정을 못 쓴다)
+    sense: { run: { argv: [~/.local/share/elanous/bin/elanous, provider, codex, account, list], count: 'source=mirror' } }
+    expect: { equals_on: { target: self, sense: { run: { argv: [~/.local/share/elanous/bin/elanous, provider, codex, account, list], count: 'storeKey=' } } } }
+    fix: { run: { on: self, argv: [~/.local/share/elanous/bin/elanous, agent-mission, mirror, push, '{target}'] } }   # 주인 쪽 push · refresh 토큰은 옮기지 않는다
+  # ── els 서버 ──
+  - id: els-server-installed
+    on: remote
+    why: 원격 탭 호스트에 els 서버(launchd)가 없으면 탭이 안 붙는다(원격 한 대 12-01)
+    sense: { file-exists: { file: ~/Library/LaunchAgents/dev.elanous.els.plist } }
+    expect: { equals: true }
+    fix: { run: { argv: [~/.local/share/elanous/bin/elanous, side, supervisor, on], revert: [~/.local/share/elanous/bin/elanous, side, supervisor, off] } }
+  - id: els-server-http-remote
+    on: remote
+    why: 원격 els 서버는 --http <tailscale ip>:8790 로 떠야 본부가 붙는다 — supervisor.ts 가 아직 못 쓴다(FU) · 그때까지 카드
+    when: { sense: { file-exists: { file: ~/Library/LaunchAgents/dev.elanous.els.plist } }, expect: { equals: true } }
+    sense: { plist-key: { file: ~/Library/LaunchAgents/dev.elanous.els.plist, key: ProgramArguments } }
+    expect: { contains: '--http' }

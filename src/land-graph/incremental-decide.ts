@@ -1,0 +1,344 @@
+/**
+ * LAND-DECIDE-INCREMENTAL (0.4.3 P0):
+ * Incremental decide cache + single-PR immediate re-decide after smart-merge / repair push.
+ *
+ * Instead of re-evaluating all ~250-300 open PRs every tick (which spent 5-6 min in `decide`),
+ * a PR is re-decided ONLY when:
+ *   1. It has no prior cached decision (`cache-miss`),
+ *   2. Its head SHA changed (`head-changed`),
+ *   3. Its base/draft/state/body/labels/files metadata changed (`meta-changed`),
+ *   4. Its receipt or review/hold files changed (`receipt-changed` / `hold-changed`),
+ *   5. `origin/main` moved AND touched at least one file of the PR (`main-touched-files`), or
+ *   6. Its finisher job is active/just settled or re-evaluation was forced (`finisher-changed` / `forced`).
+ *
+ * Unchanged PRs reuse their cached pure decision in O(1) (0 git/ssh/disk scans).
+ * When smart-merge / repair / finisher pushes a new head, `redecideSinglePr` immediately re-evaluates
+ * ONLY that PR, appends a fresh `decision` row to `ledger.jsonl`, and updates `decide-cache.json`
+ * so `eln land graph status` shows the new head within seconds instead of waiting for a full tick.
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { security4Hits } from '../judge-butler/done-when.js';
+import { landRefusalRecipient } from '../org/land-authority.js';
+import { finishKindFor } from './finisher.js';
+import {
+  appendLedger,
+  decide,
+  fixFor,
+  holdVerdict,
+  landHome,
+  readHolds,
+  readLedger,
+  refusalContext,
+  stickyRefusal,
+  type Action,
+  type BaselineDiff,
+  type Card,
+  type Decision,
+  type Facts,
+  type LandDeps,
+  type PrInfo,
+  type Receipt,
+  type RefusalClass,
+} from './land-graph.js';
+import { nextAction, type NextAction } from './red-receipt.js';
+
+export const DECIDE_CACHE_SCHEMA = 'land-decide-cache/1';
+export const DECIDE_CACHE_FILENAME = 'decide-cache.json';
+
+export type DirtyReason =
+  | 'cache-miss'
+  | 'head-changed'
+  | 'meta-changed'
+  | 'receipt-changed'
+  | 'hold-changed'
+  | 'main-touched-files'
+  | 'finisher-changed'
+  | 'forced';
+
+export interface DecideCacheEntry {
+  readonly pr: number;
+  readonly head: string;
+  readonly base: string;
+  readonly draft: boolean;
+  readonly state: PrInfo['state'];
+  readonly metaHash: string;
+  readonly receiptFp: string;
+  readonly holdFp: string;
+  readonly mainSha: string | null;
+  readonly action: Action;
+  readonly cls?: RefusalClass;
+  readonly why: string;
+  readonly lane?: Decision['lane'];
+  readonly decidedLand: boolean;
+  readonly receipt: Receipt | null;
+  readonly baselineDiff: BaselineDiff | null;
+  readonly refusalCtx: string;
+  readonly card?: Card;
+  readonly decidedAt: string;
+}
+
+export interface DecideCacheFile {
+  readonly schema: typeof DECIDE_CACHE_SCHEMA;
+  readonly mainSha: string | null;
+  readonly updatedAt: string;
+  readonly entries: Record<string, DecideCacheEntry>;
+}
+
+export interface IncrementalDecideDeps {
+  /** Current `origin/main` commit SHA (called once per tick); null = unknown (fail-safe: re-evaluate). */
+  mainSha(): string | null;
+  /** Files changed between `fromSha` and `toSha` on main; null = unreadable (fail-safe: mark dirty). */
+  mainChangedFiles(fromSha: string, toSha: string): ReadonlySet<string> | null;
+  /** Cheap O(1) fingerprint of this PR's receipts + review-results on disk (detects new receipts / reviews). */
+  receiptFingerprint(pr: number, head: string): string;
+  /** Optional cheap O(1) fingerprint of external JUD hold files for this PR·head. */
+  holdFingerprint?(pr: number, head: string): string;
+}
+
+export interface IncrementalDecideStats {
+  readonly evaluated: number;
+  readonly reused: number;
+  readonly mainSha: string | null;
+  readonly reasons: Readonly<Partial<Record<DirtyReason, number>>>;
+  readonly singlePrRedecided: number;
+}
+
+export interface SinglePrRedecideResult {
+  readonly pr: number;
+  readonly head: string;
+  readonly action: Action;
+  readonly cls?: RefusalClass;
+  readonly why: string;
+  readonly next?: NextAction;
+  readonly trigger: string;
+  readonly elapsedMs: number;
+}
+
+export const decideCachePath = (stateRoot: string): string => join(landHome(stateRoot), DECIDE_CACHE_FILENAME);
+
+/** Deterministic hash of PR metadata that `decide()` inspects besides `head`. */
+export function prMetaHash(pr: Pick<PrInfo, 'base' | 'draft' | 'state' | 'body' | 'labels' | 'files'>): string {
+  const body = (pr.body ?? '').replace(/\r\n/g, '\n').trim();
+  const labels = [...(pr.labels ?? [])].sort();
+  const files = [...pr.files].sort();
+  return createHash('sha256')
+    .update(JSON.stringify([pr.base, pr.draft, pr.state, body, labels, files]))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/** Deterministic hold fingerprint combining `holds.json` entry and optional external JUD hold fingerprint. */
+export function prHoldFingerprint(
+  hold: { readonly reason: string; readonly by: string } | undefined,
+  externalFp = '',
+): string {
+  return `${hold ? `${hold.by}:${hold.reason}` : ''}|${externalFp}`;
+}
+
+export function readDecideCache(stateRoot: string): DecideCacheFile {
+  const path = decideCachePath(stateRoot);
+  if (!existsSync(path)) {
+    return { schema: DECIDE_CACHE_SCHEMA, mainSha: null, updatedAt: '', entries: {} };
+  }
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<DecideCacheFile>;
+    if (raw.schema !== DECIDE_CACHE_SCHEMA || !raw.entries || typeof raw.entries !== 'object' || Array.isArray(raw.entries)) {
+      return { schema: DECIDE_CACHE_SCHEMA, mainSha: null, updatedAt: '', entries: {} };
+    }
+    return {
+      schema: DECIDE_CACHE_SCHEMA,
+      mainSha: typeof raw.mainSha === 'string' ? raw.mainSha : null,
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+      entries: { ...raw.entries },
+    };
+  } catch {
+    return { schema: DECIDE_CACHE_SCHEMA, mainSha: null, updatedAt: '', entries: {} };
+  }
+}
+
+export function writeDecideCache(stateRoot: string, cache: DecideCacheFile): void {
+  mkdirSync(landHome(stateRoot), { recursive: true });
+  const path = decideCachePath(stateRoot);
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(cache));
+  renameSync(tmp, path);
+}
+
+/** Atomically merge one PR's updated cache entry without clobbering concurrent entries for other PRs. */
+export function mergeSinglePrCacheEntry(
+  stateRoot: string,
+  entry: DecideCacheEntry,
+  mainSha: string | null,
+  updatedAt: string,
+): void {
+  const current = readDecideCache(stateRoot);
+  writeDecideCache(stateRoot, {
+    schema: DECIDE_CACHE_SCHEMA,
+    mainSha: mainSha ?? current.mainSha,
+    updatedAt,
+    entries: { ...current.entries, [String(entry.pr)]: entry },
+  });
+}
+
+/**
+ * Determine whether a PR must be re-evaluated this tick (`DirtyReason`) or can reuse its cached decision (`null`).
+ */
+export function classifyPrDirtyReason(input: {
+  readonly pr: Pick<PrInfo, 'number' | 'head' | 'base' | 'draft' | 'state' | 'files'>;
+  readonly prev: DecideCacheEntry | undefined;
+  readonly metaHash: string;
+  readonly receiptFp: string;
+  readonly holdFp: string;
+  readonly mainSha: string | null;
+  readonly mainChangedFiles: ReadonlySet<string> | null;
+  readonly finisherChanged?: boolean;
+  readonly forceDirty?: boolean;
+}): DirtyReason | null {
+  const { pr, prev } = input;
+  if (!prev) return 'cache-miss';
+  if (input.forceDirty) return 'forced';
+  if (prev.head !== pr.head) return 'head-changed';
+  if (prev.base !== pr.base || prev.draft !== pr.draft || prev.state !== pr.state || prev.metaHash !== input.metaHash) {
+    return 'meta-changed';
+  }
+  if (prev.receiptFp !== input.receiptFp) return 'receipt-changed';
+  if (prev.holdFp !== input.holdFp) return 'hold-changed';
+  if (input.finisherChanged) return 'finisher-changed';
+  if (prev.mainSha !== input.mainSha) {
+    if (input.mainSha === null || prev.mainSha === null || input.mainChangedFiles === null) {
+      return 'main-touched-files';
+    }
+    if (pr.files.length === 0 || pr.files.some((file) => input.mainChangedFiles!.has(file))) {
+      return 'main-touched-files';
+    }
+  }
+  return null;
+}
+
+/**
+ * Re-decide a single PR immediately (event-driven right after a smart-merge / repair / finisher push).
+ * Appends a fresh `decision` row for `(pr.number, pr.head)` to `ledger.jsonl` and updates `decide-cache.json`
+ * so `eln land graph status` projects the new head immediately without waiting for the next full tick.
+ */
+export function redecideSinglePr(
+  d: Pick<
+    LandDeps,
+    'stateRoot' | 'mode' | 'receipt' | 'olderReceiptHead' | 'focused' | 'security' | 'terra' | 'baselineDiff' | 'judHold' | 'org' | 'cardSeat' | 'finisher' | 'incremental' | 'dry' | 'synthetic'
+  >,
+  pr: PrInfo,
+  opts: { readonly trigger: string; readonly now?: Date; readonly mainSha?: string | null },
+): SinglePrRedecideResult {
+  const started = Date.now();
+  const now = opts.now ?? new Date();
+  const at = now.toISOString();
+  const rows = readLedger(d.stateRoot).filter((r) => !!r.synthetic === !!d.synthetic);
+  const holds = readHolds(d.stateRoot);
+  const landedBefore = d.mode === 'live' && rows.some((r) => r.event === 'landed' && r.pr === pr.number);
+
+  const ownHold = holdVerdict(holds[String(pr.number)], d.org).block;
+  const jud = ownHold ? null : (() => { try { return d.judHold?.(pr.number, pr.head) ?? null; } catch { return null; } })();
+  const hold = ownHold ?? (jud ? holdVerdict(jud, d.org).block : null);
+
+  const receipt = d.receipt(pr.number, pr.head);
+  const focused = receipt && receipt.focused.length && !(receipt.grade === 'L0' && receipt.focusedExit == null)
+    ? d.focused(receipt)
+    : null;
+  const failing = !!focused && typeof focused === 'object' && ('swept' in focused ? focused.exit !== 0 : focused.fail > 0);
+  const baselineDiff = failing && d.baselineDiff ? d.baselineDiff(pr.number, pr.head) : null;
+
+  const facts: Facts = {
+    pr,
+    receipt,
+    olderReceiptHead: receipt ? null : d.olderReceiptHead(pr.number, pr.head),
+    focused,
+    hold,
+    security: d.security(pr.number, pr.head),
+    ...(d.org ? { org: d.org } : {}),
+    ...(receipt && d.terra && security4Hits(pr.files).length ? { terra: d.terra(pr.number, pr.head) } : {}),
+    ...(baselineDiff ? { baselineDiff } : {}),
+    landedBefore,
+    ...(d.cardSeat ? { cardSeat: d.cardSeat } : {}),
+  };
+
+  let dec = decide(facts);
+  const decidedLand = dec.action === 'land';
+  const refusalCtx = refusalContext(pr, receipt, baselineDiff);
+  const { binding: gateRefusal } = stickyRefusal(rows, pr.number, pr.head, refusalCtx);
+  if (dec.action === 'land' && gateRefusal) {
+    dec = { action: 'refuse', cls: gateRefusal.cls!, why: `gate refused this head: ${gateRefusal.why ?? ''}` };
+  }
+
+  const redSteps = dec.cls === 'pregate-red' && receipt?.red ? receipt.red.failed.map((s) => s.name) : undefined;
+  const fk = d.finisher
+    ? finishKindFor(dec.cls, {
+      noBaselineInReceipt: !!receipt && !receipt.focusedBaseline,
+      ...(pr.crossRepo || !pr.headRef ? { crossRepo: true } : {}),
+      ...(redSteps ? { redSteps, autofix: !!d.finisher.autofix } : {}),
+    })
+    : null;
+  const next: NextAction | undefined = dec.action === 'land'
+    ? undefined
+    : dec.cls
+      ? (nextAction(dec.cls, pr, { finisher: fk, landingOwner: landRefusalRecipient(d.org), fixTo: fixFor(dec.cls, pr).to }) ?? undefined)
+      : { owner: 'land-graph', action: 'retry next tick' };
+
+  const why = `${dec.why} · event: ${opts.trigger}`;
+  if (!d.dry) {
+    appendLedger(d.stateRoot, {
+      at,
+      mode: d.mode,
+      pr: pr.number,
+      head: pr.head,
+      event: 'decision',
+      action: dec.action,
+      ...(dec.cls ? { cls: dec.cls } : {}),
+      why,
+      ...(next ? { next } : {}),
+      ...(d.synthetic ? { synthetic: true } : {}),
+    });
+
+    const inc = d.incremental;
+    const mainSha = opts.mainSha !== undefined ? opts.mainSha : (inc ? (() => { try { return inc.mainSha(); } catch { return null; } })() : null);
+    const receiptFp = inc ? (() => { try { return inc.receiptFingerprint(pr.number, pr.head); } catch { return ''; } })() : '';
+    const externalHoldFp = inc?.holdFingerprint ? (() => { try { return inc.holdFingerprint!(pr.number, pr.head); } catch { return ''; } })() : '';
+    const entry: DecideCacheEntry = {
+      pr: pr.number,
+      head: pr.head,
+      base: pr.base,
+      draft: pr.draft,
+      state: pr.state,
+      metaHash: prMetaHash(pr),
+      receiptFp,
+      holdFp: prHoldFingerprint(holds[String(pr.number)], externalHoldFp),
+      mainSha,
+      action: decidedLand ? 'land' : dec.action,
+      ...(dec.cls ? { cls: dec.cls } : {}),
+      why: dec.why,
+      ...(dec.lane ? { lane: dec.lane } : {}),
+      decidedLand,
+      receipt,
+      baselineDiff,
+      refusalCtx,
+      ...(dec.card ? { card: dec.card } : {}),
+      decidedAt: at,
+    };
+    try {
+      mergeSinglePrCacheEntry(d.stateRoot, entry, mainSha, at);
+    } catch {
+      /* fail-open: ledger row already stands; next full tick refreshes cache */
+    }
+  }
+
+  return {
+    pr: pr.number,
+    head: pr.head,
+    action: dec.action,
+    ...(dec.cls ? { cls: dec.cls } : {}),
+    why,
+    ...(next ? { next } : {}),
+    trigger: opts.trigger,
+    elapsedMs: Date.now() - started,
+  };
+}

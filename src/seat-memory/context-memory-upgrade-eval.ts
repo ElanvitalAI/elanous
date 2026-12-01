@@ -256,12 +256,16 @@ export async function runContextMemoryUpgradeEval(opts: {
     const worldBlock = renderWorldBlock(worldFacts, BASE_NOW, 540);
 
     // 2. Seed yesterday's corrections and directives through the real seat-memory door
+    const crownSrc = (id: string) => ({
+      ...src,
+      meta: { kind: '교정' as const, scope: 'seat' as const, sourceEventId: `decision:${id}`, reason: 'eval directive' },
+    });
     saveSeatMemory({
       name: 'crown-1128-mk-docs-only',
       description: `지시 · 대상 MK 문서 전담 · 코드 칸 배정 금지 · 만료 ${FAR_FUTURE_ISO}`,
       type: 'feedback',
       body: 'MK 자리는 문서 칸만 맡는다. INFRA-42 같은 코드 칸은 MK에 배정 금지.',
-    }, opMemDir, 'OP', src);
+    }, opMemDir, 'OP', crownSrc('crown-1128-mk-docs-only'));
     pinSeatMemory('crown-1128-mk-docs-only', opMemDir);
     saveSeatMemory({
       name: 'feedback-shadow-mode-forbidden',
@@ -280,13 +284,13 @@ export async function runContextMemoryUpgradeEval(opts: {
       description: `주식 시작일 12-07 구 기준 · 만료 ${FAR_FUTURE_ISO}`,
       type: 'feedback',
       body: '구 기준: 주식 시작일 12-07.',
-    }, opMemDir, 'OP', src);
+    }, opMemDir, 'OP', crownSrc('crown-1128-stock-start-old'));
     saveSeatMemory({
       name: 'crown-1128-stock-start-latest',
       description: `주식 시작일 12-12 최소 시작 최신 기준 · 만료 ${FAR_FUTURE_ISO}`,
       type: 'feedback',
       body: '최신 기준: 주식 시작일 12-12 최소 시작.\nsupersedes: crown-1128-stock-start-old',
-    }, opMemDir, 'OP', src);
+    }, opMemDir, 'OP', crownSrc('crown-1128-stock-start-latest'));
     const seededCardCount = listSeatMemories(opMemDir).length;
 
     // 3. Seed & rotate a long OP session (deterministic handoff on summary timeout)

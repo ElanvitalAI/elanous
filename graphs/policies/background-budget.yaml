@@ -1,0 +1,20 @@
+# SHELL-CLOCK-ONE (0.4.4 · 내부 문서 `WORKER-UNIFY` §6-4 · §7 «배경 시계 4 → 계약 예산 시간») — the ONE definition of
+# how long a tool call may hold the turn before the same process/agent is handed to the background.
+# Every former clock reads this file through src/turn-capsule/background-budget.ts:
+#   RunShell/Bash capsule (src/turn-capsule/shell-capsule.ts) · Agent timer (src/skills/tools/agent.ts) ·
+#   waitOrDetach (src/turn-capsule/call-lifecycle.ts) · ShellRegistry foreground→background flip (src/shell-runner/registry.ts).
+# Read by name; change a value here, not in TS. Operators still tune per machine with `turn.syncCapMs` / `turn.shellSyncCapMs`
+# in the user config (0 = never detach by policy). There is no on/off switch.
+version: 1
+budget_ms:
+  # Agent and every non-shell capsule. Source: CEO principle 11-18 18:1x («짧은 상한 · 예 10초»).
+  default: 10000
+  # RunShell · Bash · the ShellRegistry flip (RUNSHELL-BG-ENDS-TURN 0.3.37 P1): 10s cut seat `eln` bundles, focused tests
+  # and pregate mid-answer (opus «shell only» 8/12 runs ended early). The old ShellRegistry 15s is gone.
+  shell: 60000
+# Legacy fallbacks that still own a clock of their own (WORKER-UNIFY §6-4 «옛 경로 폴백 — 만료 12-03»). Row = { path,
+# symbol, expires: YYYY-MM-DD, reason }. src/turn-capsule/background-budget.test.ts refuses an expired row (delete the path
+# or renew with a new reason) and a stale row (the symbol is gone — delete the row). The list only shrinks.
+legacy_fallbacks:
+  - { path: src/shell-runner/registry.ts, symbol: autoBgTimer, expires: 2026-12-03, reason: "ShellRegistry own foreground->background flip (was 15s) for inline handles no capsule owns; capsule-owned handles skip it" }
+  - { path: src/turn-capsule/call-lifecycle.ts, symbol: waitOrDetach, expires: 2026-12-03, reason: "generic wait-or-detach primitive with no product caller; delete or fold into the worker contract budget" }

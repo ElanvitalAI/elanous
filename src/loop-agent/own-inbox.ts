@@ -1,6 +1,6 @@
 // LOOP-TAB-PARITY · 첫 걸음(COS) — a loop agent's OWN inbox, read and answered like a tab's (대표 11-30 07:5x «COS 도 탭처럼 루프
 // 에이전트와 소통할 수 있는지 갭 확인하고 진행»). The one shared door every carded loop agent's tick already passes (`eln loop agent
-// <id> tick` → this) — no agent-specific TS: COS (the OP chief of staff) is its first user, HAND-STEWARD · TRAIN-MANAGER ·
+// <id> tick` → this) — no agent-specific TS: COS (the OP chief of staff) is its first user, DSP · TRAIN-MANAGER ·
 // RUN-DOCTOR · RELEASE-ROCKET ride the same door.
 //
 // S: measured 11-30 (seat-state/OP/evidence/20261130/LOOP-TAB-PARITY-COS-GAP.md): the steward answered its own mail (reply_to ·
@@ -17,6 +17,9 @@
 // 세 얼굴: 관측 = the receipts (`eln msg receipts <id>`) ⊕ the reply row ⊕ the bus item (key own-inbox:<addr>:<id>) ⊕ the tick
 //   report's `inbox` field / 판단 근거 = the voice (card ⊕ soul ⊕ body facts) · intent/doneWhen fields only (never the text) /
 //   수복과 인계 = fail-soft per step (a receipt or bus failure never blocks the reply · an unanswered mail stays pending).
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import type { Message, MsgStore } from '../msg/msg-store.js';
 import type { VoiceMessage } from './runtime.js';
 
@@ -41,7 +44,14 @@ export interface OwnInboxDeps {
   readonly max?: number;
   /** The agent's bus digest for this tick (readOwnBus) — rides each voice turn as read-only context, like a tab's turn. */
   readonly context?: string | null;
+  /** GUARDIAN-CAPACITY-DOOR: the agent's declared doors (kit/mail-act-door) — a mail carrying a door ref is executed and answered
+   *  here, before (and instead of) the voice · null = not a door mail (the voice answers). */
+  door?(m: Message): Promise<DoorReply | null>;
 }
+/** A door's answer — a multi-line sheet (kept as lines, longer cap) with its refs. */
+export interface DoorReply { readonly reply: string; readonly refs: readonly string[] }
+/** A door sheet (status) is longer than a one-line voice answer. */
+export const OWN_INBOX_DOOR_REPLY_MAX = 3_000; // not-policy: a display bound
 export interface OwnInboxReport { read: number; answered: number; seen: number; bus: string[]; failed: number[] }
 
 const flat = (s: string): string => s.replace(/\s*\n+\s*/gu, ' · ').replace(/[ \t]+/gu, ' ').trim();
@@ -53,15 +63,36 @@ const isDoorRow = (m: Pick<Message, 'refs'>): boolean => (m.refs ?? []).some(r =
 /** A question by its structured fields only (never the text): request · decision intent, or a request · question · decision kind. */
 const QUESTION_SQL = `(m.intent IN ('request','decision') OR m.kind IN ('request','question','decision'))`;
 
-/** The mails the door owes an answer: to `address`, not from it, newest window, no reply from it yet, not a ✋. Pure read.
+/** The mails the door owes an answer: to `address`, not from it, newest window, no reply from it yet, not a ✋,
+ *  and not a tab's `reply` to an outbound message sent by `address` (prevents reply ping-pong; those are marked seen by `ackInboundReplies`). Pure read.
  *  LOOP-TAB-PARITY step 2 (SLA): questions first, newest first — a backlog never starves a fresh question (11-30: JUDGE-BUTLER read
  *  oldest-first and answered 0 of 131 questions inside 15 min); what falls out of the window is folded by `foldOwnBacklog`. */
 export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, max = OWN_INBOX_MAX_PER_TICK): Message[] {
   const rows = store.db.query(`SELECT id FROM msg_messages m WHERE recipient = ? AND sender != ? AND created_at >= ?
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
+    AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
+    AND NOT (m.kind = 'reply' AND m.reply_to IS NOT NULL AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender = ?))
     AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id) ORDER BY CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, id DESC LIMIT 40`)
-    .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address) as Array<{ id: number }>;
+    .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, address) as Array<{ id: number }>;
   return rows.map(r => store.getMessage(r.id)).filter((m): m is Message => !!m && !isHand(m) && !isDoorRow(m)).slice(0, max);
+}
+
+/** LOOP-TAB-PARITY: mark replies from tabs to `address`'s own outbound messages delivered → seen (acked) without sending a reply-to-reply. */
+export function ackInboundReplies(store: MsgStore, address: string, nowMs: number, max = 40): number {
+  let count = 0;
+  try {
+    const rows = store.db.query(`SELECT m.id FROM msg_messages m WHERE m.recipient = ? AND m.sender != ? AND m.created_at >= ?
+      AND m.kind = 'reply' AND m.reply_to IS NOT NULL
+      AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender = ?)
+      AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
+      ORDER BY m.id ASC LIMIT ?`)
+      .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, max) as Array<{ id: number }>;
+    for (const r of rows) {
+      receipt(store, r.id, address, 'delivered');
+      if (receipt(store, r.id, address, 'seen')) count += 1;
+    }
+  } catch { /* fail-soft */ }
+  return count;
 }
 
 /** The reply as one line that names the mail it answers (`근거 msg:<id>`). Pure. */
@@ -85,14 +116,26 @@ const receipt = (store: MsgStore, id: number, recipient: string, state: 'deliver
 /** Answer the agent's own inbox once (≤ max per tick). Never throws. */
 export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
   const out: OwnInboxReport = { read: 0, answered: 0, seen: 0, bus: [], failed: [] };
+  out.seen += ackInboundReplies(d.store, d.address, d.now.getTime());
   let mails: Message[] = [];
   try { mails = pendingOwnMail(d.store, d.address, d.now.getTime(), d.max ?? OWN_INBOX_MAX_PER_TICK); } catch { return out; }
   for (const m of mails) {
     out.read += 1;
     receipt(d.store, m.id, d.address, 'delivered');
     let v: OwnInboxVoice;
+    let dr: DoorReply | null = null;
+    try { dr = d.door ? await d.door(m) : null; } catch { dr = null; }
+    if (dr) {
+      try {
+        const text = `${cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX)}\n근거 msg:${m.id}`;
+        d.store.post({ from: d.address, to: m.from, body: text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
+      } catch { out.failed.push(m.id); continue; }
+      out.answered += 1;
+      if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
+      continue;
+    }
     const body = d.context ? `${m.body}\n\n${d.context}` : m.body;
-    try { v = await d.voice({ id: m.id, from: m.from, body, at: m.createdAt, channel: 'mail', thread: `mail:${m.from}` }); }
+    try { v = await d.voice({ id: m.id, from: m.from, body, at: m.createdAt, channel: 'mail', thread: `mail:${m.from}`, kind: m.intent ?? m.kind ?? null, priority: m.priority ?? null, refs: m.refs ?? [], rawBody: m.body }); }
     catch { out.failed.push(m.id); continue; }
     let replyId: number;
     try {
@@ -112,4 +155,428 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
     }
   }
   return out;
+}
+
+// ── COS-INBOX-BACKLOG: automatic disposition of informational/expired notices + same-shape folding + 처분 원장 ───────────
+
+export interface InboxDispositionPolicy {
+  readonly version: number;
+  readonly unreadCap: number;
+  readonly staleDoorAfterH: number;
+  readonly maxPerRun: number;
+  readonly keepPerShape: number;
+  readonly infoKinds: readonly string[];
+  readonly requestKinds: readonly string[];
+  readonly voiceFoldRefs: readonly string[];
+  readonly voiceFoldMarkers: readonly string[];
+  readonly crownRefs: readonly string[];
+}
+
+export type BacklogDispositionCategory =
+  | 'keep-crown'
+  | 'keep-open-hand'
+  | 'keep-request'
+  | 'dispose-expired'
+  | 'dispose-info'
+  | 'dispose-voice-fold'
+  | 'dispose-answered'
+  | 'dispose-closed-hand'
+  | 'fold-duplicate'
+  | 'fold-cap-overflow';
+
+export interface DispositionGroupSummary {
+  readonly shape: string;
+  readonly sender: string;
+  readonly kind: string;
+  readonly keptId: number | null;
+  readonly foldedCount: number;
+  readonly category: BacklogDispositionCategory;
+}
+
+export interface DispositionLedgerEntry {
+  readonly run: string;
+  readonly at: string;
+  readonly address: string;
+  readonly aliases: readonly string[];
+  readonly dryRun: boolean;
+  readonly beforeUnread: number;
+  readonly afterUnread: number;
+  readonly unreadCap: number;
+  readonly scanned: number;
+  readonly disposed: {
+    readonly total: number;
+    readonly expired: number;
+    readonly infoAuto: number;
+    readonly voiceFolded: number;
+    readonly foldedDuplicates: number;
+    readonly capOverflow: number;
+    readonly closedHands: number;
+    readonly answered: number;
+  };
+  readonly kept: {
+    readonly total: number;
+    readonly requests: number;
+    readonly openHands: number;
+    readonly crown: number;
+  };
+  readonly deleted: 0;
+  readonly groups: readonly DispositionGroupSummary[];
+  readonly reasonPrefix: string;
+  readonly undoCommand?: string;
+}
+
+export interface DisposeInboxDeps {
+  readonly address: string;
+  readonly aliases?: readonly string[];
+  readonly store: MsgStore;
+  readonly now: Date;
+  readonly policy?: InboxDispositionPolicy;
+  readonly policyPath?: string;
+  readonly unreadCap?: number;
+  readonly keepPerShape?: number;
+  readonly maxPerRun?: number;
+  readonly staleDoorAfterH?: number;
+  readonly dryRun?: boolean;
+  readonly ledgerFile?: string;
+  readonly undoCommand?: (run: string) => string;
+}
+
+export interface DisposeInboxReport {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly entry?: DispositionLedgerEntry;
+  readonly ledgerWritten: boolean;
+  readonly ledgerWriteError?: string;
+}
+
+const upSeat = (s: string): string => s.trim().toUpperCase();
+const low = (s: string | null | undefined): string => (s ?? '').trim().toLowerCase();
+const repoRootDir = (): string => resolve(import.meta.dir, '../..');
+const defaultDispositionPolicyPath = (): string => join(repoRootDir(), 'graphs', 'policies', 'inbox-backlog-disposition.yaml');
+
+const parsePositiveInt = (v: unknown, name: string): number => {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) throw new Error(`${name} must be a positive integer`);
+  return v;
+};
+
+const parseStringList = (v: unknown, name: string): string[] => {
+  if (!Array.isArray(v)) throw new Error(`${name} must be an array`);
+  const out = v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim());
+  if (!out.length) throw new Error(`${name} must be non-empty`);
+  return out;
+};
+
+/** Load and validate graphs/policies/inbox-backlog-disposition.yaml. Fails closed on malformed policy. */
+export function readInboxDispositionPolicy(policyPath = defaultDispositionPolicyPath()): InboxDispositionPolicy {
+  const raw = parseYaml(readFileSync(policyPath, 'utf8')) as Record<string, unknown> | null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('inbox disposition policy must be a YAML mapping');
+  return {
+    version: parsePositiveInt(raw.version, 'version'),
+    unreadCap: parsePositiveInt(raw.unread_cap, 'unread_cap'),
+    staleDoorAfterH: parsePositiveInt(raw.stale_door_after_h, 'stale_door_after_h'),
+    maxPerRun: parsePositiveInt(raw.max_per_run, 'max_per_run'),
+    keepPerShape: parsePositiveInt(raw.keep_per_shape, 'keep_per_shape'),
+    infoKinds: parseStringList(raw.info_kinds, 'info_kinds').map(low),
+    requestKinds: parseStringList(raw.request_kinds, 'request_kinds').map(low),
+    voiceFoldRefs: parseStringList(raw.voice_fold_refs, 'voice_fold_refs').map(low),
+    voiceFoldMarkers: parseStringList(raw.voice_fold_markers, 'voice_fold_markers'),
+    crownRefs: parseStringList(raw.crown_refs, 'crown_refs').map(low),
+  };
+}
+
+/** Crown / human-origin mail is never auto-disposed or folded. Pure. */
+export function isCrownProtectedInboxMail(
+  m: Pick<Message, 'crownDirective' | 'origin' | 'refs' | 'body'>,
+  crownRefs: readonly string[] = ['crown', 'crown-directive', 'delegated-by-crown'],
+): boolean {
+  if (m.crownDirective?.trim()) return true;
+  if (m.origin?.delegatedByCrown === true) return true;
+  if (m.origin?.kind === 'human') return true;
+  const refSet = new Set(crownRefs.map(low));
+  if ((m.refs ?? []).some(r => refSet.has(low(r)) || low(r).startsWith('crown:'))) return true;
+  if (m.body.includes('\u{1F451}')) return true;
+  return false;
+}
+
+/** Deterministic same-shape key (structured fields first + normalized body template) for folding duplicate mail. Pure. */
+export function inboxShapeKey(m: Pick<Message, 'from' | 'kind' | 'intent' | 'refs' | 'body'>): string {
+  const sender = upSeat(m.from);
+  const kind = low(m.kind) || 'mail';
+  const intent = low(m.intent) || 'none';
+  const stablePrefixes = ['door-tier:', 'reason:', 'cause:', 'incident:', 'steward-mail:'];
+  const stableRefs = (m.refs ?? [])
+    .map(r => r.trim())
+    .filter(r => stablePrefixes.some(p => low(r).startsWith(p)))
+    .sort()
+    .join(',');
+  const normalizedBody = flat(m.body)
+    .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}[:.\d]*Z?/gu, 'TS')
+    .replace(/\b\d{1,2}:\d{2}(?:[–-]\d{1,2}:\d{2})?\b/gu, 'TIME')
+    .replace(/#\d+/gu, '#N')
+    .replace(/\bblk-[a-z0-9-]+\b/giu, 'blk-X')
+    .replace(/\bHAND-[A-Z0-9-]+\b/giu, 'HAND-X')
+    .replace(/\b\d+\b/gu, 'N')
+    .slice(0, 64);
+  return `${sender}|${kind}|${intent}|${stableRefs}|${normalizedBody}`;
+}
+
+/** Count all unacked inbound rows across `addresses` (excluding self-sent rows). Pure read. */
+export function unackedInboxCount(store: MsgStore, addresses: readonly string[]): number {
+  const uniq = [...new Set(addresses.map(upSeat).filter(Boolean))];
+  if (!uniq.length) return 0;
+  const marks = uniq.map(() => '?').join(',');
+  const row = store.db.query(`SELECT COUNT(*) AS n FROM msg_messages m
+    WHERE m.recipient IN (${marks}) AND m.sender NOT IN (${marks})
+      AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)`)
+    .get(...uniq, ...uniq) as { n: number } | undefined;
+  return row?.n ?? 0;
+}
+
+const isVoiceFoldNotice = (m: Pick<Message, 'refs' | 'body'>, policy: InboxDispositionPolicy): boolean => {
+  const refSet = new Set(policy.voiceFoldRefs.map(low));
+  if ((m.refs ?? []).some(r => refSet.has(low(r)))) return true;
+  const lowerBody = m.body.toLowerCase();
+  return policy.voiceFoldMarkers.some(marker => lowerBody.includes(marker.toLowerCase()));
+};
+
+const isExpiredInboxMail = (m: Pick<Message, 'expiresAt' | 'deadlineAt'>, nowMs: number): boolean => {
+  if (m.expiresAt && Number.isFinite(Date.parse(m.expiresAt)) && Date.parse(m.expiresAt) <= nowMs) return true;
+  if (m.deadlineAt && Number.isFinite(Date.parse(m.deadlineAt)) && Date.parse(m.deadlineAt) <= nowMs) return true;
+  return false;
+};
+
+const isInformationalInboxMail = (m: Pick<Message, 'kind' | 'intent' | 'refs'>, policy: InboxDispositionPolicy): boolean => {
+  if ((m.refs ?? []).some(r => low(r) === 'door-tier:routine')) return true;
+  const kind = low(m.kind);
+  const intent = low(m.intent);
+  const reqSet = new Set(policy.requestKinds);
+  if (reqSet.has(kind) || reqSet.has(intent)) return false;
+  const infoSet = new Set(policy.infoKinds);
+  return infoSet.has(kind) || infoSet.has(intent) || (!kind && !intent);
+};
+
+/** Fold same-shape pending messages, returning newest `keepPerShape` per shape and the folded older duplicates. Pure. */
+export function foldSameShapeMessages(
+  mails: readonly Message[],
+  keepPerShape = 1,
+): { kept: Message[]; folded: Array<{ mail: Message; keptId: number; shape: string }> } {
+  const sorted = [...mails].sort((a, b) => b.id - a.id);
+  const buckets = new Map<string, Message[]>();
+  for (const m of sorted) {
+    const key = inboxShapeKey(m);
+    const list = buckets.get(key) ?? [];
+    list.push(m);
+    buckets.set(key, list);
+  }
+  const kept: Message[] = [];
+  const folded: Array<{ mail: Message; keptId: number; shape: string }> = [];
+  for (const [shape, list] of buckets) {
+    const head = list.slice(0, keepPerShape);
+    kept.push(...head);
+    const repId = head[0]!.id;
+    for (const dup of list.slice(keepPerShape)) folded.push({ mail: dup, keptId: repId, shape });
+  }
+  kept.sort((a, b) => b.id - a.id);
+  return { kept, folded };
+}
+
+/**
+ * COS-INBOX-BACKLOG: auto-dispose informational/voice-folded/expired notices, fold same-shape duplicate requests,
+ * enforce `unreadCap` (default 50 from policy), keep crown & open ✋ untouched, delete 0 rows, and append a structured
+ * JSONL 처분 원장 (disposition ledger) with exact reversible undo (`undoInboxDisposition`).
+ */
+export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
+  let policy: InboxDispositionPolicy;
+  try { policy = d.policy ?? readInboxDispositionPolicy(d.policyPath); }
+  catch (e) { return { ok: false, error: `policy: ${e instanceof Error ? e.message : String(e)}`, ledgerWritten: false }; }
+
+  const unreadCap = d.unreadCap ?? policy.unreadCap;
+  const keepPerShape = d.keepPerShape ?? policy.keepPerShape;
+  const maxPerRun = d.maxPerRun ?? policy.maxPerRun;
+  const staleDoorAfterH = d.staleDoorAfterH ?? policy.staleDoorAfterH;
+  if (!Number.isInteger(unreadCap) || unreadCap <= 0) return { ok: false, error: 'unreadCap must be a positive integer', ledgerWritten: false };
+  if (!Number.isInteger(keepPerShape) || keepPerShape <= 0) return { ok: false, error: 'keepPerShape must be a positive integer', ledgerWritten: false };
+  if (!Number.isInteger(maxPerRun) || maxPerRun <= 0) return { ok: false, error: 'maxPerRun must be a positive integer', ledgerWritten: false };
+  if (!Number.isInteger(staleDoorAfterH) || staleDoorAfterH <= 0) return { ok: false, error: 'staleDoorAfterH must be a positive integer', ledgerWritten: false };
+
+  const primary = upSeat(d.address);
+  if (!primary) return { ok: false, error: 'address must be non-empty', ledgerWritten: false };
+  const aliases = [...new Set((d.aliases ?? []).map(upSeat).filter(a => a && a !== primary))];
+  const addresses = [primary, ...aliases];
+  const nowMs = d.now.getTime();
+  const staleMs = staleDoorAfterH * 3_600_000;
+  const run = `${d.now.toISOString().replace(/[-:]/gu, '').slice(0, 15).replace('T', '-')}-${primary.toLowerCase()}`;
+  const reasonPrefix = `backlog-dispose:${run}`;
+  const dryRun = d.dryRun === true;
+
+  const beforeUnread = unackedInboxCount(d.store, addresses);
+  const marks = addresses.map(() => '?').join(',');
+  const rawRows = d.store.db.query(`SELECT m.id,
+      CASE WHEN EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender IN (${marks})) THEN 1 ELSE 0 END AS answered
+    FROM msg_messages m
+    WHERE m.recipient IN (${marks}) AND m.sender NOT IN (${marks})
+      AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
+    ORDER BY m.id DESC LIMIT ?`)
+    .all(...addresses, ...addresses, ...addresses, maxPerRun) as Array<{ id: number; answered: number }>;
+
+  const hr = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
+  const toDispose: Array<{ mail: Message; category: BacklogDispositionCategory; shape: string; keptId: number | null }> = [];
+  const activeRequests: Message[] = [];
+  let keptCrown = 0;
+  let keptOpenHands = 0;
+
+  for (const row of rawRows) {
+    const m = d.store.getMessage(row.id);
+    if (!m) continue;
+    const shape = inboxShapeKey(m);
+    if (isCrownProtectedInboxMail(m, policy.crownRefs)) {
+      keptCrown += 1;
+      continue;
+    }
+    if (isHand(m)) {
+      let closed = false;
+      try { const h = hr.readHandMail(d.store, m.id); closed = !h || hr.handClosedOn(d.store, h) !== null; } catch { closed = false; }
+      if (!closed) { keptOpenHands += 1; continue; }
+      toDispose.push({ mail: m, category: 'dispose-closed-hand', shape, keptId: null });
+      continue;
+    }
+    if (row.answered === 1) {
+      toDispose.push({ mail: m, category: 'dispose-answered', shape, keptId: null });
+      continue;
+    }
+    if (isExpiredInboxMail(m, nowMs)) {
+      toDispose.push({ mail: m, category: 'dispose-expired', shape, keptId: null });
+      continue;
+    }
+    if (isVoiceFoldNotice(m, policy)) {
+      toDispose.push({ mail: m, category: 'dispose-voice-fold', shape, keptId: null });
+      continue;
+    }
+    if (isInformationalInboxMail(m, policy)) {
+      toDispose.push({ mail: m, category: 'dispose-info', shape, keptId: null });
+      continue;
+    }
+    const createdMs = Date.parse(m.createdAt);
+    if (Number.isFinite(createdMs) && nowMs - createdMs >= staleMs) {
+      toDispose.push({ mail: m, category: 'dispose-expired', shape, keptId: null });
+      continue;
+    }
+    activeRequests.push(m);
+  }
+
+  const { kept: uniqueRequests, folded: shapeDups } = foldSameShapeMessages(activeRequests, keepPerShape);
+  for (const dup of shapeDups) {
+    toDispose.push({ mail: dup.mail, category: 'fold-duplicate', shape: dup.shape, keptId: dup.keptId });
+  }
+
+  // Enforce unreadCap on remaining non-protected requests (newest unique requests kept first)
+  const requestBudget = Math.max(0, unreadCap - keptCrown - keptOpenHands);
+  const keptRequests = uniqueRequests.slice(0, requestBudget);
+  const overflowRequests = uniqueRequests.slice(requestBudget);
+  for (const ov of overflowRequests) {
+    toDispose.push({ mail: ov, category: 'fold-cap-overflow', shape: inboxShapeKey(ov), keptId: null });
+  }
+
+  const counts = {
+    expired: 0,
+    infoAuto: 0,
+    voiceFolded: 0,
+    foldedDuplicates: 0,
+    capOverflow: 0,
+    closedHands: 0,
+    answered: 0,
+    total: 0,
+  };
+  const groupMap = new Map<string, { shape: string; sender: string; kind: string; keptId: number | null; foldedCount: number; category: BacklogDispositionCategory }>();
+
+  for (const item of toDispose) {
+    let applied = dryRun;
+    if (!dryRun) {
+      const reason = `${reasonPrefix}:${item.category}`;
+      try {
+        d.store.recordReceipt({ messageId: item.mail.id, recipient: upSeat(item.mail.to), state: 'delivered', source: 'loop-agent', reason });
+        applied = d.store.recordReceipt({ messageId: item.mail.id, recipient: upSeat(item.mail.to), state: 'seen', source: 'loop-agent', reason }).recorded;
+      } catch { applied = false; }
+    }
+    if (!applied) continue;
+    counts.total += 1;
+    if (item.category === 'dispose-expired') counts.expired += 1;
+    else if (item.category === 'dispose-info') counts.infoAuto += 1;
+    else if (item.category === 'dispose-voice-fold') counts.voiceFolded += 1;
+    else if (item.category === 'fold-duplicate') counts.foldedDuplicates += 1;
+    else if (item.category === 'fold-cap-overflow') counts.capOverflow += 1;
+    else if (item.category === 'dispose-closed-hand') counts.closedHands += 1;
+    else if (item.category === 'dispose-answered') counts.answered += 1;
+
+    const gKey = `${item.category}::${item.shape}`;
+    const prev = groupMap.get(gKey);
+    if (prev) prev.foldedCount += 1;
+    else groupMap.set(gKey, { shape: item.shape, sender: upSeat(item.mail.from), kind: low(item.mail.kind) || 'mail', keptId: item.keptId, foldedCount: 1, category: item.category });
+  }
+
+  const groups = [...groupMap.values()].sort((a, b) => b.foldedCount - a.foldedCount || a.shape.localeCompare(b.shape));
+  const afterUnread = dryRun ? Math.max(0, beforeUnread - counts.total) : unackedInboxCount(d.store, addresses);
+  const undoCmd = d.undoCommand?.(run);
+  const entry: DispositionLedgerEntry = {
+    run,
+    at: d.now.toISOString(),
+    address: primary,
+    aliases,
+    dryRun,
+    beforeUnread,
+    afterUnread,
+    unreadCap,
+    scanned: rawRows.length,
+    disposed: counts,
+    kept: {
+      total: keptRequests.length + keptOpenHands + keptCrown,
+      requests: keptRequests.length,
+      openHands: keptOpenHands,
+      crown: keptCrown,
+    },
+    deleted: 0,
+    groups,
+    reasonPrefix,
+    ...(undoCmd ? { undoCommand: undoCmd } : {}),
+  };
+
+  let ledgerWritten = false;
+  let ledgerWriteError: string | undefined;
+  if (d.ledgerFile && !dryRun && counts.total > 0) {
+    try {
+      mkdirSync(dirname(d.ledgerFile), { recursive: true });
+      appendFileSync(d.ledgerFile, `${JSON.stringify(entry)}\n`);
+      ledgerWritten = true;
+    } catch (e) {
+      ledgerWriteError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  return { ok: true, entry, ledgerWritten, ...(ledgerWriteError ? { ledgerWriteError } : {}) };
+}
+
+/** Reverse a `disposeInboxBacklog` run exactly: remove its loop-agent receipts and compat ack rows (0 messages deleted). */
+export function undoInboxDisposition(store: MsgStore, run: string): { receipts: number; acks: number } {
+  const prefix = `backlog-dispose:${run}:%`;
+  const rows = store.db.query(`SELECT DISTINCT message_id AS id, recipient FROM msg_receipts WHERE source = 'loop-agent' AND reason LIKE ?`)
+    .all(prefix) as Array<{ id: number; recipient: string }>;
+  let acks = 0;
+  for (const r of rows) {
+    const other = store.db.query(`SELECT 1 FROM msg_receipts WHERE message_id = ? AND recipient = ? AND state IN ('seen','accepted','rejected','done') AND NOT (source = 'loop-agent' AND reason LIKE ?) LIMIT 1`)
+      .get(r.id, r.recipient, prefix);
+    if (!other) acks += store.db.query(`DELETE FROM msg_message_acks WHERE message_id = ? AND recipient = ? AND status = 'acked'`).run(r.id, r.recipient).changes;
+  }
+  const receipts = store.db.query(`DELETE FROM msg_receipts WHERE source = 'loop-agent' AND reason LIKE ?`).run(prefix).changes;
+  return { receipts, acks };
+}
+
+/** Read disposition ledger JSONL entries (newest last). Pure read. */
+export function readDispositionLedger(ledgerFile: string): DispositionLedgerEntry[] {
+  if (!existsSync(ledgerFile)) return [];
+  return readFileSync(ledgerFile, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .flatMap(line => {
+      try { return [JSON.parse(line) as DispositionLedgerEntry]; }
+      catch { return []; }
+    });
 }

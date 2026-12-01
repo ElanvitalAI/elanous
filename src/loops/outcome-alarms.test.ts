@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import type { Database } from 'bun:sqlite';
 import { bulletinOutcome, landOutcome, liveOutcomeProbes, releaseOutcome, type OutcomeProbe, type OutcomeReading } from './outcome-alarms.js';
 import { listOutcomes, openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
-import { loopsListLines, loopTone } from '../els/loop-agents.js';
+import { loopTone, triggersListLines } from '../els/loop-agents.js';
+import { initialListState } from '../els/list-scroll.js';
 
 const T0 = Date.parse('2026-11-26T07:00:00.000Z');
 let dir: string;
@@ -151,13 +152,13 @@ describe('live probes read the files loops already write', () => {
 });
 
 describe('loop tab line shows the outcome', () => {
-  test('«↻ loops (N)» row carries the summary; a bad outcome is ⚠ and the loop is red even when «done»', () => {
+  test('«⏱ triggers (M)» row carries the summary; a bad outcome is ⚠ and the trigger is red even when «done»', () => {
     const agent = { id: 'land-graph', owner: 'TC', stage: 'live', lastStatus: 'done', lastAt: new Date(T0 - 60_000).toISOString(), outcome: { summary: 'landed 0/30m · ready 4', bad: true } };
     expect(loopTone(agent)).toBe('error');
     expect(loopTone({ ...agent, outcome: { summary: 'landed 2/30m · ready 0', bad: false } })).toBe('ok');
-    const lines = loopsListLines('TC', [{ agent, fireAtMs: [] }], 0, T0, 120, false);
-    expect(lines[0]).toBe('● ↻ loops (1) · TC · 1 in exception');
-    expect(lines[3]).toBe('› ● land-graph ▁▁▁▁▁▁  1m · done · ⚠ landed 0/30m · ready 4 · on cond');
+    const { lines } = triggersListLines('TC', [{ agent, fireAtMs: [] }], { loopAgents: 0, triggers: 1, fromCron: 0, exceptions: 1 }, initialListState, T0, 120, 24, false);
+    expect(lines[0]).toBe('● ⏱ triggers (1) · TC · 1 in exception');
+    expect(lines[4]).toBe('› ● land-graph ▁▁▁▁▁▁  1m · done · ⚠ landed 0/30m · ready 4 · condition · on cond · owner TC');
   });
 });
 

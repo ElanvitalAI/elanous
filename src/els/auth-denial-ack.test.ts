@@ -29,8 +29,9 @@ test('a stale pane credential is delivered as the server denial, not reported as
   try {
     const answer = await requestEls(elsSocketPath(root), { op: 'ls' });
     expect(answer.transport?.outcome).toBe('answered');
-    expect(answer.exitCode).toBe(1);
-    expect(answer.message).toContain('invalid credential');
+    // TRUST-RELAX (대표 12-01 11:0x): the same-uid holder of a stale token is the local operator — `ls` is answered.
+    expect(answer.exitCode).toBe(0);
+    expect(answer.message).toContain('"panes"');
     expect(answer.message).not.toBe('els: malformed answer from the els server');
   } finally {
     if (savedToken === undefined) delete process.env.ELANOUS_ELS_PANE_TOKEN;

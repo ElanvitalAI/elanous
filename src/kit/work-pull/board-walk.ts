@@ -5,7 +5,7 @@
 // 세 얼굴: 관측 = the result's version · versionReason («fallthrough: 0.3.40 claimable 0») · tried ⊕ one work-next.jsonl
 //          row per board asked · 판단 근거 = workNext per board (rules, no LLM) · 수복과 인계 = an all-empty walk is exit 3
 //          naming every board; a lost race on one board moves to the next candidate, then the next board.
-import { workNext, type WorkNextDeps, type WorkNextResult } from '../../steward/space/work-next.js';
+import { workNext, type BoardCell, type WorkNextDeps, type WorkNextResult } from '../../steward/space/work-next.js';
 
 /** WORK-NEXT-CURRENT-BOARD-FIRST — the boards one pull walks: `versions[0]` = the working board, then the fallthrough
  *  boards in order (kit/work-pull pullBoards); `depsFor` = the board's deps (shared reads across boards are the caller's). */
@@ -21,6 +21,19 @@ export type BoardWorkNextResult = WorkNextResult & { readonly version: string; r
 export const fallthroughReason = (earlier: readonly string[]): string => `fallthrough: ${earlier.join(' · ')} claimable 0`;
 
 /** The same deps with every write stubbed (a claim «wins» without touching the ledger · no rows · no lend · no resume). */
+/** WIP-GUARD-AUTOPARK — the yellow cells the atomic WIP fence (checklist.ts findActiveWipConflict) counts as `seat`'s: the raw
+ *  writer row, else the owner (old names folded like workNext does). Excluded on the OTHER walked boards once the probes found
+ *  no active own cell there (every one of them waits / is parked). */
+export function fenceHeldIds(seatRaw: string, cells: readonly BoardCell[]): string[] {
+  const canon = (raw: string | undefined): string => {
+    const u = (raw ?? '').split('/')[0]!.trim().toUpperCase();
+    if (!u) return u;
+    try { return (require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js')).canonicalSeatId(u); } catch { return u; }
+  };
+  const seat = canon(seatRaw);
+  return cells.filter((c) => c.status === 'yellow' && canon(c.writer?.seat ?? c.owner) === seat).map((c) => c.id);
+}
+
 export function peekDeps(deps: WorkNextDeps): WorkNextDeps {
   const { record: _r, lend: _l, resume: _s, ...rest } = deps;
   return { ...rest, swap: () => ({ outcome: 'swapped' as const }), ...(deps.setWriter ? { setWriter: () => ({ outcome: 'swapped' as const }) } : {}) };
@@ -40,7 +53,10 @@ export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, op
     let d = made.get(v);
     if (!d) {
       const base = boards.depsFor(v);
-      d = { ...(i === 0 ? base : { ...base, versionReason: fallthroughReason(versions.slice(0, i)) }), boardIndex: i, walkedVersions: versions };
+      // WIP-GUARD-AUTOPARK — the probes below continue an active own cell on any walked board first, so by the time a board
+      // claims, the caller's cells on the other boards all wait: the atomic fence must not count them (12-01 exit-4 loop).
+      const walkedExcludes = (): string[] => versions.flatMap((_v, j) => (j === i ? [] : fenceHeldIds(seatRaw, depsAt(j).cells())));
+      d = { ...(i === 0 ? base : { ...base, versionReason: fallthroughReason(versions.slice(0, i)) }), boardIndex: i, walkedVersions: versions, ...(versions.length > 1 ? { walkedExcludes } : {}) };
       if (opts.peek) d = peekDeps(d);
       made.set(v, d);
     }

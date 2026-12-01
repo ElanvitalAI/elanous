@@ -3,7 +3,7 @@
 # Read by src/kit/steward-hq/index.ts; change a value here, not in TS.
 #
 # mode: live = each HQ R1 tick pairs the free hands the scope R1 did not use with any scope's backlog and calls the ONE
-#       claim-for door hand-steward calls (src/kit/work-pull/claim-for.ts: the shared wake ledger, then `eln work next` — the
+#       claim-for door dsp calls (src/kit/work-pull/claim-for.ts: the shared wake ledger, then `eln work next` — the
 #       door picks the cell and applies every door rule) ⊕ one assignment mail ⊕ wake (STEWARDS-LIVE · 대표 11-29 21:0x «쉐도우
 #       하지 말고 충분한 시뮬 월드 테스트 통과 뒤 바로 실전» — the shadow ledger and its «agreement ≥ 90 %» gate are gone).
 #       off  = no HQ pairs (the scope R1 · wake · reclaim still run).

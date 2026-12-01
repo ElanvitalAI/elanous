@@ -3,7 +3,7 @@
   "id": "guardian",
   "name": "guardian",
   "version": "1.0.0",
-  "description": "세계 자원(호스트 · 감독자 · LLM 연료 · 자격 · 용량)이 늘 건강하게 있게 — 얇은 본체 1분 맥박 ⊕ 서브 7 · 본다 → 정상화 → 올림",
+  "description": "세계 자원(호스트 · 감독자 · LLM 연료 · 자격 · 용량)이 늘 건강하게 있게 — 얇은 본체 1분 맥박 ⊕ 서브 8 · 본다 → 정상화 → 올림",
   "extensions": {
     "ai.elanous": {
       "graphs": [],
@@ -24,7 +24,8 @@
             "hand_utilization",
             "hand_ready_per_idle",
             "hand_first_turn_fail_rate",
-            "land_slot_wait_p50"
+            "land_slot_wait_p50",
+            "host_baseline_drift"
           ]
         }
       ]

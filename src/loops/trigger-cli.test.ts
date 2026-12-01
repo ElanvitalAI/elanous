@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Command } from 'commander';
@@ -25,7 +25,7 @@ function program(schedules: Array<{ id: string; command: string; command_full: s
 
 test('tick command is one crontab line carrying the universe and the registry marker', () => {
   expect(triggerTickCommand('/repo/root', '/state/u1', '/bin/bun', '/cfg/u1'))
-    .toBe('cd /repo/root && /bin/bun bin/elanous.mjs --config-dir /cfg/u1 loop trigger tick --state-root /state/u1 --json >/dev/null 2>&1 # elanous-loop=graph-trigger-tick');
+    .toBe('cd /repo/root && /bin/bun bin/elanous.mjs --config-dir /cfg/u1 loop trigger tick --state-root /state/u1 --if-stale 100 --json >/dev/null 2>&1 # elanous-loop=graph-trigger-tick');
 });
 
 test('install creates the tick entry once through the schedule CRUD; a second install is a no-op', async () => {
@@ -80,9 +80,11 @@ describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.ya
     return { calls, errors };
   };
 
+  // «↻ loops (N)» counts the loop agents (graphs/loop-agents/*/agent.yaml) · «⏱ triggers (M)» the live triggers (CEO 12-01 split)
+  const agentsN = (): number => { const d = resolve(import.meta.dir, '../../graphs/loop-agents'); return readdirSync(d).filter((one) => existsSync(join(d, one, 'agent.yaml'))).length; };
   test('placed in SUP: --dry-run says open 0 · close 0 («loop tabs in sync») and calls only ls', async () => {
     seed();
-    const r = await run(lsOf([{ tab: 'a', title: '↻ loops (2)', workspace: 'SUP', address: 'els:wsup1/a/p1' }], [{ id: 'wop', name: 'OP' }, { id: 'wsup1', name: 'SUP' }]), ['--dry-run']);
+    const r = await run(lsOf([{ tab: 'a', title: `↻ loops (${agentsN()})`, workspace: 'SUP', address: 'els:wsup1/a/p1' }, { tab: 'b', title: '⏱ triggers (2)', workspace: 'SUP', address: 'els:wsup1/b/p2' }], [{ id: 'wop', name: 'OP' }, { id: 'wsup1', name: 'SUP' }]), ['--dry-run']);
     expect(logs).toEqual(['loop tabs in sync']);
     expect(r.calls).toEqual([['ls']]);
   });
@@ -90,7 +92,7 @@ describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.ya
   test('a tab in a wrong space: one close · one open into SUP (dry run prints, writes nothing)', async () => {
     seed();
     const r = await run(lsOf([{ tab: 'a', title: '↻ loops (2)', workspace: 'OP', address: 'els:wop/a/p1' }], [{ id: 'wop', name: 'OP' }, { id: 'wsup1', name: 'SUP' }]), ['--dry-run']);
-    expect(logs).toEqual(['open\tSUP\t↻ loops (2)', 'close\ta\t↻ loops']);
+    expect(logs).toEqual([`open\tSUP\t↻ loops (${agentsN()})`, 'open\tSUP\t⏱ triggers (2)', 'close\ta\t↻ loops']);
     expect(r.calls).toEqual([['ls']]);
   });
 

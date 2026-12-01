@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test';
-import { savedAppBuildApprovalResumeInput, savedAppBuildApprovalStartInput } from './cli-publish-approval-resume.js';
+import {
+  genericResumeApprovalRefusal,
+  savedAppBuildApprovalResumeInput,
+  savedAppBuildApprovalStartInput,
+} from './cli-publish-approval-resume.js';
 import type { GraphRunState } from '../runner.js';
 import { createHash } from 'node:crypto';
 
@@ -64,4 +68,21 @@ test('formal start accepts only the saved approved review visit', () => {
     executed: true, exit: 0 }] }), graphFile, readDecision)).toThrow();
   expect(() => savedAppBuildApprovalStartInput(approved, graphFile, () => JSON.stringify({
     nodeId: 'review-publish', decision: 'approved', inputSha256: '0'.repeat(64), decidedAt }))).toThrow();
+});
+
+test('genericResumeApprovalRefusal refuses only approval-node starts; pre-approval and post-approval starts pass through', () => {
+  const preApprovalFailure = state({
+    path: ['source-reserve', 'materialize', 'failed'],
+    nodes: [{ nodeId: 'materialize', executionId: 'visit-m', ok: false, exit: 1, executed: true, error: 'build failed' }],
+  });
+  // Pre-approval failure runs via generic resume (returns undefined)
+  expect(genericResumeApprovalRefusal(preApprovalFailure, 'materialize', () => snapshot)).toBeUndefined();
+
+  // Approval-node start is refused up front with trusted CLI hint
+  const approvalRefusal = genericResumeApprovalRefusal(state(), 'publish-approval', () => snapshot);
+  expect(approvalRefusal).toContain('APP_BUILD_APPROVAL_UNTRUSTED_RESUME');
+  expect(approvalRefusal).toContain('--resume run-a --from publish-approval');
+
+  // Post-approval node restart passes through (returns undefined)
+  expect(genericResumeApprovalRefusal(state(), 'publish', () => snapshot)).toBeUndefined();
 });

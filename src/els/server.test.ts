@@ -110,26 +110,20 @@ test('JUD #39053 ⓒ1 E2E: direct-socket and env-spoofed writes are denied at th
   const direct = await askRaw(root, { op: 'do', pane: made.pane, action: 'text', text: 'ls' });
   expect(direct.exitCode).toBe(2);
   expect(direct.message).toBe('els do: text and from are required');
-  // ② ELANOUS_SEAT=OP 위장: env 문자열을 토큰으로 제출해도 원장없는 토큰은 outsider.
+  // ② ELANOUS_SEAT=OP 위장: env 문자열을 토큰으로 제출해도 원장 없는 토큰은 pane 역할을 얻지 못한다.
+  // TRUST-RELAX (대표 12-01 11:0x): 같은 uid 의 호출자는 거절되지 않고 «로컬 운영자»(무토큰 ①과 같은 문)로 이어진다.
   const spoof = await askRaw(root, { op: 'do', pane: made.pane, action: 'text', text: 'ls' }, { op: 'auth', token: 'OP', pid: 1 });
   expect(spoof.exitCode).toBe(1);
-  expect(spoof.message).toBe('auth: invalid credential');
+  expect(spoof.message).toBe("els: do refused — it ends a PTY or types raw into a pane, and this process's pane token could not be proven · queue a line with `els send` or ask the person at the els owner terminal");
   const fakeCredential = 'test-invalid-credential-never-audit';
   const fakeAuth = await askRaw(root, { op: 'do', pane: made.pane, action: 'text', text: 'ls' }, { op: 'auth', token: fakeCredential, pid: 1 });
   expect(fakeAuth.exitCode).toBe(1);
-  expect(fakeAuth.message).toBe('auth: invalid credential');
-  // Each refusal must have its own audit record, including authentication rejection. The tokenless ①
-  // now passes the door (exitCode 2 above) and leaves no denial row — the ledger holds the two auth refusals.
-  const auditText = readFileSync(join(root, 'els', 'control-audit.jsonl'), 'utf8');
-  const audit = auditText.trim().split('\n').map((l) => JSON.parse(l) as { action: string; result: string; reason: string; peerPid?: number });
-  expect(audit).toHaveLength(2);
-  expect(audit.every((row) => row.result === 'denied')).toBe(true);
-  expect(audit.filter((row) => row.action === 'auth')).toEqual([
-    expect.objectContaining({ result: 'denied', reason: 'invalid credential' }),
-    expect.objectContaining({ result: 'denied', reason: 'invalid credential' }),
-  ]);
-  expect(auditText).not.toContain(fakeCredential);
-  expect(audit.find((row) => row.action === 'auth')?.peerPid).not.toBe(1);
+  // The fallback is recorded in the local-operator audit (never the credential itself), not as a door denial.
+  const opAudit = readFileSync(join(root, 'els', 'local-operator-audit.jsonl'), 'utf8');
+  expect(opAudit.trim().split('\n').map((l) => (JSON.parse(l) as { op: string }).op)).toEqual([
+    'auth-fallback:unknown-pane-credential', 'do', 'auth-fallback:unknown-pane-credential', 'do']);
+  expect(opAudit).not.toContain(fakeCredential);
+  expect(existsSync(join(root, 'els', 'control-audit.jsonl'))).toBe(false);
   // ③ 서버 소유자 토큰(진짜 자격)은 통과.
   const legit = await ask(root, { op: 'close', pane: made.pane, confirmed: true });
   expect(legit.exitCode, `legit close answer: ${JSON.stringify(legit)}`).toBe(0);

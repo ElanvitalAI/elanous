@@ -20,9 +20,9 @@
  *    quiet (head commit ≥ AUTHOR_QUIET_MS old · or written by the land graph) and the remote branch is still at the RED head
  *    (checked after fetch and right before the push). One job per PR at a time (the smart-merge PR lock).
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import ts from 'typescript';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js';
 import { acquirePrLock, lockHolder } from '../kit/smart-merge/smart-refresh.js';
@@ -63,11 +63,34 @@ export function readTar(buf: Uint8Array): Map<string, string> {
   return out;
 }
 
-/** `<step>.raw` of a RED receipt dir: a loose file first, else the red.tar entry. */
-export function redRaw(dir: string, step: string): string | null {
+function rawFromDir(dir: string, step: string): string | null {
   const loose = join(dir, `${step}.raw`);
   try { if (existsSync(loose)) return readFileSync(loose, 'utf8'); } catch { /* fall through */ }
   try { return readTar(readFileSync(join(dir, 'red.tar'))).get(`${step}.raw`) ?? null; } catch { return null; }
+}
+
+/** `<step>.raw` of a RED receipt dir: loose file or red.tar in `dir`, else newest `<dir>-<HHMMSS>` sibling archive (`PREGATE_RED_KEPT`). */
+export function redRaw(dir: string, step: string): string | null {
+  const direct = rawFromDir(dir, step);
+  if (direct !== null) return direct;
+  try {
+    const parent = dirname(dir);
+    const prefix = `${basename(dir)}-`;
+    const siblings = readdirSync(parent)
+      .filter(name => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length)))
+      .map(name => {
+        const full = join(parent, name);
+        let mtimeMs = 0;
+        try { mtimeMs = statSync(full).mtimeMs; } catch { /* ignore */ }
+        return { name, full, mtimeMs };
+      })
+      .sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name));
+    for (const s of siblings) {
+      const got = rawFromDir(s.full, step);
+      if (got !== null) return got;
+    }
+  } catch { /* unreadable parent dir → fail closed */ }
+  return null;
 }
 
 // ── Parse: RED text → plan ────────────────────────────────────────────────────────────────────────────────────────

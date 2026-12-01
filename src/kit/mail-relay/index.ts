@@ -235,3 +235,18 @@ export function relayRemoteStoreToHq(options: {
     ...(options.ackOnSuccess !== undefined ? { ackOnSuccess: options.ackOnSuccess } : {}),
   });
 }
+
+export {
+  auditDuplicatePostOffices,
+  auditLegacyMailPollers,
+  buildMailRelayEventPredicate,
+  computeP95LatencyMs,
+  startSseMailRelay,
+  type DuplicatePostOfficeAudit,
+  type LegacyMailPollerAudit,
+  type LegacyMailPollerRow,
+  type PostOfficeProcessRow,
+  type SseMailRelayHandle,
+  type SseMailRelayOptions,
+  type SseMailRelayStats,
+} from './sse-relay.js';

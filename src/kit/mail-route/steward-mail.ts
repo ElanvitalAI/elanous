@@ -80,6 +80,18 @@ function minutes(raw: unknown, fallback: number, where: string, problems: string
   return raw * 60_000;
 }
 
+/** QA-RETRO-APPLY — the override key the question retro (qa-retro · COS) writes its auto-promoted block rules under. Derived from
+ *  the retro's ledger (<seat-state>/OPS/qa-retro/applied.jsonl) every retro; read AFTER the built-in `blockAnswer.rules` (a built-in
+ *  rule always matches first) · an override that replaces `blockAnswer` keeps them too. Release = `eln qa revoke`. */
+export const PROMOTED_RULES_KEY = 'blockAnswerPromoted';
+
+function withPromotedRules(blockAnswer: unknown, promoted: unknown): unknown {
+  const extra = promoted && typeof promoted === 'object' && Array.isArray((promoted as { rules?: unknown }).rules) ? (promoted as { rules: unknown[] }).rules : [];
+  if (!extra.length) return blockAnswer;
+  const base = blockAnswer && typeof blockAnswer === 'object' && !Array.isArray(blockAnswer) ? blockAnswer as Record<string, unknown> : {};
+  return { ...base, rules: [...(Array.isArray(base.rules) ? base.rules : []), ...extra] };
+}
+
 /** Build the policy from one parsed document (built-in ⊕ override already merged). Pure. */
 export function stewardMailPolicyFrom(doc: Record<string, unknown>, source: readonly string[] = []): StewardMailPolicy {
   const problems: string[] = [];
@@ -118,7 +130,7 @@ export function stewardMailPolicyFrom(doc: Record<string, unknown>, source: read
       cacheMs: typeof sys.cacheSeconds === 'number' && sys.cacheSeconds >= 0 ? sys.cacheSeconds * 1000 : 0 },
     caseDigest: { domains: list(cd.domains, lower, 'caseDigest.domains', problems), noticeBatchMs: minutes(cd.noticeBatchMinutes, 15, 'caseDigest.noticeBatchMinutes', problems) },
     kpi: { wakesPerHourMax: typeof kpi.wakesPerHourMax === 'number' && kpi.wakesPerHourMax > 0 ? kpi.wakesPerHourMax : 20 },
-    blockAnswer: parseBlockAnswerPolicy(doc.blockAnswer, problems),
+    blockAnswer: parseBlockAnswerPolicy(withPromotedRules(doc.blockAnswer, doc[PROMOTED_RULES_KEY]), problems),
     recipients: list(doc.recipients ?? ['OP'], upper, 'recipients', problems),
     digestMs: minutes(doc.digestMinutes, 10, 'digestMinutes', problems),
     duplicateWindowMs: minutes(doc.duplicateWindowMinutes, 30, 'duplicateWindowMinutes', problems),

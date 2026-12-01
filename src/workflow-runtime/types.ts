@@ -139,6 +139,9 @@ export interface IterationNode extends DagNodeBase {
   iteration: {
     items: string;
     body: string;
+    /** GRAPH-MAP-GENERAL — graph map window for the lowered per-item runs. Absent ⇒ 1 (sequential, the v1
+     *  order). Outputs stay index-ordered whatever the completion order; the first failure stops new launches. */
+    max_parallel?: number;
   };
 }
 /** Node-catalog N2.1 (2026-05-11) — LLM-driven classification.

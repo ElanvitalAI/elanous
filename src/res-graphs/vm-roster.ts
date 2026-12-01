@@ -1,0 +1,240 @@
+/**
+ * CLOUD-VM-ROSTER (0.4.2 · 대표 12-01) — step bodies of the `vm-roster` graph (graphs/triggers/vm-roster.yaml).
+ * Run through res-nodes.ts (`cmd:res-roster-*` recipes) — the RES command executor; machines are touched ONLY through
+ * its actuator seam (`$ELANOUS_RES_ACTUATOR roster|map|signal|roster-stop …` · scripts/res/res-actuator.sh).
+ * Every number and list comes from graphs/policies/vm-roster.yaml (no literal thresholds here).
+ *
+ *   collect  running cloud VMs (actuator `roster` = raw provider rows) ⊕ host table (actuator `map`) ⊕ work signal (actuator
+ *            `signal` = ssh loadavg/nproc/ps) → {root}/vm-roster/snapshot.json · one cost sample per live VM
+ *   judge    protected = skipped · not in the host table = warn only · no lease ⊕ no work for ownerless_min = stop ·
+ *            no lease ⊕ work = warn (never stopped) · lease expired = stop · leased ⊕ no work for idle_min = stop ·
+ *            exception = lease reason «keep:» with endsAt in the future → decisions.json · outcome stop | none
+ *   stop     stage live: actuator `roster-stop` (cloud-vm.sh --apply · meter ledger · refuses PROTECT) + one guardian incident ·
+ *            stage ≠ live: shadow receipt only. A protected host is refused here too (two layers).
+ *   report   «클라우드 오늘 $N (VM별)» from the samples · over daily_cost_cap_usd = one incident a day · last-report.json (graph goal)
+ */
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
+import type { Lease } from './burst.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export function vmRosterPolicyPath(repo = resolve(HERE, '..', '..')): string { return join(repo, 'graphs', 'policies', 'vm-roster.yaml'); }
+
+export interface VmRosterPolicy {
+  ownerlessMin: number; idleMin: number; sampleMin: number;
+  cpuBusyRatio: number; workProcesses: string[];
+  dailyCostCapUsd: number; protect: string[]; keepReasonPrefix: string;
+  incident: { owner: string; coordinator: string; severity: string };
+}
+
+function num(o: Record<string, unknown> | undefined, k: string, where: string): number {
+  const v = o?.[k];
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`vm-roster policy: ${where}.${k} must be a non-negative number`);
+  return v;
+}
+function strList(v: unknown, where: string): string[] {
+  if (!Array.isArray(v) || !v.length || v.some(x => typeof x !== 'string' || !x)) throw new Error(`vm-roster policy: ${where} must be a non-empty string list`);
+  return v as string[];
+}
+function str(o: Record<string, unknown> | undefined, k: string, where: string): string {
+  const v = o?.[k];
+  if (typeof v !== 'string' || !v) throw new Error(`vm-roster policy: ${where}.${k} must be a non-empty string`);
+  return v;
+}
+/** Strict loader — a missing or malformed field throws (the graph fails, it never runs on guessed numbers). */
+export function parseVmRosterPolicy(raw: string): VmRosterPolicy {
+  const d = parseYaml(raw) as Record<string, Record<string, unknown>> & { protect?: unknown; keep_reason_prefix?: unknown };
+  if (!d || typeof d !== 'object') throw new Error('vm-roster policy: not a mapping');
+  return {
+    ownerlessMin: num(d.timing, 'ownerless_min', 'timing'), idleMin: num(d.timing, 'idle_min', 'timing'), sampleMin: num(d.timing, 'sample_min', 'timing'),
+    cpuBusyRatio: num(d.work_signal, 'cpu_busy_ratio', 'work_signal'), workProcesses: strList(d.work_signal?.processes, 'work_signal.processes'),
+    dailyCostCapUsd: num(d.cost, 'daily_cost_cap_usd', 'cost'), protect: strList(d.protect, 'protect'),
+    keepReasonPrefix: str(d as Record<string, unknown>, 'keep_reason_prefix', 'root'),
+    incident: { owner: str(d.incident, 'owner', 'incident'), coordinator: str(d.incident, 'coordinator', 'incident'), severity: str(d.incident, 'severity', 'incident') },
+  };
+}
+export function loadVmRosterPolicy(path = vmRosterPolicyPath()): VmRosterPolicy { return parseVmRosterPolicy(readFileSync(path, 'utf8')); }
+
+export interface VmRow {
+  host: string; provider: string; name: string; status: string; type: string;
+  inMap: boolean; protect: boolean; hourlyUsd: number; busy?: boolean | null; signal?: string;
+}
+export interface Decision { host: string; act: 'stop' | 'warn' | 'wait' | 'none'; kind: string; why: string }
+type HostState = { unownedSince?: string; idleSince?: string };
+
+export const LIVE_STATES = ['running', 'pending', 'staging', 'provisioning'] as const;
+const isLive = (s: string) => (LIVE_STATES as readonly string[]).includes(s);
+const minutes = (a: Date, b: Date) => (a.getTime() - b.getTime()) / 60_000;
+const ts = (s?: string) => { if (!s) return null; const d = new Date(s); return Number.isNaN(d.getTime()) ? null : d; };
+export const kstDay = (d: Date) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(d);
+
+/** Active lease per host (requested/active/draining · cloud only) — the one with the latest endsAt wins. */
+export function leaseByHost(leases: readonly Lease[], now: Date): Map<string, Lease> {
+  const by = new Map<string, Lease>();
+  for (const l of leases) {
+    if (l.local || !['active', 'draining', 'requested'].includes(l.state)) continue;
+    const cur = by.get(l.host);
+    if (!cur || (ts(l.endsAt) ?? now) > (ts(cur.endsAt) ?? now)) by.set(l.host, l);
+  }
+  return by;
+}
+
+/** Pure judgement — the roster rules (policy-driven). Mutates `state` (per-host clocks) and returns the decisions. */
+export function judgeRoster(vms: readonly VmRow[], leases: readonly Lease[], state: Record<string, HostState>, pol: VmRosterPolicy, now: Date): Decision[] {
+  const L = leaseByHost(leases, now); const out: Decision[] = []; const live = new Set<string>();
+  const protectedHost = (v: VmRow) => v.protect || pol.protect.includes(v.host) || pol.protect.includes(v.name);
+  for (const v of vms) {
+    if (!isLive(v.status) || protectedHost(v)) continue;
+    const h = v.host; live.add(h); const hs = (state[h] ??= {});
+    if (!v.inMap) { out.push({ host: h, act: 'warn', kind: 'not-in-map', why: `표 밖 running VM (${v.provider} ${v.name} ${v.type}) — 자동 정지 대상 아님 · 수호자 확인` }); continue; }
+    if (v.provider === 'azure') continue; // windows hosts: cost samples only (no ssh work signal)
+    const l = L.get(h);
+    if (!l) {
+      const first = ts(hs.unownedSince) ?? now; hs.unownedSince = first.toISOString(); const age = minutes(now, first);
+      const due = age >= pol.ownerlessMin;
+      if (v.busy === true) out.push({ host: h, act: due ? 'warn' : 'wait', kind: 'ownerless-busy', why: `임대 없음 ${Math.round(age)}분 · 일감 있음(${v.signal ?? '-'}) — eln res lease adopt ${h} --ends-at … 필요` });
+      else out.push({ host: h, act: due ? 'stop' : 'wait', kind: 'ownerless', why: `임대 없음·일감 0 ${Math.round(age)}/${pol.ownerlessMin}분` });
+      continue;
+    }
+    delete hs.unownedSince;
+    const end = ts(l.endsAt);
+    if (l.state !== 'requested' && end && end < now) { out.push({ host: h, act: 'stop', kind: 'lease-expired', why: `임대 만료 ${l.endsAt} (${l.requester} · ${String(l.reason).slice(0, 40)})` }); continue; }
+    if (v.busy === true) { delete hs.idleSince; out.push({ host: h, act: 'none', kind: 'busy', why: v.signal ?? '' }); continue; }
+    if (String(l.reason ?? '').startsWith(pol.keepReasonPrefix) && end && end > now) { out.push({ host: h, act: 'none', kind: 'keep', why: `예외 keep ~${l.endsAt}` }); continue; }
+    const first = ts(hs.idleSince) ?? now; hs.idleSince = first.toISOString(); const age = minutes(now, first);
+    out.push({ host: h, act: age >= pol.idleMin ? 'stop' : 'wait', kind: 'idle', why: `일감 신호 0 ${Math.round(age)}/${pol.idleMin}분 (${v.signal ?? '-'})` });
+  }
+  for (const h of Object.keys(state)) if (!live.has(h)) delete state[h];
+  return out;
+}
+
+/** ssh work signal (actuator `signal` stdout: loadavg line · nproc · `uniq -c` of process names). null = unreadable. */
+export function parseWorkSignal(stdout: string, pol: VmRosterPolicy): { busy: boolean; signal: string } | null {
+  const L = stdout.split('\n');
+  const l5 = Number(L[0]?.split(/\s+/)[1]); const n = Number(L[1]);
+  if (!Number.isFinite(l5) || !Number.isFinite(n)) return null;
+  const work: string[] = [];
+  for (const ln of L.slice(2)) {
+    const m = ln.trim().match(/^(\d+)\s+(.+)$/);
+    if (m && pol.workProcesses.some(w => m[2].trim() === w || m[2].trim().startsWith(w))) work.push(`${m[2].trim()}:${m[1]}`);
+  }
+  const cpu = l5 / Math.max(n, 1);
+  return { busy: cpu > pol.cpuBusyRatio || work.length > 0, signal: `load5/cpu=${Math.round(cpu * 100)}% work=${work.sort().join(',') || 0}` };
+}
+
+/** Cost line from the samples of one KST day. */
+export function costLine(samples: ReadonlyArray<{ ts: string; host: string; hourlyUsd: number }>, pol: VmRosterPolicy, day: string): { total: number; line: string } {
+  const per = new Map<string, { n: number; usd: number }>();
+  for (const s of samples) {
+    if (kstDay(new Date(s.ts)) !== day) continue;
+    const p = per.get(s.host) ?? { n: 0, usd: 0 }; p.n += 1; p.usd += (s.hourlyUsd || 0) * pol.sampleMin / 60; per.set(s.host, p);
+  }
+  const total = [...per.values()].reduce((a, p) => a + p.usd, 0);
+  const rows = [...per.entries()].sort((a, b) => b[1].usd - a[1].usd).map(([h, p]) => `${h} ${(p.n * pol.sampleMin / 60).toFixed(1)}h $${p.usd.toFixed(1)}`);
+  return { total, line: `클라우드 오늘 $${total.toFixed(1)} (${rows.join(' · ') || '켜진 VM 0'}) · 한도 $${pol.dailyCostCapUsd}(제안)` };
+}
+
+// ── graph nodes ─────────────────────────────────────────────────────────────────────────────────────────────────
+type ActResult = { status: number | null; stdout: string; stderr: string };
+export interface RosterDeps {
+  now: Date; live: boolean; root: string; seatState: string; leases: () => Lease[];
+  actuate: (step: string, host: string, tag: string) => ActResult;
+  incident: { raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string } | null;
+  policy: VmRosterPolicy; shadow: (would: Record<string, unknown>) => Record<string, unknown> & { outcome: string };
+}
+type Out = Record<string, unknown> & { outcome: string };
+
+const dir = (d: RosterDeps) => join(d.root, 'vm-roster');
+function rj<T>(p: string, fb: T): T { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } }
+function wj(p: string, v: unknown): void { mkdirSync(dirname(p), { recursive: true }); const t = `${p}.${process.pid}.tmp`; writeFileSync(t, `${JSON.stringify(v, null, 1)}\n`); renameSync(t, p); }
+function line(p: string, v: string): void { mkdirSync(dirname(p), { recursive: true }); appendFileSync(p, `${v}\n`); }
+
+function rateOf(seat: string, type: string, os: string): number {
+  try {
+    const r = readFileSync(join(seat, 'OP', 'cloud-rates.tsv'), 'utf8').split('\n').map(l => l.split('\t')).find(c => c[0] === 'vm' && c[1] === type && c[3] === os);
+    const usd = Number(r?.[4]); return Number.isFinite(usd) ? usd : 0;
+  } catch { return 0; }
+}
+
+export function rosterCollect(d: RosterDeps): Out {
+  const map = d.actuate('map', '-', 'vm-roster');
+  if (map.status !== 0) return { outcome: 'fail', why: `host table unreadable (exit ${map.status})` };
+  const table = new Map<string, { host: string; os: string; protect: boolean }>();
+  for (const l of map.stdout.split('\n')) {
+    if (!l.trim() || l.startsWith('#')) continue;
+    const f = l.split('\t'); table.set(`${f[1]}\t${f[2]}`, { host: f[0], os: f[5] ?? 'linux', protect: f[6] === 'PROTECT' });
+  }
+  const r = d.actuate('roster', '-', 'vm-roster');
+  const failed: string[] = []; const vms: VmRow[] = [];
+  for (const l of r.stdout.split('\n')) {
+    if (!l.trim()) continue;
+    const f = l.split('\t');
+    if (f[0] === '#probe-failed') { failed.push(f[1] ?? '?'); continue; }
+    const [provider, name, status, type] = f;
+    const t = table.get(`${provider}\t${name}`);
+    vms.push({ host: t?.host ?? name, provider, name, status, type, inMap: Boolean(t), protect: Boolean(t?.protect),
+      hourlyUsd: rateOf(d.seatState, type, t?.os ?? (provider === 'azure' ? 'windows' : 'linux')) });
+  }
+  if (r.status !== 0 && !vms.length) return { outcome: 'fail', why: `all cloud probes failed (exit ${r.status})`, probeFailed: failed };
+  for (const v of vms) {
+    const prot = v.protect || d.policy.protect.includes(v.host) || d.policy.protect.includes(v.name);
+    if (isLive(v.status) && !prot && v.inMap && v.provider !== 'azure') {
+      const s = d.actuate('signal', v.host, 'vm-roster');
+      const p = s.status === 0 ? parseWorkSignal(s.stdout, d.policy) : null;
+      v.busy = p?.busy ?? null; v.signal = p?.signal ?? `ssh-unreachable(exit ${s.status})`;
+    }
+    if ((isLive(v.status) || v.status === 'stopped(billing)') && !prot) line(join(dir(d), 'samples.jsonl'), JSON.stringify({ ts: d.now.toISOString(), host: v.host, type: v.type, hourlyUsd: v.hourlyUsd }));
+  }
+  wj(join(dir(d), 'snapshot.json'), { ts: d.now.toISOString(), vms, probeFailed: failed });
+  return { outcome: 'ok', running: vms.filter(v => isLive(v.status)).length, probeFailed: failed };
+}
+
+export function rosterJudge(d: RosterDeps): Out {
+  const snap = rj<{ ts: string; vms: VmRow[] } | null>(join(dir(d), 'snapshot.json'), null);
+  if (!snap) return { outcome: 'fail', why: 'no snapshot' };
+  const state = rj<Record<string, HostState>>(join(dir(d), 'watch-state.json'), {});
+  const decisions = judgeRoster(snap.vms, d.leases(), state, d.policy, d.now);
+  wj(join(dir(d), 'watch-state.json'), state);
+  wj(join(dir(d), 'decisions.json'), { ts: d.now.toISOString(), decisions });
+  return { outcome: decisions.some(x => x.act === 'stop' || x.act === 'warn') ? 'stop' : 'none', n: decisions.length };
+}
+
+export function rosterStop(d: RosterDeps): Out {
+  const D = rj<{ ts?: string; decisions: Decision[] }>(join(dir(d), 'decisions.json'), { decisions: [] });
+  const age = D.ts ? minutes(d.now, new Date(D.ts)) : Infinity;
+  if (age > d.policy.sampleMin * 2) return { outcome: 'fail', why: `decisions stale (${Math.round(age)} min) — not acting on an old verdict` };
+  const results: Array<{ host: string; kind: string; result: string }> = [];
+  const raise = (key: string, detail: string) => d.incident?.raise({ key, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator,
+    severity: d.policy.incident.severity, detail, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now) ?? 'no-incident-door';
+  const actable = D.decisions.filter(x => x.act === 'stop' || x.act === 'warn');
+  if (!d.live) return d.shadow({ decisions: actable });
+  for (const x of actable) {
+    if (x.act === 'warn') { raise(`vm-roster-warn:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER] ${x.host} ${x.why}`); results.push({ host: x.host, kind: x.kind, result: 'warned' }); continue; }
+    if (d.policy.protect.includes(x.host)) { results.push({ host: x.host, kind: x.kind, result: 'refused-protect' }); continue; }
+    const r = d.actuate('roster-stop', x.host, `vm-roster:${x.kind}`);
+    const result = r.status === 0 ? 'stopped' : `stop-failed(exit ${r.status}) ${(r.stderr || r.stdout).trim().slice(-120)}`;
+    line(join(dir(d), 'BOARD.txt'), `${d.now.toISOString()} ☁️ 클라우드 자동 정지 ${x.host} — ${x.why} → ${result}`);
+    raise(`vm-roster:${x.host}:${x.kind}`, `[CLOUD-VM-ROSTER 사건] ${x.host} ${x.kind}: ${x.why} → ${result} · 예외 = eln res lease adopt ${x.host} --ends-at <ISO> --reason "${d.policy.keepReasonPrefix} <사유>"`);
+    line(join(dir(d), 'events.jsonl'), JSON.stringify({ ts: d.now.toISOString(), host: x.host, kind: x.kind, why: x.why, result }));
+    results.push({ host: x.host, kind: x.kind, result });
+  }
+  return { outcome: results.some(r => r.result.startsWith('stop-failed')) ? 'fail' : 'ok', results };
+}
+
+export function rosterReport(d: RosterDeps): Out {
+  const day = kstDay(d.now);
+  const samples = existsSync(join(dir(d), 'samples.jsonl'))
+    ? readFileSync(join(dir(d), 'samples.jsonl'), 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } })
+    : [];
+  const { total, line: text } = costLine(samples, d.policy, day);
+  writeFileSync(join(dir(d), 'TODAY.txt'), `${text}\n`);
+  let capIncident = 'none';
+  if (total > d.policy.dailyCostCapUsd && d.live) {
+    capIncident = d.incident?.raise({ key: `vm-roster-cap:${day}`, owner: d.policy.incident.owner, coordinator: d.policy.incident.coordinator,
+      severity: d.policy.incident.severity, detail: `[CLOUD-VM-ROSTER 사건] 일 한도 초과 · ${text}`, by: 'graph:vm-roster', refs: ['graphs/policies/vm-roster.yaml'] }, d.now) ?? 'no-incident-door';
+  }
+  wj(join(dir(d), 'last-report.json'), { ts: d.now.toISOString(), line: text, capIncident });
+  return { outcome: 'ok', line: text, capIncident };
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIM-SUPERVISOR-OPS-GRAPHS-SHARD": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SIM-SUPERVISOR-OPS-GRAPHS-SHARD",
+      "reason": "SIM-SUPERVISOR-OPS-GRAPHS-SHARD (0.4.3 P0): zero-YAML auto-discovery registers per-supervisor shard files with zero edits to ops-graphs.ts, sim-world-supervisors.yaml, or expect/supervisors.json; derived greenSince generator and hot-file freeze audit verified across 5 seeds x both engines"
+    }
+  }
+}

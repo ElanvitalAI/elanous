@@ -41,6 +41,20 @@ describe('T5.A · handleStaticAppRequest', () => {
     cleanup();
   });
 
+  test('serves WASM bytes with the streaming-compatible MIME type', async () => {
+    const { dir, cleanup } = mkStaticRoot();
+    try {
+      const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+      writeFileSync(joinPath(dir, 'terminal.wasm'), bytes);
+      const response = handleStaticAppRequest(new URL('http://x/app/terminal.wasm'), { staticDir: dir });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/wasm');
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+    } finally {
+      cleanup();
+    }
+  });
+
   test('directory → <dir>/index.html', async () => {
     const { dir, cleanup } = mkStaticRoot();
     writeFileSync(joinPath(dir, 'index.html'), '<html>root</html>');

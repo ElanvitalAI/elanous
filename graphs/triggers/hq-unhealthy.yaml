@@ -1,0 +1,38 @@
+# HQ-MAINT-EVENT-TRIGGER (0.4.3 P0 · GUARDIAN):
+# Host-scoped trigger on topic `hq.unhealthy` (maint-drill automatic TRANSFER / 3x dual-detection emergency).
+graph_id: hq-unhealthy
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: HQ Unhealthy / Maint-Drill Event Trigger (hq.unhealthy)
+  owner: GUARDIAN
+  scope: host
+  description: >-
+    Listens for hq.unhealthy trigger events (scope host · supervisor GUARDIAN).
+    Routes maint-drill markers to automatic full A3 promote -> maintenance -> handback,
+    requires 3x arbiter dual-detection for genuine failures, and ignores unmarked short blips.
+  trigger:
+    condition:
+      when:
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: hq.unhealthy } }
+      cooldown_min: 5
+entry_node: dispatch
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: dispatch
+    kind: gate
+    recipe: handler:hq-maint-event-classify
+    max_visits: 1
+  - node_id: done
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: failed
+    kind: gate
+    recipe: none
+    max_visits: 1
+edges:
+  - from: dispatch
+    on: outcome
+    map: { drill-transfer: done, emergency-transfer: done, ignore: done, fail: failed }

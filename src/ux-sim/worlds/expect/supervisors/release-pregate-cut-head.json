@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-RELEASE-PREGATE-CUT-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RELEASE-PREGATE-CUT-HEAD (this PR)",
+      "reason": "release graph pregate waits on cut-push and invokes pregate.py --light --release-ref for PR-less cut head (base..head) into separate PREGATE-RELEASE lane; rehearsal isolates ref; invalid args, moved refs, rehearsal crossover and digest tamper fail closed (5 seeds · legacy+graph)"
+    }
+  }
+}

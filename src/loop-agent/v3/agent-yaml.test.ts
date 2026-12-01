@@ -1,4 +1,4 @@
-// LOOP-AGENT-V3-YAML — agent.yaml lint: the repo's land-steward package passes · each refusal names its cause (literals).
+// LOOP-AGENT-V3-YAML — agent.yaml lint: the repo's land body card (train-manager/land-graph · absorbed land-steward) passes · each refusal names its cause (literals).
 import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,15 +6,16 @@ import { join, resolve } from 'node:path';
 import { lintAgentDir, lintAgentYaml, refusalReport, supervisorSeat } from './agent-yaml.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
-const PKG = join(REPO, 'graphs', 'loop-agents', 'land-steward');
+const PKG = join(REPO, 'graphs', 'loop-agents', 'train-manager', 'land-graph'); // TRAIN-MANAGER-ABSORBS-LAND-STEWARD
 const TRIGGERS = join(REPO, 'graphs', 'triggers');
 
-test('land-steward agent.yaml lints clean against this install and the registered land-graph trigger', () => {
+test('land body card (absorbed land-steward) lints clean against this install and the registered land-graph trigger', () => {
   const r = lintAgentDir(PKG, { triggersDir: TRIGGERS });
   expect([r.present, r.ok, r.errors, r.warnings]).toEqual([true, true, [], []]);
   const c = r.compiled!;
   expect(c.kpis.map(k => [k.name, k.dir, k.target])).toEqual([['lands_per_hour', 'at_least', 10], ['landable_ratio', 'at_least', 0.5], ['needs_finisher_wait_p50', 'at_most', 30], ['refusals_without_next', 'at_most', 0]]);
-  expect([c.supervisor, c.voice.breachLineEveryMin, c.wake.cooldownMin, c.wake.maxWaitMin, c.subs.map(s => s.id)]).toEqual([{ duty: 'landing' }, 30, 2, 10, ['train-manager', 'finisher', 'cell-link', 'pr-aging']]);
+  expect([c.supervisor, c.voice.breachLineEveryMin, c.wake.cooldownMin, c.wake.maxWaitMin, c.subs.map(s => s.id)]).toEqual([{ duty: 'landing' }, 30, 2, 10, ['lane-order', 'finisher', 'cell-link', 'pr-aging']]);
+  expect([c.id, c.address, c.voice.channel]).toEqual(['land-steward', 'TRAIN-MANAGER', 'loop:train-manager']);
 });
 
 /** A temp agent dir with its soul card (identity.soul is required — LOOP-AGENT-V3-SMART-2). */

@@ -1,8 +1,10 @@
-/** The daemon owns the active graph registry; only exact authenticated routes bypass the owner bearer gate. */
-export function isSelfVerifiedGraphWebhookRequest(method: string, pathname: string, daemon?: {
+/**
+ * TRIGGER-WEBHOOK-ONE-DOOR: graph webhooks no longer mount on workflow-runtime `/v1/workflows/webhooks/*`;
+ * they enter exclusively through els HOOK-IN (`POST /els/v1/hook/<name>`).
+ * This allowlist therefore always fails closed (`false`).
+ */
+export function isSelfVerifiedGraphWebhookRequest(_method: string, _pathname: string, _daemon?: {
   isSelfVerifiedGraphWebhookRoute?: (method: string, path: string) => boolean;
 }): boolean {
-  const prefix = '/v1/workflows/webhooks/';
-  if (!pathname.startsWith(prefix)) return false;
-  return daemon?.isSelfVerifiedGraphWebhookRoute?.(method, pathname.slice(prefix.length - 1)) === true;
+  return false;
 }

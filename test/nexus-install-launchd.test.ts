@@ -257,7 +257,8 @@ describe('installLaunchd · happy path', () => {
     const environmentBlock = plist.match(/<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/)?.[1] ?? '';
     const environmentKeys = [...environmentBlock.matchAll(/<key>([^<]+)<\/key>/g)].map(([, key]) => key);
     // 🆕 2026-09-24 (RFC S1) — provider 키는 plist 가 아니라 키 캐시(600)로. 데몬은 부팅 때 캐시로 env 를 채운다.
-    expect(environmentKeys).toEqual(['HOME', 'PATH']);
+    // ELANOUS-ENV-ROOTS: 표준 환경 뿌리 둘(ELANOUS_HOME · ELANOUS_STATE_DIR · 출처 ELANOUS_STATE_DIR_SOURCE)을 데몬 env 에 기록한다.
+    expect(environmentKeys).toEqual(['HOME', 'ELANOUS_HOME', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'PATH']);
     expect(plist).not.toContain(providerSecret);
     const cacheFile = joinPath(process.env.ELANOUS_KEY_CACHE_DIR!, 'openai_api_key');
     expect(readFileSync(cacheFile, 'utf-8').trim()).toBe(providerSecret);

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELS-CLAUDE-OP-PANE-PROOF, module: src/ux-sim/sim-world/supervisors/els-claude-op-pane-proof.ts }

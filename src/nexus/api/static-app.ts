@@ -37,6 +37,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml',
   '.map': 'application/json',
+  '.wasm': 'application/wasm',
 };
 
 function notFound(body = JSON.stringify({ error: 'not-found' })): Response {

@@ -1,0 +1,19 @@
+# ELS-DUMP (대표 12-01 16:0x «원격 탭, 로컬 탭들의 화면 상태를 한번에 덤프» · «원격 탭들의 실제 활동 상황을 한번에 체크»).
+#
+# S: there was no one way to see what every local and remote tab is doing right now.
+# A: `els dump` reads every pane (hosts in parallel) and writes the activity table and the screens into one folder.
+#    The knobs below decide when a pane is «멈춤 의심» and how long one host may take. Read by src/els/dump.ts.
+#    Change the numbers here, not in TypeScript.
+version: 1
+
+# A pane the server calls working with no output this many minutes is «멈춤 의심» (⚠ in the table, counted in the host summary).
+stale_min: 15
+
+# One pane read (plain + coloured frame) may take this long before it is written as «읽기 실패: timeout».
+pane_timeout_ms: 6000
+
+# All reads of one host share this budget; the panes left after it are written as timeouts (the dump never hangs on one host).
+host_budget_ms: 45000
+
+# Pane reads in flight per host at once (the remote read window serves one request at a time per connection).
+reads_per_host: 4

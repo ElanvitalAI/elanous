@@ -1,0 +1,115 @@
+# COORDINATOR-RIGHTS-PROFILE — 공용 «조율자 프로필» (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요» · 12:5x «스크립트는 그래프 러너로»).
+# S: 12-01 실측 — 루프 에이전트마다 «허용 명령 밖 → OP 에 올림» 으로 일을 못 했다: GUARDIAN(원격 호스트 수리) · JUDGE-BUTLER(JUD 인계 ·
+#    #41239 로 행동 8) · COS(칸 등록·정책 수정 #255595) · REL(수시 레일·update-seat·els 재기동 #257777) · DSP(원격 손 확인) · BRD(#41278 16).
+# C: 루프 에이전트마다 행동 표를 한 줄씩 늘리는 방식은 매번 모자란다 — 조율자(eln OP 탭)가 하는 운영 행동은 이미 CLI 문으로 다 있다.
+# Q: 표 대신 «조율자가 하는 것은 다 된다 · 돈·보안·비가역만 사람» 을 한 장으로 선언하고, 모든 루프 에이전트가 그 한 장을 쓰려면?
+# A: 이 프로필 = 허용 단위(argv 앞머리 · CLI 와 «그래프 실행» 문) ⊕ 거부 목록(명령 꼴 정규식 ⊕ 의미 범주 · money/security/irreversible).
+#    읽는 곳 = src/kit/agent-rights/profile.ts (범용 · 에이전트 전용 TS 0) · 쓰는 곳 = agent.yaml `rights: { profile: coordinator }`.
+#    실행 = argv(셸 없음 · 메타문자 거부 · 파이프는 run 명령 여러 개) · 시간 상한 · 원장 한 줄(누가·무엇·rc·백업·되돌리기).
+#    ⛔ seat-state 셸 스크립트 경로는 허용 단위가 아니다 — 수시 레일·직권 착지·미러는 graphs/ops/<x>.yaml 그래프 실행(eln graph run)으로.
+#    보안 근거: 대표 11-23 «보안 기본 = 완화 · 기본 허용 · 파괴 명령만 확인» ⊕ 대표 12-01 «행동권은 조율자급으로 넓게 · 거부 목록 방식».
+# 세 얼굴: 관측 = <stateRoot>/agent-rights/exec.jsonl 한 줄/실행 ⊕ 목소리 사건 / 판단 근거 = 이 파일 하나 /
+#   수복과 인계 = 백업 ⊕ 되돌리기 명령이 원장에 · 거부 = 실행 0 ⊕ L0 카드 1장(우편 하나 · msg 당 한 번).
+profile:
+  id: coordinator
+  describe: "조율자(eln OP 탭)가 하는 운영 행동 전부 — eln/elanous/els CLI · 그래프 실행 · 연방 호스트 ssh · launchctl · crontab · 설정 파일 · git · gh pr"
+  timeout_sec: 120          # 한 명령의 기본 상한
+  timeout_max_sec: 900      # 명령이 timeout_sec 로 더 달라고 해도 이 위로는 안 간다(pregate·self gate)
+  output_max: 4000          # 원장·답에 남기는 출력 꼬리(자)
+  ledger: agent-rights/exec.jsonl   # <stateRoot> 아래
+  backup_dir: agent-rights/backup   # <stateRoot> 아래
+  # 거부 정규식은 argv 를 한 줄로 이은 «명령 꼴» 에 건다 — 글 인자 값은 <text> 로 가린 뒤(우편 본문에 «rm» 이 있어도 명령이 아니다)
+  # 셸 메타문자는 argv 원소 어디에도 못 온다 — 단 아래 «글 인자» 바로 뒤 값(우편 본문·사유·근거)은 로컬 argv 라 셸을 안 타므로 허용(ssh 는 예외 없음)
+  text_flags: [--body, --why, --reason, --evidence, --text, --note, --title, --message, -m, --done-when, --summary, --detail]
+  allow:
+    - { id: eln, argv: [eln], describe: "eln CLI 전체 — release checklist·work·msg·bus·decisions·loop·trigger register/retire/tune·plugin add·hq·rail·schedule·policy·llm·alloc·qa·federation lint/up --dry-run·self gate·self review·graph run·update" }
+    - { id: elanous, argv: [elanous], describe: "설치본 elanous CLI(eln 과 같은 문)" }
+    - { id: elanous-tree, argv: [bun, bin/elanous.mjs], describe: "저장소 트리 CLI(test 우주 · bun bin/elanous.mjs git … 상태변경 git)" }
+    - { id: els, argv: [els], describe: "els CLI — loop open/close · baton · seat · status" }
+    - { id: graph-run, argv: [eln, graph, run], describe: "그래프 실행 — 저장소 graphs/ 아래 그래프만(수시 레일 graphs/ops/rail.yaml · codex 미러 graphs/ops/codex-mirror.yaml · 직권 착지 그래프·merge 노드는 거부 목록)",
+        args_re: { 3: '^(?!.*\.\.)graphs/[A-Za-z0-9_./-]+\.ya?ml$' } }
+    - { id: trigger-register, argv: [eln, trigger, register], describe: "트리거 등록 — 저장소 graphs/ 아래 선언만", args_re: { 3: '^(?!.*\.\.)graphs/[A-Za-z0-9_./-]+\.ya?ml$' } }
+    - { id: plugin-add, argv: [eln, plugin, add], describe: "플러그인 추가 — 저장소 plugins/·graphs/ 아래만", args_re: { 3: '^(?!.*\.\.)(plugins|graphs)/[A-Za-z0-9_./-]+$' } }
+    - { id: launchctl, argv: [launchctl], sub: [kickstart, setenv, unsetenv], describe: "launchd 재기동·환경 쓰기(els 서버 재기동 = launchctl kickstart -k … · getenv/print 는 비밀을 쏟으므로 없음)",
+        undo: { setenv: [launchctl, unsetenv, "{2}"] } }
+    - { id: crontab-list, argv: [crontab, -l], describe: "crontab 읽기" }
+    - { id: crontab-install, argv: [crontab], describe: "crontab 설치(파일 하나) — 직전 crontab 자동 백업 · 새 줄은 이 프로필 허용 명령인지 재검사(실패 = 보안 카드) · 되돌리기 = crontab <백업>",
+        backup: crontab, content: crontab, argc: 2, args_re: { 1: '^[^-]' } }
+    - { id: git, argv: [git], sub: [status, log, diff, show, fetch, branch, add, commit, push, checkout, switch, rev-parse, merge-base, ls-files, remote, blame, describe],
+        describe: "git 하위 명령 허용 목록(전역 옵션 -c·-C·--exec-path 는 앞에 못 온다 · force·삭제·이력 파괴·작업 버리기는 거부 목록)" }
+    - { id: gh-pr, argv: [gh, pr], sub: [view, list, checks, diff, status, comment, ready], describe: "PR 조회·코멘트·ready(merge 는 거부 목록)" }
+    - { id: gh-run, argv: [gh, run], sub: [view, list], describe: "CI 실행 조회" }
+    - { id: gh-issue, argv: [gh, issue], sub: [view, list, comment], describe: "이슈 조회·코멘트" }
+    - { id: ssh, argv: [ssh], ssh: true, describe: "연방 호스트(els/hosts.json ⊕ 본부 대기 호스트) ssh 명령 — 원격 명령도 이 프로필로 다시 검사(허용 단위 ⊕ 거부 목록)" }
+    - { id: read, argv: [cat], paths: read, describe: "로그·원장 읽기 — 읽기 뿌리(read_roots) 아래만" }
+    - { id: tail, argv: [tail], paths: read, describe: "로그 꼬리 — 읽기 뿌리 아래만" }
+    - { id: ls, argv: [ls], paths: read, describe: "목록 — 읽기 뿌리 아래만" }
+    - { id: plutil-env, argv: [plutil], sub: [-replace, -insert], describe: "plist 환경 변수 키만 수정(EnvironmentVariables.<이름>) — 파일 백업 자동",
+        backup: "file:-1", args_re: { 2: '^EnvironmentVariables\.[A-Za-z0-9_]+$' } }
+    - { id: plutil-lint, argv: [plutil], sub: [-lint], describe: "plist 검사" }
+  # 설정 파일·env 파일 수정(write 명령) — 이 뿌리 아래만(운영 우주 {state} = ~/.elanous) · 백업 자동 · 되돌리기 = cp <백업> <경로>
+  write:
+    # 실행될 수 있는 파일(스크립트·cron·그래프·plist·#!)과 실행 경로(bin)는 쓰지 않는다 — write 뒤 crontab/graph run 으로 임의 셸이 되는 길을 막는다
+    deny_ext: [sh, bash, zsh, command, cron, crontab, yaml, yml, plist, js, mjs, cjs, ts, py, rb, pl, applescript]
+    deny_path_re: '/(bin|LaunchAgents|LaunchDaemons|hooks)(/|$)|/\.git/'
+    roots: ["{state}", "{seat-state}"]   # {state} = 이 우주의 상태 뿌리(격리) · {seat-state} = 본부 자리 상태 뿌리(src/seat/seat-identity seatStateRoot)
+    max_bytes: 200000
+  # cat/tail/ls 가 읽을 수 있는 뿌리 — 자격 파일이 있는 곳({state} 최상위 · ~/.config · ~/.ssh …)은 넣지 않는다
+  read_roots: ["{state}/logs", "{state}/loop-agents", "{state}/agent-rights", "{state}/cases", "{seat-state}"]
+  # 모든 실행 출력(원장 out · 답 · 우편)에서 가리는 비밀 꼴 — 한 곳(kit maskSecrets · 대소문자 무시)
+  mask:
+    - '\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}'
+    - '\bgh[pousr]_[A-Za-z0-9]{20,}'
+    - '\bgithub_pat_[A-Za-z0-9_]{20,}'
+    - '\bxox[abprs]-[A-Za-z0-9-]{10,}'
+    - '\bAKIA[0-9A-Z]{16}\b'
+    - '\bAIza[0-9A-Za-z_-]{30,}'
+    - '\bya29\.[0-9A-Za-z_-]{20,}'
+    - '\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]+)?'
+    - '-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)'
+    - '\b[A-Z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|REFRESH)[A-Z0-9_]*\b(["'']?\s*[=:]\s*["'']?)[^\s"'',}]+'
+    - '(oauth_token|access_token|refresh_token|id_token|client_secret|password)(["'']?\s*[:=]\s*["'']?)[^\s"'',}]+'
+  ssh_hosts: [els-hosts, hq-standby]   # els/hosts.json 의 호스트 ⊕ federation.yaml hq.standby
+  ssh_options: [BatchMode=yes, ConnectTimeout=10]
+  # to = 그 범주의 결정자(규칙 줄의 to 가 있으면 그 줄 — 대표 몫 = CROWN). 거부 카드는 결정자에게 바로 한 장(msg 당 한 번) ⊕ 그 에이전트 L0 는
+  # 참조(I · info) 한 통 — L0 가 결정자가 아닌 자리(TRAIN-MANAGER L0 = TC)에서 결정이 멈추지 않게(coordinator 12-01).
+  deny:
+    money:
+      to: OP          # OP 가 대표 에 올린다
+      intents: [budget-over, new-provider, paid-vm-over-cap]
+      rules:
+        - { id: budget-cap, re: '\b(budget|spend|credit)[-_ ]?(cap|limit|max)\b', why: "예산 상한 변경", to: CROWN }   # rnr LLM 배분 D 비용 상한 = CROWN
+        - { id: new-provider, re: '\bproviders?\s+(add|connect|enable)\b|\bbilling\b|\bpurchase\b|\btop-?up\b', why: "새 공급자·결제", to: CROWN }   # rnr LLM 배분 D 새 공급자 = CROWN
+        - { id: vm-create, re: 'instances\s+create|run-instances|machine-type|instance-type', why: "새 VM 생성·사양 변경 = 예산" }
+        - { id: vm-start-direct, re: '(compute\s+instances|ec2)\s+(start|start-instances)\b', why: "유료 VM 직접 켜기 — 켜기는 vm-auto 단일 구동기(임대 요청 · graphs/policies/vm-actuator.yaml)로" }
+        - { id: vm-start, re: '\bvm\s+(start|up|resume)\b', why: "유료 VM 켜기 — graphs/policies/vm-budget.yaml 월 상한(300만 원) 기준으로 guard budget-over 가 판단(예산 안 허용 · 80% 초과 OP 경고 카드 · 100% 초과 거부 + OP/CEO 카드 · 판독 불가 fail-closed)", guard: budget-over }
+    security:
+      to: OP
+      intents: [secret-print, secret-copy, privilege-escalation, pane-inject]
+      rules:
+        - { id: sudo, re: '(^|\s)(sudo|doas)\b|\bsu\s+-|chmod\s+(-R\s+)?[0-7]?[0-7][0-7]7\b|chmod\s+\S*o\+w|chown\s+root|visudo|/etc/sudoers', why: "권한 상승" }
+        - { id: secret-value, re: '(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET)\w*(\s*=|\s+\S|\s*$)', case: sensitive, why: "비밀 키 이름을 인자로 쓴다(설정·조회 — 명령 끝 포함 · 노출)" }
+        - { id: secret-file, re: 'auth\.json|\.ssh/id_|id_ed25519|id_rsa|\.netrc|credentials(\.json)?\b|(^|[\s/])\.env(\.\w+)?(\s|$)|\.config/(gh|gcloud|op|hub)\b|hosts\.yml|application_default_credentials|\.aws/|\.kube/|\.docker/config|\.npmrc|\.pypirc|\.gnupg|\.git-credentials|acp-token|backup-key|password|\.pem\b|\.p12\b|keychain|security\s+find-(generic|internet)-password|refresh_token|--show-secret|--reveal', why: "비밀 파일·토큰 읽기·복사" }
+        - { id: secret-print, re: '(^|\s)(printenv|env)(\s|$)|\bcred(entials)?\s+(show|get|export|push)\b', why: "비밀 값 출력" }
+        - { id: access-path, re: 'authorized_keys|sshd_config|\bufw\s|\bpfctl\b|tailscale\s+(up|logout|down)', why: "접근 경로 변경" }
+        - { id: git-config-inject, re: '\bgit\b.*(\s(-c|-C|--config-env|--exec-path|--git-dir|--work-tree|--upload-pack|--receive-pack|--ext-diff|--textconv)(\s|=|$)|\balias\.|\score\.(pager|editor|sshCommand|hooksPath|fsmonitor)|\s!\S)', why: "git 설정 주입(-c alias !·exec-path·-C) = 임의 셸" }
+        # 앞머리(eln · elanous · bun bin/elanous.mjs · 전역 옵션)와 상관없이 «파일을 실행하는 문» 의 대상이 저장소 graphs/·plugins/ 밖이면 거부 —
+        # write(쓰기 뿌리) 뒤 graph run / trigger register / plugin add 로 임의 셸이 되는 길(리뷰 0133ba1)
+        - { id: exec-door-path, re: '\b(graph\s+run|trigger\s+(register|add)|plugin\s+(add|install))\b(?!\s+(graphs|plugins)/[A-Za-z0-9_./-]+(\s|$))|\b(graph\s+run|trigger\s+(register|add)|plugin\s+(add|install))\s+\S*\.\.', why: "저장소 밖 그래프·트리거·플러그인 실행 = 임의 셸" }
+        - { id: shell-door, re: '(\s|^)(--command|--cmd|--exec|--shell|--script|--hook|--run-cmd)(\s|=|$)|\bschedule\s+(create|wrap)\b|\bpty\s+(spawn|run|exec|send)\b|\bmission\s+(start|run|exec)\b', why: "명령 문자열을 받아 셸로 돌리는 문(schedule create · --command · pty) = 임의 셸" }
+        - { id: pane-inject, re: '\bsend-keys\b|\bpaste-buffer\b|\bsend-text\b|\bels\s+(send|input|type)\b|\bherdr\b.*\b(send|type|input)\b', why: "남의 pane 입력 주입 — 탭에는 우편으로" }
+    irreversible:
+      to: OP
+      intents: [merge, direct-land, force-push, delete-branch, delete-file, delete-ledger, pkill, kill-9, publish-release, cut-time-change, data-delete]
+      rules:
+        - { id: merge, re: '\bpr\s+merge\b|--admin\b|\bpr\s+land\b|direct-land|op-direct-land|\bland\s+--direct\b', why: "merge·직권 착지 = 비가역(판정국·착지 그래프 몫) — 직권 착지 그래프(graphs/ops/direct-land.yaml)의 merge 노드 포함" }
+        - { id: force-push, re: '\bpush\b.*(--force|--force-with-lease|(\s|^)-f(\s|$)|--mirror|\s\+\S)', why: "force push" }
+        - { id: history, re: 'reset\s+--hard|\bclean\s+-[a-z]*f|\bfilter-(branch|repo)\b|\breflog\s+expire\b', why: "이력·작업 트리 파괴" }
+        - { id: delete-branch, re: '\bbranch\s+(-D|-d|--delete)\b|\bpush\b.*(--delete|\s:\S)|\bgh\s+.*\bdelete\b', why: "브랜치 삭제" }
+        - { id: discard-work, re: '\bgit\s+(checkout|switch)\b(?!\s+(-b|-c)\s)|\bgit\s+restore\b|--discard-changes', why: "작업 버리기(checkout <경로> · switch -f) — 브랜치 만들기(checkout -b · switch -c)만" }
+        - { id: crontab-remove, re: '\bcrontab\s+-r\b', why: "crontab 전체 삭제" }
+        - { id: delete-file, re: '(^|\s)(rm|rmdir|unlink|shred|truncate|srm)(\s|$)|\bgit\s+rm\b|\bfind\b.*-delete', why: "파일 삭제" }
+        - { id: delete-ledger, re: '\b(checklist|work|msg|decisions|hold|ledger|bus|schedule|trigger|cases|journal)\s+(rm|remove|delete|purge|drop|wipe|reset)\b|DROP\s+(TABLE|DATABASE)|\bdelete\s+from\b', why: "원장·데이터 삭제" }
+        - { id: kill, re: '\bpkill\b|\bkillall\b|\bkill\s+-(9|KILL|s\s+KILL)\b', why: "pkill·kill -9 (정확 PID 정상 종료만)" }
+        - { id: publish, re: '\brelease\s+(publish|ship|promote|run|tag)\b|\bnpm\s+publish\b|\bgh\s+release\s+create\b|graphs/release', why: "판 발행" }
+        - { id: cut-time, re: '\brelease\s+schedule\s+(set|move|edit)\b|--cut-at\b|cut[-_]at\s*=', why: "컷 시각 변경" }

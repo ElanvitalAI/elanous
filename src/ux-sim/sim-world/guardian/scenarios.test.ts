@@ -55,7 +55,10 @@ describe('guardian pack registration', () => {
       'GRD-FUEL-SUB-FIRST', 'GRD-FUEL-NO-PAID-BYPASS', 'GRD-FUEL-NONE-CLEARS-DIRECTIVE', 'GRD-FUEL-REVIEW-NEVER-FORBIDDEN', 'GRD-KEYS-REFRESH', 'GRD-KEYS-REFRESH-FAIL', 'GRD-KEYS-USAGE-EXP',
       'GRD-KIND-RESOURCE-CHECK-PARAMS', 'GRD-KIND-ROLLUP-PARAMS', 'BURST-ACTUATES', 'GRD-KEYS-REMOTE-MIRROR', 'GRD-KEYS-REMOTE-LEASE',
       'VM-ACTUATOR-ONE-T1H-UNIFIED', 'VM-ACTUATOR-ONE-CONCURRENT', 'VM-ACTUATOR-ONE-RESTART', 'VM-ACTUATOR-ONE-WRITE-FAIL',
-      'RES-LOOP-STABLE-24H', 'RES-LOOP-STABLE-FAULTS', 'RES-LOOP-STABLE-EDGES']);
+      'RES-LOOP-STABLE-24H', 'RES-LOOP-STABLE-FAULTS', 'RES-LOOP-STABLE-EDGES',
+      'VM-ROSTER-OWNERLESS', 'VM-ROSTER-LEASE-EXPIRED', 'VM-ROSTER-IDLE', 'VM-ROSTER-OWNERLESS-BUSY',
+      'GUARDIAN-STABLE-24H', 'GUARDIAN-STABLE-6FAULTS', 'GUARDIAN-STABLE-FAILURE-PATHS',
+      'GRD-HAND-SLA-ENV']);
     expect(simWorldScenarios.map(s => s.id)).toEqual(pack.scenarios.map(s => s.id));
     const table = JSON.parse(readFileSync(join(repo, 'src/ux-sim/worlds/expect/guardian.json'), 'utf8')) as { entries: Record<string, { expect: string }> };
     expect(Object.entries(table.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(pack.scenarios.map(s => `guardian/${s.id}=green`));

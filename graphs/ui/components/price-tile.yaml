@@ -1,0 +1,14 @@
+component: price-tile@1
+props:
+  symbol: { type: string, required: true }
+  window: { type: string, default: 5d }
+slots: [footer]
+body:
+  - box:
+      chrome: { family: card, title: "{symbol}" }
+      children:
+        - row:
+            - text: { bind: "ind:quote/{symbol}/last", fmt: "num:2" }
+            - badge: { bind: "ind:quote/{symbol}/chg_pct", fmt: pct, tone: sign }
+        - sparkline: { bind: "ind:quote/{symbol}/series?window={window}" }
+        - slot: footer

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MACROPHAGE-HYGIENE-MERGE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MACROPHAGE-HYGIENE-MERGE",
+      "reason": "Unified macrophage hygiene policy absorbs tmp-gc, wt-hygiene, host-orphan-pty, and host-gc with rc=0 legacy trigger retirement and isolated disk/worktree cleanup receipts"
+    }
+  }
+}

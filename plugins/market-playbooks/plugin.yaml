@@ -1,0 +1,17 @@
+apiVersion: elanous.dev/plugin/v2
+id: market-playbooks
+name: Market Playbooks
+version: 0.4.13
+description: General market playbook graph and Fed-to-KRW causal chain seed with confirming, diverging, and inconclusive exits for card and paper outputs.
+graphs: [./graphs/playbook-general.yaml]
+capabilities: [graph:read, memory:read, card:emit, paper:propose]
+trust: builtin
+packs:
+  - id: fed-krw-seed
+    version: 1
+    path: ./packs/fed-krw-seed.yaml
+ext:
+  category: market-playbook
+  exits: [confirming, diverging, inconclusive]
+  outputs: [card, paper]
+  forbiddenCapabilities: [order:submit, order:live, broker:order, trade:execute]

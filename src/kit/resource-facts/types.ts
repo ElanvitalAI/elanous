@@ -30,6 +30,9 @@ export interface HostFact {
   /** Lower = preferred among equally loaded hosts. */
   readonly priority: number;
   readonly ncpu: number | null;
+  /** The guardian's last 1-min load for the host (world registry meta.load1) and when it measured it (meta.factsAt) · absent = unmeasured. */
+  readonly load1?: number | null;
+  readonly loadAt?: string | null;
   /** Why the health is what it is (ledger reason / policy note). */
   readonly note: string | null;
   readonly source: FactSource;

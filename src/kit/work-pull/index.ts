@@ -4,8 +4,11 @@
 // assignment table:
 //   · coordinator authority = ladder depth in `coordinator_depths` (HQ 1 ⊕ space coordinators 2 · from the ladder, no seat
 //     names): a cell such a seat holds is the board — a hand claims it as WRITER, the coordinator stays owner
-//   · order = roster rank (OP's roster ledger) → priority → the rest · reserve («[예비 …]») only when no roster cell is
-//     claimable · «[WIP 잔류 …]» never
+//   · order = roster rank (OP's roster ledger) → priority → the rest · reserve only when no roster cell is claimable ·
+//     «[WIP 잔류 …]» never
+//   · CHECKLIST-RESERVE-MARKER — reserve = the cell's native `reserve: true` (`eln release checklist add|set --reserve`).
+//     LEGACY FALLBACK: an evidence first line starting with an `order.reserve_markers` prefix («[예비 …]») is still reserve,
+//     so no cell changes class. Remove the fallback (and `reserve_markers`) once the board is migrated to the field.
 //   · a claim (writer or owner) lives `writer.lease_min` past the latest progress signal in `writer.progress`
 //   · a parked (`work block`) cell comes back only on an answer about it (`block.resolve_on`)
 //   · WORK-NEXT-CURRENT-BOARD-FIRST — the boards a pull walks: the working board, then up to `fallthrough.next_boards`
@@ -21,6 +24,8 @@ import { LEASE_MINUTES } from '../../steward/space/model.js';
 import { prNamesCell } from '../../steward/space/cell-wait.js';
 import { blockState } from '../../steward/space/cell-block.js';
 import { compareBoardVersions, isBoardVersion } from '../../release-loop/current-board.js';
+import { deadlineRule, judgePinWith } from '../pin-liveness/index.js';
+import { cellLeaseSpec, workBlockSpec, type CellLeaseFacts, type WorkBlockFacts } from '../pin-liveness/kinds.js';
 import { parseStimulusPolicy, type StimulusPolicy } from './stimulus.js';
 
 export type ProgressSignal = 'claim' | 'cell-change' | 'activity' | 'pr-update';
@@ -82,10 +87,12 @@ export type BlockClockStage = 'fresh' | 'unanswered' | 'released';
 export function blockClockStage(blockAtIso: string, nowMs: number, answered: boolean, clock: BlockClock | null): BlockClockStage {
   if (answered || !clock) return 'fresh';
   const at = Date.parse(blockAtIso);
-  if (!Number.isFinite(at)) return 'fresh';
-  const min = (nowMs - at) / 60_000;
-  if (min >= clock.releaseMin) return 'released';
-  return min >= clock.answerMin ? 'unanswered' : 'fresh';
+  if (!Number.isFinite(at) || !Number.isFinite(nowMs) || at > nowMs) return 'fresh';
+  // PIN-LIVENESS-ONE — the block is a pin of the shared kit (kit/pin-liveness/kinds workBlockSpec); the clock keeps its own minutes.
+  const pin: WorkBlockFacts = { cell: '', on: '', blockedMs: at, answered: false, ownerTouchMs: null };
+  const past = (min: number): boolean => judgePinWith(pin, workBlockSpec, deadlineRule(min), nowMs).state === 'suspect';
+  if (past(clock.releaseMin)) return 'released';
+  return past(clock.answerMin) ? 'unanswered' : 'fresh';
 }
 
 /** WORK-BLOCK-KIND — a block kind the policy refuses (a return, not a wait) → the guide line; undefined = the kind may block. */
@@ -204,10 +211,16 @@ export function pullBoards(working: string, scheduled: readonly string[], nextBo
 export const hasCoordinatorAuthority = (depth: number, p: PullPolicy): boolean => p.coordinatorDepths.includes(depth);
 
 export type PullClass = 'roster' | 'reserve' | 'never';
-/** Roster unless the evidence's first line starts with a reserve / never marker. */
-export function pullClass(evidence: string | undefined, p: PullPolicy): PullClass {
-  const head = (evidence ?? '').trimStart().split('\n')[0] ?? '';
+/** What the class reads off a cell: the native reserve field ⊕ the evidence (or its first line) for the markers. */
+export interface PullSubject { readonly reserve?: boolean; readonly evidence?: string; readonly evidenceHead?: string }
+/** never (evidence «[WIP 잔류 …]») → reserve (native `reserve: true`, else the LEGACY evidence marker «[예비 …]» — remove
+ *  that fallback once the board is migrated) → roster. Priority plays no part: a P2 cell without a marker is roster.
+ *  A bare string is read as the evidence (the pre-field call shape). */
+export function pullClass(cell: PullSubject | string | undefined, p: PullPolicy): PullClass {
+  const subject: PullSubject = typeof cell === 'object' && cell !== null ? cell : { evidence: cell };
+  const head = (subject.evidence ?? subject.evidenceHead ?? '').trimStart().split('\n')[0] ?? '';
   if (p.neverMarkers.some((m) => head.startsWith(m))) return 'never';
+  if (subject.reserve === true) return 'reserve';
   if (p.reserveMarkers.some((m) => head.startsWith(m))) return 'reserve';
   return 'roster';
 }
@@ -220,7 +233,7 @@ export const priorityRankOf = (priority: string | undefined, p: PullPolicy): num
 
 /** The shared order key: class (roster before reserve) → roster rank (unranked after ranked) → priority. Consumers add
  *  their own tie-breaks (version · age · id) after it. */
-export interface PullKey { readonly id: string; readonly priority?: string; readonly evidence?: string; readonly evidenceHead?: string }
+export interface PullKey extends PullSubject { readonly id: string; readonly priority?: string }
 /** A roster rank as a Map (in-process) or a plain record (a snapshot that went through JSON — the steward graph persists its
  *  snapshot between nodes, and `JSON.stringify(new Map())` is `{}`: 11-28 03:30Z every R1 tick died on `rank?.get`). */
 export type RosterRankLike = ReadonlyMap<string, number> | Readonly<Record<string, number>>;
@@ -234,7 +247,7 @@ export function rosterRankOf(rank: RosterRankLike | undefined | null, id: string
 export const rosterRankRecord = (rank: ReadonlyMap<string, number>): Record<string, number> => Object.fromEntries(rank);
 
 export function comparePull(a: PullKey, b: PullKey, p: PullPolicy, rank?: RosterRankLike): number {
-  const cls = (c: PullKey): number => (pullClass(c.evidence ?? c.evidenceHead, p) === 'roster' ? 0 : 1);
+  const cls = (c: PullKey): number => (pullClass(c, p) === 'roster' ? 0 : 1);
   const r = (c: { id: string }): number => rosterRankOf(rank, c.id);
   const ra = r(a); const rb = r(b);
   return cls(a) - cls(b) || (ra === rb ? 0 : ra < rb ? -1 : 1) || priorityRankOf(a.priority, p) - priorityRankOf(b.priority, p);
@@ -256,9 +269,29 @@ export function liveWriter(cell: { readonly status: string; readonly updatedAt: 
   const seat = cell.writer?.seat?.trim().toUpperCase();
   if (!seat || cell.status !== 'yellow') return undefined;
   const by = cell.updatedBy?.trim().toUpperCase();
-  const until = claimUntilMs({ claim: Date.parse(cell.writer!.at), 'cell-change': by === undefined || by === seat ? Date.parse(cell.updatedAt) : undefined,
-    activity: seen.activityMs, 'pr-update': seen.prUpdatedMs }, p);
-  return until >= seen.nowMs ? seat : undefined;
+  const signals = { claim: Date.parse(cell.writer!.at), 'cell-change': by === undefined || by === seat ? Date.parse(cell.updatedAt) : undefined,
+    activity: seen.activityMs, 'pr-update': seen.prUpdatedMs };
+  return leaseLive(seat, signals, seen.nowMs, p) ? seat : undefined;
+}
+
+/**
+ * PIN-LIVENESS-ONE — a writer's lease is a pin of the shared kit (kit/pin-liveness/kinds cellLeaseSpec); the policy keeps its
+ * own minutes (`writer.lease_min` → {@link deadlineRule} strict).
+ * S: `liveWriter` held its own «still alive?» arithmetic (latest counted stamp + lease ≥ now) — a private rule beside the kit.
+ * C: the boundary must not move: live while idle ≤ lease (until = now is live) · dead strictly after.
+ * Q: can the lease be judged by the kit without moving a single boundary?
+ * A: yes — only the signals `p.progress` counts become evidence (an uncounted or unreadable signal = null = no evidence) ·
+ *    idle = now − freshest stamp (a future stamp = idle 0 = live, as `until > now` was) · suspect strictly after lease_min ·
+ *    no evidence (unknown) = not live. A non-finite `nowMs` keeps the previous arithmetic ({@link claimUntilMs}).
+ * 세 얼굴: 관측 = the PinVerdict (state · idle min · basis = the freshest counted signal) / 판단 근거 = `writer.lease_min` ⊕
+ *          `writer.progress` ⊕ the stamps only / 수복과 인계 = a dead lease goes back to the pull (the existing door · kinds
+ *          planCellLease `lease-return`) — this helper only judges.
+ */
+export function leaseLive(seat: string, signals: Partial<Record<ProgressSignal, number | undefined>>, nowMs: number, p: PullPolicy): boolean {
+  if (!Number.isFinite(nowMs)) return claimUntilMs(signals, p) >= nowMs;
+  const at = (s: ProgressSignal): number | null => { const t = signals[s]; return p.progress.includes(s) && typeof t === 'number' && Number.isFinite(t) ? t : null; };
+  const pin: CellLeaseFacts = { cell: '', seat, claimMs: at('claim'), cellChangeMs: at('cell-change'), activityMs: at('activity'), prUpdatedMs: at('pr-update'), closed: false };
+  return judgePinWith(pin, cellLeaseSpec, deadlineRule(p.writerLeaseMin, { strict: true }), nowMs).state === 'live';
 }
 
 /** A recent open PR explicitly declares its cell. Drafts count; title/branch mentions do not.
@@ -314,7 +347,7 @@ export function openPrHolder(cellId: string, seat: string, prs: readonly DoorPr[
 
 /**
  * Who already writes this cell, if anyone but `seat` — undefined = the door may offer it. One rule for `eln work next` ·
- * the hand steward's claim-for (it claims through work next) · the space steward R1 · `eln seat assign` (each passes what it
+ * DSP's claim-for (it claims through work next) · the space steward R1 · `eln seat assign` (each passes what it
  * can see: an absent fact is no hold). `seat` '' = «any hand» (a cell-level filter before a hand is chosen).
  */
 export function writerHold(cell: { readonly id: string }, seat: string, facts: { nowMs: number; liveWriter?: string; block?: DoorBlock; prs?: readonly DoorPr[] }, p: PullPolicy): WriterHold | undefined {

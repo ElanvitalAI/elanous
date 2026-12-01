@@ -155,6 +155,11 @@
       "expect": "green",
       "greenSince": "2026-11-27 kit/heartbeat (#40413)",
       "reason": "5 seeds: an unwritable ledger never throws from beat(); emitSignal reports the failed truth write and leaves no mirror row"
+    },
+    "machine-infra/POD-JOB-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (POD-JOB-ONE)",
+      "reason": "both self-implement-pod and pod-command-job produce byte-identical batch/v1 Job manifests through one shared generator (buildPodJobManifest) on fake kube and register UnifiedWorkerRegistry entries with place.runtime=pod"
     }
   }
 }

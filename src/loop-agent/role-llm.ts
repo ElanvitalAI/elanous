@@ -8,6 +8,15 @@
 // router-tier ladder of graphs/policies/loop-agent-journal.yaml `voice.fallback` (provider × tier → model via the tier map ·
 // no fixed model). A candidate that throws or streams nothing is skipped for the rest of the process (an exhausted provider);
 // when every candidate fails the last error surfaces and the agent folds to its journal ⊕ memory.
+import { withCodexAccountOverride } from '../oauth/codex-account-override.js';
+import {
+  createClaudeAcpVoiceProvider,
+  isClaudeAcpVoiceProvider,
+  isClaudeAcpVoiceProviderName,
+  runClaudeAcpVoiceTurn,
+  type ClaudeAcpVoiceDeps,
+} from './voice-claude-acp.js';
+
 export interface VoiceLlm { complete(system: string, user: string): Promise<{ text: string; model: string }> }
 
 export interface RoleLlmDeps {
@@ -25,7 +34,7 @@ export interface RoleLlmDeps {
 const exhausted = new Set<string>();
 export const resetExhaustedVoiceProviders = (): void => exhausted.clear();
 
-export function liveRoleLlmDeps(): RoleLlmDeps {
+export function liveRoleLlmDeps(claudeAcpDeps?: ClaudeAcpVoiceDeps): RoleLlmDeps {
   return {
     resolve(role) {
       const uc = require('../user-config.js') as typeof import('../user-config.js');
@@ -33,6 +42,7 @@ export function liveRoleLlmDeps(): RoleLlmDeps {
       return r?.provider && r.model ? { provider: r.provider, model: r.model } : null;
     },
     provider(name, model) {
+      if (isClaudeAcpVoiceProviderName(name)) return createClaudeAcpVoiceProvider(model, claudeAcpDeps);
       const uc = require('../user-config.js') as typeof import('../user-config.js');
       const cfg = uc.getUserConfig();
       const { getProviderForConfig } = require('../llm.js') as typeof import('../llm.js');
@@ -40,6 +50,14 @@ export function liveRoleLlmDeps(): RoleLlmDeps {
       return p.available() ? p : null;
     },
     async stream(messages, opts) {
+      if (isClaudeAcpVoiceProvider(opts.provider)) {
+        return runClaudeAcpVoiceTurn(messages, {
+          model: typeof opts.model === 'string' && opts.model.trim() ? opts.model : opts.provider.model,
+          ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
+          ...(opts.signal instanceof AbortSignal ? { signal: opts.signal } : {}),
+          ...(typeof opts.usageSite === 'string' ? { site: opts.usageSite } : {}),
+        }, claudeAcpDeps);
+      }
       const { streamLLM } = require('../llm.js') as typeof import('../llm.js');
       return streamLLM(messages as Parameters<typeof streamLLM>[0], () => {}, opts as Parameters<typeof streamLLM>[2]);
     },
@@ -68,8 +86,9 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
         const fresh = live.filter(c => !exhausted.has(`${c.provider}/${c.model}`));
         for (const c of fresh.length ? fresh : live) {
           try {
+            const timeoutMs = opts.timeoutMs ?? 120_000;
             const text = await deps.stream([{ role: 'system', content: system }, { role: 'user', content: user }],
-              { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000), usageRole: 'coordinator', usageSite: opts.site });
+              { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site });
             if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
             return { text, model: `${c.provider}/${c.model}` };
           } catch (e) { last = e; if (live.length > 1) exhausted.add(`${c.provider}/${c.model}`); }
@@ -78,4 +97,298 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
       },
     };
   } catch { return null; }
+}
+
+// LOOP-VOICE-MODEL (CEO 12-01 11:4x «루프 에이전트들의 지능은 지정 가능한가» ⊕ 11:5x 등급 ⊕ 12:0x «codex 구독이 없을 때에만 · 다 정책으로
+// YAML 로»): the voice's steps are policy — graphs/policies/llm/uses.yaml loop-voice (primary ⊕ fallback · grades · agents ·
+// conditions) — and one agent may override them with agent.yaml `voice.model: <grade | route id>`. A step may carry a pay
+// condition (`{ route, pay }`): subscription_only = only while the route's codex accounts are under the policy's full level on a
+// fresh guardian sample (else the step is skipped) · credits = the same route on paid credits. Resolved here, once, for every loop
+// agent (no per-agent TS · no model or condition constant in code).
+export const VOICE_PAYS = ['subscription_only', 'credits'] as const;
+export type VoicePay = typeof VOICE_PAYS[number];
+export interface VoiceRoute { readonly id: string; readonly provider: string; readonly model: string; readonly pay: VoicePay | null; readonly accounts: readonly string[] }
+type RouteTable = Readonly<Record<string, { provider: string; model: string; accounts?: readonly string[] }>>;
+
+/** A step token: `route:<id>` or `route:<id>@<pay>` (the YAML object `{ route, pay }` normalised). */
+export function voiceStepToken(step: unknown): string | null {
+  if (typeof step === 'string') return step.trim() || null;
+  if (step && typeof step === 'object') {
+    const o = step as { route?: unknown; pay?: unknown };
+    if (typeof o.route !== 'string' || !o.route.trim()) return null;
+    const route = o.route.trim().startsWith('route:') ? o.route.trim() : `route:${o.route.trim()}`;
+    return typeof o.pay === 'string' && o.pay.trim() ? `${route}@${o.pay.trim()}` : route;
+  }
+  return null;
+}
+
+/** Pure: the voice route chain — the agent's `voice.model` route first (when set), then the steps; unknown route ids and unknown
+ *  pays are dropped, the same step (route ⊕ pay) kept once. */
+export function voiceRouteChain(agentModel: string | null | undefined, steps: readonly string[], routes: RouteTable): VoiceRoute[] {
+  const toks = [...(agentModel?.trim() ? [agentModel.trim()] : []), ...steps];
+  const out: VoiceRoute[] = [];
+  for (const t of toks) {
+    const [rawId, rawPay] = t.replace(/^route:/, '').trim().split('@');
+    const id = (rawId ?? '').trim(); const pay = rawPay?.trim() ? rawPay.trim() : null;
+    const r = routes[id];
+    if (!r || (pay !== null && !(VOICE_PAYS as readonly string[]).includes(pay))) continue;
+    if (out.some(o => o.id === id && o.pay === pay)) continue;
+    out.push({ id, provider: r.provider === 'codex' ? 'openai-codex' : r.provider, model: r.model, pay: pay as VoicePay | null, accounts: [...(r.accounts ?? [])] });
+  }
+  return out;
+}
+
+export interface VoiceCondition {
+  /** a codex account at or above this guardian level = its subscription window is full (uses.yaml loop-voice.subscription_full_at). */
+  readonly fullAt: string | null;
+  /** a guardian sample older than this is not trusted to say «window open» (uses.yaml loop-voice.pay_sample_max_age_min). */
+  readonly maxAgeMin: number | null;
+}
+export interface LoopVoicePolicy { readonly steps: readonly string[]; readonly grades: Readonly<Record<string, readonly string[]>>; readonly agents: Readonly<Record<string, string>>; readonly condition: VoiceCondition }
+const stepList = (v: unknown): string[] => (Array.isArray(v) ? v.map(voiceStepToken).filter((x): x is string => !!x) : []);
+/** Pure: uses.yaml loop-voice row → the default steps, the grades, the agent → grade table and the pay condition. */
+export function parseLoopVoice(row: unknown): LoopVoicePolicy {
+  const r = (row && typeof row === 'object' ? row : {}) as { primary?: unknown; fallback?: unknown; grades?: unknown; agents?: unknown; subscription_full_at?: unknown; pay_sample_max_age_min?: unknown };
+  const grades = r.grades && typeof r.grades === 'object' ? Object.fromEntries(Object.entries(r.grades as Record<string, unknown>).map(([g, v]) => [g, stepList(v)])) : {};
+  const agents = r.agents && typeof r.agents === 'object' ? Object.fromEntries(Object.entries(r.agents as Record<string, unknown>).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k.toLowerCase(), v as string])) : {};
+  const condition = { fullAt: typeof r.subscription_full_at === 'string' ? r.subscription_full_at : null, maxAgeMin: typeof r.pay_sample_max_age_min === 'number' ? r.pay_sample_max_age_min : null };
+  return { steps: stepList([r.primary, ...(Array.isArray(r.fallback) ? r.fallback : [])]), grades, agents, condition };
+}
+/** The live uses.yaml loop-voice policy (empty = no pack / no row). */
+export function loopVoicePolicy(): LoopVoicePolicy {
+  try {
+    const { composeLoopVoice, loadLlmPack } = require('../kit/resource-facts/llm-pack.js') as typeof import('../kit/resource-facts/llm-pack.js');
+    const raw = loadLlmPack().raw;
+    // ROLE-MODEL-TIERS-MIX: the agent → grade table is derived from roles.yaml (voice tiers) — one place.
+    return parseLoopVoice(raw ? composeLoopVoice(raw) : undefined);
+  } catch { return { steps: [], grades: {}, agents: {}, condition: { fullAt: null, maxAgeMin: null } }; }
+}
+/** The live default steps of uses.yaml loop-voice ([] = no pack / no row). */
+export function loopVoicePolicySteps(): string[] { return [...loopVoicePolicy().steps]; }
+
+/** Pure: one agent's voice steps — agent.yaml voice.model (a grade name → that grade · a route id → it, then the default) ·
+ *  else the policy's agents table grade · else the default steps. `grade` names the grade used (null = none). */
+export function agentVoiceSteps(agentId: string, voiceModel: string | null | undefined, policy: LoopVoicePolicy): { grade: string | null; override: string | null; steps: string[] } {
+  const m = voiceModel?.trim() || null;
+  if (m && policy.grades[m]) return { grade: m, override: m, steps: [...policy.grades[m]!] };
+  const g = policy.agents[agentId.toLowerCase()];
+  // A route override is asked first; the agent's own grade follows (CEO 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서» — a
+  // super agent on luna-openrouter falls back along the super grade, never the terra default chain) · no grade = the default steps.
+  if (m) { const rest = g && policy.grades[g] ? policy.grades[g]! : policy.steps; return { grade: null, override: m, steps: [m, ...rest.filter(s => s.replace(/^route:/, '').split('@')[0] !== m.replace(/^route:/, ''))] }; }
+  if (g && policy.grades[g]) return { grade: g, override: null, steps: [...policy.grades[g]!] };
+  return { grade: null, override: null, steps: [...policy.steps] };
+}
+
+/** Per-account credit eligibility facts (mirroring #41150 credits_first: window full, not denied, floor & daily budget). */
+export interface VoiceCreditAccount {
+  readonly level: string;
+  readonly creditsDenied?: boolean;
+  readonly creditFloor?: number | null;
+  readonly creditBalance?: number | null;
+  readonly dailyCreditBudget?: number | null;
+  readonly creditSpentToday?: number | null;
+  readonly expiry?: string | null;
+}
+
+/** The guardian's level sample: per codex account its level · when it was taken (null = no sample) · optional credit facts. */
+export interface VoiceSample {
+  readonly levels: Readonly<Record<string, string>>;
+  readonly at: string | null;
+  readonly credits?: Readonly<Record<string, VoiceCreditAccount>>;
+  /** grok weekly window (readCachedGrokQuota · cut = resource-facts caps.grokWeeklyExhaustedPercent · CEO 12-01 23:2x «grok 은 80% 이상
+   *  못씁니다»): 'exhausted' = a grok step is skipped this turn (the next step answers) · absent / unknown = not skipped. */
+  readonly grokQuota?: 'usable' | 'exhausted' | 'unknown';
+}
+
+export type VoiceStepSelection =
+  | { readonly ok: true; readonly account: string | null }
+  | { readonly ok: false; readonly skip: string };
+
+const creditDenyLayers = new Set(['CEO', 'safety', 'OP', 'RES', 'GUARDIAN']);
+
+function sampleFresh(cond: VoiceCondition, sample: VoiceSample, nowMs: number): string | null {
+  if (!cond.fullAt || cond.maxAgeMin === null) return 'no subscription condition in the policy';
+  if (!sample.at) return 'no guardian level sample';
+  const age = (nowMs - Date.parse(sample.at)) / 60_000;
+  if (!(age <= cond.maxAgeMin)) return `guardian sample ${Number.isFinite(age) ? Math.round(age) : '?'} min old (> ${cond.maxAgeMin})`;
+  return null;
+}
+
+/** Pure: evaluate a route's pay condition and select the concrete account to pin (or why the step is skipped).
+ *  - subscription_only: needs a fresh sample with an account under `fullAt` → pins that open subscription account.
+ *  - credits (#41150 credits_first): needs a fresh sample with an account AT/ABOVE `fullAt` (so the server bills credits,
+ *    never a subscription window), not denied by safety/CEO/OP/RES/GUARDIAN, above creditFloor and under dailyCreditBudget;
+ *    ordered by earliest grant expiry, then highest remaining balance, then route account order.
+ *  - null (unconditional): usable; pins first route account when codex. */
+export function voiceStepSelect(step: VoiceRoute, cond: VoiceCondition, sample: VoiceSample, nowMs: number, levelOrder: readonly string[]): VoiceStepSelection {
+  if (step.provider === 'grok' && sample.grokQuota === 'exhausted') return { ok: false, skip: 'grok weekly window at its cap' };
+  if (step.pay === null) {
+    return { ok: true, account: step.provider === 'openai-codex' ? (step.accounts[0] ?? null) : null };
+  }
+  const stale = sampleFresh(cond, sample, nowMs);
+  if (stale) return { ok: false, skip: stale };
+  const full = levelOrder.indexOf(cond.fullAt!);
+  if (step.pay === 'subscription_only') {
+    const open = step.accounts.filter(a => {
+      const l = sample.levels[a];
+      const idx = l !== undefined ? levelOrder.indexOf(l) : -1;
+      return idx !== -1 && idx < full;
+    });
+    return open.length
+      ? { ok: true, account: open[0]! }
+      : { ok: false, skip: `subscription window full (${step.accounts.map(a => `${a} ${sample.levels[a] ?? '?'}`).join(' · ')})` };
+  }
+  // pay === 'credits': real credits_first eligibility (fail-closed: never spend a reopened subscription window or violate budget/floor).
+  const skipped: string[] = [];
+  const ok: Array<{ readonly account: string; readonly i: number; readonly expiry: string | null; readonly balance: number | null }> = [];
+  step.accounts.forEach((account, i) => {
+    const fact = sample.credits?.[account];
+    const level = fact?.level ?? sample.levels[account];
+    const idx = level !== undefined ? levelOrder.indexOf(level) : -1;
+    if (idx === -1 || idx < full) {
+      skipped.push(`${account}: window not full (${level ?? '?'})`);
+      return;
+    }
+    if (fact) {
+      if (fact.creditsDenied) { skipped.push(`${account}: credits denied`); return; }
+      if (fact.creditFloor != null) {
+        if (fact.creditBalance == null) { skipped.push(`${account}: no credit balance sample`); return; }
+        if (fact.creditBalance <= fact.creditFloor) { skipped.push(`${account}: balance ${fact.creditBalance} <= floor ${fact.creditFloor}`); return; }
+      }
+      if (fact.dailyCreditBudget != null) {
+        if (fact.creditSpentToday == null) { skipped.push(`${account}: no spent-today sample`); return; }
+        if (fact.creditSpentToday >= fact.dailyCreditBudget) { skipped.push(`${account}: spent ${fact.creditSpentToday} >= daily budget ${fact.dailyCreditBudget}`); return; }
+      }
+      ok.push({ account, i, expiry: fact.expiry ?? null, balance: fact.creditBalance ?? null });
+    } else {
+      ok.push({ account, i, expiry: null, balance: null });
+    }
+  });
+  if (!ok.length) return { ok: false, skip: `credits unavailable (${skipped.join(' · ') || 'no accounts'})` };
+  ok.sort((x, y) => {
+    const ex = x.expiry ?? '9999-99-99';
+    const ey = y.expiry ?? '9999-99-99';
+    if (ex !== ey) return ex < ey ? -1 : 1;
+    const bx = x.balance ?? -1;
+    const by = y.balance ?? -1;
+    if (bx !== by) return by - bx;
+    return x.i - y.i;
+  });
+  return { ok: true, account: ok[0]!.account };
+}
+
+/** Pure: why a step is skipped now (null = usable). subscription_only needs a fresh sample with at least one of the route's
+ *  accounts under the full level; credits needs a fresh full-window account passing credit safety; no condition = fail closed. */
+export function voiceStepSkip(step: VoiceRoute, cond: VoiceCondition, sample: VoiceSample, nowMs: number, levelOrder: readonly string[]): string | null {
+  const sel = voiceStepSelect(step, cond, sample, nowMs, levelOrder);
+  return sel.ok ? null : sel.skip;
+}
+
+/** Live guardian sample (llm-accounts decision · openai-codex accounts + credit eligibility & grant expiries). Never throws. */
+export function liveVoiceSample(): VoiceSample {
+  try {
+    const { llmAccountDecision } = require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js');
+    const d = llmAccountDecision('loop-voice');
+    let expiries: Record<string, string> = {};
+    try {
+      const { loadLlmPolicy } = require('../policy/llm-policy.js') as typeof import('../policy/llm-policy.js');
+      const { operatorDay } = require('../kit/authoring-llm/pay-ledger.js') as typeof import('../kit/authoring-llm/pay-ledger.js');
+      const today = operatorDay(Date.now());
+      for (const g of loadLlmPolicy().policy.credits.grants) {
+        if (g.expires >= today && (!expiries[g.account] || g.expires < expiries[g.account]!)) expiries = { ...expiries, [g.account]: g.expires };
+      }
+    } catch { /* no grant dates — balance/pack order */ }
+    const codexRows = d.accounts.filter(a => a.provider === 'openai-codex');
+    const levels = Object.fromEntries(codexRows.map(a => [a.account, a.level]));
+    const credits = Object.fromEntries(codexRows.map(a => [a.account, {
+      level: a.level,
+      creditsDenied: a.credits.claims.some(c => c.value === false && creditDenyLayers.has(c.layer)),
+      creditFloor: a.creditFloor,
+      creditBalance: a.creditBalance,
+      dailyCreditBudget: a.dailyCreditBudget,
+      creditSpentToday: a.creditSpentToday,
+      expiry: expiries[a.account] ?? null,
+    } satisfies VoiceCreditAccount]));
+    let grokQuota: VoiceSample['grokQuota'] = 'unknown';
+    try { grokQuota = (require('../oauth/codex-account-store.js') as typeof import('../oauth/codex-account-store.js')).readCachedGrokQuota(); } catch { /* unknown */ }
+    return { levels, at: d.stateAt, credits, grokQuota };
+  } catch { return { levels: {}, at: null }; }
+}
+
+export interface AgentVoiceDeps {
+  readonly sample?: () => VoiceSample;
+  readonly now?: () => number;
+  readonly levelOrder?: readonly string[];
+}
+
+interface ResolvedVoiceCandidate {
+  readonly provider: string;
+  readonly model: string;
+  readonly account: string | null;
+  readonly pay: VoicePay | null;
+  readonly key: string;
+}
+
+/** The voice LLM of one loop agent: its steps (agentVoiceSteps) as routes, each turn filtered by the pay condition and pinned
+ *  to its resolved codex account (subscription or credits) via withCodexAccountOverride, then the role's configured LLM and
+ *  the journal ladder as the last resort · `chain` = the routes in order · `grade` = the grade used (status line). */
+export function agentVoiceLlm(card: { readonly id: string; readonly voice: { readonly role: string; readonly model?: string | null } }, opts: { maxTokens?: number; site: string; timeoutMs?: number },
+  deps: RoleLlmDeps = liveRoleLlmDeps(), policy: LoopVoicePolicy = loopVoicePolicy(), routes?: RouteTable, vdeps: AgentVoiceDeps = {}): { llm: VoiceLlm | null; chain: VoiceRoute[]; grade: string | null } {
+  const table = routes ?? (require('../kit/resource-facts/defaults.js') as typeof import('../kit/resource-facts/defaults.js')).DEFAULT_LLM.routes as RouteTable;
+  const pick = agentVoiceSteps(card.id, card.voice.model, policy);
+  const chain = voiceRouteChain(null, pick.steps, table);
+  if (!chain.length) return { llm: roleLlm(card.voice.role, opts, deps), chain, grade: pick.grade };
+  const levelOrder = vdeps.levelOrder ?? (require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js')).LEVELS;
+  const llm: VoiceLlm = {
+    async complete(system, user) {
+      const sample = (vdeps.sample ?? liveVoiceSample)();
+      const nowMs = (vdeps.now ?? Date.now)();
+      const candidates: ResolvedVoiceCandidate[] = [];
+      const seen = new Set<string>();
+      const pushCandidate = (provider: string, model: string, account: string | null, pay: VoicePay | null): void => {
+        const key = `${provider}/${model}/${account ?? ''}/${pay ?? ''}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        candidates.push({ provider, model, account, pay, key });
+      };
+      for (const c of chain) {
+        const sel = voiceStepSelect(c, policy.condition, sample, nowMs, levelOrder);
+        if (!sel.ok) continue;
+        pushCandidate(c.provider, c.model, sel.account, c.pay);
+      }
+      const role = deps.resolve(card.voice.role);
+      if (role) pushCandidate(role.provider, role.model, null, null);
+      for (const fb of deps.fallbacks?.(card.voice.role) ?? []) pushCandidate(fb.provider, fb.model, null, null);
+      if (!candidates.length) throw new Error(`loop voice ${card.id}: every step skipped and no role LLM`);
+
+      const inScope = <T>(c: ResolvedVoiceCandidate, fn: () => T): T =>
+        c.provider === 'openai-codex' && c.account ? withCodexAccountOverride(c.account, fn) : fn();
+
+      const live = candidates.flatMap(c => {
+        try {
+          const p = inScope(c, () => deps.provider(c.provider, c.model));
+          return p ? [{ ...c, p }] : [];
+        } catch { return []; }
+      });
+      if (!live.length) throw new Error(`loop voice ${card.id}: no usable provider`);
+
+      let last: unknown = null;
+      const fresh = live.filter(c => !exhausted.has(c.key));
+      for (const c of fresh.length ? fresh : live) {
+        try {
+          const text = await inScope(c, () => deps.stream(
+            [{ role: 'system', content: system }, { role: 'user', content: user }],
+            { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000), usageRole: 'coordinator', usageSite: opts.site },
+          ));
+          if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
+          return { text, model: `${c.provider}/${c.model}` };
+        } catch (e) {
+          last = e;
+          if (live.length !== 1) exhausted.add(c.key);
+        }
+      }
+      throw last instanceof Error ? last : new Error(String(last));
+    },
+  };
+  return { llm, chain, grade: pick.grade };
 }

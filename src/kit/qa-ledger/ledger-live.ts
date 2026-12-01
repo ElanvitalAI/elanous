@@ -5,7 +5,7 @@ import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, 
 import { join } from 'node:path';
 import type { MsgStore } from '../../msg/msg-store.js';
 import {
-  type BlockAnswerInput, type BlockInput, type HandInput, type JudgeCaseInput, type LandEventInput, type MailInput, type QaLedger,
+  type BlockAnswerInput, type BlockInput, type HandInput, type JudgeCaseInput, type LandCaseInput, type LandEventInput, type MailInput, type QaLedger,
   type QaRow, type QaSource, type SubjectRules, blockRows, buildLedger, handRows, judgeRows, landRows, mailRows,
 } from './ledger.js';
 import type { QaRetroPolicy } from './policy.js';
@@ -136,8 +136,36 @@ export function liveLedger(policy: QaRetroPolicy, sinceMs: number, untilMs: numb
   }, rules));
   run('mail', () => { if (!deps.store) throw new Error('msg store unreadable'); return mailRows(readMailQuestions(deps.store, sinceIso, untilIso, L.mail, deps), rules); });
   run('judge', () => judgeRows(readJsonlTail<JudgeCaseInput>(join(deps.stateRoot, L.judge.cases), L.tailLines), { sinceMs, untilMs, refusedKinds: L.judge.refusedKinds, signKinds: L.judge.signKinds }, rules));
-  run('land', () => landRows(readJsonlTail<LandEventInput>(join(deps.stateRoot, L.land.ledger), L.tailLines), { sinceMs, untilMs, refusedEvents: L.land.refusedEvents, answerEvents: L.land.answerEvents, door: L.land.door }, rules));
+  run('land', () => landRows(readJsonlTail<LandEventInput>(join(deps.stateRoot, L.land.ledger), L.tailLines), {
+    sinceMs, untilMs, refusedEvents: L.land.refusedEvents, answerEvents: L.land.answerEvents, door: L.land.door,
+    ...landRecipients(deps.stateRoot),
+  }, rules));
   return buildLedger(sinceIso, untilIso, parts);
+}
+
+/** AUTHOR-RESOLVE — the land graph's refusal cases (owner · resolution) ⊕ the classes it retries itself (land-steward
+ *  incident.skip). Unreadable → nothing (the rows keep the AUTHOR placeholder with «no refusal case recorded»). */
+export function landRecipients(stateRoot: string): { cases?: ReadonlyMap<string, LandCaseInput>; selfClasses?: readonly string[] } {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const out: { cases?: Map<string, LandCaseInput>; selfClasses?: readonly string[] } = {};
+  try {
+    const { readCases } = require('../case-ledger/index.js') as typeof import('../case-ledger/index.js');
+    const { INCIDENT_DOMAIN } = require('../../land-graph/refusal-incident.js') as typeof import('../../land-graph/refusal-incident.js');
+    const cases = new Map<string, LandCaseInput>();
+    for (const c of readCases(stateRoot, INCIDENT_DOMAIN)) {
+      const opened = [...c.history].reverse().find(h => h.state === 'detected');
+      const res = c.state === 'resolved' ? [...c.history].reverse().find(h => h.state === 'resolved') : undefined;
+      cases.set(c.id, { owner: c.owner, why: opened?.why ?? '', detectedAt: c.detectedAt, ...(res ? { resolved: { at: res.at, why: res.why } } : {}) });
+    }
+    out.cases = cases;
+  } catch { /* no case ledger */ }
+  try {
+    const { loadIncidentPolicy } = require('../../land-graph/lane-order.js') as typeof import('../../land-graph/lane-order.js');
+    const p = loadIncidentPolicy();
+    if (p) out.selfClasses = p.skip;
+  } catch { /* no pack */ }
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  return out;
 }
 
 /** Lands in the window (land-graph ledger `landed` events) — the KPI denominator «질문/착지». */

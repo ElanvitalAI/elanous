@@ -1,0 +1,34 @@
+schema: 1
+policyId: graph-vocab-terminal
+cellId: GRAPH-VOCAB-TERMINAL
+rejectUnknownTerminal: true
+caseInsensitiveLookup: true
+terminals:
+  success:
+    - done
+    - ok
+    - pass
+    - succeeded
+    - complete
+    - landed
+  failure:
+    - failed
+    - fail
+    - error
+    - red
+    - aborted
+  human:
+    - needs-human
+    - needs_human
+    - escalate
+    - hitl
+    - blocked
+  rework:
+    - rework
+    - retry
+    - loop-back
+  skipped:
+    - cancelled
+    - canceled
+    - waived
+    - skipped

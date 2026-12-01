@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/POD-LEAN-PWA-PROFILE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 POD-LEAN-PWA-PROFILE (this PR)",
+      "reason": "Pod/TA lean profile skips apps/pwa/node_modules for non-PWA goals (0 install calls, dependencies.prepared method=lean-skipped), prepares apps/pwa for PWA goals (1 call), and hydrates apps/pwa on demand before pwa-build when a lean worktree touches PWA-reachable files with measured=true (5 seeds · legacy+graph)"
+    }
+  }
+}

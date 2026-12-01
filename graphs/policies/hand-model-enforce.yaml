@@ -1,0 +1,7 @@
+# HAND-MODEL-ENFORCE — policy of the hand model enforcement walk (src/seat/hand-model-enforce.ts):
+# 수호자 틱의 손 탭 모델 준수 스윕. Read by name; change a value here, not in TS.
+# A malformed or missing pack is loud (throws), never silently defaulted.
+version: 1
+enforce:
+  # 이보다 오래 도는 턴은 틱 창 안에 경계가 없다 → OP 카드(눈먼 전환 금지).
+  long_turn_card_min: 30

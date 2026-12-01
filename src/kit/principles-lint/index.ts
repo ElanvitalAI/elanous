@@ -47,6 +47,7 @@ export interface PrincipleRule {
   readonly stages: Readonly<Partial<Record<PrincipleStage, PrincipleLevel>>>;
   readonly fix: string;
   readonly params: Readonly<Record<string, readonly string[]>>;
+  readonly scalars?: Readonly<Record<string, string | number>>;
 }
 export interface PrincipleException { readonly rule: string; readonly subject: string; readonly reason: string; readonly expires: string }
 export interface PrinciplesPolicy { readonly rules: readonly PrincipleRule[]; readonly exceptions: readonly PrincipleException[]; readonly problems: readonly string[] }
@@ -86,14 +87,18 @@ export function parsePrinciplesPolicy(raw: unknown): PrinciplesPolicy {
       stages[stage as PrincipleStage] = level;
     }
     const params: Record<string, readonly string[]> = {};
+    const scalars: Record<string, string | number> = {};
     for (const [k, v] of Object.entries(value)) {
       if (Array.isArray(v) && v.every((x) => typeof x === 'string')) params[k] = (v as string[]).map((x) => x.trim().toLowerCase()).filter(Boolean);
+      else if (typeof v === 'number' && Number.isFinite(v)) scalars[k] = v;
+      else if (typeof v === 'string' && !['principle', 'check', 'enforced_by', 'fix'].includes(k)) scalars[k] = v.trim();
     }
     rules.push({
       name, principle: typeof value.principle === 'string' ? value.principle : name,
       ...(check ? { check: check as PrincipleCheck } : {}),
       ...(typeof value.enforced_by === 'string' ? { enforcedBy: value.enforced_by } : {}),
       stages, fix: typeof value.fix === 'string' ? value.fix : '', params,
+      ...(Object.keys(scalars).length ? { scalars } : {}),
     });
   }
   const exceptions: PrincipleException[] = [];
@@ -202,6 +207,83 @@ export function lintPrinciples(stage: PrincipleStage, subject: PrincipleSubject,
 
 /** One line per finding (the refusal text and the warn line share it). */
 export const principleFindingLine = (f: PrincipleFinding): string => `principles-lint ${f.rule} @${f.stage} · ${f.subject}: ${f.message} → ${f.fix}`;
+
+/** Deterministic evidence lines when the principles policy itself failed to load or had parse problems. */
+export function principlesPolicyProblemLines(stage: PrincipleStage, subjectId: string, policy: PrinciplesPolicy): string[] {
+  return policy.problems.map((p) => `principles-lint policy-unreadable @${stage} · ${subjectId}: ${p}`);
+}
+
+export interface StagePrinciplesLintResult {
+  readonly findings: readonly PrincipleFinding[];
+  readonly policyProblems: readonly string[];
+  readonly lines: readonly string[];
+}
+
+/**
+ * Shared stage entry point (PRINCIPLES-LINT-ONE-MIGRATE): runs `lintPrinciples` and surfaces any policy-read
+ * problems as deterministic evidence lines so no stage silently passes on an unreadable policy.
+ */
+export function lintStage(
+  stage: PrincipleStage,
+  subject: PrincipleSubject,
+  policy: PrinciplesPolicy = loadPrinciplesPolicy(),
+  ctx: PrinciplesContext = { now: new Date() },
+): StagePrinciplesLintResult {
+  const findings = lintPrinciples(stage, subject, policy, ctx);
+  const policyProblems = [...policy.problems];
+  const lines = [
+    ...principlesPolicyProblemLines(stage, subject.id, policy),
+    ...findings.map(principleFindingLine),
+  ];
+  return { findings, policyProblems, lines };
+}
+
+/** Canonical synthetic-universe markers from `graphs/policies/principles-lint.yaml` (single policy SSOT). */
+export function principlesSyntheticMarkers(policy: PrinciplesPolicy = loadPrinciplesPolicy()): readonly string[] {
+  const rule = policy.rules.find((r) => r.name === 'live-wait-done');
+  return rule?.params.synthetic_markers ?? [];
+}
+
+/** Canonical live-measurement markers from `graphs/policies/principles-lint.yaml` (single policy SSOT). */
+export function principlesLiveMarkers(policy: PrinciplesPolicy = loadPrinciplesPolicy()): readonly string[] {
+  const rule = policy.rules.find((r) => r.name === 'live-wait-done');
+  return rule?.params.live_markers ?? [];
+}
+
+/** Canonical core/edge form from `graphs/policies/principles-lint.yaml` (replaces TS `SECTION_FORM.must_edge` copy). */
+export function principlesCoreEdgeForm(policy: PrinciplesPolicy = loadPrinciplesPolicy()): {
+  readonly mustItems: readonly string[];
+  readonly edgeGuidance: string;
+  readonly mustEdgePrompt: string;
+} {
+  const rule = policy.rules.find((r) => r.name === 'core-edge');
+  const mustItems = rule?.params.must_items?.length
+    ? rule.params.must_items
+    : ['데이터 손실', '보안 4종', '멈춤', '대표 요구'];
+  const edgeGuidance = typeof rule?.scalars?.edge_guidance === 'string' && rule.scalars.edge_guidance
+    ? rule.scalars.edge_guidance
+    : '독립해서 미룰 수 있는 것 — 칸을 만들지 않는다';
+  return {
+    mustItems,
+    edgeGuidance,
+    mustEdgePrompt: `필수: <${mustItems.join('·')}에 닿는 것> · 엣지: <${edgeGuidance}>`,
+  };
+}
+
+/** Canonical split thresholds from `graphs/policies/principles-lint.yaml` (`core-edge`). */
+export function principlesSplitCriteria(policy: PrinciplesPolicy = loadPrinciplesPolicy()): {
+  readonly maxTargetPaths: number;
+  readonly minSplitPieces: number;
+} {
+  const rule = policy.rules.find((r) => r.name === 'core-edge');
+  const maxTargetPaths = typeof rule?.scalars?.max_target_paths === 'number' && rule.scalars.max_target_paths > 0
+    ? rule.scalars.max_target_paths
+    : 8; // fallback matching graphs/policies/principles-lint.yaml core-edge.max_target_paths
+  const minSplitPieces = typeof rule?.scalars?.min_split_pieces === 'number' && rule.scalars.min_split_pieces > 0
+    ? rule.scalars.min_split_pieces
+    : 2; // fallback matching graphs/policies/principles-lint.yaml core-edge.min_split_pieces
+  return { maxTargetPaths, minSplitPieces };
+}
 
 /** The rule names of the bundle with their stages — for `--list`-style displays and the map. */
 export function principlesBundle(policy: PrinciplesPolicy): Array<{ rule: string; check: string; stages: string; enforcedBy?: string }> {

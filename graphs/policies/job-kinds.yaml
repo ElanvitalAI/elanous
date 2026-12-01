@@ -1,0 +1,69 @@
+# GATE-DESK job kinds (LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE` §4). The ONE place a gate job's shape lives:
+# what makes two requests the same job (dedupe → launchKey) · which guardian lane gives it room · how long it may run · its
+# place in the dispatch order. Requesters only `eln job submit --kind <id>`; the desk (src/kit/gate-desk) dispatches inside the
+# guardian's room (kit/stage-slots liveLaneHosts ⊕ hostRoom · HQ never) and the requester collects the receipt.
+# 2a wires the judge butler's two kinds; pregate-light · gate-full (the train manager) follow in 2c.
+version: 1
+schema: 1
+kinds:
+  e4-evidence:                 # the cell's «완료 경계 증거 명령» — `release checklist evidence run <cell> --host <h>` (gate-remote checkout · isolated test universe)
+    dedupe: [cell, build]      # same cell on the same build = the same job (a new build opens a new one)
+    lane: test-run             # guardian route purpose (kit/resource-facts ROUTE_PURPOSES) — heavy: never the HQ host
+    slots: 1
+    timeout_min: 10            # the run's own cap (the remote slot wait is inside it)
+    priority: 3
+    min_share: 1               # with jobs queued, at least one slot per dispatch (room allowing)
+    retry_after_min: 60        # a finished rc ≠ 0 job of the same key runs again only after this window
+    max_attempts: 2            # lost / timeout → the requester re-submits once
+    host_registry: true        # the evidence door dispatches only to nexus host registry hosts — the room is narrowed to them
+  sim-scene:                   # one named sim scene (every seed · both engines · runIds <pr>-<head12>-s<seed>-<scene>) on a remote checkout of the build
+    dedupe: [world, scene, pr, head]
+    lane: test-run
+    slots: 1
+    timeout_min: 20
+    priority: 4
+    min_share: 1
+    retry_after_min: 60
+    max_attempts: 2
+  phase-dryrun:                # COS (op-phase calibration · 대표 12-01 21:4x «COS 도 v4 대상»): one plan variant through the seeded pipeline
+                               # world (op-phase.yaml calibrate.dryrun · engine sim-world/fed-org · seeds 1–5) on a remote isolated checkout.
+                               # Params and the receipt rows keep the op-phase@1 ledger shape (plan · structure · seeds · hours · build).
+    dedupe: [plan, build]      # the same plan variant on the same build = the same dry-run
+    lane: test-run
+    slots: 1
+    timeout_min: 15
+    priority: 3                # middle: after the land gates, with the judge's evidence
+    min_share: 1
+    retry_after_min: 60
+    max_attempts: 2
+    wired: false               # a declared seat — submit is refused until the COS executor lands (branch claude-op/op-phase-ledger)
+desk:
+  lost_grace_min: 2            # a running job past timeout_min + this, or whose runner process is gone, is «lost»
+  keep_done_min: 1440          # collected terminal jobs and their receipts are removed after a day (no leak)
+  submit_per_tick_max: 40      # a requester's submits in one tick (a flood is still bounded · the rest next tick)
+# GATE-DESK 2b (내부 문서 `GATE-INTAKE` §6 · src/kit/gate-desk/capacity.ts) — the desk ⇄ guardian scale contract. The desk
+# (graphs/loop-agents/gate-desk · its tick computes demand and writes request rows only) asks; the guardian pulse answers inside
+# the newest SIGNED resource plan (RES-PLANNER → GUARDIAN · knob GATE-DESK scale_slots_max) and graphs/policies/res-budget.yaml,
+# leases hosts through the lease graph and writes the room row. Ledger = {stateRoot}/gate-desk/capacity.jsonl (append-only).
+capacity:
+  target_wait_min:             # a kind's queue should drain inside this (need = ceil(Σ queued × est × slots / target) − room − running)
+    e4-evidence: 15
+    sim-scene: 20
+    phase-dryrun: 20
+  est_default_min:             # a kind's run minutes before it has done history (then: p50 of the last est_window runs)
+    e4-evidence: 5
+    sim-scene: 10
+    phase-dryrun: 10
+  est_window: 20
+  scale_up_after_min: 3        # need > 0 must last this long before a scale-up request
+  scale_down_idle_min: 20      # no queued and no running this long → scale-down of the leases …
+  min_lease_min: 30            # … that are at least this old (no start/stop flapping)
+  cooldown_min: 10             # the same lane asks at most once per this window (up or down)
+  step_max_slots: 4            # one request moves at most this many slots
+  request_ttl_min: 10          # an unanswered request expires by itself (the guardian writes «expired»)
+  lease_ttl_min: 120           # one granted lease (the lease graph drains it at its end · a scale-down hands it back earlier)
+  slots_per_host: 2            # slots one leased host adds to the lane room
+  flap:                        # 12-01: a cloud host whose issue window closed failed its ready check again and again
+    fails_max: 2               # this many come-up failures of one host inside window_min …
+    window_min: 60
+    cooldown_min: 30           # … → no grant to that host for this long after the last failure (the next grant picks another)

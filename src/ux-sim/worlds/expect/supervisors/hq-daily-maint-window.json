@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-DAILY-MAINT-WINDOW": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HQ-DAILY-MAINT-WINDOW",
+      "reason": "Daily HQ maintenance window avoids release/cut blackouts, promotes standby, prunes merged/orphan worktrees & stale git refs while protecting open PRs/active runs, and hands HQ lease back to primary with 0 loss (5 seeds · legacy+graph)"
+    }
+  }
+}

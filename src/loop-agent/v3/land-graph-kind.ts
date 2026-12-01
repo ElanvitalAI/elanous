@@ -10,11 +10,11 @@
 // 세 얼굴: 관측 = the tick report (last-tick.json: kpi · breaches · posted · lanes · slots · cellLink · smart) / 판단 근거 = the
 //   agent.yaml (kpis · voice · policies) ⊕ policies.yaml (lane order) / 수복과 인계 = a failed body tick is not «0 lands» (no
 //   KPI · no line · state untouched · the CLI exits 1) · a refused agent.yaml → one deduped L0 card per error set.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { readBook, type FinishBook } from '../../land-graph/finisher.js';
-import { landOrder, readLedger, tickLand, type LandDeps, type LedgerRow, type PrInfo, type TickResult } from '../../land-graph/land-graph.js';
+import { landFiredPath, landOrder, readLedger, tickLand, type LandDeps, type LedgerRow, type PrInfo, type TickResult } from '../../land-graph/land-graph.js';
 import { loadLivePolicy } from '../../kit/lane-pins/index.js';
 import { lanes, policyOrder, slotAdvice, type Lane, type LandPolicy, type SlotAdvice } from '../../land-graph/lane-order.js';
 import { landMetrics, type LandMetrics } from '../../land-graph/metrics.js';
@@ -78,8 +78,10 @@ export interface LandTickPorts {
   /** the lane-order pack (default: <package>/policies.yaml of the repo) */
   policy?: LandPolicy | null;
 }
+export type LandTickOutcome = 'completed' | 'skipped' | 'failed' | 'locked' | 'record-failed' | 'refused';
 export interface LandTickReport {
-  at: string; level: TickLevel; mode: string; locked: boolean;
+  at: string; startedAt?: string; outcome?: LandTickOutcome; reason?: string; recordError?: string;
+  level: TickLevel; mode: string; locked: boolean;
   landed: number[]; kpi: LandMetrics | null; breaches: string[]; posted: string[];
   lanes: Lane[]; slots: SlotAdvice | null; error?: string;
   /** GH-BUDGET-GOVERNOR ④: the body skipped this tick (open-PR read failed) — not an exception; the next tick retries. */
@@ -96,7 +98,7 @@ export interface LandTickReport {
 export function agentLandDeps(d: LandDeps, level: TickLevel, address: string, capture: (prs: PrInfo[]) => void, policy: LandPolicy | null = loadLivePolicy(d.stateRoot)): LandDeps {
   return {
     // no pack → the body's own order (the train order is the pack's — there is no built-in copy of it)
-    ...d, ...(level === 'live' ? { order: policy ? policyOrder(policy) : landOrder, terminalOwner: address } : {}),
+    ...d, ...(level === 'live' ? { order: policy ? policyOrder(policy) : landOrder, orderPriority: policy?.laneOrder.train?.priority ?? null, terminalOwner: address } : {}),
     listPrs: async () => { const v = await d.listPrs(); capture(v); return v; },
   };
 }
@@ -113,11 +115,19 @@ export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, card
   }
   const lvl: TickLevel = c ? ports.memory.level().level : 'off';
   const started = d.now().toISOString();
-  const empty: LandTickReport = { at: started, level: lvl, mode: d.mode, locked: false, landed: [], kpi: null, breaches: [], posted: [], lanes: [], slots: null, decisions: [] };
-  if (!c) return { ...empty, refused: cards.refused ?? ['agent.yaml refused'], error: 'agent.yaml refused; agent down' };
+  const empty: LandTickReport = { at: started, startedAt: started, level: lvl, mode: d.mode, locked: false, landed: [], kpi: null, breaches: [], posted: [], lanes: [], slots: null, decisions: [] };
+  if (!c) return { ...empty, outcome: 'refused', reason: 'agent.yaml refused; agent down', refused: cards.refused ?? ['agent.yaml refused'], error: 'agent.yaml refused; agent down' };
   let prs: PrInfo[] = [];
   const res = await tickLand(agentLandDeps(d, lvl, c.address, v => { prs = v; }, ports.policy === undefined ? loadLivePolicy(d.stateRoot) : ports.policy));
-  if (res.locked) return { ...empty, locked: true };
+  if (res.locked) return { ...empty, locked: true, outcome: 'locked', reason: 'lock-held: another tick holds the lock' };
+  let stateWriteError: string | undefined;
+  const noteStateErr = (e: unknown) => {
+    const msg = `state-write-failed: ${e instanceof Error ? e.message : String(e)}`;
+    stateWriteError = stateWriteError ? `${stateWriteError}; ${msg}` : msg;
+  };
+  // LAND-STEWARD-TICK-RECORD: the body ran (lock held · no error) — stamp the wake now, before the cell sweep · voice that can stall the tick
+  // (11-30: a tick started 09:01Z wrote its lastTickAt only at 10:46Z, read as «멈춤»). The end of the tick overwrites it below.
+  if (lvl === 'live' && !res.error) { try { const st = ports.memory.readState(); st.lastTickAt = started; ports.memory.writeState(st); } catch (e) { noteStateErr(e); } }
   // LAND-CELL-LINK-ALWAYS: after the body tick (its own lands included), link every merge to main since the cursor. Every level.
   const cellLink = await (async () => {
     if (!ports.cellSweep) return undefined;
@@ -125,12 +135,21 @@ export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, card
     catch (e) { return { version: null, since: '', scanned: 0, counts: {}, error: String(e).slice(0, 160) }; }
   })();
   const withCells = cellLink ? { cellLink } : {};
-  if (lvl === 'off') return { ...empty, ...withCells, landed: res.landed, decisions: res.decisions, ...(res.error ? { error: res.error } : {}), ...(res.skipped ? { skipped: res.skipped } : {}) };
+  const combinedRecordErr = () => [res.recordError, stateWriteError].filter(Boolean).join('; ') || undefined;
+  if (lvl === 'off') {
+    const recErr = combinedRecordErr();
+    const outcome: LandTickOutcome = recErr ? 'record-failed' : res.skipped ? 'skipped' : res.error ? 'failed' : 'completed';
+    return { ...empty, ...withCells, outcome, ...(res.error || recErr ? { reason: res.error ?? recErr } : {}), ...(recErr ? { recordError: recErr } : {}), landed: res.landed, decisions: res.decisions, ...(res.error ? { error: res.error } : {}), ...(res.skipped ? { skipped: res.skipped } : {}) };
+  }
   // A failed body tick (gh list · lock · …) is NOT «0 lands»: no KPI, no breach line, breach state and case untouched.
   // A skipped tick (GitHub read failed · cooldown) is a wake, not a stall: lastTickAt moves (the fleet audit's «틱 정지» reads it);
   // breaches · KPI · cases stay untouched.
-  if (res.skipped && lvl === 'live') { const st = ports.memory.readState(); st.lastTickAt = started; ports.memory.writeState(st); }
-  if (res.error) return { ...empty, ...withCells, landed: res.landed, decisions: res.decisions, error: res.error, ...(res.skipped ? { skipped: res.skipped } : {}) };
+  if (res.skipped && lvl === 'live') { try { const st = ports.memory.readState(); st.lastTickAt = started; ports.memory.writeState(st); } catch (e) { noteStateErr(e); } }
+  if (res.error) {
+    const recErr = combinedRecordErr();
+    const outcome: LandTickOutcome = recErr ? 'record-failed' : res.skipped ? 'skipped' : 'failed';
+    return { ...empty, ...withCells, outcome, reason: recErr ?? res.error, ...(recErr ? { recordError: recErr } : {}), landed: res.landed, decisions: res.decisions, error: res.error, ...(res.skipped ? { skipped: res.skipped } : {}) };
+  }
   // The body tick can take tens of minutes (live lands): measure at its END, so its own lands / finisher starts are not «future».
   const now = d.now(); const at = now.toISOString();
   const rows = readLedger(d.stateRoot);
@@ -144,14 +163,33 @@ export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, card
   };
   const smart = lvl === 'live' && cards.smart ? (() => { try { return openKpiSmart({ cfg: cards.smart!, storeRoot: ports.memory.root, now, l0: l0(), knowhow: knowhow(), metrics: { kpi }, kpis: c.kpis }); } catch { return null; } })() : null;
   const v = await runKpiVoice({ agent: c.id, kpis: c.kpis, voice: c.voice, everyMin: c.voice.breachLineEveryMin ?? c.policies.breach_line_every_min!, metrics: { kpi }, cursor: state.breaches, now,
-    live: lvl === 'live', smart, router: ports.router ?? null, channel: l => ports.channel(l), ...(ports.report ? { report: ports.report } : {}) });
+    live: lvl === 'live', smart, router: ports.router ?? null, channel: l => ports.channel(l), ...(ports.report ? { report: ports.report } : {}),
+    // RECIPE-REACH — the L0 card carries the recipe for the live signals ⊕ the breach (fail-open '').
+    recipe: t => { try { return (require('../../kit/recipe-book/live.js') as typeof import('../../kit/recipe-book/live.js')).liveRecipeReachLine({ text: t }); } catch { return ''; } } });
   state.breaches = v.cursor;
-  if (lvl === 'live') { state.lastTickAt = at; state.ticks = (state.ticks ?? 0) + 1; ports.memory.writeState(state); }
+  if (lvl === 'live') {
+    state.lastTickAt = at;
+    state.ticks = (state.ticks ?? 0) + 1;
+    try { ports.memory.writeState(state); } catch (e) { noteStateErr(e); }
+    if (!d.dry && !d.synthetic && !res.recordError && !stateWriteError) {
+      try {
+        const fp = landFiredPath(d.stateRoot);
+        mkdirSync(dirname(fp), { recursive: true });
+        // LAND-TICK-PROGRESS: progressAt = the rail canary's land-tick-age source (a completion is progress).
+        writeFileSync(fp, JSON.stringify({ at, startedAt: started, completedAt: at, lastValidAt: at, progressAt: at, phase: 'completed', pid: process.pid, mode: d.mode }));
+      } catch (e) {
+        noteStateErr(e);
+      }
+    }
+  }
+  const recErr = combinedRecordErr();
   const landsTarget = kpiOf(c, 'lands_per_hour')!.target; // node kind land-graph.tick needs KPI lands_per_hour (slot advice)
   const report: LandTickReport = {
-    at, level: lvl, mode: res.mode, locked: false, landed: res.landed, kpi, breaches: v.breaches.map(b => b.line), posted: v.posted,
+    at, startedAt: started, outcome: recErr ? 'record-failed' : 'completed',
+    ...(recErr ? { reason: recErr, recordError: recErr, error: recErr } : {}),
+    level: lvl, mode: res.mode, locked: false, landed: res.landed, kpi, breaches: v.breaches.map(b => b.line), posted: v.posted,
     lanes: lanes(open).slice(0, 8), slots: slotAdvice(d.slots, kpi.waitingForSlot, kpi.landsLastHour, landsTarget),
-    decisions: res.decisions, ...withCells, ...(res.error ? { error: res.error } : {}), ...(res.aging ? { aging: res.aging } : {}),
+    decisions: res.decisions, ...withCells, ...(res.aging ? { aging: res.aging } : {}),
     ...(smart ? { smart: { choices: v.choices, lessons: smart.lessons.filter(l => l.status === 'active').length, created: smart.learned.created, cleared: smart.learned.cleared, promoted: smart.learned.promoted, resolved: smart.reflection.resolved } } : {}),
   };
   // SUPERVISOR-CORRECTION-JOURNAL: the real corrections = lands ⊕ stale-PR closes (one journal row each).

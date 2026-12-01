@@ -29,6 +29,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { moveCase, readCases, type Case } from '../kit/case-ledger/index.js';
 import { coordinatorOf as kitCoordinatorOf, loadIncidentPolicy as loadKitPolicy, raise, tick, type IncidentIo, type IncidentPolicy as KitPolicy } from '../kit/incident/index.js';
+import { parseWriterRules, resolveWriterSeat, type WriterBasis } from '../kit/writer-seat/index.js';
 
 export const INCIDENT_DOMAIN = 'land-refusal';
 
@@ -45,6 +46,8 @@ export interface IncidentPolicy {
   readonly writerLine: RegExp;
   /** Branch → seat, first match wins; `$1`… in `seat` are the capture groups (upper-cased). */
   readonly branchRules: readonly BranchRule[];
+  /** AUTHOR-RESOLVE: the owner when neither the PR nor its cell names a writer (`owner_fallback` · the assigner DSP). */
+  readonly ownerFallback: string;
   /** Prescription per refusal class: `{pr}` `{head}` `{extra}` are filled in. Missing class → the land graph's fixFor. */
   readonly fix: Readonly<Record<string, string>>;
   /** Classes that never open a case (transient · the land graph's own retries). */
@@ -62,10 +65,10 @@ export function parseIncidentPolicy(text: string): IncidentPolicy | null {
   const s = j?.incident;
   if (!s || typeof s !== 'object' || s.enabled === false) return null;
   try {
-    const rules = (Array.isArray(s.branch_owners) ? s.branch_owners : []).flatMap((r: unknown) => {
-      const x = r as { match?: unknown; seat?: unknown };
-      return typeof x?.match === 'string' && typeof x?.seat === 'string' && x.seat.trim() ? [{ re: new RegExp(x.match, 'iu'), seat: x.seat.trim() }] : [];
-    });
+    // AUTHOR-RESOLVE: the writer rules have one parser (kit/writer-seat) — a bad branch regex still refuses the whole section
+    for (const r of Array.isArray(s.branch_owners) ? s.branch_owners : []) { const m = (r as { match?: unknown })?.match; if (typeof m === 'string') new RegExp(m, 'iu'); }
+    if (typeof s.writer_line === 'string' && s.writer_line.trim()) new RegExp(s.writer_line.trim(), 'imu');
+    const wr = parseWriterRules(s, str(s.coordinator_default, 'TC'));
     const fix: Record<string, string> = {};
     if (s.fix && typeof s.fix === 'object') for (const [k, v] of Object.entries(s.fix as Record<string, unknown>)) if (typeof v === 'string' && v.trim()) fix[k] = v.trim();
     return {
@@ -74,8 +77,9 @@ export function parseIncidentPolicy(text: string): IncidentPolicy | null {
       perTickMax: num(s.per_tick_max, 8),
       elnOp: str(s.eln_op, 'OP'),
       coordinatorDefault: str(s.coordinator_default, 'TC'),
-      writerLine: new RegExp(str(s.writer_line, '^\\s*(?:작성(?:\\s*자리)?|writer(?:-seat)?)\\s*[:：]\\s*([A-Za-z][A-Za-z0-9-]*)'), 'imu'),
-      branchRules: rules,
+      writerLine: wr.writerLine,
+      branchRules: wr.branchRules,
+      ownerFallback: wr.fallback,
       fix,
       skip: Array.isArray(s.skip) ? s.skip.filter((x): x is string => typeof x === 'string') : [],
       kpiWindowH: num(s.kpi_window_h, 24),
@@ -87,18 +91,13 @@ export function loadIncidentPolicy(path: string): IncidentPolicy | null {
   try { return existsSync(path) ? parseIncidentPolicy(readFileSync(path, 'utf8')) : null; } catch { return null; }
 }
 
-export interface OwnerPick { seat: string; basis: 'pr-body' | 'branch' | 'cell' | 'coordinator' }
+export interface OwnerPick { seat: string; basis: WriterBasis; path?: string }
 
-/** The PR's writer seat: PR body line → branch rule → the cell's owner → the coordinator default. */
-export function resolveOwner(pr: { body?: string; headRef?: string }, p: IncidentPolicy, cellOwner?: string | null): OwnerPick {
-  const m = (pr.body ?? '').match(p.writerLine);
-  if (m?.[1]) return { seat: m[1].toUpperCase(), basis: 'pr-body' };
-  if (pr.headRef) for (const r of p.branchRules) {
-    const b = pr.headRef.match(r.re);
-    if (b) return { seat: r.seat.replace(/\$(\d)/gu, (_, i: string) => b[Number(i)] ?? '').toUpperCase(), basis: 'branch' };
-  }
-  if (cellOwner) return { seat: cellOwner.toUpperCase(), basis: 'cell' };
-  return { seat: p.coordinatorDefault, basis: 'coordinator' };
+/** The PR's writer seat (kit/writer-seat · AUTHOR-RESOLVE): PR body line → branch rule → the cell's writer → the cell's owner →
+ *  `owner_fallback` (DSP). `cell` = the board cell the PR belongs to, when the caller knows it. */
+export function resolveOwner(pr: { body?: string; headRef?: string }, p: IncidentPolicy, cell?: { writer?: string | null; owner?: string | null } | null): OwnerPick {
+  const w = resolveWriterSeat({ pr, ...(cell ? { cell } : {}) }, { writerLine: p.writerLine, branchRules: p.branchRules, fallback: p.ownerFallback });
+  return { seat: w.seat, basis: w.basis, path: w.path };
 }
 
 /** The coordinator above an owner: the cell's owner · the seat family («<FAMILY>-H-…» → FAMILY) · the default. Never the owner itself. */
@@ -178,7 +177,7 @@ export function reconcileIncidents(o: {
     if (out.opened.length >= p.perTickMax) { out.deferred += 1; continue; }
     if (legacy && !moveCase(stateRoot, domain, id, 'resolved', { by: 'land-graph', why: 'migrated to kit/incident (opened before the kit · reopened now with the shared ladder)' }, now)) continue;
     const res = raise(io, { key: id, owner: r.owner.seat, coordinator: r.coordinator, by: 'land-graph', clockMin: p.clockMin, refs: [`#${r.pr}`, r.head],
-      why: `owner by ${r.owner.basis} · coordinator ${r.coordinator} · supervisor ${p.supervisor}`,
+      why: `owner by ${r.owner.basis}${r.owner.path ? ` (${r.owner.path})` : ''} · coordinator ${r.coordinator} · supervisor ${p.supervisor}`,
       detail: `#${r.pr}@${r.head.slice(0, 12)} ${r.cls} «${r.title.slice(0, 60)}» — ${r.fix} · owner by ${r.owner.basis} · supervisor ${p.supervisor}` }, now);
     if (res.outcome !== 'opened') continue; // write failed — the next tick opens it (the refusal is still there)
     out.opened.push(id);

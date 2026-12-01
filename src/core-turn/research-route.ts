@@ -8,6 +8,12 @@ import { debug } from '../debug/log.js';
 export const RESEARCH_ROUTE_CATEGORY = 'research';
 export const RESEARCH_ROUTE_EVENT = 'route';
 export const RESEARCH_ROUTE_EVENTS = [RESEARCH_ROUTE_EVENT] as const;
+/** RESEARCH-ROUTE-STABLE-FACT: structured verdict event recorded in logs.db (`route.decided`) with boolean field values. */
+export const ROUTE_DECIDED_CATEGORY = 'route';
+export const ROUTE_DECIDED_EVENT = 'decided';
+/** Ordinary-turn system hint when the routing verdict was uncertain (fallback / unconfirmed not-local). */
+export const UNCERTAIN_ROUTE_CITATION_HINT =
+  '라우팅 판정이 불확실해 일반 턴으로 먼저 답합니다. 최신 확인이나 출처가 필요할 수 있으면 답변 끝에 "출처 붙여 확인해 드릴까요?"를 짧게 제안하세요.';
 /** WEBCHAT-ORDINARY-SKIP-GROUNDING — a turn whose caller turned default research entry off (member web chat); no
  * route decision is made on such a turn, so it is not one of the route events above. */
 export const RESEARCH_ROUTE_DEFAULT_OFF_EVENT = 'default-entry-off';
@@ -262,11 +268,42 @@ export function obviousLocalCommand(text: string | undefined): ObviousLocalComma
   return undefined;
 }
 
-/** `research.route` on every eligible turn — the «event 0» of RES 11-17 cases 2·5 becomes a decision on record. */
-export function logResearchRoute(sessionId: string | undefined, route: ResearchRouteDecision, extra: { hasModelReason?: boolean } = {}): void {
+/** Structured boolean fields safe to log in logs.db (no user or model prose). */
+export type LoggedRouteFields = Pick<ResearchRouteFields, 'needsFreshFacts' | 'needsCitations' | 'localOnly' | 'answerableWithoutWeb'>;
+
+function pickLoggedRouteFields(fields: ResearchRouteFields | undefined): LoggedRouteFields | undefined {
+  if (!fields) return undefined;
+  const picked: LoggedRouteFields = {};
+  if (typeof fields.needsFreshFacts === 'boolean') picked.needsFreshFacts = fields.needsFreshFacts;
+  if (typeof fields.needsCitations === 'boolean') picked.needsCitations = fields.needsCitations;
+  if (typeof fields.localOnly === 'boolean') picked.localOnly = fields.localOnly;
+  if (typeof fields.answerableWithoutWeb === 'boolean') picked.answerableWithoutWeb = fields.answerableWithoutWeb;
+  return Object.keys(picked).length > 0 ? picked : undefined;
+}
+
+/** True when an unconfirmed turn fell back to the ordinary turn because the routing verdict was uncertain
+ *  (fallback skip: route-missing / plan-failed / budget / local-only-missing, or unconfirmed `not-local`). */
+export function isUncertainRouteSkip(route: ResearchRouteDecision | undefined): boolean {
+  return Boolean(route && route.decision === 'skipped' && (route.by === 'fallback' || route.reason === 'not-local'));
+}
+
+/** `research.route` ⊕ `route.decided` on every eligible turn — records the structured verdict and boolean field values in logs.db. */
+export function logResearchRoute(
+  sessionId: string | undefined,
+  route: ResearchRouteDecision,
+  extra: { hasModelReason?: boolean; fields?: ResearchRouteFields } = {},
+): void {
+  const fields = pickLoggedRouteFields(extra.fields);
   debug.log(RESEARCH_ROUTE_CATEGORY, RESEARCH_ROUTE_EVENT, {
     ...(sessionId ? { sessionId } : {}),
     route: route.decision, by: route.by, reason: route.reason,
     ...(extra.hasModelReason !== undefined ? { hasModelReason: extra.hasModelReason } : {}),
+    ...(fields ? { fields } : {}),
+  });
+  debug.log(ROUTE_DECIDED_CATEGORY, ROUTE_DECIDED_EVENT, {
+    ...(sessionId ? { sessionId } : {}),
+    decision: route.decision, by: route.by, reason: route.reason,
+    ...(extra.hasModelReason !== undefined ? { hasModelReason: extra.hasModelReason } : {}),
+    ...(fields ? { fields } : {}),
   });
 }

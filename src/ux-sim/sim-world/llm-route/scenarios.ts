@@ -1,3 +1,4 @@
+import { phaseDwell, phaseLadder, phaseCeoOverride } from './phase-scenarios.js';
 // SIM-WORLD llm-route — LLM-ROUTE-BY-GUARDIAN under edge events (CEO 11-27 10:2x «시뮬월드에서 충분히 검증»).
 // Device LLM-ROUTE-FAKE-PROVIDERS: a fake provider world (usage snapshot per account · a fake clock · a mail sink · a
 // credential refresher) wired into the real router through RouterPorts. LLM 0, network 0. Every scenario runs five
@@ -98,6 +99,9 @@ const first = (...xs: (string | null)[]) => xs.find(x => x !== null) ?? null;
 const TODAY: Partial<Record<Acc, Setting>> = { 'codex:default': 69, 'codex:team': 95, 'codex:third': 95, 'claude:default': 'error', 'grok:default': 7, 'zai:plan-week': 100 };
 
 export const SCENARIOS: readonly { id: string; title: string; check: (seed: number, mk: typeof fakeWorld) => string | null }[] = [
+  { id: 'LR-PHASE-DWELL', title: 'phase dwell', check: phaseDwell },
+  { id: 'LR-PHASE-LADDER', title: 'phase ladder', check: phaseLadder },
+  { id: 'LR-PHASE-CEO-OVERRIDE', title: 'CEO override', check: phaseCeoOverride },
   { id: 'LR-CLAUDE-DOWN-TERRA', title: 'Claude ACP down (claude ✗) · team/third 95 % → review on Terra default', check: (seed, mk) => {
     const w = mk(seed, TODAY);
     const d = decideRoute(w.ports, 'review', { ref: '40386@aaaaaaaaaaaa' });

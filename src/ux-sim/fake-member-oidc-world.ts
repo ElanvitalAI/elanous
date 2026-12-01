@@ -20,6 +20,7 @@ export interface FakeMemberOidcWorldOptions {
   readonly pinPublicHandle?: NonNullable<Parameters<typeof createMembersApi>[0]['pinPublicHandle']>;
   readonly webChatServing?: NonNullable<Parameters<typeof createMembersApi>[0]['webChatServing']>;
   readonly webChatHandoff?: NonNullable<Parameters<typeof createMembersApi>[0]['webChatHandoff']>;
+  readonly onOrgSignupRequest?: NonNullable<Parameters<typeof createMembersApi>[0]['onOrgSignupRequest']>;
   /** Test-only app session issuer. Never configure this on a deployed members API. */
   readonly issueOwnerSession?: (appId: string, memberId: string) => { readonly sessionToken: string; readonly expiresAt: string };
   /** Explicit test-universe Nexus authority. Production boot never imports or configures this simulator seam. */
@@ -81,6 +82,7 @@ export function createFakeMemberOidcWorld(options: FakeMemberOidcWorldOptions = 
     ...(options.pinPublicHandle ? { pinPublicHandle: options.pinPublicHandle } : {}),
     ...(options.webChatServing ? { webChatServing: options.webChatServing } : {}),
     ...(options.webChatHandoff ? { webChatHandoff: options.webChatHandoff } : {}),
+    ...(options.onOrgSignupRequest ? { onOrgSignupRequest: options.onOrgSignupRequest } : {}),
     appAuthRedirectUris: ['elanous://auth/callback'],
     issueOwnerSession: options.issueOwnerSession ?? (testNexus
       ? (appSlug, memberId) => testAppHost().issueOwnerSession(appSlug, memberId)

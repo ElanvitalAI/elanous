@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-VTS-ORDER-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-VTS-ORDER-CONTRACT",
+      "reason": "KIS VTS order contract completes fixture roundtrip with cred:kis-vts.* and refuses real KIS secrets and real host across 5 seeds"
+    }
+  }
+}

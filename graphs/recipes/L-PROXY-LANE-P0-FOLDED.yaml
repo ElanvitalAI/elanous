@@ -14,14 +14,12 @@ check:
 device:
   state: present
   name: "proxy 차선 = 개수 상한 없음 · 중요도(P0/P1·request/decision/alert/question 즉시 · info 보통 = 다음 턴 digest 우편 한 통) ⊕ 중복만 거부"
-  cell: "PROXY-LANE-P0-EXEMPT"
   evidence: "src/msg/proxy-lane.ts"
 manual:
-  - "CEO 원문은 eln msg post --crown-directive 로 (proxy 차선 밖)"
-  - "P0 는 --priority p0 (또는 kind alert/request) — 언제나 즉시 우편"
+  - "장치가 P0·request·decision·alert·question 을 즉시 보낸다 — 대표 원문만 eln msg post --crown-directive (proxy 차선 밖)"
 owner: "OP"
 lesson: "상한은 폭주를 막되 P0 를 접어서는 안 된다 — 면제 목록에 P0 를 둔다"
 source:
   date: "2026-11-30"
-  refs: ["src/msg/proxy-lane.ts PROXY_LANE_PER_HOUR"]
+  refs: ["#41032 PROXY-LANE-P0-EXEMPT"]
 related: [L-COORD-QUESTION-UNANSWERED]

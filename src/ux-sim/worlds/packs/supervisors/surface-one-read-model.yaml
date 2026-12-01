@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SURFACE-ONE-READ-MODEL, module: src/ux-sim/sim-world/supervisors/surface-one-read-model.ts }

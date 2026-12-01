@@ -1,0 +1,27 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "brd",
+  "name": "brd",
+  "version": "1.0.0",
+  "description": "판·피처 서브 조율자 — 지금 판의 준비 칸이 목표(시간당 착지 20)보다 모자라면 행동권 표(칸 등록·완료조건·선행 비우기·당김·우선순위·근거)에서 골라 직접 공급하고, BRD 앞 우편·✋ 에 같은 표로 답한다 · 판 발행·컷 시각·merge·돈은 OP 카드",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [],
+      "graphManifests": {},
+      "capabilities": [
+        "proc:elanous"
+      ],
+      "authoredTrust": "builtin",
+      "loopAgents": [
+        {
+          "id": "brd",
+          "agent": "../../graphs/loop-agents/brd/agent.yaml",
+          "trigger": "../../graphs/triggers/brd-agent.yaml",
+          "kpis": [
+            "ready_cells"
+          ]
+        }
+      ]
+    }
+  }
+}
