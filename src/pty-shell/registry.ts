@@ -307,6 +307,8 @@ interface PtyAdapter {
    *  test-seam mocks may omit it, so callers guard with `?.`. */
   resize?(cols: number, rows: number): void;
   onData(cb: (data: string) => void): { dispose(): void };
+  /** Raw unmodified bytes before UTF-8 string decoding (preserves arbitrary byte sequences such as 0xff 0xfe). */
+  onRawData?(cb: (data: Buffer) => void): { dispose(): void };
   /** ⛔ `exitCode: null` = "exited, code unknown" — not "still running" and
    *  not 0. Read liveness from `PtyHandle.isAlive()`, never from this field. */
   onExit(cb: (e: { exitCode: number | null; signal?: number }) => void): { dispose(): void };
@@ -344,6 +346,7 @@ const controlTargets = new Map<string, PtyControlTarget>();
 export type PtyEvent =
   | { type: 'spawned'; id: string }
   | { type: 'output';  id: string; chunk: string }
+  | { type: 'raw-output'; id: string; raw: Buffer }
   | { type: 'exit';    id: string; exitCode: number | null; signal?: number }
   | { type: 'stalled'; id: string; silentMs: number }
   | { type: 'write-denied'; id: string; actor: PtyWriteActor; reason: string; bytes: number }
@@ -372,6 +375,8 @@ export function emitPtyEvent(ev: PtyEvent): void {
       break;
     case 'output':
       publishElementEvent('pty', ev.id, 'output', { bytes: ev.chunk.length });
+      break;
+    case 'raw-output':
       break;
     case 'exit':
       forgetPtyMouseMode(ev.id);
@@ -870,14 +875,14 @@ export function startPty(opts: StartOpts): PtyHandle {
 
   pendingManifestOutputFlushers.set(id, manifestOutputFlush);
 
-  adapter.onData(chunk => {
+  const emitDecodedOutput = (chunk: string, rawByteLength?: number): void => {
     handle.appendOutput(chunk);
     try { tapPtyOutput(id, chunk); }
     catch (error) { debug.log('pty.record', 'tap-error', { ptyId: id, error: String(error) }); }
     emitPtyEvent({ type: 'output', id, chunk });
     // ★ 크로스-프로세스 관측(2026-07-23) — throttled 스냅샷을 공유 매니페스트에(데몬 PWA 유니온). getter 라 throttle 통과 시에만 snapshot().
     if (ptyManifestEnabled()) {
-      pendingManifestOutputBytes += Buffer.byteLength(chunk, 'utf8');
+      pendingManifestOutputBytes += rawByteLength ?? Buffer.byteLength(chunk, 'utf8');
       const now = Date.now();
       // ⛔⭐ throttle 이 막은 출력도 «반드시» 실린다 — 안 그러면 마지막 버스트 뒤 조용해진 PTY 의
       //   바이트가 영영 안 실려 총합이 «영구 과소»가 된다(리뷰 must-fix). 그리고 그 조용해진 PTY 가
@@ -887,7 +892,28 @@ export function startPty(opts: StartOpts): PtyHandle {
       if (updatePtyManifestSnapshot(id, () => handle.snapshot(), now)) manifestOutputFlush.flush(now);
       else manifestOutputFlush.scheduleTrailingFlush();
     }
-  });
+  };
+  if (adapter.onRawData) {
+    const rawDecoder = new TextDecoder();
+    let pendingRawManifestBytes = 0;
+    adapter.onRawData(raw => {
+      if (raw.length === 0) return;
+      // Preserve exact raw bytes before UTF-8 string decoding so byte-stream consumers never see U+FFFD loss.
+      emitPtyEvent({ type: 'raw-output', id, raw });
+      pendingRawManifestBytes += raw.length;
+      const chunk = rawDecoder.decode(raw, { stream: true });
+      if (chunk.length > 0) {
+        const bytes = pendingRawManifestBytes;
+        pendingRawManifestBytes = 0;
+        emitDecodedOutput(chunk, bytes);
+      }
+    });
+  } else {
+    adapter.onData(chunk => {
+      if (chunk.length > 0) emitPtyEvent({ type: 'raw-output', id, raw: Buffer.from(chunk, 'utf8') });
+      emitDecodedOutput(chunk);
+    });
+  }
   adapter.onExit(({ exitCode: code, signal }) => {
     // ⭐ Mark death from the FACT that the adapter fired, never from the code
     //    (which may legitimately be null — "죽었지만 모름").
@@ -1279,6 +1305,50 @@ export function resolveSpawnShape(o: StartOpts): {
   };
 }
 
+/** Wrap a node-pty handle spawned with `encoding: null` so raw Buffer chunks flow to `onRawData`
+ *  before UTF-8 decoding while existing `onData(string)` consumers receive streaming-decoded text unchanged. */
+export function wrapNodePtyForRawBytes(rawPty: {
+  readonly pid: number;
+  write(input: string): void;
+  kill(signal?: string): void;
+  resize?(cols: number, rows: number): void;
+  onData(cb: (data: Buffer | Uint8Array | string) => void): { dispose(): void };
+  onExit(cb: (e: { exitCode: number | null; signal?: number }) => void): { dispose(): void };
+}): PtyAdapter {
+  const rawListeners = new Set<(data: Buffer) => void>();
+  const strListeners = new Set<(data: string) => void>();
+  const decoder = new TextDecoder();
+  rawPty.onData((chunk) => {
+    const raw = Buffer.isBuffer(chunk)
+      ? Buffer.from(chunk)
+      : chunk instanceof Uint8Array
+        ? Buffer.from(chunk)
+        : Buffer.from(chunk, 'utf8');
+    if (raw.length > 0) {
+      for (const cb of [...rawListeners]) cb(raw);
+    }
+    const text = typeof chunk === 'string' ? chunk : decoder.decode(raw, { stream: true });
+    if (text.length > 0) {
+      for (const cb of [...strListeners]) cb(text);
+    }
+  });
+  return {
+    get pid() { return rawPty.pid; },
+    write: (input) => rawPty.write(input),
+    kill: (signal) => rawPty.kill(signal),
+    ...(rawPty.resize ? { resize: (cols: number, rows: number) => rawPty.resize!(cols, rows) } : {}),
+    onData: (cb) => {
+      strListeners.add(cb);
+      return { dispose: () => { strListeners.delete(cb); } };
+    },
+    onRawData: (cb) => {
+      rawListeners.add(cb);
+      return { dispose: () => { rawListeners.delete(cb); } };
+    },
+    onExit: (cb) => rawPty.onExit(cb),
+  };
+}
+
 function spawnPty(opts: StartOpts): PtyAdapter {
   if (cachedSpawn === null) throw new Error('node-pty unavailable');
   if (cachedSpawn === undefined) {
@@ -1300,13 +1370,15 @@ function spawnPty(opts: StartOpts): PtyAdapter {
       const pty: any = require('node-pty');
       cachedSpawn = (o: StartOpts) => {
         const s = resolveSpawnShape(o);
-        return pty.spawn(s.file, s.args, {
+        return wrapNodePtyForRawBytes(pty.spawn(s.file, s.args, {
           name: s.term,
           cols: s.cols,
           rows: s.rows,
           cwd: s.cwd,
           env: s.env,
-        }) as PtyAdapter;
+          // Preserve raw PTY bytes before UTF-8 string conversion (ELS-PTY-SNAPSHOT).
+          encoding: null,
+        }));
       };
     } catch {
       cachedSpawn = null;

@@ -6,10 +6,10 @@
 // 출처: seat-state/OP/orders/OP-128343 · OP 승인 msg #128469 · 결함원인 server-auth.ts L50-55 · server.ts auth 즉거부.
 
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { AUTH_OWNER_TOKEN_ENV, AUTH_PANE_TOKEN_ENV } from './server-auth.js';
 import { elsSocketPath, startElsServer } from './server.js';
 import { holderMetaPath, holderSocketPath, loadHolderMeta } from './holder.js';
@@ -85,7 +85,20 @@ async function presentToken(socket: string, token: string): Promise<ElsResult> {
   const savedOwner = process.env[AUTH_OWNER_TOKEN_ENV];
   delete process.env[AUTH_PANE_TOKEN_ENV];
   delete process.env[AUTH_OWNER_TOKEN_ENV];
-  try { return await requestEls(socket, { op: 'ls' }, 10_000, token); }
+  try {
+    // TRUST-RELAX (대표 12-01 11:0x): a same-uid caller is never refused at auth any more — it continues as the local operator.
+    // The server still CLASSIFIES the token, and records which way in the local-operator audit (a ledger token this
+    // non-descendant cannot prove = «unprovable» · a token the ledger does not hold = «unknown»). The old answer shapes
+    // are rebuilt from that record so the assertions below keep reading «classified» vs «unknown».
+    const audit = join(dirname(socket), 'local-operator-audit.jsonl');
+    const before = existsSync(audit) ? readFileSync(audit, 'utf8').trim().split('\n').length : 0;
+    const answer = await requestEls(socket, { op: 'ls' }, 10_000, token);
+    const rows = existsSync(audit) ? readFileSync(audit, 'utf8').trim().split('\n').slice(before) : [];
+    const kinds = rows.map((l) => (JSON.parse(l) as { op: string }).op);
+    if (kinds.includes('auth-fallback:unprovable-pane-credential')) return { exitCode: 1, message: OUTSIDER };
+    if (kinds.includes('auth-fallback:unknown-pane-credential')) return { exitCode: 1, message: 'auth: invalid credential' };
+    return answer;
+  }
   finally {
     if (savedPane === undefined) delete process.env[AUTH_PANE_TOKEN_ENV]; else process.env[AUTH_PANE_TOKEN_ENV] = savedPane;
     if (savedOwner === undefined) delete process.env[AUTH_OWNER_TOKEN_ENV]; else process.env[AUTH_OWNER_TOKEN_ENV] = savedOwner;

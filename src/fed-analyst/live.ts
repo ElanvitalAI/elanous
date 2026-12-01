@@ -7,6 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
+import { withOldAddresses } from '../kit/mail-door/addresses.js';
 import { type Analysis, type AnalystLists, type AnalystNumbers, DEFAULT_LISTS, DEFAULT_NUMBERS, type Inputs, type MailRow } from './analyze.js';
 
 const req = <T>(p: string): T => require(p) as T;
@@ -23,7 +24,7 @@ export function loadLists(path = POLICY_FILE): AnalystLists & { collectorSeats: 
   return {
     coordinators: arr('coordinators', DEFAULT_LISTS.coordinators),
     machineSenders: arr('machine_senders', DEFAULT_LISTS.machineSenders),
-    agentSenders: arr('agent_senders', DEFAULT_LISTS.agentSenders),
+    agentSenders: withOldAddresses(arr('agent_senders', DEFAULT_LISTS.agentSenders)), // DSP-RENAME: old names via the one alias table
     notDormant: arr('not_dormant', DEFAULT_LISTS.notDormant),
     handPrefixes: arr('hand_prefixes', DEFAULT_LISTS.handPrefixes),
     collectorSeats: arr('collector_seats', []),

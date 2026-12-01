@@ -177,10 +177,11 @@ export function startMailWakeWatcher(core: MailWakeCore, deps: MailWakeDeps = {}
           // 먼저 세운 구독이 잡아 후속 확인 회차를 연다(추가 원장·출력이 없어도 미읽음을 다시 본다).
           armBusyWait(binding.pane);
           const status = await core.status(binding.pane);
-          let view: { state?: string; inputEmpty?: boolean | 'unknown' };
+          let view: { state?: string; inputEmpty?: boolean | 'unknown'; waitsFor?: string };
           try { view = JSON.parse(status.message); } catch { continue; }
           // 턴 중이면 대기 — 위에서 세운 구독 그대로 idle 전환(턴 종료 출력) 이벤트에 같은 watcher 로 다시 본다.
-          if (view.state !== 'idle' || view.inputEmpty !== true) { continue; }
+          // STUCK-HAND-DETECTION: a blocked hand (✋ · ended on a question) with an empty prompt is the one an answer must reach
+          if ((view.state !== 'idle' && !(view.state === 'blocked' && view.waitsFor !== 'approval')) || view.inputEmpty !== true) { continue; }
           disarmBusyWait(binding.pane);
           const sent = await core.sendVerified(binding.pane, wakeLine(binding.seat), true);
           if (sent.exitCode === 0 && sent.message.includes('turn started')) {

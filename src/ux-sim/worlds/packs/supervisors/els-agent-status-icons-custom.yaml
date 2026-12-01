@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELS-AGENT-STATUS-ICONS-CUSTOM, module: src/ux-sim/sim-world/supervisors/els-agent-status-icons-custom.ts }

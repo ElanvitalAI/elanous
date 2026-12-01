@@ -69,7 +69,6 @@ const c6: SimWorldScenario = {
         args: [join(import.meta.dir, '../../../../bin/elanous.mjs'), '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
         root, rows: 40, cols: 100,
         env: { HOME: home, ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_CONFIG_DIR: root,
-          ELANOUS_TURN_CAPSULE_STAGES: process.env.ELANOUS_TURN_CAPSULE_STAGES ?? '',
           ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
           ELANOUS_TEST_FAKE_LLM_RESPONSE: 'C6_REPLY', ELANOUS_TEST_FAKE_LLM_CAPTURE: capture },
         ready: { label: 'boot', until: 'Ctrl+Q quit' },

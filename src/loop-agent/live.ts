@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { cardsRoot, type AgentCard } from './card.js';
 import { fileAgentMemory, type AgentMemory } from './memory.js';
 import type { AgentPorts, VoiceLlm } from './runtime.js';
-import { roleLlm } from './role-llm.js';
+import { agentVoiceLlm, roleLlm } from './role-llm.js';
 
 export const liveStateRoot = (): string => (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
 
@@ -60,8 +60,11 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
     post(key, to, body, kind = 'request') { return post(key, to, body, kind); },
     beat(b) { try { (require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js')).beatSafe(b); } catch { /* fail-soft */ } },
     ...(opts.speak ? { speak: opts.speak } : {}),
-    llm: opts.llm === false ? null : configuredRoleLlm(card.voice.role, 900, `loop-agent:${card.id}`),
+    // LOOP-VOICE-MODEL: agent.yaml voice.model ⊕ uses.yaml loop-voice → the role LLM last (role-llm agentVoiceLlm)
+    llm: opts.llm === false ? null : agentVoiceLlm(card, { maxTokens: 900, site: `loop-agent:${card.id}` }).llm,
     rollup: liveRollupSink(card.id, openStore),
+    // COORDINATOR-RIGHTS-PROFILE: the shared rights profile's live ports (argv exec · federation hosts · backup · ledger)
+    profile: (require('../kit/agent-rights/live.js') as typeof import('../kit/agent-rights/live.js')).liveProfilePorts(stateRoot),
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: the hold ledger (eln hold) — read errors throw → the runtime holds (fail-closed)
     holdOn(target, now) {
       const hl = require('../hold-ledger/hold-ledger.js') as typeof import('../hold-ledger/hold-ledger.js');

@@ -11,6 +11,7 @@
  *          수복과 인계 = 사소한 것 자동 수리 · 나머지는 needs-rewrite 이유로 저작자(사람·저작기)에게.
  */
 import { linesOutsideFencedCode } from '../self-implement/goal-author.js';
+import { principlesSplitCriteria } from '../kit/principles-lint/index.js';
 
 export type GoalPrecheckVerdict = 'pass' | 'fixed' | 'needs-rewrite';
 
@@ -24,8 +25,8 @@ export interface GoalPrecheckResult {
   readonly document: string;
 }
 
-/** 한 골이 한 번에 만질 대상 경로 상한 — 넘으면 CORE/엣지로 쪼갤 골이다. */
-export const GOAL_PRECHECK_MAX_TARGET_PATHS = 8;
+/** 한 골이 한 번에 만질 대상 경로 상한 — graphs/policies/principles-lint.yaml `core-edge.max_target_paths` (넘으면 CORE/엣지로 쪼갤 골이다). */
+export const GOAL_PRECHECK_MAX_TARGET_PATHS = principlesSplitCriteria().maxTargetPaths;
 
 const EVIDENCE_COMMAND = /\bbun\s+test\b|--test=|\bbun\s+bin\/elanous\.mjs\b|\bbun\s+run\s+\S+/u;
 const OUT_OF_DONE_WHEN_DUTY = /(?:카탈로그|catalog)[^\n]*(?:등록|register)[^\n]*(?:한다|하라|해야)/iu;
@@ -50,9 +51,10 @@ export function precheckGoalDocument(document: string, input: { readonly targetP
   const outsideText = outside.join('\n');
 
   // The launch preflight already parsed and blocked on missing target paths; reuse its paths when given.
+  const maxPaths = principlesSplitCriteria().maxTargetPaths;
   const paths = input.targetPaths ? [...input.targetPaths] : targetPaths(document);
   if (paths.length === 0 && !input.targetPaths) reasons.push('대상 경로가 없다 — «대상 경로: <파일> · <시험 파일>» 첫 줄이 필요하다');
-  else if (paths.length > GOAL_PRECHECK_MAX_TARGET_PATHS) reasons.push(`대상 경로 ${paths.length}개 > ${GOAL_PRECHECK_MAX_TARGET_PATHS} — CORE 먼저 한 골로 쪼개고 나머지는 FU 칸으로`);
+  else if (paths.length > maxPaths) reasons.push(`대상 경로 ${paths.length}개 > ${maxPaths} — CORE 먼저 한 골로 쪼개고 엣지는 근거 줄로 남긴다(FU 칸 생성 금지)`);
 
   // A done-when that exists but cannot be measured is a rewrite; a document with no done-when section at all is the
   // authorer's other contracts' business (canonical-structure lint), not this check's.

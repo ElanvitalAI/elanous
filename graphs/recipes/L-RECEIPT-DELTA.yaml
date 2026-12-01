@@ -1,0 +1,24 @@
+# L-RECEIPT-DELTA — head 가 바뀌어 영수가 무효로 읽힘 — 자기 diff 는 같은데 다시 시험
+schema: recipe/1
+id: L-RECEIPT-DELTA
+title: "head 가 바뀌어 영수가 무효로 읽힘 — 자기 diff 는 같은데 다시 시험"
+signals:
+  - { source: log, match: "patch-id" }
+  - { source: log, match: "receipt head" }
+  - { source: log, match: "carryProof" }
+words: ["영수", "head", "patch-id", "델타", "receipt", "delta"]
+check:
+  - "eln release checklist green-triage --version <v>"
+  - "eln land graph status"
+device:
+  state: present
+  name: "carryProof — patch-id 같으면 옛 head 영수 유효 · 자기 파일 델타면 그 파일 focused 만"
+  evidence: "src/kit/smart-merge/delta.ts"
+manual:
+  - "git patch-id 로 옛 head 와 새 head 의 PR 자기 diff 를 비교 — 같으면 영수 그대로 · 다르면 바뀐 파일 focused 만 다시"
+owner: "JUDGE-BUTLER (판정 집사)"
+lesson: "main 병합으로 head 가 바뀌어도 자기 diff 가 같으면 같은 영수 — 전체 재시험은 낭비"
+source:
+  date: "2026-12-01"
+  refs: ["#40358 reuseByPatchId", "graphs/policies/judging.yaml carry rule"]
+related: [L-STALE-HEAD-HOTLOOP, L-GREEN-BATCH]

@@ -23,6 +23,7 @@ import { elanousCliArgv, installedBin } from '../instance/cli-bin.js';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { liveFacts, type Facts } from '../loops/trigger-facts.js';
 
 export const RESERVE: Record<string, number> = { 'node-b': 1, 'aws1': 5 };
@@ -42,9 +43,12 @@ export interface TrafficState {
   version: string; phase: Phase; adopted: string[];
   baseline: Record<string, number | null>; applied: Record<string, number>;
   cards: string[]; leaseRequested: boolean; updateAll: 'pending' | 'done' | 'skipped' | 'failed'; restoredAt?: string;
+  fallbackHost?: string | null;
 }
 export interface TrafficDeps {
   root: string; live: boolean; now: () => Date; facts: () => Facts;
+  /** Guardian lease-officer host liveness facts (RELEASE-TRAFFIC-HOST-LIVENESS). */
+  hostFacts?: () => ResourceFacts;
   getSlots: (host: string) => number | null;
   setSlots: (host: string, n: number) => boolean;
   hostUp: (host: string) => boolean;
@@ -54,7 +58,64 @@ export interface TrafficDeps {
   card: (body: string, to: string) => void;
   owner: () => string;
 }
-export interface TickResult { outcome: 'ok' | 'busy' | 'fail'; phase: Phase; version: string | null; changes: string[]; cards: string[]; why: string }
+export interface TickResult {
+  outcome: 'ok' | 'busy' | 'fail'; phase: Phase; version: string | null; changes: string[]; cards: string[]; why: string;
+  offlineHosts?: string[]; fallbackHost?: string | null; localFallbackOrder?: string[];
+}
+
+/** Pure: evaluate host liveness from guardian resource-facts + probe. Offline/unhealthy/reserved/unapproved hosts get 0 slots. */
+export function assessHostLiveness(
+  host: string,
+  facts: ResourceFacts | null,
+  hostUp: (h: string) => boolean,
+): { live: boolean; reason: string } {
+  if (!facts) return { live: true, reason: 'no-host-facts' };
+  const fact = facts.hosts.find((h) => h.host.toLowerCase() === host.toLowerCase());
+  if (!fact) return hostUp(host) ? { live: true, reason: 'unlisted-reachable' } : { live: false, reason: 'unreachable' };
+  if (fact.health === 'unhealthy') return { live: false, reason: fact.note ? `unhealthy (${fact.note})` : 'unhealthy' };
+  if (fact.health === 'reserved') return { live: false, reason: fact.note ? `reserved (${fact.note})` : 'reserved' };
+  if (fact.paid && !fact.paidApproved) return { live: false, reason: 'paid VM not approved' };
+  if (!hostUp(host)) return { live: false, reason: 'unreachable' };
+  return { live: true, reason: `${fact.health} (${fact.source})` };
+}
+
+/** Pure: rank live local fallback hosts strictly in guardian retryHosts order (local first), skipping unhealthy/reserved/HQ/paid. */
+export function rankLocalFallbackHosts(
+  facts: ResourceFacts | null,
+  hostUp: (h: string) => boolean,
+  exclude: readonly string[] = [],
+): string[] {
+  if (!facts) return [];
+  const ex = new Set(exclude.map((h) => h.toLowerCase()));
+  const byName = new Map(facts.hosts.map((h) => [h.host.toLowerCase(), h]));
+  const eligibleLocal = (host: string): boolean => {
+    const key = host.toLowerCase();
+    if (ex.has(key)) return false;
+    const f = byName.get(key);
+    if (!f || f.paid || f.hq) return false;
+    if (!f.roles.includes('gate')) return false;
+    if (f.health === 'unhealthy' || f.health === 'reserved') return false;
+    return hostUp(f.host);
+  };
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const h of facts.retryHosts) {
+    const key = h.toLowerCase();
+    if (!seen.has(key) && eligibleLocal(h)) {
+      seen.add(key);
+      ordered.push(byName.get(key)!.host);
+    }
+  }
+  const rest = [...facts.hosts].sort((a, b) => a.priority - b.priority);
+  for (const f of rest) {
+    const key = f.host.toLowerCase();
+    if (!seen.has(key) && eligibleLocal(f.host)) {
+      seen.add(key);
+      ordered.push(f.host);
+    }
+  }
+  return ordered;
+}
 
 const statePath = (root: string, v: string) => join(root, 'release-traffic', `${v}.json`);
 const auditPath = (root: string) => join(root, 'release-traffic', 'audit.jsonl');
@@ -124,31 +185,80 @@ export function trafficTick(d: TrafficDeps): TickResult {
       return ok;
     };
     let failed = false; const failures: string[] = []; // LOOP-EXCEPTION-WATCH: a fail always says why
+    const offlineHosts: string[] = [];
+    let localFallbackOrder: string[] = [];
+    let fallbackHost: string | null = st.fallbackHost ?? null;
     if (phase === 'reserve') {
       if (st.phase === 'idle' || !st.phase) st.phase = 'reserve';
-      for (const [host, want] of Object.entries(RESERVE)) {
+      const hostFactsSnapshot = d.hostFacts ? d.hostFacts() : null;
+      const absorbLiveness = assessHostLiveness(ABSORB_HOST, hostFactsSnapshot, d.hostUp);
+      const desiredReserve: Record<string, number> = { ...RESERVE };
+      if (!absorbLiveness.live) {
+        offlineHosts.push(ABSORB_HOST);
+        desiredReserve[ABSORB_HOST] = 0;
+        localFallbackOrder = rankLocalFallbackHosts(hostFactsSnapshot, d.hostUp);
+        const picked = localFallbackOrder.find((h) => h !== RELEASE_HOST) ?? localFallbackOrder[0] ?? null;
+        fallbackHost = picked;
+        st.fallbackHost = picked;
+        if (picked && picked !== RELEASE_HOST) {
+          desiredReserve[picked] = RESERVE[ABSORB_HOST]!;
+        }
+        audit({ host: ABSORB_HOST, offline: true, reason: absorbLiveness.reason, fallbackHost: picked, localFallbackOrder });
+        cardOnce(
+          `offline-${ABSORB_HOST}`,
+          `absorb host ${ABSORB_HOST} is offline (${absorbLiveness.reason}) — setting slots to 0; local fallback=${picked ?? 'none'} (order: ${localFallbackOrder.join('→') || 'none'}).`,
+        );
+      } else if (st.fallbackHost) {
+        const prevFallback = st.fallbackHost;
+        st.fallbackHost = null;
+        fallbackHost = null;
+        if (prevFallback !== RELEASE_HOST && prevFallback !== ABSORB_HOST && st.applied[prevFallback] !== undefined) {
+          const curFb = d.getSlots(prevFallback);
+          const baseFb = st.baseline[prevFallback] ?? null;
+          if (baseFb !== null && curFb === st.applied[prevFallback] && curFb !== baseFb) {
+            if (set(prevFallback, baseFb, curFb, `${ABSORB_HOST} recovered — restoring local fallback`)) {
+              delete st.applied[prevFallback];
+            } else {
+              failed = true; failures.push(`restore fallback ${prevFallback} pregateSlots ${curFb ?? '?'}→${baseFb} failed`);
+            }
+          } else {
+            delete st.applied[prevFallback];
+          }
+        }
+        audit({ host: ABSORB_HOST, recovered: true, prevFallback, reason: `${ABSORB_HOST} live again (${absorbLiveness.reason})` });
+      }
+      for (const [host, want] of Object.entries(desiredReserve)) {
         const cur = d.getSlots(host);
-        if (st.applied[host] !== undefined && cur === st.applied[host]) continue; // converged
-        if (cur === want) { // adopt (hand-set before us, or our own write after a restart)
-          if (!st.adopted.includes(host) && st.applied[host] === undefined) { st.adopted.push(host); st.baseline[host] ??= null; audit({ host, adopt: want, reason: 'already at reserve value — adopted, not rewritten' }); changes.push(`${host} adopted=${want}`); }
+        if (st.applied[host] !== undefined && cur === st.applied[host] && st.applied[host] === want) continue; // converged
+        if (st.applied[host] === undefined && cur === want) { // adopt (hand-set before us, or our own write after a restart)
+          if (!st.adopted.includes(host)) { st.adopted.push(host); st.baseline[host] ??= null; audit({ host, adopt: want, reason: 'already at reserve value — adopted, not rewritten' }); changes.push(`${host} adopted=${want}`); }
           st.applied[host] = want; continue;
         }
-        if (st.applied[host] !== undefined && cur !== st.applied[host]) { // changed by hand mid-window
+        if (st.applied[host] !== undefined && cur !== st.applied[host] && cur !== want) { // changed by hand mid-window
           cardOnce(`hand-${host}-${cur}`, `${host} pregate slots changed by hand to ${cur} during the window (we set ${st.applied[host]}) — respecting it, not fighting.`);
           continue;
         }
         if (!(host in st.baseline)) st.baseline[host] = cur;
-        if (set(host, want, cur, why)) st.applied[host] = want; else { failed = true; failures.push(`set ${host} pregateSlots ${cur ?? '?'}→${want} failed`); }
+        if (cur === want) { st.applied[host] = want; continue; }
+        const stepReason = host === ABSORB_HOST && !absorbLiveness.live
+          ? `${why} (${ABSORB_HOST} offline: ${absorbLiveness.reason})`
+          : host === fallbackHost && !absorbLiveness.live
+            ? `${why} (local fallback for offline ${ABSORB_HOST})`
+            : why;
+        if (set(host, want, cur, stepReason)) st.applied[host] = want; else { failed = true; failures.push(`set ${host} pregateSlots ${cur ?? '?'}→${want} failed`); }
       }
-      if (!d.hostUp(RELEASE_HOST)) cardOnce(`down-${RELEASE_HOST}`, `release host ${RELEASE_HOST} is not reachable during the reserve window — release graph needs it; absorb host ${ABSORB_HOST} keeps ${RESERVE[ABSORB_HOST]} slots.`);
+      if (!d.hostUp(RELEASE_HOST)) cardOnce(`down-${RELEASE_HOST}`, `release host ${RELEASE_HOST} is not reachable during the reserve window — release graph needs it; absorb host ${ABSORB_HOST} keeps ${desiredReserve[ABSORB_HOST]} slots.`);
       const absorb = f[`res.lease.${ABSORB_HOST}.live`];
-      if (absorb !== true && !st.leaseRequested) {
+      if ((absorb !== true || !absorbLiveness.live) && !st.leaseRequested) {
         st.leaseRequested = true;
-        const out = d.live ? d.requestCapacity(`release ${v} traffic window: absorb non-release pregates off ${RELEASE_HOST}`) : 'shadow: would request absorb capacity (local first)';
-        audit({ capacity: out, reason: `${ABSORB_HOST} lease not live` }); changes.push(`capacity: ${out}`);
+        const capReason = !absorbLiveness.live
+          ? `release ${v} traffic window: ${ABSORB_HOST} offline (${absorbLiveness.reason}), local fallback=${fallbackHost ?? 'none'}`
+          : `release ${v} traffic window: absorb non-release pregates off ${RELEASE_HOST}`;
+        const out = d.live ? d.requestCapacity(capReason) : 'shadow: would request absorb capacity (local first)';
+        audit({ capacity: out, reason: !absorbLiveness.live ? `${ABSORB_HOST} offline` : `${ABSORB_HOST} lease not live` }); changes.push(`capacity: ${out}`);
         if (/needs-ceo|refused|fail/i.test(out)) cardOnce('capacity', `absorb capacity not granted (${out}) — non-release pregates will queue; no paid VM started.`);
       }
-      if (absorb === true) st.leaseRequested = false; // a later expiry asks again (edge per expiry)
+      if (absorb === true && absorbLiveness.live) st.leaseRequested = false; // a later expiry/outage asks again (edge per expiry)
       if (slipCard) cardOnce('slip', `publish slipped past publishAt + ${SLIP_CARD_MIN}m — holding the reservation until publishAt + ${PUBLISH_TIMEOUT_MIN}m, then restore.`);
     }
     if (phase === 'restore' || phase === 'abort') {
@@ -171,7 +281,11 @@ export function trafficTick(d: TrafficDeps): TickResult {
       st.phase = phase;
     }
     writeJson(statePath(d.root, v), st);
-    return { outcome: failed ? 'fail' : 'ok', phase, version: v, changes, cards, why: failed ? `fail: ${failures.join('; ')} · phase ${phase}: ${why}` : why };
+    return {
+      outcome: failed ? 'fail' : 'ok', phase, version: v, changes, cards,
+      why: failed ? `fail: ${failures.join('; ')} · phase ${phase}: ${why}` : why,
+      offlineHosts, fallbackHost, localFallbackOrder,
+    };
   } finally { unlock(); }
 }
 
@@ -202,6 +316,7 @@ export function liveTrafficDeps(input: { live: boolean; root: string; stateRoot:
   return {
     root: input.root, live: input.live, now: () => new Date(),
     facts: () => liveFacts(input.stateRoot, input.seatState, new Date()),
+    hostFacts: () => resourceFacts({ now: new Date() }),
     getSlots: (host) => { const r = eln(['config', 'get', `res.policy.pregateSlots.${host}`]); const n = Number(String(r.stdout).trim()); return r.status === 0 && String(r.stdout).trim() !== '' && Number.isFinite(n) ? n : null; },
     setSlots: (host, n) => eln(['config', 'set', `res.policy.pregateSlots.${host}`, String(n)]).status === 0,
     hostUp: (host) => spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, 'true'], { timeout: 15_000 }).status === 0,

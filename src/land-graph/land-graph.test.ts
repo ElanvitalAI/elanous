@@ -135,6 +135,64 @@ describe('tickLand', () => {
     ]);
   });
 
+  test('LAND-TICK-CEILING: reserved lands run in parallel (disjoint files) · same file stays serial · phases recorded', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-par-'));
+    const ps = [
+      { ...pr, number: 41201, files: ['src/a.ts'] }, { ...pr, number: 41202, files: ['src/b.ts'] },
+      { ...pr, number: 41203, files: ['src/a.ts'] }, { ...pr, number: 41204, files: ['src/c.ts'] },
+    ];
+    let live = 0; let peak = 0;
+    const result = await tickLand({
+      now: () => new Date('2026-12-01T07:00:00Z'), stateRoot: root, mode: 'live', synthetic: true, slots: 3,
+      listPrs: async () => ps, prNow: async n => ps.find(p => p.number === n)!,
+      receipt: () => receipt, olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+      land: async () => { live++; peak = Math.max(peak, live); await new Promise(r => setTimeout(r, 30)); live--; return { rc: 0, text: '' }; },
+      post: () => {}, record: () => {},
+    });
+    expect(peak).toBe(3);
+    expect([...result.landed].sort()).toEqual([41201, 41202, 41204]);
+    expect(result.decisions.find(d => d.pr === 41203)?.cls).toBe('main-moved-overlap');
+    expect(result.phases?.longest).toBe('land');
+    expect(result.phases!.landMs).toBeGreaterThanOrEqual(25);
+    expect(result.phases!.landMs).toBeLessThan(90); // parallel: ≈ one land (30 ms), not three in a row (90 ms)
+  });
+
+  // Model assumption (not a wall-clock measurement): tick = decide 1 + slowest parallel land + post 2 + cooldown 2 min. The real
+  // parallel wall time is the test above (phases.landMs); this one checks that slots × disjoint files fill an hour.
+  test('LAND-TICK-CEILING sim (model): queue held at 12 · some files overlap · one hour lands ≥ 20 (seed 1–5)', async () => {
+    const MIN = 60_000;
+    for (const seed of [1, 2, 3, 4, 5]) {
+      let x = seed * 2654435761 % 4294967296;
+      const rnd = () => { x = (x * 1664525 + 1013904223) % 4294967296; return x / 4294967296; };
+      const root = mkdtempSync(join(tmpdir(), `lg-sim-${seed}-`));
+      let next = 42000;
+      let vt = Date.parse('2026-12-01T07:00:00Z');
+      const hourLater = vt + 60 * MIN;
+      // 12 waiting PRs · files from a pool of 10 hot files → part of the queue overlaps (the file serializer's job).
+      const mk = () => ({ ...pr, number: next++, files: [`src/hot${Math.floor(rnd() * 10)}.ts`] });
+      let open = Array.from({ length: 12 }, mk);
+      let lands = 0; let ticks = 0;
+      while (vt < hourLater) {
+        let landMin = 0;
+        const res = await tickLand({
+          now: () => new Date(vt), stateRoot: root, mode: 'live', synthetic: true, slots: 6, // the allocator's cap after the conflict fix (25 waiting ÷ 1 → up)
+          listPrs: async () => open, prNow: async n => open.find(p => p.number === n) ?? null,
+          receipt: () => receipt, olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+          land: async () => { landMin = Math.max(landMin, 5 + rnd() * 3); return { rc: 0, text: '' }; }, // a land ≈ 5–8 min (12-01 실측 ledger)
+          post: () => {}, record: () => {},
+        });
+        ticks++;
+        // Tick wall time = decide 1 + the parallel lands (the slowest) + finisher/post 2 · next fire ≤ cooldown 2 min after.
+        const tickEnd = vt + (1 + landMin + 2) * MIN;
+        if (tickEnd <= hourLater) lands += res.landed.length;
+        open = [...open.filter(p => !res.landed.includes(p.number)), ...res.landed.map(mk)];
+        vt = tickEnd + 2 * MIN;
+      }
+      expect({ seed, ok: lands >= 20 }).toEqual({ seed, ok: true });
+      expect(ticks).toBeGreaterThanOrEqual(4);
+    }
+  });
+
   test('a moved head keeps its guard but does not consume a slot or reserve paths', async () => {
     for (const slots of [1, 2]) {
       const root = mkdtempSync(join(tmpdir(), 'lg-head-moved-slot-'));
@@ -296,6 +354,11 @@ describe('ratchet-preflight vs test-interference classification (TA-LAND-LAND-TE
     }
   });
 
+  test('a passing interference ratchet does not mask a resource-facts failure', () => {
+    const output = 'RATCHET_TEST (pass) TEST-INTERFERENCE-RATCHET [20ms]\nRATCHET_TEST (fail) resource-facts ratchet > resource facts must match [120ms]\nSTOP preflight rc=1';
+    expect(classifyLandExit(6, output)).toBe('ratchet-preflight');
+  });
+
   test('rc 6 actual test-interference ratchet failures stay test-interference (operational #40825/#40845 shapes)', () => {
     const samples = [
       'RATCHET_TEST (fail) 래칫 — 허용 목록 > ⭐ 저장소 전수 — 허용 목록 밖 새 위반 0 (시간·수를 함께 남긴다) [3120ms]\nSTOP preflight rc=1',
@@ -325,11 +388,55 @@ describe('ratchet-preflight vs test-interference classification (TA-LAND-LAND-TE
     const generic = await runOne('RATCHET_TEST (fail) the repo adds no new hardcoded host / account / model / expiry literal in src/ [120ms]\nRATCHET_TEST +   "src/a.test.ts: path 1 > 0",\nSTOP preflight rc=1');
     expect(generic.refused?.cls).toBe('ratchet-preflight');
     expect(generic.refused?.why).toContain('src/a.test.ts: path 1 > 0');
+    expect(generic.refused?.why).toContain('RATCHET_TEST (fail) the repo adds no new hardcoded host / account / model / expiry literal in src/ [120ms]');
+    expect(generic.posts.some(p => p.includes('RATCHET_TEST (fail) the repo adds no new hardcoded host / account / model / expiry literal in src/ [120ms]'))).toBe(true);
     expect(generic.posts.some(p => p.includes('[land-graph · ratchet-preflight]') && p.includes('src/a.test.ts: path 1 > 0'))).toBe(true);
 
     const interference = await runOne('RATCHET_TEST (fail) 래칫 — 허용 목록 > ⭐ 저장소 전수 — 허용 목록 밖 새 위반 0 (시간·수를 함께 남긴다) [2100ms]\nRATCHET_TEST +   "src/b.test.ts:8 [env-without-restore] process.env.K = \'1\'",\nSTOP preflight rc=1');
     expect(interference.refused?.cls).toBe('test-interference');
     expect(interference.refused?.why).toContain('env-without-restore');
     expect(interference.posts.some(p => p.includes('[land-graph · test-interference]') && p.includes('env-without-restore'))).toBe(true);
+  });
+});
+
+// LAND-LOCAL-GIT-FRESH · LAND-SIGNAL-AT-DECIDE (12-01 23:4x 실측: 70 min of «gh-error · pr re-read failed» on every ready PR
+// with stale local-git refs · then 200 PRs «slots 8 full» while the slot allocator read «대기 0»).
+describe('land tick feeds its own freshness and slot signal', () => {
+  const a = { ...pr, number: 41701, head: 'b'.repeat(40), files: ['src/a.ts'] };
+  const b = { ...pr, number: 41702, head: 'c'.repeat(40), files: ['src/b.ts'] };
+  const rcpt = (n: number, h: string) => ({ ...receipt, dir: `/r/${n}-${h.slice(0, 12)}-host-a`, head: h });
+  const base = (root: string, log: string[], over: Partial<LandDeps> = {}): LandDeps => ({
+    now: () => new Date('2026-12-01T11:24:00Z'), stateRoot: root, mode: 'live', slots: 1,
+    listPrs: async () => [a, b], prNow: async n => { log.push(`prNow ${n}`); return n === a.number ? a : b; },
+    receipt: (n, h) => rcpt(n, h), olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+    land: async p => { log.push(`land ${p.number}`); return { rc: 0, text: '' }; }, post: () => {}, record: () => {}, ...over,
+  });
+
+  test('the tick refreshes the open PR heads once before any live re-read', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-fresh-')); const log: string[] = [];
+    await tickLand(base(root, log, { refreshLatest: prs => { log.push(`prefetch ${prs.map(p => p.number).join(',')}`); } }));
+    expect(log[0]).toBe('prefetch 41701,41702');
+    expect(log.indexOf('prefetch 41701,41702')).toBeLessThan(log.findIndex(l => l.startsWith('prNow')));
+  });
+
+  test('a throwing refresh never stops the tick (prNow decides as before)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-fresh-throw-')); const log: string[] = [];
+    const res = await tickLand(base(root, log, { refreshLatest: () => { throw new Error('git fetch failed'); } }));
+    expect(res.landed.length).toBe(1);
+  });
+
+  test('the slot waiting count goes out before the lands run, then the after-land row', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-signal-')); const log: string[] = [];
+    const sigs: Array<{ landed: number[]; waits: number; rows: number }> = [];
+    await tickLand(base(root, log, {
+      stageSignal: (res, rows) => {
+        log.push('signal');
+        sigs.push({ landed: [...res.landed], waits: res.decisions.filter(x => x.action === 'wait' && x.why === 'slots 1 full').length, rows: rows.length });
+      },
+    }));
+    expect(log.filter(l => l === 'signal' || l.startsWith('land '))).toEqual(['signal', 'land 41701', 'signal']);
+    expect(sigs[0]).toEqual({ landed: [], waits: 1, rows: 0 });
+    expect(sigs[1]!.landed).toEqual([41701]);
+    expect(sigs[1]!.waits).toBe(1);
   });
 });

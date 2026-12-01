@@ -7,6 +7,7 @@ import { loadCard } from '../card.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { cellIdFor, classifyDeath, createBody, type AutopsyDeps, type AutopsyRow, type CellRow, type Death } from './autopsy.js';
+import { classifyHandRaise, loadHandRaiseAutopsyPolicy } from '../../kit/hand-raise-autopsy/index.js';
 import { readGraphBody } from '../v3/graph-body.js';
 const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 
@@ -163,5 +164,64 @@ describe('autopsy reclassify: an «unclassified» row whose fresh evidence now c
     expect(h.rows.filter(x => x.id === 'pr:44001').map(x => x.cls)).toEqual(['unclassified']);
     const act = h.memory.cases(100).find(c => c.kind === 'act' && c.subject === 'reclassify:stuck');
     expect(act?.why).toBe('미분류 1건 재분류 — pr:44000→pr:superseded · 이유: 미분류 행 1건에 새 근거(닫는 댓글 등) — pr:44000');
+  });
+});
+
+describe('HAND-RAISE-ZERO-BY-DESIGN: resolved hand-raise 5-class autopsy + upstream repair routing', () => {
+  test('policy YAML loads all 5 root causes with their exact upstream targets', () => {
+    const policy = loadHandRaiseAutopsyPolicy();
+    expect(policy.handsPerLandMax).toBe(0.1);
+    expect(policy.rootCauses.map(r => [r.id, r.upstreamTarget])).toEqual([
+      ['ambiguous-criterion', 'cell-review'],
+      ['rule-conflict', 'judging.yaml restrictions'],
+      ['data-access', '칸 자료 포인터'],
+      ['unclear-authority', 'authority'],
+      ['policy-limit', '정책 키'],
+    ]);
+  });
+
+  test('classifies structured reasons first, answer text second, and keeps unknown unclassified', () => {
+    expect(classifyHandRaise({ cell: 'C1', reasons: ['done-when unclear-criterion'], answerText: '' })).toEqual({ cls: 'hand:ambiguous-criterion', basis: 'structured' });
+    expect(classifyHandRaise({ cell: 'C2', reasons: ['rule-conflict'], answerText: '' })).toEqual({ cls: 'hand:rule-conflict', basis: 'structured' });
+    expect(classifyHandRaise({ cell: 'C3', reasons: ['missing-ref pointer'], answerText: '' })).toEqual({ cls: 'hand:data-access', basis: 'structured' });
+    expect(classifyHandRaise({ cell: 'C4', reasons: ['owner-unclear permission'], answerText: '' })).toEqual({ cls: 'hand:unclear-authority', basis: 'structured' });
+    expect(classifyHandRaise({ cell: 'C5', reasons: ['cap reached limit'], answerText: '' })).toEqual({ cls: 'hand:policy-limit', basis: 'structured' });
+    expect(classifyHandRaise({ cell: 'C6', reasons: [], answerText: 'resolve via judging.yaml restrictions' })).toEqual({ cls: 'hand:rule-conflict', basis: 'text' });
+    expect(classifyHandRaise({ cell: 'C7', reasons: ['misc'], answerText: 'ok' })).toEqual({ cls: 'unclassified', basis: 'none' });
+  });
+
+  test('3 resolved hand-raises of the same root cause open exactly 1 upstream repair cell', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ap-hand-raise-'));
+    const card = graphCard('autopsy-agent');
+    const memory = fileAgentMemory(root, card.id, card.supervisor);
+    const ports: AgentPorts = { memory, post: () => 1, beat: () => {}, speak: () => {}, llm: null };
+    const deaths: Death[] = [1, 2, 3].map(i => ({
+      id: `hand:rule:${i}`,
+      kind: 'hand-raise',
+      ref: `cell:CELL-${i}`,
+      at: iso(T0 - i * 600_000),
+      cls: null,
+      text: 'resolve in judging.yaml restrictions',
+      handRaise: { cell: `CELL-${i}`, reasons: ['rule-conflict'], answerText: 'resolve in judging.yaml restrictions' },
+    }));
+    const rows: AutopsyRow[] = [];
+    const cells: CellRow[] = [];
+    const opened: Array<{ id: string; title: string; body: string }> = [];
+    const body = createBody({ stateRoot: root, card }, {
+      deaths: () => ({ deaths, unknown: [] }),
+      rows: () => [...rows],
+      record: rs => { rows.push(...rs); },
+      cells: () => [...cells],
+      openCell: (id, title, bodyText) => { opened.push({ id, title, body: bodyText }); return { ok: true, line: `칸 ${id} 추가` }; },
+      recordCell: c => { cells.push(c); },
+      handsPerLand: () => ({ hands: 1, landed: 10, ratio: 0.1 }),
+    });
+    await tickAgent(card, body, ports, new Date(T0));
+    await tickAgent(card, body, ports, new Date(T0 + 15 * 60_000));
+    await tickAgent(card, body, ports, new Date(T0 + 30 * 60_000));
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.id).toBe('AUTOPSY-HAND-RULE-CONFLICT');
+    expect(opened[0]!.title).toContain('judging.yaml restrictions');
+    expect(opened[0]!.body).toContain('graphs/policies/judging.yaml');
   });
 });

@@ -14,7 +14,7 @@ import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 const REPO = join(import.meta.dir, '..', '..', '..', '..');
 // LOOP-AGENT-DEMOTE (대표 11-29): autopsy · macrophage · run-supervisor · silence-watch · watchers-check are graph bodies now (their
 // trigger file has its own loop: head — no agent.yaml wake) — the shim-over-agent.yaml path is proven on the four v2-shell agents left.
-const NINE = ['hand-steward', 'release-rocket', 'run-doctor', 'train-manager'];
+const NINE = ['dsp', 'release-rocket', 'run-doctor', 'train-manager'];
 /** The demoted graph bodies and their owner supervisor (literal · rule 11). */
 const DEMOTED: ReadonlyArray<readonly [string, string]> = [
   ['watchers-check', 'guardian'], ['silence-watch', 'guardian'], ['macrophage', 'guardian'], ['fed-analyst', 'guardian'],

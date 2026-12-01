@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { fileAgentMemory, type AgentMemory } from '../loop-agent/memory.js';
 import { appendJournal, type JournalRow } from '../loop-agent/journal.js';
 import { beginSmart, fileSmartStore, humanMemory, readRetros, retroDue, retroLine, shellIntent, shellPlan, smartConfig, type ActionRow, type OutcomePort, type PlanLine, type SmartConfig } from '../loop-agent/v3/smart.js';
+import { effectiveVoicePerHourMax, type SuperTurnsPolicy } from '../loop-agent/voice-turns-budget.js';
 import type { GuardianDef } from './def.js';
 
 export const GUARDIAN_KPI = 'unnormalized_cases';
@@ -111,7 +112,7 @@ export function openGuardianSmart(i: { stateRoot: string; now: Date; def: Guardi
 
 /** The voice cards (soul.md ⊕ the agent.yaml soul block · goal ⊕ KPIs ⊕ done-when ⊕ never ⊕ the latest retro) — the voice
  *  prompt's first context (LOOP-AGENT §1 ② 영혼). */
-export function guardianVoiceCards(def: GuardianDef, soulMd: string, stateRoot: string | null): { soulText: string; goalText: string; perHour: number } {
+export function guardianVoiceCards(def: GuardianDef, soulMd: string, stateRoot: string | null, superTurnsPolicy?: SuperTurnsPolicy): { soulText: string; goalText: string; perHour: number } {
   const s = def.soul;
   const soulBlock = s ? ['## 영혼 (agent.yaml soul)', `- 목적: ${s.purpose}`, `- 가치: ${s.values.join(' · ')}`, `- 하지 않는 것: ${s.doNot.join(' · ')}`, `- 말투: ${s.voice}`, `- 섬기는 이: ${s.serves.join(' · ')}`].join('\n') : '';
   let retro = '';
@@ -120,5 +121,9 @@ export function guardianVoiceCards(def: GuardianDef, soulMd: string, stateRoot: 
     ...(def.doneWhen.length ? ['완료 조건:', ...def.doneWhen.map(d => `- ${d}`)] : []), ...(def.neverAuto.length ? ['스스로 하지 않음:', ...def.neverAuto.map(d => `- ${d}`)] : []),
     ...(def.subs.length ? [`서브 ${def.subs.length}: ${def.subs.map(x => `${x.name}(${x.id})`).join(' · ')}`] : []),
     ...(retro ? ['', `## 최근 회고 (eln loop agent guardian retro)`, retro] : [])].join('\n');
-  return { soulText: [soulMd.trim() || '수호자 (guardian) — 자원국 · L0 = RES', soulBlock].filter(Boolean).join('\n\n'), goalText, perHour: def.voicePerHour || 0 };
+  const perHour = effectiveVoicePerHourMax('guardian', def.voicePerHour || 0, {
+    address: 'GUARDIAN',
+    ...(superTurnsPolicy ? { policy: superTurnsPolicy } : {}),
+  });
+  return { soulText: [soulMd.trim() || '수호자 (guardian) — 자원국 · L0 = RES', soulBlock].filter(Boolean).join('\n\n'), goalText, perHour };
 }

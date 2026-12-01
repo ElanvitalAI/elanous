@@ -1,5 +1,5 @@
 // HAND-POOL-LEDGER-SCALE — sim scenes (D-20261129-04: a supervision change ships with its sim). The kit's pure fold and plan,
-// driven over a 5-minute tick world: the hand steward writes demand rows, the fake door opens HAND-<nn> panes, the ritual
+// driven over a 5-minute tick world: DSP writes demand rows, the fake door opens HAND-<nn> panes, the ritual
 // writes released rows. Expected values are literals (rule 11), not computed with the product's functions.
 import { describe, expect, test } from 'bun:test';
 import type { Fact } from '../fed-state/ledger.js';
@@ -26,7 +26,7 @@ describe('scene 1 · ready 120 · hands 10 → the pool grows', () => {
       'open HAND-17', 'open HAND-18', 'open HAND-19', 'open HAND-20', 'open HAND-21', 'open HAND-22']);
   });
 
-  test('a silent hand steward (no fresh demand row) never grows the pool', async () => {
+  test('a silent DSP (no fresh demand row) never grows the pool', async () => {
     const w = new World(10);
     w.demand(120); w.tick(20);
     const p = w.plan();

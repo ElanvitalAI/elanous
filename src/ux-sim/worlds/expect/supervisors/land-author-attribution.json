@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-LAND-AUTHOR-ATTRIBUTION": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LAND-AUTHOR-ATTRIBUTION (this PR)",
+      "reason": "Synthetic 3-author universe (Hand · Harness TA · Claude OP) stamps commit trailers via git door, appends 작성: line via gh pr create door without mutating caller file, preserves attribution in land ledger with exact 1/1/1 breakdown, warns on legacy unattributed landings before 2026-12-07 without guessing, and never misattributes missing or mixed-author events (5 seeds · legacy+graph)"
+    }
+  }
+}

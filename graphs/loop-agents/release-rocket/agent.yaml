@@ -22,6 +22,10 @@ identity:
   address: RELEASE-ROCKET
   rank: supervisor
   soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+rights: { profile: coordinator }
 supervisor:
   duty: release-supervision
 # v2 card fields that live only here — graphs/loop-agents/release-rocket/goal.yaml is GENERATED from this file (eln loop agent gen release-rocket)
@@ -98,6 +102,7 @@ supervises:
   - { graph: release-rocket, file: release-rocket/release-rocket.yaml, kpis: [late_milestones] }
   - { graph: rail-canary-agent, kpis: [canary_fail_to_rollback_minutes, false_rollbacks] }   # KPI-OWNERS · 레일 캐너리(설치 빌드 회귀 → 되돌림) — 발행국 한 주인
   - { graph: outcome-cut-run-absent, kpis: [late_milestones] }   # OUTCOME-CHECK-ONE · 컷 시각 +10분 컷 런 없음 (②) → kit/incident
+  - { graph: els-update-all, kpis: [late_milestones] }   # UPDATE-ALL-GRAPH (대표 12-01 «REL 이 하게») · 레일 뒤 자리 이동 웨이브 · 사건 주인 = 연락 지도 els-update-all
 wake:
   registered_as: release-rocket-agent
   trigger:
@@ -145,3 +150,6 @@ budget:
 levels:
   start: live
   values: [live, L1, shadow, off]
+
+# LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
+space: SUP

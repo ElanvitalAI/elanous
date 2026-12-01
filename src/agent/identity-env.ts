@@ -41,6 +41,7 @@ export function stateDirSourceForChild(root: string, env: NodeJS.ProcessEnv = pr
 // 여기 있는 것은 전부 "이 프로세스가 어느 인스턴스/공간에 속하는가"를 말하는 **정체성 마커**이며,
 // 자식이 그 정체성을 물려받는 것이 정의상 옳다.
 const IDENTITY_ENV_KEYS = [
+  'ELANOUS_HOME',             // 표준 설치 뿌리(~/.local/share/elanous · ELANOUS-ENV-ROOTS)
   'ELANOUS_STATE_DIR',        // 격리 뿌리 — 본건
   // ⛔⭐⭐⭐⭐ **뿌리와 «같이» 가야 한다 — 안 그러면 한 홉 뒤에 「파생」이 「명시」로 둔갑한다.**
   //   🚨 2026-08-19 실측: 이 키를 allowlist 에 «안 넣어서» 딱지가 ***한 홉만*** 살았다.
@@ -141,7 +142,7 @@ export function establishExecutionOrigin(
 //    ⇒ 본 변경의 불변식이 "기존 호출자 동작 무변경"이므로 **제외**. 필요하면 각각을 근거와 함께
 //      별도로 승격할 것(재검토 후보).
 const SHADOW_ROOT_ENV_KEYS = [
-  'ELANOUS_HOME', 'ELANOUS_DIR', 'ELANOUS_NEXUS_DIR', 'ELANOUS_TASKS_DIR', 'ELANOUS_TASKS_DB',
+  'ELANOUS_DIR', 'ELANOUS_NEXUS_DIR', 'ELANOUS_TASKS_DIR', 'ELANOUS_TASKS_DB',
 ] as const;
 
 /** 전파 대상 정체성 마커만 추린다(순수). 값이 없거나 빈 문자열이면 키 자체를 만들지 않는다 —

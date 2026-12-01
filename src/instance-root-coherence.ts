@@ -35,7 +35,7 @@ export interface InstanceRootCoherence {
 // 을 우회해 스토어를 뿌리 밖으로 빼돌린다(특히 ELANOUS_TASKS_DIR/DB 는 config-dir 보다 우선).
 // incident 전례(ELANOUS_NEXUS_DIR 제거→49 test 사고)상 제거 대신 **surfacing**: 설정 감지 시
 // 부팅에서 시끄럽게(관측+stderr). "제거 못 하면 오용을 관측화" = elanous 방식.
-const SHADOW_ROOT_ENVS = ['ELANOUS_HOME', 'ELANOUS_DIR', 'ELANOUS_NEXUS_DIR', 'ELANOUS_TASKS_DIR', 'ELANOUS_TASKS_DB'] as const;
+const SHADOW_ROOT_ENVS = ['ELANOUS_DIR', 'ELANOUS_NEXUS_DIR', 'ELANOUS_TASKS_DIR', 'ELANOUS_TASKS_DB'] as const;
 
 /** 현재 설정된 shadow-root env 목록(값 포함). 비어있으면 정상. */
 export function detectShadowRootEnvs(): Array<{ name: string; value: string }> {

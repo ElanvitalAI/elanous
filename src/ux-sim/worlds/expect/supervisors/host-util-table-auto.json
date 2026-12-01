@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-HOST-UTIL-TABLE-AUTO": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Automated host/VM/Pod UTIL table computes load/ncpu, pod occupancy, fail-closed 30m idle status, and deterministic Markdown/TSV output"
+    }
+  }
+}

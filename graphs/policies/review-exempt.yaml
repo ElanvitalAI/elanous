@@ -8,3 +8,6 @@ version_bump_only:
   version_line: '^\s*"version"\s*:\s*"[0-9A-Za-z.+-]+"\s*,?\s*$'
   # 이 파일들에서는 지우기만 허용(dev-bump 가 나간 줄을 비운다)
   removal_only_files: [release/next.md]
+  # RELEASE-NEXT-MD-CLEAR: dev-bump 가 새로 만드는 다음 판 초안 스켈레톤(신규 파일 ⊕ 스켈레톤 헤딩/빈 줄만 허용)
+  new_draft_file: '^release/(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-draft\.md$'
+  new_draft_line: '^(?:# Elanous (?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)|## (?:What you get|Feat|Fix|Security|Known issues)|)$'

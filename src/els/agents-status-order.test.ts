@@ -1,5 +1,5 @@
-// ELS-AGENTS-GROUPED-TOGGLE-FU (OP #134722 ② · 0.3.35 P2 · HAND-ELN → HAND-TUI-D 이관): the agents panel's head
-// word «grouped» is the mode — ctrl+b g flips it: 스페이스별 묶음(grouped) ↔ 상태순(status) across spaces.
+// SIDETAB-STABLE-ORDER: pane order follows space + journal order; status changes are marks, not sort keys.
+// ctrl+b g may change the grouping label but never moves a pane based on activity.
 // 시험 우주: 실화면 전후 · 리터럴(OP rule 11: typed out, never built from the product's tables).
 import { expect, test } from 'bun:test';
 import { layoutSpaceList, type SpaceTabRow } from './space-tabs-view.js';
@@ -11,7 +11,7 @@ import type { ElsRequest } from './server.js';
 const plain = (s: string) => s.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
 const trim = (lines: readonly string[]) => lines.map((line) => plain(line).trimEnd());
 
-// typed universe: three spaces, four panes — every status word the panel's rank sort uses once.
+// typed universe: three spaces, four panes — statuses vary while each pane keeps its journal slot.
 const row = (ws: string, pane: string, title: string, state: string): SpaceTabRow =>
   ({ workspace: ws === 'w1' ? 'alpha' : ws === 'w2' ? 'beta' : 'gamma', wsId: ws, pane, title, state });
 const ROWS: SpaceTabRow[] = [
@@ -42,7 +42,7 @@ test('OP space shows its active delegate, including while OP has no pane', () =>
   expect(draw([op])).not.toContain(' ⭐ OP → TC acting');
 });
 
-test('status mode: the agents panel flattens — every space\'s panes in one rank order (working → blocked → idle → failed), the head reads «status»', () => {
+test('status mode label does not reorder panes: space and journal order stay stable, state appears only as a mark', () => {
   const layout = layoutSpaceList(ROWS, 'p1', 28, 18, '/Users/me', 0, [], undefined, 'status');
   expect(trim(layout.lines)).toEqual([
     ' spaces',
@@ -53,8 +53,8 @@ test('status mode: the agents panel flattens — every space\'s panes in one ran
     '────────────────────────────',
     ' ○ All · 4            status',
     ' 🟢 build',
-    ' 🟡 review',
     ' ⚪ old',
+    ' 🟡 review',
     ' 🔴 seed',
     '',
     '',
@@ -67,7 +67,7 @@ test('status mode: the agents panel flattens — every space\'s panes in one ran
   expect(layout.lines.every((line) => Bun.stringWidth(line) === 28)).toBe(true);
 });
 
-test('default stays grouped: each space\'s own panes together, status order inside the space, the head reads «grouped»', () => {
+test('default stays grouped and preserves journal order within each space regardless of state', () => {
   const layout = layoutSpaceList(ROWS, 'p1', 28, 18, '/Users/me');
   expect(trim(layout.lines)).toEqual([
     ' spaces         ▾ all ▸ all',
@@ -125,7 +125,7 @@ const listing = JSON.stringify({
   ],
 });
 
-test('the app flips the panel on ctrl+b g and back: grouped (an earlier space\'s idle ahead of a later space\'s blocked) → status (blocked ahead of the idle)', async () => {
+test('ctrl+b g changes the mode label without reordering rows when pane states differ', async () => {
   const screens: string[] = [];
   const app = createAttachApp({
     request: async (_r: ElsRequest) => ({ exitCode: 0, message: listing }),
@@ -142,8 +142,8 @@ test('the app flips the panel on ctrl+b g and back: grouped (an earlier space\'s
   expect(agentAt('⚪')).toBeLessThan(agentAt('🟡'));          // grouped: w1's idle before w2's blocked
   app.key('\u0002g'); await Bun.sleep(20);
   expect(head()).toContain('status');
-  expect(agentAt('🟢')).toBeLessThan(agentAt('🟡'));
-  expect(agentAt('🟡')).toBeLessThan(agentAt('⚪'));          // status: one flat rank order across spaces
+  expect(agentAt('🟢')).toBeLessThan(agentAt('⚪'));
+  expect(agentAt('⚪')).toBeLessThan(agentAt('🟡'));          // same space + journal order, status does not move rows
   app.key('\u0002g'); await Bun.sleep(20);
   expect(head()).toContain('grouped');
   expect(agentAt('⚪')).toBeLessThan(agentAt('🟡'));

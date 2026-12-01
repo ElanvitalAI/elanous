@@ -1,0 +1,183 @@
+# 레일 (OPS-SCRIPTS-TO-GRAPHS · 대표 12-01 12:5x) — 착지된 main 을 연방 설치본에 깔고(update-all) els 를 다시 띄운다.
+# 대체: seat-state/OP/tools/rail-now-1127.sh(수시) ⊕ rail-regular-2h.sh(정규 2시간) ⊕ evidence/20261125/rail-next-template.sh(템플릿).
+# 설계 = 내부 문서 `OPS-SCRIPTS-TO-GRAPHS` §2 · 단계 = 범용 노드 cmd:ops-step(노드 input 이 단계) · 원장 = {stateRoot}/ops-graphs/rail.jsonl.
+# 등록(운영 · 이 PR 밖) = `eln loop trigger register graphs/ops/rail.yaml` — legacy marker 가 쓰이면 crontab rail-regular-2h 줄은 그 marker 를 보고 멈춘다.
+graph_id: rail
+version: 1
+ops:
+  owner: RELEASE-ROCKET
+  purpose: 정규 2시간 ⊕ 수시(P0 수리 착지 직후 · `eln loop trigger emit rail.now --data why=…`) 레일 — 잠금 → main fetch → 설치 → 레일 원장 rc → update-all → 트리거 재등록 → els 재기동
+  replaces:
+    - '{seatState}/OP/tools/rail-now-1127.sh'
+    - '{seatState}/OP/tools/rail-regular-2h.sh'
+    - '{seatState}/OP/evidence/20261125/rail-next-template.sh'
+  effect: 착지된 main 이 2시간 안에 전 호스트 설치본에 오른다(installed sha = origin/main · 레일 원장 rc 0 비율)
+  # 동적 대응: 설치·update-all 은 호스트 사정(꺼짐 · 디스크 · 잠금)으로 흔들린다 → 발행 매니저가 재시도·우회 간선을 실행 중 붙인다.
+  supervisor: RELEASE-ROCKET
+  arg:
+    cap: L2
+    nodes: { lock: L0, unlock-ok: L0, unlock-fail: L0, ledger-rc: L1 }
+    frozen: [done-mark]
+    # 재시도 간선은 잠금부터 다시 들어간다(실패 경로가 이미 잠금을 풀었다) · fetch 는 멱등.
+    reentry: { fetch: lock, install: lock, ledger-rc: lock, update-all: lock, els-restart: lock }
+    on_fail: { fetch: retry-edge, install: retry-edge, update-all: retry-edge, els-restart: retry-edge }
+  inputs: { why: text, actor: actor }
+supervisors:
+  - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
+loop:
+  title: Rail (regular 2h ⊕ on demand)
+  root: 발행국
+  description: >-
+    One rail = lock → fetch main → install (the multi-host install adapter, one node until it is split per host) → rail ledger rc →
+    update-all → trigger re-register → els restart → done mark → unlock. Any failure raises one incident (owner RELEASE-ROCKET)
+    and releases the lock. Clock = no successful rail for 120 min · event = `rail.now` on the trigger event door.
+  owner: OP
+  trigger:
+    condition:
+      when:
+        any:
+          # 정규: 120분 동안 성공한 레일이 없고 · 발행 창(컷 2시간 전 ~ 발행 30분 뒤) 밖일 때. 옛 crontab «30 7-23/2» 의 밤 공백은
+          # 발행 시계(release facts)로 대신한다 — 판 시각이 바뀌어도 따라간다. 국면 가드(PHASE)는 설치 어댑터 안에 그대로 있다.
+          - all:
+              - { kind: absent, name: rail-regular, source: { file: '{stateRoot}/ops-graphs/rail.done' }, within_min: 120 }
+              - { kind: not, of: { kind: time, after: 'release.cutAt - 2h', before: 'release.publishAt + 30m' } }
+          - event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now } }
+      cooldown_min: 10
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/ops-graphs/rail.done'
+  failure:
+    goal_deadline_min: 60
+    max_attempts: 1
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/rail'
+entry_node: lock
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: lock, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: lock-acquire, name: rail } }
+  - node_id: fetch
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 3
+    input: { run: 'git -C "$OPS_SEAT_STATE/../repo.git" fetch -q origin main && git -C "$OPS_SEAT_STATE/../repo.git" rev-parse origin/main', timeout_ms: 120000 }
+  - node_id: install
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 3
+    # The install adapter: the multi-host install shell (phase guard · DESIRED · local + remote self-update · nexus build) through the
+    # rail ledger door (`eln rail run` records actor ⊕ why ⊕ rc). Splitting it per host (map child runs) is the next cell RAIL-HOSTS-MAP.
+    input: { run: 'ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run -- zsh "$OPS_SEAT_STATE/OP/tools/rail-now.sh"', timeout_ms: 1800000 }
+  - node_id: ledger-rc
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 3
+    input: { run: 'eln rail ledger --json | jq -e ".lastByKind.rail.rc == 0"', timeout_ms: 60000 }
+  - node_id: update-all
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 3
+    input: { run: 'ELANOUS_TRACK=OP els update-all', cwd: '{seatState}/../seats/OP', timeout_ms: 1500000 }
+  - node_id: trigger-register
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 2
+    input: { run: 'ELANOUS_TRACK=OP eln loop trigger register --update', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+  - node_id: els-restart
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 2
+    # ELS-REFRESH-ONLY-ON-CHANGE: restart els only when the installed SHA changed since the last successful restart.
+    # Local and remote hosts (`RAIL_HOSTS`, default `local`) share the same rule: compare installed SHA (`eln --version` field 3)
+    # against `{stateRoot}/ops-graphs/els-refresh-last-<host>.sha`. Same SHA → skip (`restarted=0`); changed SHA → kickstart and
+    # record the new SHA only on exit 0 (`restarted=1`). Set `ELS_REFRESH_FORCE=1` to bypass the skip guard explicitly.
+    input:
+      change_guard:
+        state_prefix: els-refresh-last
+        source_nodes: [install, fetch]
+        hosts_env: RAIL_HOSTS
+        force_env: ELS_REFRESH_FORCE
+      run: |
+        set -u
+        HOSTS="${RAIL_HOSTS:-local}"
+        STATE_DIR="${OPS_STATE_ROOT}/ops-graphs"
+        mkdir -p "$STATE_DIR"
+        restarted=0
+        skipped=0
+        failed=0
+        for H in $HOSTS; do
+          case "$H" in
+            *[!A-Za-z0-9._-]*) echo "els-refresh $H · invalid-host" >&2; failed=1; continue ;;
+          esac
+          SHA_FILE="$STATE_DIR/els-refresh-last-$H.sha"
+          if [ "$H" = local ]; then
+            cur=$(eln --version 2>/dev/null | awk '{print $3}')
+          else
+            cur=$(ssh -n -o ConnectTimeout=8 -o BatchMode=yes "$H" 'bash -lc "eln --version"' 2>/dev/null | awk '{print $3}')
+          fi
+          prev=""
+          [ -f "$SHA_FILE" ] && prev=$(tr -d '[:space:]' < "$SHA_FILE")
+          if [ -n "$cur" ] && [ -n "$prev" ] && [ "$prev" = "$cur" ] && [ -z "${ELS_REFRESH_FORCE:-}" ]; then
+            echo "els-refresh $H · skipped (same install ${cur:0:12}) restarted=0"
+            skipped=$((skipped + 1))
+            continue
+          fi
+          if [ "$H" = local ]; then
+            if command -v launchctl >/dev/null 2>&1; then
+              if launchctl kickstart -k "gui/$(id -u)/dev.elanous.els"; then
+                [ -n "$cur" ] && printf '%s\n' "$cur" > "$SHA_FILE"
+                echo "els-refresh $H · restarted=1 sha=${cur:0:12}"
+                restarted=$((restarted + 1))
+              else
+                echo "els-refresh $H · restart-failed" >&2
+                failed=1
+              fi
+            else
+              [ -n "$cur" ] && printf '%s\n' "$cur" > "$SHA_FILE"
+              echo "els-refresh $H · no-service restarted=0 sha=${cur:0:12}"
+              skipped=$((skipped + 1))
+            fi
+          else
+            out=$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes "$H" 'if command -v launchctl >/dev/null 2>&1; then launchctl kickstart -k "gui/$(id -u)/dev.elanous.els" && echo restarted; else echo no-service; fi')
+            rc=$?
+            if [ "$rc" -eq 0 ]; then
+              [ -n "$cur" ] && printf '%s\n' "$cur" > "$SHA_FILE"
+              case "$out" in
+                *no-service*)
+                  echo "els-refresh $H · no-service restarted=0 sha=${cur:0:12}"
+                  skipped=$((skipped + 1))
+                  ;;
+                *)
+                  echo "els-refresh $H · restarted=1 sha=${cur:0:12}"
+                  restarted=$((restarted + 1))
+                  ;;
+              esac
+            else
+              echo "els-refresh $H · restart-failed" >&2
+              failed=1
+            fi
+          fi
+        done
+        echo "els-refresh summary · restarted=$restarted skipped=$skipped failed=$failed"
+        [ "$failed" -eq 0 ]
+      timeout_ms: 60000
+  - { node_id: done-mark, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: done } }
+  - { node_id: unlock-ok, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: lock-release, name: rail } }
+  - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: incident, key: rail-failed, owner: RELEASE-ROCKET, severity: P1, detail: 'rail graph failed' } }
+  - { node_id: unlock-fail, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: lock-release, name: rail } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 3 }
+edges:
+  # lock busy = another rail is running → not a failure of this rail, just stop (no incident · no unlock of someone else's lock).
+  - { from: lock, on: outcome, map: { ok: fetch, fail: failed, error: failed } }
+  - { from: fetch, on: outcome, map: { ok: install, fail: incident, error: incident, denied: incident } }
+  - { from: install, on: outcome, map: { ok: ledger-rc, fail: incident, error: incident, denied: incident } }
+  - { from: ledger-rc, on: outcome, map: { ok: update-all, fail: incident, error: incident, denied: incident } }
+  - { from: update-all, on: outcome, map: { ok: trigger-register, fail: incident, error: incident, denied: incident } }
+  # the old template went on after a failed re-register (TRIGGER_RC was only logged) — kept: els still restarts, the ledger row says it.
+  - { from: trigger-register, on: outcome, map: { ok: els-restart, fail: els-restart, error: els-restart, denied: els-restart } }
+  - { from: els-restart, on: outcome, map: { ok: done-mark, fail: incident, error: incident, denied: incident } }
+  - { from: done-mark, on: outcome, map: { ok: unlock-ok, fail: unlock-ok, error: unlock-ok } }
+  - { from: unlock-ok, on: outcome, map: { ok: done, fail: done, error: done } }
+  - { from: incident, on: outcome, map: { ok: unlock-fail, fail: unlock-fail, error: unlock-fail } }
+  - { from: unlock-fail, on: outcome, map: { ok: failed, fail: failed, error: failed } }

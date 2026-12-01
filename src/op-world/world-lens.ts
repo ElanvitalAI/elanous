@@ -463,7 +463,8 @@ export async function collectWorldLens(deps: LensDeps = {}): Promise<LensFacts> 
     try {
       mail = [];
       for (const seat of p.coordinators) {
-        try { const n = store.unreadCount(seat); mail.push({ seat, unacked: n, oldestAt: n > 0 ? store.list(seat, store.getCursor(seat), 1)[0]?.createdAt ?? null : null }); } catch { /* one seat */ }
+        // MAIL-INFO-AUTO-CONSUME — «미확인» leaves out named information (info · report · bulletin … — consumed on delivery).
+        try { const n = store.unconsumedUnreadCount(seat); mail.push({ seat, unacked: n, oldestAt: n > 0 ? store.list(seat, store.getCursor(seat), 1)[0]?.createdAt ?? null : null }); } catch { /* one seat */ }
       }
       try {
         const { openHands } = req<typeof import('../msg/hand-raise-ladder.js')>('../msg/hand-raise-ladder.js');

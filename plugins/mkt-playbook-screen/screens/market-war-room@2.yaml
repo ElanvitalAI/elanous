@@ -1,0 +1,15 @@
+schema: 1
+screen: market-war-room@2
+title: "Market War Room v2 (Multi-Column + Investigation Overlay)"
+targets: [els, pwa]
+layout:
+  cols: [3, 4, 3]
+  rows: [6, 3]
+  z: [base, investigate, alert]
+areas:
+  - { id: chain_canvas, at: [0, 0], component: graph-view, bind: "run:market-playbooks/fed-krw", light: propagate }
+  - { id: macro_tiles, at: [1, 0], component: price-tiles, bind: "market.quote@1", symbols: [USDKRW, DXY, WTI, KOSPI], spark: 10d }
+  - { id: tier_gauge, at: [2, 0], component: attractiveness-gauge, bind: "market.attractiveness@1" }
+  - { id: screen_candidates, at: [2, 1], component: screen-results-table, bind: "ledger:screen-result@1" }
+  - { id: live_ribbon, at: [0, 1], span: 2, component: event-ribbon, bind: "ledger:event@1" }
+  - { id: paper_approval, z: alert, component: approve-card, bind: "hitl:paper", actions: [approve, reject] }

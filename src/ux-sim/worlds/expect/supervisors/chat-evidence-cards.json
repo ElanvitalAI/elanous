@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CHAT-EVIDENCE-CARDS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CHAT-EVIDENCE-CARDS",
+      "reason": "Landing/green/demo-READY/publish events emit Telegram and Discord evidence cards with generation-pinned inline files--<handle> viewer links for els snapshot, PDF, and recording"
+    }
+  }
+}

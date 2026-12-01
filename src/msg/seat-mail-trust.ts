@@ -14,6 +14,9 @@
  *   - BLOCK-AUTO-ANSWER ① (대표 11-29 20:3x): the ledger sender is a SYSTEM sender — a loop unit or graph door address derived
  *     from its own declaration (src/kit/mail-route/system-senders.ts · loop cards' identity.address/voices ⊕ door policies'
  *     `sender:`) → trusted («system-sender»). 225 BLOCK-CLOCK notices in 2 h were framed «unknown-sender» before this;
+ *   - TRUST-RELAX (대표 11-23 ⊕ 12-01 11:0x «불필요한 신원 확인»): the ledger sender is a same-host RELAY seat (CLAUDE-OP · TG-OP ·
+ *     graphs/policies/trust-defaults.yaml `federation_relays`) → trusted («federation-relay»), whatever origin kind the relay
+ *     stamped — the 대표's words reach OP through these seats (#256250 was held as «비신뢰 우편의 대표 발언» before this);
  *   - anything else → untrusted («unknown-sender») — the prompt-injection defence stays for those (a person and any
  *     address no unit declares).
  */
@@ -22,10 +25,11 @@ import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { readSeatRegistryV2, seatRegistryPath } from '../loops/seat-registry.js';
-import { readWorkspaceFile } from '../els/workspace-config.js';
+import { dynamicHandSeatIds, readWorkspaceFile } from '../els/workspace-config.js';
 import { liveSystemSenders } from '../kit/mail-route/system-senders.js';
+import { readTrustDefaults } from './trust-defaults.js';
 
-export type SeatMailTrustReason = 'declared-seat' | 'crown-directive' | 'system-sender' | 'unauthenticated-path' | 'external-origin' | 'unknown-sender';
+export type SeatMailTrustReason = 'declared-seat' | 'crown-directive' | 'system-sender' | 'federation-relay' | 'unauthenticated-path' | 'external-origin' | 'unknown-sender';
 
 export interface SeatMailTrust { readonly trusted: boolean; readonly reason: SeatMailTrustReason }
 
@@ -44,8 +48,11 @@ const SEAT = /^[A-Z][A-Z0-9_-]{0,63}$/;
 const DIRECTIVE_ID = /^[\w.:#-]{1,64}$/u;
 
 /** Pure: the trust decision from structured fields, the declared seat set and the derived system sender set. */
-export function decideSeatMailTrust(input: SeatMailTrustInput, declaredSeats: ReadonlySet<string>, systemSenders: ReadonlySet<string> = new Set()): SeatMailTrust {
+export function decideSeatMailTrust(input: SeatMailTrustInput, declaredSeats: ReadonlySet<string>, systemSenders: ReadonlySet<string> = new Set(),
+  relaySeats: ReadonlySet<string> = new Set()): SeatMailTrust {
   if (input.viaLedger !== true) return { trusted: false, reason: 'unauthenticated-path' };
+  const relay = (input.from ?? '').trim().toUpperCase();
+  if (SEAT.test(relay) && relaySeats.has(relay)) return { trusted: true, reason: 'federation-relay' };
   if (input.originKind !== undefined && input.originKind !== null && input.originKind !== 'agent') return { trusted: false, reason: 'external-origin' };
   const crown = typeof input.crownDirective === 'string' ? input.crownDirective.trim() : '';
   if (crown.length > 0 && DIRECTIVE_ID.test(crown)) return { trusted: true, reason: 'crown-directive' };
@@ -57,8 +64,8 @@ export function decideSeatMailTrust(input: SeatMailTrustInput, declaredSeats: Re
 
 /** Decide and log `seat-mail.frame {trusted, from, reason}`. */
 export function seatMailTrustFor(input: SeatMailTrustInput, declaredSeats: ReadonlySet<string> = declaredFederationSeats(),
-  systemSenders: ReadonlySet<string> = liveSystemSenders()): SeatMailTrust {
-  const trust = decideSeatMailTrust(input, declaredSeats, systemSenders);
+  systemSenders: ReadonlySet<string> = liveSystemSenders(), relaySeats: ReadonlySet<string> = readTrustDefaults().federationRelays): SeatMailTrust {
+  const trust = decideSeatMailTrust(input, declaredSeats, systemSenders, relaySeats);
   try { debug.log('seat-mail', 'seat-mail.frame', { trusted: trust.trusted, from: input.from, reason: trust.reason }); } catch { /* fail-open */ }
   return trust;
 }
@@ -77,6 +84,7 @@ export function declaredFederationSeatsStrict(deps: { stateRoot: string; cwd: st
     for (const id of Object.keys(workspace.config.seats)) add(id);
     add(workspace.config.hq?.coordinator);
     for (const space of Object.values(workspace.config.spaces)) { add(space.coordinator); for (const id of space.seats) add(id); }
+    for (const id of dynamicHandSeatIds(workspace.config)) add(id);   // FEDERATION-DYNAMIC-HANDS: hands left `seats:`
     return seats;
   } catch { return null; }
 }
@@ -111,6 +119,7 @@ export function declaredFederationSeats(deps: { stateRoot?: string; cwd?: string
       for (const id of Object.keys(decl.config.seats)) add(id);
       add(decl.config.hq?.coordinator);
       for (const space of Object.values(decl.config.spaces)) { add(space.coordinator); for (const id of space.seats) add(id); }
+      for (const id of dynamicHandSeatIds(decl.config)) add(id);   // FEDERATION-DYNAMIC-HANDS: hands left `seats:`
     }
   } catch { /* fail closed */ }
   cache = { key, at: now, seats };

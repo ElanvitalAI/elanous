@@ -15,7 +15,9 @@ test('core catalog shares the parser vocabulary, is idempotent and graph-scoped'
   expect(WORKFLOW_CORE_KINDS).toHaveLength(24);
   expect(WORKFLOW_CORE_KINDS).toContain('knowledge');
   expect(WORKFLOW_CORE_KINDS).toContain('subworkflow');
-  expect(HARNESS_CORE_KINDS).toHaveLength(10);
+  // 출처: #36722(memory 코어 종류 추가) 기준 HARNESS_CORE_KINDS 11종.
+  expect(HARNESS_CORE_KINDS).toHaveLength(11);
+  expect(hasNodeKind('harness', 'memory')).toBe(true);
   expect(hasNodeKind('harness', 'prompt')).toBe(true);
   expect(hasNodeKind('harness', 'classify')).toBe(true);
   expect(hasNodeKind('harness', 'capability')).toBe(true);
@@ -93,10 +95,25 @@ test('GRAPH-UNIFY-KINDS: node catalog is a view over the registry 24-kind vocabu
   }
 });
 
-test('workflow kind keeps its run body; harness and core kinds cannot carry one', () => {
-  const run = { bash: 'printf %s {{inputs.msg}}' };
-  expect(registerNodeKind({ graph: 'workflow', kind: 'demo:keeps-run', plugin: 'demo', description: 'echo', core: false, run })).toEqual({ ok: true });
-  expect(listNodeKinds('workflow').find((kind) => kind.kind === 'demo:keeps-run')?.run).toEqual(run);
-  expect(registerNodeKind({ ...plugin, kind: 'job-coach:with-run', run })).toEqual({ ok: false, reason: 'bad-name' });
-  expect(registerNodeKind({ graph: 'workflow', kind: 'bash', description: 'x', core: true, run })).toEqual({ ok: false, reason: 'core-kind' });
+test('workflow and harness plugin kinds keep declarative run/egress/secrets; core kinds cannot carry run', () => {
+  const bashRun = { bash: 'printf %s {{inputs.msg}}' };
+  const cftRun = { cft: { method: 'rca', config: { topic: '{{inputs.topic}}' } } };
+  expect(registerNodeKind({ graph: 'workflow', kind: 'demo:keeps-run', plugin: 'demo', description: 'echo', core: false, run: bashRun })).toEqual({ ok: true });
+  expect(listNodeKinds('workflow').find((kind) => kind.kind === 'demo:keeps-run')?.run).toEqual(bashRun);
+  expect(registerNodeKind({
+    ...plugin,
+    kind: 'job-coach:with-run',
+    run: bashRun,
+    egress: { hosts: ['api.example.test'] },
+    secrets: ['API_TOKEN'],
+  })).toEqual({ ok: true });
+  expect(listNodeKinds('harness').find((kind) => kind.kind === 'job-coach:with-run')).toMatchObject({
+    run: bashRun,
+    egress: { hosts: ['api.example.test'] },
+    secrets: ['API_TOKEN'],
+  });
+  expect(registerNodeKind({ ...plugin, kind: 'job-coach:with-cft', run: cftRun })).toEqual({ ok: true });
+  expect(registerNodeKind({ ...plugin, kind: 'job-coach:bad-cft', run: { cft: { method: 'BAD METHOD' } } })).toEqual({ ok: false, reason: 'bad-name' });
+  expect(registerNodeKind({ ...plugin, kind: 'job-coach:bad-egress', run: bashRun, egress: { hosts: ['*'] } })).toEqual({ ok: false, reason: 'bad-name' });
+  expect(registerNodeKind({ graph: 'workflow', kind: 'bash', description: 'x', core: true, run: bashRun })).toEqual({ ok: false, reason: 'core-kind' });
 });

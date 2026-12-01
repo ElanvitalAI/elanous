@@ -6,7 +6,7 @@
 //    nothing is dropped (rerouted rows keep `upward-routed-from:`, folded rows sit in the HQ digest table, status lines on
 //    the bus) · the receiving door (COS door · OP's routine mail → COS) is separate — this is the SENDER rule.
 // A: the policy is DATA — graphs/policies/upward-mail.yaml. At the sender entrance (entrance.ts), before the store:
-//    ① hand → HQ, not urgent → its coordinator (ladder parent · shared-pool hand: its cell's owner, else the hand steward)
+//    ① hand → HQ, not urgent → its coordinator (ladder parent · shared-pool hand: its cell's owner, else DSP)
 //    ② sub-coordinator → HQ, not urgent → sorted by WHAT it is, never counted (CEO 08:5x «애매한 수치는 빼라»):
 //       (a) decision-shaped → addressed to the HQ, intent decision ⊕ `upward:decision` → the COS door's ② important lane
 //       (b) the rest → the HQ's next 30-min digest card only (ref `upward:fold` · op-machine-digest.ts)

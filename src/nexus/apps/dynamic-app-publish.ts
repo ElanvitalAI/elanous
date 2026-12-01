@@ -88,6 +88,31 @@ export function useVerifiedMemberIssuer(input: Pick<DynamicPublisherOptions,
   'testMemberId' | 'testHandle' | 'testApprovalExpiresAt'>): boolean {
   return !input.testMemberId && !input.testHandle;
 }
+
+const ARTIFACT_SHA256_RE = /^[a-f0-9]{64}$/u;
+
+/**
+ * APPROVE-ARTIFACT-FORMAL-NO-TEST-SHA (0.4.12 P0):
+ * Separates formal member deployment approval from the test-only artifact SHA256 env gate:
+ * - Formal mode (`verifiedMemberIssuer === true`): never reads `testApprovedArtifactSha256`;
+ *   requires server-side `deploymentApprovals` (owner confirmation) + valid sealed SHA-256 digest.
+ * - Test mode (`verifiedMemberIssuer !== true`): enforces exact `ELANOUS_APPROVED_TEST_APP_ARTIFACT_SHA256` match.
+ */
+export function createDynamicAppArtifactApprover(input: {
+  readonly verifiedMemberIssuer: boolean;
+  readonly hasDeploymentApprovals: boolean;
+  readonly testApprovedArtifactSha256?: string;
+}): DynamicPublisherOptions['approveArtifact'] {
+  return (_owner, _runId, _appSlug, digest) => {
+    if (typeof digest !== 'string' || !ARTIFACT_SHA256_RE.test(digest)) return false;
+    if (input.verifiedMemberIssuer) {
+      return input.hasDeploymentApprovals;
+    }
+    return typeof input.testApprovedArtifactSha256 === 'string'
+      && ARTIFACT_SHA256_RE.test(input.testApprovedArtifactSha256)
+      && input.testApprovedArtifactSha256 === digest;
+  };
+}
 interface LiveDeployment { id: string; ownerId: string; runId: string; appSlug: string; userSlug: string;
   artifactDigest: string; grantId: string; service: AppServiceBinding; retiring?: boolean;
   timer?: ReturnType<typeof setInterval> }
@@ -337,11 +362,14 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
     if (!options.deploymentApprovals || !await stillAuthorized() || !approved(owner)) refuse();
     const relayKeyId = currentRelayKeyId();
     if (!relayKeyId || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(relayKeyId)) refuse();
-    const sealed = await sealFor(owner, runId, appSlug, stillAuthorized);
+    const source = sourceFor(owner, runId, appSlug);
+    const sealed = await sealAppSource({ sourceRoot: source.sourceRoot, sealRoot: seals,
+      ownerId: owner.memberId, runId, stillAuthorized });
     if (!await stillAuthorized() || !await options.approveArtifact(owner, runId, appSlug, sealed.artifactDigest)) refuse();
+    const expiresAt = options.verifiedMemberIssuer === true ? source.issuerExpiresAt : options.testApprovalExpiresAt!;
     return { ownerId: owner.memberId, memberId: owner.memberId, appSlug, runId,
       sourceHead: options.issuerSourceHead!, artifactDigest: sealed.artifactDigest,
-      relayKeyId, expiresAt: options.testApprovalExpiresAt! };
+      relayKeyId, expiresAt };
   };
   const pinnedApproval = (path: string, identity: { ownerId: string; runId: string; appSlug: string }) => {
     const row = privateRecord(path);
@@ -416,18 +444,23 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
     const authorized = async () => approved(owner) && await stillAuthorized() && approved(owner);
     const during = async () => transactionActive() && await authorized() && transactionActive();
     if (!await during() || live.has(appSlug) || !options.appHost.registerDynamicService) refuse();
-    const sealed = await sealFor(owner, runId, appSlug, during);
+    const source = sourceFor(owner, runId, appSlug);
+    const sealed = await sealAppSource({ sourceRoot: source.sourceRoot, sealRoot: seals,
+      ownerId: owner.memberId, runId, stillAuthorized: during });
     const approvedArtifact = async () => await authorized()
       && await options.approveArtifact(owner, runId, appSlug, sealed.artifactDigest);
     if (!await approvedArtifact() || !transactionActive()) refuse();
-    const approvalExpiresAt = Date.parse(options.testApprovalExpiresAt ?? '');
+    const effectiveExpiresAt = options.verifiedMemberIssuer === true
+      ? source.issuerExpiresAt
+      : options.testApprovalExpiresAt;
+    const approvalExpiresAt = Date.parse(effectiveExpiresAt ?? '');
     const issuedAt = Date.now();
     if (!Number.isFinite(approvalExpiresAt) || approvalExpiresAt <= issuedAt) refuse();
     ensureState();
     const path = intentPath(owner.memberId, runId, appSlug);
     const immutable = { ownerId: owner.memberId, appSlug, runId,
       sourceHead: options.issuerSourceHead!, artifactDigest: sealed.artifactDigest,
-      relayKeyId, expiresAt: options.testApprovalExpiresAt! };
+      relayKeyId, expiresAt: effectiveExpiresAt! };
     let deploymentId: string;
     let approvalId: string | undefined;
     let grantExpiry = approvalExpiresAt;

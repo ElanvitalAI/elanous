@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIM-INIT-FROM-AGENT": {
+      "expect": "green",
+      "greenSince": "SIM-INIT-FROM-AGENT (this PR)",
+      "reason": "eln sim init auto-generates KPI-breach, action, and approval-gate scenario skeletons for every shipped loop-agent under graphs/loop-agents across 5 seeds on legacy+graph engines"
+    }
+  }
+}

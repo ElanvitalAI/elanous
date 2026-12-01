@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-RUN-DOCTOR-HAND-STALL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RUN-DOCTOR-HAND-STALL-OWNER",
+      "reason": "Run-doctor hand-stall owner (approval, decision/judge, maintenance host waits): safe approval receipt within 10m without typing, retarget + GUARDIAN deadline card + OP escalation, loop-view KPI display (hand_stall_p50_min, stalled_hands_over_10m), operational 0 over-10m after resolution, and dump-read failure null KPI across seeds 1-5 on both engines"
+    }
+  }
+}

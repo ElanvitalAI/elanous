@@ -13,6 +13,7 @@ import { LOCAL_SKILLS_DIR } from '../config.js';
 import { parseSkillMd } from './skill-manifest.js';
 export { parseSkillMd, frontmatterText } from './skill-manifest.js';
 import { applyToolPolicy } from '../tool-runtime/tool-policy.js';
+import { dispatchThroughToolDoor, type ToolDoorHandler } from '../tool-runtime/registry.js';
 import { getProvider, resolveDefaultProvider, isModelCompatible, streamLLM, streamLLMWithTools, buildMessagesWithContext, isLikelyVisionModel, type LLMMessage, type LLMProvider } from '../llm.js';
 import { loadAllAttachments } from '../extractors.js';
 import { listAttachments, type ContextRegistry } from '../context.js';
@@ -777,6 +778,31 @@ export function buildSkillMessages(
  * `opts.context` is passed, attachments (text + images) are included via
  * `buildMessagesWithContext`.
  */
+export interface SkillRegistryDoorOptions {
+  readonly table: ReadonlyMap<string, ToolDoorHandler>;
+  readonly name: string;
+  readonly args: Record<string, unknown>;
+  readonly signal?: AbortSignal;
+  readonly exposedToolNames: readonly string[];
+}
+
+/** DISPATCH-REGISTRY-ONE (WORKER-UNIFY §6-5) — single ToolRuntime registry door for skills runner tool calls. */
+export async function dispatchSkillToolThroughRegistry(opts: SkillRegistryDoorOptions): Promise<unknown> {
+  const resolved = findNativeTool(opts.name);
+  const resolvedName = resolved?.displayName ?? opts.name;
+  return dispatchThroughToolDoor({
+    scope: 'skills',
+    surface: 'skill',
+    table: opts.table,
+    name: resolvedName,
+    args: opts.args,
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    fallback: async () => ({
+      error: `Tool '${opts.name}' not available — exposed tools: ${opts.exposedToolNames.join(', ')}.`,
+    }),
+  });
+}
+
 export async function executeSkill(
   manifest: SkillManifest,
   args: string,
@@ -1463,6 +1489,45 @@ async function executeSkillUnrecorded(
   // sub-agent the parent spawns via Agent. Defined as a named const
   // so the recursive Agent path can reference it without re-creating
   // the closure each call.
+  const skillDoorBaseTable = new Map<string, ToolDoorHandler>();
+  skillDoorBaseTable.set('Bash', async (toolArgs) => {
+    const started = Date.now();
+    const r = await dispatchBash(toolArgs, {
+      cwd: manifest.skillDir,
+      shell: manifest.shell,
+      defaultTimeoutMs: manifest.bashTimeoutMs,
+      signal: opts.signal,
+    });
+    const persisted = await persistToolOutputPreview(r.output, {
+      sessionId: String(process.pid),
+      toolName: 'Bash',
+      config: getUserConfig().chat.toolOutput,
+      allowAgentReference: filteredHostTools.some(t => t.name === 'Agent'),
+    });
+    fireFeedback('Bash', toolArgs, persisted.output, false, Date.now() - started);
+    return persisted.output;
+  });
+  for (const [toolName, uniform] of Object.entries(uniformDispatchers)) {
+    skillDoorBaseTable.set(toolName, async (toolArgs) => {
+      const started = Date.now();
+      const result = await uniform(toolArgs, {
+        sessionCache,
+        signal: opts.signal,
+        mermaidRenderer: opts.mermaidRenderer,
+      });
+      const persisted = await persistToolOutputPreview(result.output, {
+        sessionId: String(process.pid),
+        toolName,
+        config: getUserConfig().chat.toolOutput,
+        allowAgentReference: filteredHostTools.some(t => t.name === 'Agent'),
+      });
+      fireFeedback(toolName, toolArgs, persisted.output, false, Date.now() - started);
+      return result.mediaType && result.dataB64
+        ? { ...result, output: persisted.output }
+        : persisted.output;
+    });
+  }
+
   const dispatchHostTool = async (
     name: string,
     toolArgs: Record<string, unknown>,
@@ -1491,58 +1556,10 @@ async function executeSkillUnrecorded(
         }
       }
     }
-    // Bash has its own context shape (cwd / shell / timeout) so it
-    // stays out of the uniform table.
-    if (name === 'Bash') {
-      const started = Date.now();
-      const r = await dispatchBash(toolArgs, {
-        cwd: manifest.skillDir,
-        shell: manifest.shell,
-        defaultTimeoutMs: manifest.bashTimeoutMs,
-        signal: opts.signal,
-      });
-      const persisted = await persistToolOutputPreview(r.output, {
-        sessionId: String(process.pid),
-        toolName: 'Bash',
-        config: getUserConfig().chat.toolOutput,
-        allowAgentReference: filteredHostTools.some(t => t.name === 'Agent'),
-      });
-      fireFeedback('Bash', toolArgs, persisted.output, false, Date.now() - started);
-      return persisted.output;
-    }
-    // Uniform tools: read/edit/write/grep/glob/list-dir/ast-grep/webfetch.
-    // Accept catalog aliases (e.g. "read_file" → "Read") via the
-    // findNativeTool lookup so snake_case names from future MCP /
-    // plugin callers don't bypass the table.
-    const resolved = findNativeTool(name);
-    const resolvedName = resolved?.displayName ?? name;
-    const uniform = uniformDispatchers[resolvedName];
-    if (uniform) {
-      const started = Date.now();
-      const result = await uniform(toolArgs, {
-        sessionCache,
-        signal: opts.signal,
-        mermaidRenderer: opts.mermaidRenderer,
-      });
-      const persisted = await persistToolOutputPreview(result.output, {
-        sessionId: String(process.pid),
-        toolName: resolvedName,
-        config: getUserConfig().chat.toolOutput,
-        allowAgentReference: filteredHostTools.some(t => t.name === 'Agent'),
-      });
-      fireFeedback(resolvedName, toolArgs, persisted.output, false, Date.now() - started);
-      return result.mediaType && result.dataB64
-        ? { ...result, output: persisted.output }
-        : persisted.output;
-    }
-    // Agent stays special — batch lifecycle, onChildToolCall,
-    // onDone summary, dedup cache, and several callback closures
-    // attached to opts. Routing it through the uniform table would
-    // require leaking all of that plumbing into UniformCtx; keep it
-    // as a dedicated branch.
-    if (name === 'Agent') {
+    const skillDoorTable = new Map<string, ToolDoorHandler>(skillDoorBaseTable);
+    skillDoorTable.set('Agent', async (agentArgs) => {
       let capturedSummary: AgentSummary | null = null;
-      const r = await dispatchAgent(toolArgs, {
+      const r = await dispatchAgent(agentArgs, {
         hostTools: filteredHostTools, // sub-agent inherits parent's filtered roster (T1.1)
         dispatchTool: dispatchHostTool, // recursive ref — OK because Agent strips itself
         signal: opts.signal,
@@ -1570,8 +1587,8 @@ async function executeSkillUnrecorded(
       // completions can't race.
       if (batchState.active && ctx?.callId) {
         batchState.cards.set(ctx.callId, {
-          description: String((toolArgs as any)?.description ?? ''),
-          subagentType: String((toolArgs as any)?.subagent_type ?? 'general-purpose'),
+          description: String((agentArgs as any)?.description ?? ''),
+          subagentType: String((agentArgs as any)?.subagent_type ?? 'general-purpose'),
           output: r.output,
           summary: capturedSummary,
         });
@@ -1603,8 +1620,15 @@ async function executeSkillUnrecorded(
       }
 
       return r.output;
-    }
-    return { error: `Tool '${name}' not available — exposed tools: ${filteredHostTools.map(t => t.name).join(', ')}.` };
+    });
+
+    return dispatchSkillToolThroughRegistry({
+      table: skillDoorTable,
+      name,
+      args: toolArgs,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      exposedToolNames: filteredHostTools.map(t => t.name),
+    });
   };
 
   const fullResponse = await streamLLMWithTools(

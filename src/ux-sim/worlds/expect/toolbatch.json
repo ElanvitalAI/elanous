@@ -45,6 +45,11 @@
       "expect": "green",
       "greenSince": "0.3.33 RUNSHELL-RECIPE-SIGNED",
       "reason": "Fake JUD Ed25519 key proves valid grant and denies missing trust, forged signature, changed recipe hash, and signed revoke as a grant; no effects are wired."
+    },
+    "toolbatch/DISPATCH-REGISTRY-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 DISPATCH-REGISTRY-ONE",
+      "reason": "Next TUI REPL (RunShell normal+refusal · Agent refusal · ElsControl refusal) and skills runner (alias normal + unknown refusal) each enter through the single ToolRuntime registry door with exactly one tool-runtime.dispatch invoked audit line per call across 5 seeds × legacy/graph."
     }
   }
 }

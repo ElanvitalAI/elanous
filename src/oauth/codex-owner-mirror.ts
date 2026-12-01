@@ -17,6 +17,15 @@ export const CODEX_OWNER_MIRROR_REQUIRED = 'Codex owner access mirror rejected â
 
 /** Only an explicit test child uses the host mirror outside its isolated root. */
 export function shouldPreferHostCodexMirror(): boolean {
+  if (
+    process.env.ELANOUS_LLM_MODE !== 'real'
+    && (
+      process.env.ELANOUS_SIM_UNIVERSE === '1'
+      || Boolean(process.env.ELANOUS_UX_SIM_RUN_ID?.trim())
+      || process.env.ELANOUS_LLM_MODE === 'fake'
+      || (process.env.ELANOUS_TEST_FAKE_LLM === '1' && process.env.ELANOUS_TEST_FAKE_LLM_AS_PROVIDER === '1')
+    )
+  ) return false;
   const stateRoot = getElanousConfigDir();
   const explicitTestRoot = getTestStateRoot();
   const testUniverse = Boolean(process.env.ELANOUS_TEST_HOME?.trim())

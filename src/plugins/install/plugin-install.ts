@@ -14,6 +14,8 @@ import { verifyIndex, type MarketplaceIndex, type VerifyIndexResult } from '../.
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { ensureInternalMarketIndex, ensureMarketIndex, MarketFetchError, type MarketFetchOptions } from './market-fetch.js';
 import { bundleLoopAgents, manifestLoopAgents, registerPluginLoopAgents, retirePluginLoopAgents } from './loop-agents.js';
+import { enforcePluginLoopAgentAdmission, type AdmissionIndexUnit } from './loop-agent-admission.js';
+import { findForbiddenOrderCapabilities } from '../../domains/market-playbook-pack.js';
 import { debug } from '../../debug/log.js';
 
 const NAME = /^[a-z0-9][a-z0-9-]{1,39}$/;
@@ -170,10 +172,12 @@ export interface InstalledPlugin {
 
 export interface GraphProviderInstallReceipt {
   readonly ok: boolean;
-  readonly reason: 'bound' | 'not-installed' | 'version-mismatch' | 'path-mismatch';
+  readonly reason: 'bound' | 'not-installed' | 'version-mismatch' | 'path-mismatch' | 'invalid-manifest';
   readonly plugin: string;
   readonly version: string;
   readonly installedVersions: readonly string[];
+  /** Explicit binding flag: true only when exact installed id@version is bound to graph capability. */
+  readonly capabilityBound?: boolean;
 }
 
 export class GraphProviderInstallError extends Error {
@@ -185,7 +189,14 @@ export class GraphProviderInstallError extends Error {
 
 /** Bind a manifest factory only to the exact installed package that owns the graph file. */
 export function assertInstalledGraphProvider(graphFile: string, pluginRoot: string, root = elanousStateRoot()): GraphProviderInstallReceipt {
-  const manifest = loadPluginManifestFromDir(pluginRoot, {}).manifest;
+  let manifest: PluginManifest;
+  try {
+    manifest = loadPluginManifestFromDir(pluginRoot, {}).manifest;
+  } catch {
+    throw new GraphProviderInstallError({
+      ok: false, reason: 'invalid-manifest', plugin: basename(pluginRoot) || 'unknown', version: '', installedVersions: [], capabilityBound: false,
+    });
+  }
   let ledger: Array<{ name?: unknown; version?: unknown; market?: unknown }> = [];
   try {
     const parsed: unknown = JSON.parse(readFileSync(join(root, 'plugins', 'installed.json'), 'utf8'));
@@ -194,7 +205,7 @@ export function assertInstalledGraphProvider(graphFile: string, pluginRoot: stri
   const recorded = ledger.filter(item => item && item.name === manifest.id && typeof item.version === 'string' && typeof item.market === 'string');
   const installedVersions = [...new Set(recorded.map(item => item.version as string))].sort();
   const receipt = (reason: GraphProviderInstallReceipt['reason']): GraphProviderInstallReceipt => ({
-    ok: reason === 'bound', reason, plugin: manifest.id, version: manifest.version, installedVersions,
+    ok: reason === 'bound', reason, plugin: manifest.id, version: manifest.version, installedVersions, capabilityBound: reason === 'bound',
   });
   if (!recorded.length) throw new GraphProviderInstallError(receipt('not-installed'));
   if (!recorded.some(item => item.version === manifest.version)) throw new GraphProviderInstallError(receipt('version-mismatch'));
@@ -206,6 +217,48 @@ export function assertInstalledGraphProvider(graphFile: string, pluginRoot: stri
     canonicalGraph.startsWith(`${canonicalRoot}${sep}`)))
     throw new GraphProviderInstallError(receipt('path-mismatch'));
   return receipt('bound');
+}
+
+/** Non-throwing wrapper returning the exact binding or refusal receipt for one provider request. */
+export function evaluateInstalledGraphProvider(graphFile: string, pluginRoot: string, root = elanousStateRoot()): GraphProviderInstallReceipt {
+  try {
+    return assertInstalledGraphProvider(graphFile, pluginRoot, root);
+  } catch (error) {
+    if (error instanceof GraphProviderInstallError) return error.receipt;
+    throw error;
+  }
+}
+
+/** Explicitly verify a requested `pluginId@version` against the installed ledger and canonical graph path. */
+export function evaluateInstalledGraphProviderRequest(
+  pluginId: string,
+  version: string,
+  graphFile: string,
+  pluginRoot: string,
+  root = elanousStateRoot(),
+): GraphProviderInstallReceipt {
+  let ledger: Array<{ name?: unknown; version?: unknown; market?: unknown }> = [];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(root, 'plugins', 'installed.json'), 'utf8'));
+    if (Array.isArray(parsed)) ledger = parsed;
+  } catch { /* No committed install receipt. */ }
+  const recorded = ledger.filter(item => item && item.name === pluginId && typeof item.version === 'string' && typeof item.market === 'string');
+  const installedVersions = [...new Set(recorded.map(item => item.version as string))].sort();
+  if (!recorded.length) {
+    return { ok: false, reason: 'not-installed', plugin: pluginId, version, installedVersions, capabilityBound: false };
+  }
+  if (!recorded.some(item => item.version === version)) {
+    return { ok: false, reason: 'version-mismatch', plugin: pluginId, version, installedVersions, capabilityBound: false };
+  }
+  const bound = evaluateInstalledGraphProvider(graphFile, pluginRoot, root);
+  if (!bound.ok) return bound;
+  if (bound.plugin !== pluginId) {
+    return { ok: false, reason: 'not-installed', plugin: pluginId, version, installedVersions, capabilityBound: false };
+  }
+  if (bound.version !== version) {
+    return { ok: false, reason: 'version-mismatch', plugin: pluginId, version, installedVersions, capabilityBound: false };
+  }
+  return bound;
 }
 
 export interface InstallOptions {
@@ -232,6 +285,10 @@ export interface InstallOptions {
   excludedPluginVersions?: ReadonlySet<string>;
   /** Test seam; production runs only the fixed uv commands derived from validated runtime declarations. */
   runRuntimeCommand?: (command: string, args: readonly string[], cwd: string) => { status: number | null; stderr?: string };
+  /** LOOP-AGENT-ADMISSION-GATE: optional policy path / existing 4-index snapshot / audit writer seam. */
+  admissionPolicyPath?: string;
+  admissionIndexUnits?: readonly AdmissionIndexUnit[];
+  writeAdmissionAudit?: (path: string, line: string) => void;
 }
 
 export class PluginInstallError extends Error {
@@ -976,6 +1033,10 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     catch { fail('scan', 'plugin static security scan failed'); }
     emit({ event: 'verify', signature: source.signature, scan: security.scan });
     const capabilities = manifest.capabilities.map(capability => capability.kind);
+    const forbiddenOrderCaps = findForbiddenOrderCapabilities(capabilities);
+    if (forbiddenOrderCaps.length > 0) {
+      fail('scan', `order capability forbidden at install time: ${forbiddenOrderCaps.join(', ')}`);
+    }
     if (manifest.dependencies?.runtime?.length && !bundledSource) {
       // uv may run project build hooks. A signature authenticates the artifact,
       // but a separate explicit approval is needed before executing its code.
@@ -1051,6 +1112,16 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
           fail('scan', 'plugin package integrity changed during installation');
         }
         prepareDeclaredRuntime(manifest, destination, opts, bundledSource);
+        // LOOP-AGENT-ADMISSION-GATE: enforce the 5-criterion YAML admission gate before registering any loop agent.
+        try {
+          enforcePluginLoopAgentAdmission(destination, root, {
+            ...(opts.admissionPolicyPath !== undefined ? { policyPath: opts.admissionPolicyPath } : {}),
+            ...(opts.admissionIndexUnits !== undefined ? { existingUnits: opts.admissionIndexUnits } : {}),
+            ...(opts.writeAdmissionAudit !== undefined ? { writeAudit: opts.writeAdmissionAudit } : {}),
+          });
+        } catch (error) {
+          fail('scan', error instanceof Error ? error.message : String(error));
+        }
         // LOOP-AGENTS-AS-PLUGINS P3: the plugin's loop agents join the trigger registry (live) — a refused registration rolls back
         const loopAgents = registerPluginLoopAgents(root, destination);
         if (loopAgents.length) debug.log('plugin.install', 'loop-agents', { plugin: name, loopAgents });
@@ -1058,7 +1129,12 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
           const identity = lstatSync(pack.destination);
           return { path: pack.destination, dev: identity.dev, ino: identity.ino };
         });
-        writeLedger(root, [...listInstalledPlugins(root), item]);
+        try {
+          writeLedger(root, [...listInstalledPlugins(root), item]);
+        } catch (error) {
+          if (loopAgents.length) retirePluginLoopAgents(root, destination);
+          throw error;
+        }
         context.createdPacks.push(...movedPackIdentities);
         return item;
       } catch (error) {

@@ -7,6 +7,7 @@ import { convertMcpEntry } from '../skills/connect-claude-plugin.js';
 import { withConnectedSource } from '../skills/connect.js';
 import type { SkillSource } from '../user-config/types.js';
 import type { ImportItem, ImportPlan } from './plan.js';
+import { guardConfigWrite } from '../kit/config-overwrite-guard/index.js';
 
 export type ImportMode = 'ref' | 'link' | 'copy';
 export const IMPORT_MODES: readonly ImportMode[] = ['ref', 'link', 'copy'];
@@ -111,7 +112,10 @@ export function undoImport(importRoot: string): ImportManifest | null {
   const manifest = readImportManifest(importRoot);
   if (!manifest) return null;
   if (manifest.backup === null) rmSync(manifest.configPath, { force: true });
-  else writeFileSync(manifest.configPath, manifest.backup);
+  else {
+    guardConfigWrite(manifest.configPath, manifest.backup, { intent: 'restore', what: 'undo an import (restore config bytes)' });
+    writeFileSync(manifest.configPath, manifest.backup);
+  }
   for (const path of manifest.created) rmSync(path, { recursive: true, force: true });
   rmSync(manifestPath(importRoot), { force: true });
   return manifest;

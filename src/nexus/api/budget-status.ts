@@ -18,7 +18,7 @@
 import {
   evaluateBudget,
   type BudgetEvaluation,
-} from '../../budget-guard/budget-guard.js';
+} from '../../kit/budget-meter/index.js';
 import { buildUserConfig, userConfigPath } from '../../user-config.js';
 import { globalVoiceCostTracker } from '../../voice/cost-tracker.js';
 

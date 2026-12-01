@@ -63,17 +63,23 @@ export function renderDiff(d: SweepDiff): string {
 export async function main(argv: readonly string[]): Promise<number> {
   const at = argv.indexOf('--log');
   const log = at >= 0 ? argv[at + 1] ?? '' : '/tmp/contract-red-sweep.log';
+  const allowBaseline = argv.includes('--allow-baseline');
   const reports = existsSync(log) ? parseSweepLog(readFileSync(log, 'utf8')) : [];
   const diffs = diffLatestPerScope(reports);
-  if (argv.includes('--json')) console.log(JSON.stringify({ log, reports: reports.length, diffs }));
-  else if (diffs.length === 0) console.log(`[red-sweep-diff] 못 쟀다 — 같은 범위의 보고가 두 판 이상 없다(${log} · 보고 ${reports.length})`);
-  else for (const d of diffs) console.log(renderDiff(d));
+  if (argv.includes('--json')) console.log(JSON.stringify({ log, reports: reports.length, diffs, baselineOnly: diffs.length === 0 && reports.length > 0 }));
+  else if (diffs.length === 0) {
+    const msg = allowBaseline && reports.length > 0
+      ? `[red-sweep-diff] 기준선 ${reports.length}판 기록됨 — 다음 스윕부터 비교(${log})`
+      : `[red-sweep-diff] 못 쟀다 — 같은 범위의 보고가 두 판 이상 없다(${log} · 보고 ${reports.length})`;
+    console.log(msg);
+  } else for (const d of diffs) console.log(renderDiff(d));
   const grown = diffs.filter((d) => d.newRed.length > 0);
   if (argv.includes('--notify') && grown.length > 0) {
     const { sendOutbound } = await import('../src/domains/outbound-alert.js');
     sendOutbound(`⚠️ **파일별 빨강 스윕 — 새 빨강**\n\n${grown.map(renderDiff).join('\n\n')}`, 'ops-alert');
   }
-  return diffs.length === 0 ? 2 : 0;
+  if (diffs.length === 0) return allowBaseline && reports.length > 0 ? 0 : 2;
+  return 0;
 }
 
 if (import.meta.main) process.exit(await main(process.argv.slice(2)));

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { parse as parseYaml } from 'yaml';
+import { lowerGraphV2 } from '../graph-v2/lower.js';
 import { edgeMapOf, graphVersionHash, parseGraphTemplateYaml, type GraphTemplateSpec } from './graph-yaml.js';
 
 /** A review artifact, not permission to write a template or publish a PR. */
@@ -20,9 +22,19 @@ export type GraphTemplatePromotionResult =
 
 const sourceHash = (source: string): string => createHash('sha256').update(source, 'utf8').digest('hex');
 
-function validate(source: string): { template?: GraphTemplateSpec; errors: string[] } {
-  const parsed = parseGraphTemplateYaml(source);
+/** Parse a template source in either authoring form — a v2 bundle (`apiVersion: elanous.dev/graph/v2`, lowered so its
+ *  `cap` and supervisors survive) or a v1 template. */
+export function parseGraphTemplateSource(source: string): { template?: GraphTemplateSpec; errors: string[] } {
+  let apiVersion: unknown;
+  try { apiVersion = (parseYaml(source) as { apiVersion?: unknown } | null)?.apiVersion; } catch { /* the v1 parser reports it */ }
+  const parsed = apiVersion === 'elanous.dev/graph/v2' ? lowerGraphV2(source) : parseGraphTemplateYaml(source);
   if (!parsed.template || parsed.errors.length) return { errors: parsed.errors.map(issue => `${issue.path}: ${issue.message}`) };
+  return { template: parsed.template, errors: [] };
+}
+
+function validate(source: string): { template?: GraphTemplateSpec; errors: string[] } {
+  const parsed = parseGraphTemplateSource(source);
+  if (!parsed.template) return { errors: parsed.errors };
   const template = parsed.template;
   const edges = edgeMapOf(template);
   const reached = new Set<string>();

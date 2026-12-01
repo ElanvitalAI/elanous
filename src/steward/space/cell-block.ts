@@ -28,6 +28,13 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  normalizeBlockQuestionCause,
+  normalizeBlockQuestionTarget,
+  normalizeDecisionOwner,
+  type BlockCloseStatus,
+  type BlockQuestionCause,
+} from '../../kit/work-pull/block-question.js';
 
 /** After the awaited seat replies, other hands wait this long before the cell is plain READY for them. */
 export const REOFFER_GRACE_MS = 15 * 60_000;
@@ -48,6 +55,14 @@ export type CellBlockRow = {
   readonly about?: string;
   /** BLOCK-ANSWER-RUNNER-STATUS — `--ref pr:<n>|run:<id>|cell:<id>` (what the steward's lookup reads · absent = none). */
   readonly refs?: readonly string[];
+  /** QA-BLOCK-QUESTION-STRUCTURED — structured cause (absent on legacy rows → projected as 'unknown'). */
+  readonly cause?: BlockQuestionCause;
+  /** QA-BLOCK-QUESTION-STRUCTURED — what artifact/cell/PR/seat this block depends on (absent on legacy rows → 'unknown'). */
+  readonly dependsOn?: string;
+  /** QA-BLOCK-QUESTION-STRUCTURED — the seat responsible for deciding (absent on legacy rows → 'unknown'). */
+  readonly decisionOwner?: string;
+  /** QA-BLOCK-QUESTION-STRUCTURED — on `op: 'resume'`, whether closed with an answer or without one. */
+  readonly closeStatus?: BlockCloseStatus;
   /** The exception mail sent at block time (the reply anchor). */
   readonly mailId?: number;
   /** IDLE-WITH-WORK-CLAIM-FOR — a WAIT PARK (idle-wake escalation): the hand keeps the cell (no owner/writer swap · no
@@ -128,11 +143,32 @@ export type WorkBlockResult =
   | { readonly code: 0; readonly line: string; readonly board: string; readonly mailed: boolean }
   | { readonly code: 2 | 5; readonly line: string };
 
-const ownerSeat = (owner: string | undefined): string => (owner ?? '').split('/')[0]!.trim().toUpperCase();
+// WORK-NEXT-ALL-ACTIVE-VERSIONS (0.4.3 P0 · 12-01) — the same seat name work next ranks on: a cell held under a seat's old name
+// (registry aliases · canonicalSeatId) is that seat's. 12-01 HAND-11 (alias TC-H-CX-5) looped on exit 5 «held by TC-H-CX-5, not
+// HAND-11» while work next kept handing the same cell back as its WIP. An unparsable name stays as written.
+const ownerSeat = (owner: string | undefined): string => {
+  const raw = (owner ?? '').split('/')[0]!.trim().toUpperCase();
+  if (!raw) return raw;
+  try { return (require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js')).canonicalSeatId(raw); } catch { return raw; }
+};
 
 /** `eln work block` — the caller's own yellow cell goes back to the board as blocked-on:<on>; one exception mail. */
-export function workBlock(seatRaw: string, cellId: string, input: { on: string; reason: string; kind?: string; about?: string; refs?: readonly string[] }, deps: WorkBlockDeps): WorkBlockResult {
-  const seat = seatRaw.trim().toUpperCase();
+export function workBlock(
+  seatRaw: string,
+  cellId: string,
+  input: {
+    on: string;
+    reason: string;
+    kind?: string;
+    about?: string;
+    refs?: readonly string[];
+    cause?: BlockQuestionCause;
+    dependsOn?: string;
+    decisionOwner?: string;
+  },
+  deps: WorkBlockDeps,
+): WorkBlockResult {
+  const seat = ownerSeat(seatRaw) || seatRaw.trim().toUpperCase();
   const on = input.on.trim().toUpperCase();
   const reason = input.reason.replace(/\s+/g, ' ').trim().slice(0, 200);
   // WORK-BLOCK-KIND — the kind is a structured field (never read from the reason text): a return is refused before any write.
@@ -151,7 +187,7 @@ export function workBlock(seatRaw: string, cellId: string, input: { on: string; 
   // there is nothing to park — the hand moves on (one consistent answer from both doors).
   if (cell.dispatchKind === 'umbrella' || cell.dispatchKind === 'decision')
     return { code: 2, line: `work block: ${cellId} is a ${cell.dispatchKind} cell — not work, nothing to park · eln work next hands you a READY cell (it never returns this one)` };
-  const writing = !!deps.setWriter && cell.writer?.seat?.trim().toUpperCase() === seat && ownerSeat(cell.owner) !== seat;
+  const writing = !!deps.setWriter && !!cell.writer?.seat && ownerSeat(cell.writer.seat) === seat && ownerSeat(cell.owner) !== seat;
   if (!writing && ownerSeat(cell.owner) !== seat) return { code: 5, line: `work block: ${cellId} is held by ${cell.owner ?? 'nobody'}, not ${seat}` };
   // A writer cell goes back to its owner's board (the coordinator stays owner) · an owned cell to the hand's coordinator.
   const board = writing ? ownerSeat(cell.owner) : deps.scopeOf(seat).trim().toUpperCase();
@@ -179,6 +215,24 @@ export function workBlock(seatRaw: string, cellId: string, input: { on: string; 
   }
   const about = (input.about ?? '').trim().toLowerCase();
   const refs = [...new Set((input.refs ?? []).map((r) => r.trim()).filter(Boolean))];
-  deps.record({ op: 'block', at, version: deps.version, cell: cellId, by: seat, on, reason, kind, ...(about ? { about } : {}), ...(refs.length ? { refs } : {}), ...(mailId !== undefined ? { mailId } : {}) });
+  const cause = input.cause !== undefined ? normalizeBlockQuestionCause(input.cause) : undefined;
+  const dependsOn = input.dependsOn !== undefined ? normalizeBlockQuestionTarget(input.dependsOn) : undefined;
+  const decisionOwner = input.decisionOwner !== undefined ? normalizeDecisionOwner(input.decisionOwner) : undefined;
+  deps.record({
+    op: 'block',
+    at,
+    version: deps.version,
+    cell: cellId,
+    by: seat,
+    on,
+    reason,
+    kind,
+    ...(about ? { about } : {}),
+    ...(refs.length ? { refs } : {}),
+    ...(cause !== undefined ? { cause } : {}),
+    ...(dependsOn !== undefined ? { dependsOn } : {}),
+    ...(decisionOwner !== undefined ? { decisionOwner } : {}),
+    ...(mailId !== undefined ? { mailId } : {}),
+  });
   return { code: 0, board, mailed, line: `blocked ${cellId} on ${on} — back on the ${board} board · now run \`eln work next\`` };
 }

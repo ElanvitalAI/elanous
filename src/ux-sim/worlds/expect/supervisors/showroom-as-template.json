@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SHOWROOM-AS-TEMPLATE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SHOWROOM-AS-TEMPLATE",
+      "reason": "Showroom multi-model consensus runs via declarative branches->join->cap:llm-judge template with 0 new kinds and 0 nodes/showroom execution paths"
+    }
+  }
+}

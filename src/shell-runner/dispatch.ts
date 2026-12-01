@@ -56,6 +56,7 @@ export interface RunShellOpts {
    *  default is synthesized (cwd = req.cwd or process.cwd()). */
   ctx?: RunCtx;
   ownerSessionId?: string;
+  capsuleOwnsBackground?: boolean;
 }
 
 const handleOwners = new WeakMap<ShellHandle, string>();
@@ -98,7 +99,7 @@ export function runShell(
   const normalizedReq: ShellRequest = { ...req, mode: effectiveMode };
   const handle = engine.run(normalizedReq, ctx);
   if (opts.ownerSessionId) handleOwners.set(handle, opts.ownerSessionId);
-  deps.registry.register(handle);
+  deps.registry.register(handle, { capsuleOwnsBackground: opts.capsuleOwnsBackground });
   try { deps.attachSurface?.(handle, normalizedReq); } catch { /* isolate */ }
   return handle;
 }

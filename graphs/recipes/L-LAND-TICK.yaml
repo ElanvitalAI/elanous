@@ -7,21 +7,22 @@ signals:
   - { source: top-blocker, match: "land-dead" }
   - { source: top-blocker, match: "land-stale" }
   - { source: anomaly, match: "land-stale" }
-words: ["착지", "그래프", "틱", "land graph"]
+  - { source: log, match: "single-flight" }
+  - { source: log, match: "orphan" }
+words: ["착지", "그래프", "틱", "land graph", "고아 틱", "착지 정지"]
 check:
   - "eln land graph status"
   - "eln pulse throughput"
 device:
   state: present
-  name: "throughput-controller L-LAND-TICK (다음 행동 (d) 틱 ⊕ 알람)"
+  name: "throughput-controller L-LAND-TICK (다음 행동 (d) 틱 ⊕ 알람) ⊕ 시간 넘긴 cmd 노드 = 프로세스 그룹째 정지 ⊕ 같은 그래프 single-flight (LOOP-TICK-ORPHANS)"
   evidence: "src/loops/throughput-controller.ts"
 manual:
-  - "eln land graph status 로 마지막 틱·모드 확인 → 한 틱 수동"
-  - "모든 PR 이 같은 사유로 거절되면 PR 이 아니라 도구를 고친다(L-INFRA-REFUSAL)"
+  - "eln land graph status 로 마지막 틱·모드 확인 → 한 틱 수동 · 모든 PR 이 같은 사유로 거절되면 도구를 고친다(L-INFRA-REFUSAL)"
 owner: "TRAIN-MANAGER"
 lesson: "한 틱 안 모든 PR 의 같은 거절 = 도구 결함 — PR 카드 대신 도구 한 장"
 source:
   date: "2026-11-26"
-  refs: ["#40321", "11-26 python3.9 충돌 PR 45개 거절"]
+  refs: ["#40321", "11-26 python3.9 충돌 PR 45개 거절", "#41019", "#41024", "#41033"]
   absorbed: "docs/conductor/FEATURE-SHIP-ACCELERATION.md §1c 지렛대 표"
 related: [L-INFRA-REFUSAL]

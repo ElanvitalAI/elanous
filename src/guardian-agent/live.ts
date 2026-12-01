@@ -9,7 +9,7 @@ import { defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-sto
 import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView, type HandIn } from './body.js';
 import { LOCAL_HOSTS, probeHost, type HostProbe } from './hosts.js';
-import { auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from './reaper.js';
+import { auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
 
 /** Hosts the guardian sanitizes (HQ included — it is never a routing target, but its orphans are reaped too). */
 export const SANITIZE_HOSTS = [...LOCAL_HOSTS, 'mshq'] as const;

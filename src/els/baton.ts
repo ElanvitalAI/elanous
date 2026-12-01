@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { seatOfFolder } from '../seat/seat-identity.js';
+
 export interface ActingBaton {
   readonly owner: string;
   readonly acting: string;
@@ -153,3 +155,21 @@ export class BatonLease {
     this.auto = null;
   }
 }
+
+/** BATON-RETURN-NOT-TIED-TO-UPDATE-ALL (대표 12-01 10:2x «TC 가 OP 대행인데 왜 해소 안 되나»): 08:58 update-all handed OP → TC, then
+ *  died at the rail's 7 min cap before its giveBack, and the new OP restarted in place (same pid — the registration hook skipped
+ *  it as an old OP pid). TC kept the lease forever (missed deadline = auto-extend every minute). The return no longer depends
+ *  on the update-all process: the server returns the automatic lease as soon as it sees a live OP TUI on the desired build
+ *  that registered after the hand (a newer startedAt covers an exec-in-place restart). */
+export interface OpRowProbe { readonly kind: string; readonly alive: boolean; readonly seat?: string | null; readonly workdir?: string | null; readonly startedAt?: number; readonly build?: { readonly sha: string; readonly source: string } | null }
+export function opBackOnDesired(rows: readonly OpRowProbe[], desired: string | undefined | null, handedAt: number): boolean {
+  if (!desired || !/^[a-f0-9]{40}$/i.test(desired)) return false;
+  // A TUI that booted without a registered seat (12-01: the new OP never ran `els seat set OP`) is named by its seats/OP folder.
+  return rows.some(row => row.kind === 'tui' && row.alive && (row.seat === 'OP' || (!row.seat && seatOfFolder(row.workdir ?? '') === 'OP'))
+    && row.build?.source === 'installed'
+    && row.build.sha.toLowerCase() === desired.toLowerCase() && typeof row.startedAt === 'number' && row.startedAt > handedAt);
+}
+
+/** The missed-return incident: open from the first missed deadline until the lease returns (owner from the liaison map —
+ *  graphs/policies/liaison-map.yaml events.baton-return-missed). */
+export const BATON_RETURN_MISSED_KEY = 'els-baton-return-missed:OP';

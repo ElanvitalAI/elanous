@@ -31,3 +31,14 @@ scenarios:
   - { id: LA3S-AGENTS, module: src/ux-sim/sim-world/graph/loop-agent-v3-smart.ts }
   - { id: GRAPH-WHEN-IF-ELSE, module: src/ux-sim/sim-world/graph/graph-when-if-else.ts }
   - { id: GRAPH-PR-TRIAGE, module: src/ux-sim/sim-world/graph/graph-pr-triage.ts }
+  # GRAPH-STABILITY-GATE (0.4.3 P0) — runner semantic conformance bundle (8 axes · seeds 1-5 × legacy+graph)
+  - { id: GRAPH-STAB-EDGES-MAP, module: src/ux-sim/sim-world/graph/graph-stability-gate.ts }
+  - { id: GRAPH-STAB-FANOUT-RETRY, module: src/ux-sim/sim-world/graph/graph-stability-gate.ts }
+  - { id: GRAPH-STAB-RESUME-CAPS, module: src/ux-sim/sim-world/graph/graph-stability-gate.ts }
+  - { id: GRAPH-STAB-SUPERVISE-TRIGGER, module: src/ux-sim/sim-world/graph/graph-stability-gate.ts }
+  - { id: GRAPH-LLM-JUDGE-PROVIDERS, module: src/ux-sim/sim-world/graph/graph-llm-judge-providers.ts }
+  - { id: TRIGGER-MCP, module: src/ux-sim/sim-world/graph/trigger-mcp.ts }
+  # GRAPH-MAP-GENERAL (0.4.2) — wf iteration → graph map · call:/dynamic-list map · max_parallel 1 sequential (seeds 1-5 × legacy+graph)
+  - { id: GRAPH-MAP-WF-ITERATION, module: src/ux-sim/sim-world/graph/graph-map-general.ts }
+  - { id: GRAPH-MAP-CALL-DYNAMIC, module: src/ux-sim/sim-world/graph/graph-map-general.ts }
+  - { id: GRAPH-MAP-FAIL, module: src/ux-sim/sim-world/graph/graph-map-general.ts }

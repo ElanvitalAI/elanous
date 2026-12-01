@@ -5,6 +5,7 @@
 // A source that fails is named in `sourceErrors`; the nodes that depend on it skip (fail closed — an unreadable receipts
 // dir must never look like «no receipts»).
 
+import { scanRecentPregateReceipts } from '../../kit/receipt/index.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -172,6 +173,7 @@ export function parseChecklist(body: unknown): { version: string; cells: CellVie
       ...(typeof i.priority === 'string' ? { priority: i.priority } : {}), updatedAt: String(i.updatedAt ?? ''),
       ...(typeof i.dispatchKind === 'string' && i.dispatchKind ? { dispatchKind: i.dispatchKind } : {}),
       ...(typeof i.evidence === 'string' && i.evidence.trim() ? { evidenceHead: i.evidence.trim().split('\n')[0]!.slice(0, 120) } : {}),
+      ...(i.reserve === true ? { reserve: true as const } : {}),
       ...(typeof i.updatedBy === 'string' && i.updatedBy ? { updatedBy: i.updatedBy } : {}),
       ...(i.writer && typeof (i.writer as { seat?: unknown }).seat === 'string' && typeof (i.writer as { at?: unknown }).at === 'string'
         ? { writer: { seat: (i.writer as { seat: string }).seat, at: (i.writer as { at: string }).at } } : {}),
@@ -202,17 +204,10 @@ export function parseMerged(body: unknown): MergedView[] {
 
 const RECEIPT_DIR = /^(\d+)-([0-9a-f]{12})-([\w.-]+)$/;
 export function readReceipts(dir: string, nowMs: number): ReceiptView[] {
-  return readdirSync(dir).flatMap((name) => {
-    const m = RECEIPT_DIR.exec(name);
-    if (!m) return [];
-    const path = join(dir, name, 'receipt.json');
-    try {
-      const st = statSync(path);
-      if (nowMs - st.mtimeMs > RECENT_MS) return [];
-      const status = String((json(readFileSync(path, 'utf8')) as { status?: unknown }).status ?? 'unknown');
-      return [{ pr: Number(m[1]), head12: m[2]!, host: m[3]!, status, atMs: st.mtimeMs }];
-    } catch { return [{ pr: Number(m[1]), head12: m[2]!, host: m[3]!, status: 'unreadable', atMs: 0 }]; }
-  });
+  statSync(dir); // preserve throw on missing/unreadable directory
+  return scanRecentPregateReceipts(dir, { nowMs, maxAgeMs: RECENT_MS, includeUnreadable: true })
+    .filter((r) => RECEIPT_DIR.test(r.name))
+    .map((r) => ({ pr: r.pr, head12: r.head12, host: r.host, status: r.status, atMs: r.atMs }));
 }
 
 const VERDICT_FILE = /^(jud|judb|hold)-(\d+)-([0-9a-f]{12})[^/]*\.json$/;
@@ -285,7 +280,7 @@ export interface SnapshotSources {
 /**
  * STEWARD-READY-LANES — the board's green-triage lanes, read the way `eln release checklist green-triage` reads them
  * (local `git log origin/main` squash subjects ⊕ the pregate GREEN lane dirs · no network). One reader for the space
- * steward snapshot, `eln work next` and hand-steward: lane a «merged ⊕ receipt» is JUD's (cell-wait 'awaiting-judge'),
+ * steward snapshot, `eln work next` and dsp: lane a «merged ⊕ receipt» is JUD's (cell-wait 'awaiting-judge'),
  * lane b «merged, no receipt» is one hand's for the policy pack's stall_min (unreadable pack → the plain lease).
  */
 export function liveCellLanes(version: string, items: readonly unknown[], opts: { receiptsDir?: string; triage?: GreenTriageSources } = {}): CellLanes {
@@ -330,7 +325,7 @@ export function parseButlerJudgeCells(body: unknown, nowMs: number, maxAgeMinute
  * STEWARD-HQ 11-28 (CEO «왜 낮은가»): the board read had no `--version`, so the child `eln` stripped ITS package version —
  * the installed 0.3.38 — while `release.graph.version` said 0.3.39. 22:10Z: 262 cells of the published 0.3.38 board
  * (yellow 4, all P2) → backlog 0 → «idle 6 · no backlog 6» and steward-live 0, next to 73 yellow P0/P1 on 0.3.39.
- * One board version for every «current» reader (`eln work next` · hand pool · hand-steward): {@link activeBoardVersion}.
+ * One board version for every «current» reader (`eln work next` · hand pool · dsp): {@link activeBoardVersion}.
  */
 export function checklistStatusArgs(version: string): string[] {
   return ['release', 'checklist', 'status', '--version', version, '--json'];

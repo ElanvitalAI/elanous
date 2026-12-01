@@ -124,6 +124,8 @@ export function registerReleaseChecklistSetCommand(program: Command): void {
     .option('--ceo-date <date>', '대표 손 날짜 YYYY-MM-DD')
     .option('--accelerator', '가속 등급 부여')
     .option('--no-accelerator', '가속 등급 해제(기본은 없음)')
+    .option('--reserve', '예비 칸 표시 — 로스터 칸이 없을 때만 `work next` 가 준다')
+    .option('--no-reserve', '예비 표시 해제(근거 «[예비 …]» 는 따로 지워야 한다 — 옛 표시 대체 읽기)')
     .option('--ref <path...>', '근거 문서 더하기 — 저장소 상대 경로[#절] (반복 가능 · 중복 제거)')
     // 11-26 22:4x: the light leaf lacked the full CLI's --body/--done/--source — `set <id> --done …` (the OP planner's
     // (w) action) failed «unknown option '--done'» on the installed build. Same three options as release-cli.ts.
@@ -149,6 +151,7 @@ export function registerReleaseChecklistSetCommand(program: Command): void {
           ceoMinutes?: string;
           ceoDate?: string;
           accelerator?: boolean;
+          reserve?: boolean;
         },
         cmd: Command,
       ) => {
@@ -169,6 +172,7 @@ export function registerReleaseChecklistSetCommand(program: Command): void {
           opts.ceoMinutes === undefined &&
           opts.ceoDate === undefined &&
           opts.accelerator === undefined &&
+          opts.reserve === undefined &&
           opts.ref === undefined &&
           opts.body === undefined &&
           opts.done === undefined &&
@@ -176,7 +180,7 @@ export function registerReleaseChecklistSetCommand(program: Command): void {
         )
           throw new CliUserError(
             '갱신할 칸을 지정하라',
-            '--ref · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --body · --done · --source 중 하나',
+            '--ref · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --reserve · --no-reserve · --body · --done · --source 중 하나',
           );
         // #134310 ① ⊕ CEO 11-23 relaxation ⊕ JUD-GREEN-CREDENTIAL: the server-confirmed seat is preferred; when els cannot
         // confirm one, the seat's normal identity (ELANOUS_TRACK · ELANOUS_SEAT · seats/<SEAT> cwd) writes. Hardening = SMARTSEC FU.
@@ -189,16 +193,20 @@ export function registerReleaseChecklistSetCommand(program: Command): void {
             'JUD-* · REVIEW-* · OP — 판정자만 green 전환 가능',
           );
         }
-        // ELN-OP-CROWN-MEMORY — an owner handoff that contradicts an active CEO directive card is refused before any write.
+        // ELN-OP-CROWN-MEMORY · MEMORY-DIRECTIVE-LATEST-WINS — owner handoff checks active CEO directive cards (latest wins; conflict surfaced).
         if (opts.owner !== undefined && opts.owner.trim()) {
-          const { liveDirectiveRefusal } = await import('../kit/crown-directive/index.js');
+          const { liveDirectiveCheck } = await import('../kit/crown-directive/index.js');
           const { elanousStateRoot } = await import('../autopilot/state-paths.js');
           const { resolveSeatStateRoot } = await import('../loops/msg-wake.js');
           for (const id of ids) {
-            const refusal = liveDirectiveRefusal({ seat: opts.owner.trim(), cellId: id, action: 'handoff' }, { stateRoot: elanousStateRoot(), seatState: resolveSeatStateRoot() });
-            if (refusal) {
+            const check = liveDirectiveCheck({ seat: opts.owner.trim(), cellId: id, action: 'handoff' }, { stateRoot: elanousStateRoot(), seatState: resolveSeatStateRoot() });
+            if (check.refusal) {
               debug.log('release.checklist', 'owner-directive-refusal', { version, id, owner: opts.owner.trim() });
-              throw new CliUserError(`checklist set --owner: ${refusal}`, '다른 자리로 · 지시 만료(또는 새 지시) 뒤 다시');
+              throw new CliUserError(`checklist set --owner: ${check.refusal}`, '다른 자리로 · 지시 만료(또는 새 지시) 뒤 다시');
+            }
+            if (check.conflictLine) {
+              debug.log('release.checklist', 'owner-directive-conflict', { version, id, owner: opts.owner.trim(), conflict: check.conflictLine });
+              console.error(check.conflictLine);
             }
           }
         }
@@ -225,6 +233,7 @@ export function registerReleaseChecklistSetCommand(program: Command): void {
             ...(opts.ceoMinutes !== undefined ? { ceoMinutes: ceoMinutes(opts.ceoMinutes) } : {}),
             ...(opts.ceoDate !== undefined ? { ceoDate: opts.ceoDate } : {}),
             ...(opts.accelerator !== undefined ? { accelerator: opts.accelerator ? true : null } : {}),
+            ...(opts.reserve !== undefined ? { reserve: opts.reserve ? true : null } : {}),
             ...(opts.body !== undefined ? { body: opts.body.trim() ? opts.body : null } : {}),
             ...(opts.done !== undefined ? { doneCriterion: opts.done.trim() ? opts.done : null } : {}),
             ...(opts.source !== undefined ? { source: opts.source.trim() ? opts.source : null } : {}),

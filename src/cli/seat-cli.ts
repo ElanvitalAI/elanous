@@ -491,6 +491,40 @@ export function registerSeatBootCommands(command: Command, options: { home?: () 
       const { handPoolTick } = await import('../kit/hand-pool-scale/node.js');
       console.log(JSON.stringify(await handPoolTick(flags.apply ? 'live' : 'manual')));
     });
+  // HAND-MODEL-ENFORCE (P0 accelerator · 대표 12-01) — 수호자 틱의 손 탭 모델 준수 스윕.
+  // els 등록부(panes ls) 모델을 공급 계획(llm/hands.yaml)과 대조해 어긋난 eln 탭의 지시문을 다시 쓴다
+  // (전환 = 손 TUI 의 다음 턴 경계 적용 · 영수 원장 seat-model/enforce-receipts.jsonl) — claude/비-eln/30분+ 장기 턴/pick 없음은 OP 카드.
+  command.command('model-enforce').description('Model-compliance sweep for running hand tabs (HAND-MODEL-ENFORCE): panes model vs the supply plan (llm/hands.yaml) — a mismatched eln tab switches at its next turn boundary (seat-model directive rewrite + receipt ledger) · claude/other runtime/long-turn/no-pick → OP card · readback «정책 밖 모델 탭 n» (guardian KPI out_of_policy_model_tabs)')
+    .option('--dry', 'verdicts + receipts only — the directive and the ledger stay untouched')
+    .option('--json', 'print as JSON (verdicts ⊕ receipts ⊕ KPI)')
+    .action(async (flags: { dry?: boolean; json?: boolean }) => {
+      const { enforceHandModelPolicy, handModelTabRowFromPane } = await import('../seat/hand-model-enforce.js');
+      const { federationListing } = await import('./els-cli.js');
+      const { usedShareFromSnapshot } = await import('../seat/model-by-difficulty.js');
+      const { llmUsageCachePath, parseLlmUsageSnapshot } = await import('../statusline/sources/llm-usage.js');
+      const { llmPackView } = await import('../kit/resource-facts/llm-pack.js');
+      const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+      const root = effectiveInstanceRoot();
+      const listed = await federationListing();
+      const rows = (listed?.panes ?? [])
+        .map(pane => handModelTabRowFromPane(pane, root))
+        .filter((row): row is NonNullable<ReturnType<typeof handModelTabRowFromPane>> => row !== null);
+      const snap = parseLlmUsageSnapshot(readFileSync(llmUsageCachePath(), 'utf8'));
+      const claudeHands = llmPackView('claude-hands') as { claude_code?: { launch?: { model?: string } } };
+      const out = enforceHandModelPolicy(rows, {
+        root,
+        usedShare: (provider) => usedShareFromSnapshot(snap, provider),
+        claudeLaunchModel: claudeHands?.claude_code?.launch?.model ?? 'opus',
+        opSeat: 'OP',
+        now: new Date(),
+        dry: flags.dry === true,
+      });
+      if (flags.json) {
+        console.log(JSON.stringify({ outOfPolicy: out.outOfPolicy, verdicts: out.verdicts, receipts: out.receipts }, null, 2));
+      } else {
+        for (const line of out.lines) console.log(line);
+      }
+    });
   // SPACE-LEAD-HUMAN (대표 11-25 [A②]) — which spaces a person leads (config federation.humanLead · default off).
   command.command('lead').description('Space leads: which spaces a person leads (✋ go to their Telegram/PWA card · 60 min escalation) · switch: eln config set federation.humanLead.enabled true')
     .option('--json', 'print as JSON')

@@ -468,6 +468,14 @@ export function simOutboundAllowed(boundary: SimOutboundBoundary, allowlist: rea
   return boundary === 'llm' && allowlist.includes('llm');
 }
 
+export function computeLlmRecordingKey(nodeId: string, messages: readonly LLMMessage[], opts?: LLMOpts): string {
+  return recordingKey(nodeId, messages, opts);
+}
+
+export function computeLlmCassetteContentId(key: string, events: readonly LLMStreamEvent[]): string {
+  return cassetteContentId(key, events);
+}
+
 function recordingKey(nodeId: string, messages: readonly LLMMessage[], opts?: LLMOpts): string {
   // Do not put prompts, credentials, or raw user content in the cassette key.
   // Its one-way digest lets the world find an exact replay without storing the

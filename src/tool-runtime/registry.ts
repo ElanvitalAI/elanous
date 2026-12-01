@@ -4,12 +4,12 @@
 // consults nativeToolCatalog for alias resolution so LLM aliases
 // (PtyShellStart, pty_shell_start) all route to the same runtime.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { debug } from '../debug/log.js';
 import { findNativeTool } from '../native-tool-catalog.js';
 import { runVerifier, isVerifierDisabled } from '../verifier/hook.js';
-import { isGuardianEnabled, runGuardian, summarizeArgs } from '../guardian/check.js';
+import { isGuardianEnabled, runGuardian, summarizeArgs, type GuardianContext } from '../kit/guard/index.js';
 import { recordIntentMiss } from '../tool-hints/intent-miss.js';
-import type { GuardianContext } from '../guardian/types.js';
 import type { VerifierContext } from '../verifier/types.js';
 import type { ToolRuntime, ToolRuntimeContext, ToolRunResult, ToolSurface } from './types.js';
 
@@ -120,9 +120,12 @@ export async function dispatchToolByName(
   //
   // ⛔ 인자를 싣지 않는다 — 비밀이 섞이고 payload 가 커진다. 「누가·어디서·얼마나」만 센다.
   // ⛔ fail-open: 관측 실패가 툴 실행을 «막지 않는다».
-  try {
-    debug.log('tool-runtime.dispatch', 'invoked', { tool: rt.id, requested: name, surface: ctx.surface });
-  } catch { /* fail-open */ }
+  // A call that already entered through a scoped door (dispatchThroughToolDoor) was counted there — once per call.
+  if (!consumeDoorAudit(name)) {
+    try {
+      debug.log('tool-runtime.dispatch', 'invoked', { tool: rt.id, requested: name, surface: ctx.surface });
+    } catch { /* fail-open */ }
+  }
   const result = await rt.run(args as never, ctx);
   const entry = findNativeTool(name);
   if (!entry?.verifier || isVerifierDisabled(entry.id)) {
@@ -191,4 +194,50 @@ export function _unregisterToolRuntimeForTest(id: string): ToolRuntime | undefin
 /** Test-only — wipe the registry between specs. */
 export function _resetToolRuntimeRegistryForTest(): void {
   registry.clear();
+}
+
+// ── DISPATCH-REGISTRY-ONE (WORKER-UNIFY §6-5) — a surface's own tool table enters through this registry ──
+//
+// S: the Next TUI REPL kept its own `name → closure` map (repl/index.ts) and called it directly, so its RunShell · Agent ·
+//    ElsControl calls never reached the one place that counts tool calls above — «안 쓴다» and «못 쓴다» could not be told
+//    apart for exactly the seat surface. Its closures carry per-session state (approvers · turn signal · coordinator filter)
+//    that a global runtime cannot hold, so the table stays the surface's — only the DOOR is shared.
+// A: `dispatchThroughToolDoor` is that door: one `tool-runtime.dispatch invoked` line per call (scope · route · surface),
+//    then the table entry or the surface's fallback. A door call that reaches `dispatchToolByName` (a closure that delegates
+//    to a registered runtime, e.g. ElsControl) is not counted twice; a nested call under another name (Agent's child tools)
+//    is its own call and is counted.
+
+const doorAudit = new AsyncLocalStorage<{ name: string; consumed: boolean }>();
+
+function consumeDoorAudit(name: string): boolean {
+  const store = doorAudit.getStore();
+  if (!store || store.consumed || store.name !== name) return false;
+  store.consumed = true;
+  return true;
+}
+
+export type ToolDoorHandler = (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+
+export interface ToolDoorCall {
+  /** The surface that owns the table (e.g. `repl`). */
+  readonly scope: string;
+  readonly surface: ToolSurface | string;
+  readonly table: ReadonlyMap<string, ToolDoorHandler>;
+  readonly name: string;
+  readonly args: Record<string, unknown>;
+  readonly signal?: AbortSignal;
+  /** Names the table does not hold (session runtime · message tools · plugins). Absent → `{ error }` value. */
+  readonly fallback?: () => Promise<unknown>;
+}
+
+/** Dispatch one call of a surface-owned tool table through the registry door (audit line first, fail-open). */
+export async function dispatchThroughToolDoor(call: ToolDoorCall): Promise<unknown> {
+  const handler = call.table.get(call.name);
+  const route = handler ? 'table' : call.fallback ? 'fallback' : 'missing';
+  try {
+    debug.log('tool-runtime.dispatch', 'invoked', { tool: call.name, requested: call.name, surface: call.surface, scope: call.scope, route });
+  } catch { /* fail-open */ }
+  if (route === 'missing') return { error: `No tool '${call.name}' in ${call.scope}` };
+  return doorAudit.run({ name: call.name, consumed: false }, () =>
+    handler ? handler(call.args, call.signal) : call.fallback!());
 }

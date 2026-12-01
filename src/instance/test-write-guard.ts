@@ -23,6 +23,8 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 export function testProcessSignal(env: NodeJS.ProcessEnv = process.env, main: string | undefined = bunMain()): string | null {
   if (env.NODE_ENV === 'test') return 'NODE_ENV=test';
   if (env.ELANOUS_TEST_HOME?.trim()) return 'ELANOUS_TEST_HOME';
+  if (env.ELANOUS_SIM_UNIVERSE === '1') return 'ELANOUS_SIM_UNIVERSE=1';
+  if (env.ELANOUS_UX_SIM_RUN_ID?.trim()) return 'ELANOUS_UX_SIM_RUN_ID';
   if (main && TEST_FILE.test(main)) return 'Bun.main=test-file';
   return null;
 }

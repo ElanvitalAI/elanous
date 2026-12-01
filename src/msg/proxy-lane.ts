@@ -18,20 +18,21 @@
  *          (pure, literal tests) · 수복과 인계 = nothing is dropped: batched → a digest mail (all bodies) · a failed digest
  *          append keeps the post as immediate mail · duplicate → the original is already mail/queued.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { divertedFile, pendingDiverted, takeDiverted, type DivertedEntry } from './diverted-mail.js';
+import { importanceBatches, importanceBodyHash, importanceDedupeKey, importanceVerdict } from '../kit/mail-importance/index.js';
 
 /** Seats that act as the CEO's proxy (their posts are coach notes unless they ride the lane). */
 export const PROXY_SEATS: readonly string[] = ['CLAUDE-OP'];
-/** Canonical kinds that ride the proxy lane as real mail. */
-export const PROXY_LANE_KINDS: readonly string[] = ['request', 'decision', 'info', 'consult', 'question', 'alert'];
+/** Canonical kinds that ride the proxy lane as real mail (MAIL-CLAUDE-OP-NOT-COACH: coord and goal never demote to coach-note). */
+export const PROXY_LANE_KINDS: readonly string[] = ['request', 'decision', 'info', 'consult', 'question', 'alert', 'coord', 'goal'];
 /** The structured ref the gate stamps on a lane post (the receiver routes on it ⊕ the sender seat). */
 export const PROXY_LANE_REF = 'lane:proxy';
 /** Kinds that always reach the receiver at once (a turn) — whatever their priority. */
-export const PROXY_LANE_IMMEDIATE_KINDS: readonly string[] = ['request', 'decision', 'alert', 'question', 'consult'];
+export const PROXY_LANE_IMMEDIATE_KINDS: readonly string[] = ['request', 'decision', 'alert', 'question', 'consult', 'coord', 'goal'];
 /** The ref a proxy digest mail row carries (passive: rides the receiver's next turn, never opens one). */
 export const PROXY_DIGEST_REF = 'digest:proxy';
 /** The same body to the same receiver inside this window is a duplicate. */
@@ -57,37 +58,27 @@ export type ProxyLaneVerdict =
   | { readonly verdict: 'batched' }
   | { readonly verdict: 'duplicate'; readonly firstAt: number };
 
-export function proxyBodyHash(body: string): string {
-  return createHash('sha256').update(body.replace(/\s+/gu, ' ').trim()).digest('hex').slice(0, 16);
-}
+export function proxyBodyHash(body: string): string { return importanceBodyHash(body); }
 
 /**
  * The dedupe key of a post: an explicit identity ref the sender declared (`dedupKey:` / `causeRef:`) — the same incident
- * re-posted in other words is still one — else the normalised body.
+ * re-posted in other words is still one — else the normalised body. (MAIL-CAPS-IMPORTANCE: the shared kit's key.)
  */
-export function proxyDedupeKey(body: string, refs?: readonly string[] | null): string {
-  const key = (refs ?? []).find((r) => /^(?:dedupKey|causeRef):\S/i.test(r));
-  return key ? `ref:${createHash('sha256').update(key.trim().toLowerCase()).digest('hex').slice(0, 16)}` : proxyBodyHash(body);
-}
+export function proxyDedupeKey(body: string, refs?: readonly string[] | null): string { return importanceDedupeKey(body, refs); }
 
 /**
  * Importance, not a count: batched = kind info at normal priority (not an answer to the receiver's ask) · everything else
  * on the lane is immediate. `priority` is the ledger scale (urgent 2 · p0 1 · normal 0/absent).
  */
 export function proxyLaneBatches(post: { readonly kind: string | null | undefined; readonly priority?: number | null; readonly answer?: boolean }): boolean {
-  if (post.answer === true) return false;
-  if (typeof post.priority === 'number' && post.priority >= 1) return false;
-  const kind = (post.kind ?? '').trim().toLowerCase();
-  if (PROXY_LANE_IMMEDIATE_KINDS.includes(kind)) return false;
-  return kind === 'info';
+  // MAIL-CAPS-IMPORTANCE: the one rule (graphs/policies/mail-importance.yaml) every count-capped door now reads.
+  return importanceBatches(post);
 }
 
 /** The lane decision from this receiver's lane history: only a duplicate is refused — no count ever folds a post. */
 export function proxyLaneVerdict(history: readonly ProxyLaneEntry[], post: { readonly hash: string; readonly batch: boolean }, nowMs: number): ProxyLaneVerdict {
   // An entry stamped later than `nowMs` (a concurrent poster whose clock read came after ours) still counts.
-  const dup = history.find((e) => e.hash === post.hash && nowMs - e.at < PROXY_LANE_DEDUPE_MS);
-  if (dup) return { verdict: 'duplicate', firstAt: dup.at };
-  return post.batch ? { verdict: 'batched' } : { verdict: 'immediate' };
+  return importanceVerdict(history, post, nowMs, PROXY_LANE_DEDUPE_MS);
 }
 
 export function proxyLaneLine(to: string, v: ProxyLaneVerdict, queued = 1): string {

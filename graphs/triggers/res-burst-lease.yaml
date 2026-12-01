@@ -17,13 +17,18 @@ loop:
     Absorbed res-ready-pool (LOOP-AUDIT-APPLY 11-26 · it ran the same ready steps): when no lease is due, a burst host never
     verified or verified > 7 days ago is made ready, one host per run (pool_* nodes: start → sanitize → rail catch-up →
     auth → light pregate → mark ready → stop; any failure marks the host failed and stops it).
-    Owner = OP (resource-supervision: RES absorbed into OP · org map).
-  owner: OP
+    Owner = GUARDIAN (liaison-map R&R: 자원·호스트·슬롯 A = GUARDIAN · LEASE-ACTIVATION-STUCK 12-01 — exception cards go to the
+    loop that answers for capacity, OP is its L0).
+    LEASE-ACTIVATION-STUCK (12-01 14:58): `when:` made this an EDGE trigger (fire only on false → true). Ghost leases kept
+    lease-due true since 11-26, so new requests (two burst hosts · 05:36Z) never fired a run. `predicate:` fires on a new KEY —
+    every change of the due set (a new request · a drain step) is a new key.
+  owner: GUARDIAN
   absorbs: [res-ready-pool]
   trigger:
     condition:
-      when:
-        any:
+      predicate:
+        kind: any
+        of:
           - { kind: res, check: lease-due }
           - { kind: res, check: ready-stale, max_age_days: 7 }
       cooldown_min: 0

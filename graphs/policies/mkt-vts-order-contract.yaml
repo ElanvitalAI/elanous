@@ -1,0 +1,22 @@
+# MKT-VTS-ORDER-CONTRACT (0.4.13 P2) — KIS paper-trading (VTS) order contract policy.
+# Fail-closed until an official decision ID opens the contract; accepts cred:kis-vts.* only (0 real-secret sharing).
+version: 1
+contract_id: 'kis-vts.order@1'
+open_decision_id: null
+decision_id_pattern: '^DEC-[A-Z0-9_-]{3,40}$'
+allowed_credential_prefix: 'cred:kis-vts.'
+required_credentials:
+  - 'cred:kis-vts.app_key'
+  - 'cred:kis-vts.app_secret'
+  - 'cred:kis-vts.account_no'
+forbidden_credential_prefixes:
+  - 'cred:kis.'
+  - 'cred:kis-real.'
+  - 'cred:kis-live.'
+allowed_host: 'openapivts.koreainvestment.com:29443'
+forbidden_hosts:
+  - 'openapi.koreainvestment.com:9443'
+  - 'openapi.koreainvestment.com'
+tr_ids:
+  buy: 'VTTC0802U'
+  sell: 'VTTC0801U'

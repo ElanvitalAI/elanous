@@ -1,0 +1,12 @@
+schema: 1
+policyId: runshell-script-remote-fanout
+cellId: RUNSHELL-SCRIPT-REMOTE-FANOUT
+maxConcurrency: 4
+defaultTimeoutMs: 30000
+connectTimeoutSeconds: 10
+maxScriptBytes: 65536
+maxOutputBytesPerHost: 32768
+requireRegisteredHost: true
+requirePinnedSshTransport: true
+rejectDirtyRegistry: true
+deduplicateTargets: true

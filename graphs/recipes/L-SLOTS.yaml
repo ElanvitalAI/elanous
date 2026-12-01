@@ -5,21 +5,22 @@ title: "착지 슬롯 천장 — 준비는 넘치는데 슬롯이 모자람"
 signals:
   - { source: pulse, match: "land-slots" }
   - { source: top-blocker, match: "land-slots" }
-words: ["슬롯", "slots", "천장"]
+  - { source: ledger, match: "stage-slots cap 1" }
+  - { source: log, match: "stage-slots" }
+words: ["슬롯", "slots", "천장", "슬롯 1", "바닥", "floor"]
 check:
   - "eln pulse throughput"
   - "eln land graph status"
 device:
   state: present
-  name: "kit/stage-slots (압력 → 착지 슬롯 · 수호자)"
+  name: "kit/stage-slots (압력 → 착지 슬롯 · 수호자 · 신호 끊김 = 마지막 값 유지 · 시간 목표가 단계 결정 · STAGE-SLOTS-AUTO)"
   evidence: "src/kit/stage-slots/index.ts"
 manual:
-  - "eln config set land.graph.slots <n+1> — 같은 파일 PR 은 겹침 가드가 여전히 한 틱 하나"
+  - "stage-slots.json 의 cap·why 를 보고 그래도 모자라면 eln config set land.graph.slots <n+1> (같은 파일 PR 은 겹침 가드가 한 틱 하나)"
 owner: "GUARDIAN (OP 손잡이)"
-lesson: "슬롯은 고정 숫자가 아니라 대기·경합·호스트 여유로 접는 값"
+lesson: "슬롯은 대기·경합·호스트 여유로 접는 값 — 신호가 끊기면 바닥이 아니라 마지막 값 유지"
 source:
   date: "2026-11-29"
-  refs: ["#40321", "STAGE-SLOTS-BY-PRESSURE"]
+  refs: ["#40321", "STAGE-SLOTS-BY-PRESSURE", "#41001 (흡수 L-SLOT-FLOOR-PINNED)"]
   crown: "11-29 21:1x «각 단계 부하에 따라 조절»"
   absorbed: "docs/conductor/FEATURE-SHIP-ACCELERATION.md §1c 지렛대 표"
-related: [L-SLOT-FLOOR-PINNED]

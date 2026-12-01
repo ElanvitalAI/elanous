@@ -1,20 +1,20 @@
 import { classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute } from '../kit/requirement-judge/index.js';
-import { loadSimEvidencePolicy, readSimSummaries, simEvidenceRunRoot, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
+import { readSimSummaries, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 // 판정 집사 — live I/O: the view from the real ledgers, the ports onto the real doors, the mail voice inbox, the configured LLM.
 // Every reader fails open into «unknown» (never «0»): an unknown PR fact keeps the cell unsigned, it never signs it.
 import { spawnSync } from 'node:child_process';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { homedir } from 'node:os';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadRestrictionSnapshot, type RestrictionSnapshot } from '../kit/restriction-policy/restrictions.js';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
-import { carryProofAt, landedIn, ownChangeLines, prDelta } from '../kit/smart-merge/delta.js';
-import { runNamedScene } from '../kit/requirement-judge/sim-run.js';
+import { carryProofAt, landedIn, ownChangeLines, prDelta, receiptDeltaFacts } from '../kit/smart-merge/delta.js';
+import { loadJudgeStandards, receiptValidity } from '../kit/judge-standards/index.js';
 import { readReleaseGraphVersion, resolveCurrentVersion } from '../ops-dashboard/current-version.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { expireDue, readHolds } from '../hold-ledger/hold-ledger.js';
+import { addHold, expireDue, isSecurityHold, liftHold, readHolds } from '../hold-ledger/hold-ledger.js';
 import { appendOnce, loadFederationLadder, openHands } from '../msg/hand-raise-ladder.js';
 import { defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { addItem, appendEvidenceLine, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
@@ -39,7 +39,7 @@ export function liveContext(now: Date = new Date()): LiveContext {
   const target = butlerTarget({ hqRoot: join(homedir(), 'elanous-hq') });
   const version = target.version;
   const items = listChecklist(version).items;
-  const cells: CellIn[] = items.map(i => ({ id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy }));
+  const cells: CellIn[] = items.map(i => ({ id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.writer?.seat ? { writerSeat: i.writer.seat } : {}) }));
   const triage = readGreenTriageSources({ binding: () => undefined }); // merged only (the butler builds its own binding below)
   const lg = require('../land-graph/land-graph.js') as typeof import('../land-graph/land-graph.js');
   const landed = new Map<number, string>();
@@ -77,6 +77,14 @@ export function liveContext(now: Date = new Date()): LiveContext {
         ...(r.focusedBaseline ? { focusedBaseline: r.focusedBaseline } : {}), ...(r.reusedFrom ? { reusedFrom: r.reusedFrom } : {}) };
     },
     olderReceiptHead: (pr, head) => landDeps.olderReceiptHead(pr, head),
+    // RECEIPT-VALIDITY (judge-standards.yaml receipt_validity · 대표 12-01): «head 가 달라도 델타로 유효» — the refusal names the delta
+    // gate (own files' focused only) instead of a full re-gate. A valid delta here is already a reused receipt (land graph reuseByPatchId).
+    receiptDelta: (pr, oldHead, head) => {
+      const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+      if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
+      const v = receiptValidity({ receiptHead: oldHead, head, ...receiptDeltaFacts(g, oldHead, head) }, loadJudgeStandards());
+      return v.valid ? { valid: true, line: v.line } : { valid: false, line: v.line, rerunFocusedFor: v.rerunFocusedFor };
+    },
     security: (pr, head) => landDeps.security(pr, head),
     ...(landDeps.terra ? { terra: (pr: number, head: string) => landDeps.terra!(pr, head) } : {}),
   };
@@ -100,11 +108,48 @@ export function liveContext(now: Date = new Date()): LiveContext {
     sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion'>, attribution); },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts: (cell) => collectPrFacts(evidencePrRefs(cell.evidence ?? ''), collectorDeps),
-    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); return i ? { id: i.id, title: i.title, status: i.status, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}) } : null; },
+    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); return i ? { id: i.id, title: i.title, status: i.status, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(i.writer?.seat ? { writerSeat: i.writer.seat } : {}) } : null; },
     judgeCriterion: input => classifyBoardRequirements(input),
     decomposeCriterion: (cellId, criterion) => decomposeDoneCriterion(cellId, criterion),
     judgeModel: (() => { try { const r = judgeLlmRoute(); return r.ok ? `${r.provider}/${r.model}` : `unavailable: ${r.why}`; } catch (e) { return `unavailable: ${String(e).slice(0, 80)}`; } })(),
     expireHolds: (by, unlockFacts) => expireDue(stateRoot, { by, unlockFacts }),
+    // JUD-KINGDOM-LOOP-TAKEOVER: the veto = a «보안 HOLD» in the ONE hold ledger under the policy row (judge-standards.yaml veto) —
+    // added and, once the real defect is gone, lifted by the butler itself (hold-ledger mayChange: a propose-only agent's policy row).
+    // Release by a person = the OP card (`eln hold lift <H> --by OP`).
+    holdVeto: input => addHold(stateRoot, { ...input, by: BUTLER_SEAT }).id,
+    // COORDINATOR-RIGHTS-PROFILE: the shared rights profile (graphs/policies/agent-rights/coordinator.yaml) — argv exec · backup · ledger
+    profile: (require('../kit/agent-rights/live.js') as typeof import('../kit/agent-rights/live.js')).liveProfilePorts(stateRoot),
+    // JUDGE-BUTLER-RIGHTS (대표 12-01 10:3x): the declared rights' four ports (graphs/policies/judge-standards.yaml#rights · kit/agent-rights)
+    rights: {
+      record: (kind, subject, why, refs) => {
+        const at = new Date().toISOString();
+        memory.appendCase({ at, kind: 'rights', subject, why, refs: [...refs], decidedBy: BUTLER_SEAT, supervisedBy: 'OP', extra: { action: kind } });
+        return `case:rights:${at}`;
+      },
+      receipt: (msgId, state) => { try { store.recordReceipt({ messageId: msgId, recipient: BUTLER_SEAT, state, source: 'loop-agent' }); return true; } catch { return false; } },
+      mail: (to, body, kind) => post(`rights:${to}:${Bun.hash(body).toString(36)}`, to, body, kind),
+      eln: argv => {
+        const r = spawnElanousSync([...argv], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ELANOUS_TRACK: BUTLER_SEAT } });
+        return { ok: r.status === 0, out: `${String(r.stdout ?? '')}${String(r.stderr ?? '')}` };
+      },
+      evidence: cell => listChecklist(version).items.find(x => x.id === cell)?.evidence ?? '',
+      guard: (name, value) => {
+        if (name !== 'security-hold') return true; // an unknown guard denies (fail-closed)
+        const h = readHolds(stateRoot, new Date()).find(x => x.id === value.toUpperCase());
+        return !!h && isSecurityHold(h); // no such HOLD → not denied here (eln hold lift refuses it with «no HOLD»)
+      },
+    },
+    liftPolicyHold: (id, reason) => { liftHold(stateRoot, id, { by: BUTLER_SEAT, reason }); },
+    // JUD-KINGDOM-LOOP-TAKEOVER: an unreviewed security-4 cell → a security-only judgment request in the ONE review ledger (via judge ·
+    // landed head) — the review loop (REVIEW-LOOP) reviews it with a reviewer of another model family than the author's.
+    requestSecurityReview: ({ pr, head, cell, scope }) => {
+      const { liveReviewIo } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
+      const { requestReview } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
+      const io = liveReviewIo(stateRoot);
+      if (!io) return null;
+      const r = requestReview(io, { pr, head, actor: BUTLER_SEAT, via: 'judge', reason: `judge-butler ${scope} ${cell}`, scope, cell });
+      return r.ok ? r.id : null;
+    },
     // JUDGE-SIM-RECEIPT: the sim world summaries under judging.yaml sim_evidence.roots (runIds bound «<pr>-<head12>…»)
     simSummaries: () => readSimSummaries(),
     // SIM-RECEIPT-CARRY: a receipt of an older head of the same PR stands for the landed head when the carry rule says so
@@ -121,33 +166,22 @@ export function liveContext(now: Date = new Date()): LiveContext {
     prSimSummaries: pr => prSimSummariesLive(pr, butlerHome(stateRoot), now),
     // JUDGE-MAIN-RED-NOT-BLOCKING ②: one «main 빨강» cell per scene on this release (merged when it exists)
     openMainRed: (red, fromCell) => openMainRedLive(version, red, fromCell),
-    // SUPERVISORS-EXECUTE-NOT-PROPOSE · SIM-RECEIPT-CARRY: the named scene, as judging.yaml sim_evidence.request.scene spells it
-    // (every seed · both engines · runIds <pr>-<head12>-s<seed>-<scene>) — only on a build that carries the landed PR
-    // (src/kit/requirement-judge/sim-run.ts · squash landings included · a sim of other code is no receipt).
-    runSimScene: (world, scene, pr, head) => {
-      const policy = loadSimEvidencePolicy();
-      const runRoot = simEvidenceRunRoot(policy);
-      const git = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
-      return runNamedScene({
-        policy, git, runRoot, buildSha: installedBuildSha(join(import.meta.dir, '..', '..')), exists: existsSync,
-        fetchHead: n => { git(['fetch', '-q', 'origin', `pull/${n}/head`]); },
-        // JUDGE-SCENE-RERUN-ON-BUILD: a seed that failed on an older build is set aside (never deleted) and run again on this one
-        read: path => { try { return readFileSync(path, 'utf8'); } catch { return null; } },
-        moveAside: (from, to) => { mkdirSync(dirname(to), { recursive: true }); renameSync(from, existsSync(to) ? `${to}.${Date.now()}` : to); },
-        write: (path, text) => { writeFileSync(path, text); },
-        // the child CLI with --test=<runRoot> writes <runRoot>/sim-world/<runId> — the first judging.yaml sim_evidence root (the
-        // explicit root: cwd = dirname(runRoot) is ~ on the installed box, no git tree above it · JUDGE-BUTLER-SELF-RUN-FIX)
-        run: argv => {
-          const r = spawnElanousSync([...argv], { bin: process.argv[1]!, cwd: dirname(runRoot), stateDir: runRoot, encoding: 'utf8', timeout: 600_000, env: { ...process.env, ELANOUS_TRACK: BUTLER_SEAT } });
-          return { rc: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 대표 12-01 19:5x «의뢰만 하고 fire & forget»): the butler runs NO evidence in its tick —
+    // E4 and named scenes are submitted to the gate desk (kit/gate-desk · kinds graphs/policies/job-kinds.yaml), dispatched to a
+    // remote host inside the guardian's room, and collected on a later tick (the E4 line / the scene summary land where the
+    // signing reads them). The old in-tick ports (runEvidence · runSimScene) are gone from the live wiring.
+    desk: (() => {
+      const gd = require('../kit/gate-desk/index.js') as typeof import('../kit/gate-desk/index.js');
+      const gl = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
+      const root = effectiveInstanceRoot();
+      return {
+        submit: (kind: 'e4-evidence' | 'sim-scene', params: Readonly<Record<string, string>>) => {
+          const r = gd.submit(gl.liveDeskStore(root), gl.loadJobKinds(), { kind, by: BUTLER_SEAT, params }, Date.now());
+          return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued, attempt: r.job.attempt };
         },
-      }, world, scene, pr, head);
-    },
-    // BUTLER-E4-AUTORUN — the same CLI a person runs (isolated test universe inside), this process's own entry, 10 min cap.
-    runEvidence: (cell, v) => {
-      const r = spawnSync(process.execPath, [process.argv[1]!, 'release', 'checklist', 'evidence', 'run', cell, '--version', v], { encoding: 'utf8', timeout: 600_000, env: { ...process.env, ELANOUS_TRACK: BUTLER_SEAT } });
-      return { rc: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
-    },
+        collect: () => gd.collect(gl.liveDeskStore(root), BUTLER_SEAT),
+      };
+    })(),
     post,
     answerHand: (hand, text, owner, deadline, refs) => {
       const w = appendOnce(store, `butler-answer:${hand.id}`, () => ({ from: BUTLER_SEAT, to: hand.blockedSeat, kind: 'reply', intent: 'decision', replyTo: hand.rootId,

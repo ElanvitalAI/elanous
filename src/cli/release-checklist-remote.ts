@@ -42,6 +42,7 @@ function validItem(value: unknown): boolean {
   if (value.refs !== undefined && !stringList(value.refs)) return false;
   if (value.ceoMinutes !== undefined && (typeof value.ceoMinutes !== 'number' || !Number.isFinite(value.ceoMinutes))) return false;
   if (value.accelerator !== undefined && value.accelerator !== true) return false;
+  if (value.reserve !== undefined && value.reserve !== true) return false;
   if (value.must !== undefined && (!record(value.must) ||
     !['version', 'reason', 'setBy', 'setAt', 'effect'].every(key => typeof (value.must as Record<string, unknown>)[key] === 'string'))) return false;
   return true;

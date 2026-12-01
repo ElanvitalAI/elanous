@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import { fallbackDocsSearch, fallbackTokens, isLowConfidence } from '../../knowledge/docs-search-fallback.js';
 import { resolveKnowledgeDocsRoots } from '../../knowledge/docs-roots.js';
-import { citeSourcePath, loadSearchSources, resolveSearchSources, SEARCH_ROOTS_UNCONFIGURED_NOTE, SEARCH_SCOPES, type ResolvedSearchSource, type SearchScope, type SearchSourcesOpts } from '../../knowledge/search-roots.js';
+import { citeRefSourcePath, isPathInNonPublicRef, loadSearchSources, resolveRefSearchRoots, resolveSearchSources, SEARCH_ROOTS_UNCONFIGURED_NOTE, SEARCH_SCOPES, type ResolvedSearchSource, type ResolveRefRootsOpts, type SearchScope } from '../../knowledge/search-roots.js';
 import { debug } from '../../debug/log.js';
 import { expandQueryWords } from './search-terms.js';
 
@@ -24,8 +24,8 @@ export interface DocsSearchHit {
 export interface DocsIndexMatch { path: string; snippet: string; matchedBy: string }
 
 export interface DocsSearchDeps {
-  /** Resolver options (test seam: env / configRaw / exists). */
-  sourcesOpts?: SearchSourcesOpts;
+  /** Resolver options (test seam: env / configRaw / exists / homeDir). */
+  sourcesOpts?: ResolveRefRootsOpts;
   /** Repo docs roots when none are configured (auto-detect from cwd). */
   autoRepoRoots?: () => string[];
   /** Docs index query; null disables the index (fallback only). */
@@ -98,8 +98,19 @@ export async function dispatchDocsSearch(args: Record<string, unknown>, deps: Do
 
   const notes: string[] = [];
   const loaded = loadSearchSources(deps.sourcesOpts);
-  const sources = resolveSearchSources({ ...deps.sourcesOpts, scope, paths: strings(args.paths), sourceIds: strings(args.source_ids) });
+  let sources = resolveSearchSources({ ...deps.sourcesOpts, scope, paths: strings(args.paths), sourceIds: strings(args.source_ids) });
   if (loaded.origin === 'none' && scope !== 'custom') notes.push(SEARCH_ROOTS_UNCONFIGURED_NOTE);
+  // Multi-host ref availability: when scope includes ref and no ref source was explicitly configured,
+  // probe the default user reference directory; also report configured ref roots absent on this host.
+  if (scope === 'ref' || scope === 'both') {
+    const refResolution = resolveRefSearchRoots(deps.sourcesOpts);
+    if (refResolution.usedDefault && refResolution.available.length > 0 && !sources.some((x) => x.type === 'ref')) {
+      sources = [...sources, ...refResolution.available];
+    }
+    if (refResolution.missing.length > 0) {
+      notes.push(`[ref-roots unavailable on this host: ${refResolution.missing.map((s) => s.path).join(', ')}]`);
+    }
+  }
   // repo 출처는 docs 디렉터리로 정규화해 찾는다(인용은 출처 뿌리 기준). 설정이 없으면 cwd 자동 감지.
   const searchRoots: string[] = [];
   for (const s of sources) {
@@ -109,7 +120,7 @@ export async function dispatchDocsSearch(args: Record<string, unknown>, deps: Do
   if (!sources.some((x) => x.type === 'repo') && (scope === 'repo' || scope === 'both')) {
     searchRoots.push(...(deps.autoRepoRoots ?? (() => resolveKnowledgeDocsRoots().roots.map((r) => r.path)))());
   }
-  if (sources.length === 0 && scope === 'ref') notes.push('no ref sources configured (knowledge.sources type "ref" or ELANOUS_REF_ROOTS)');
+  if (sources.length === 0 && scope === 'ref') notes.push('no ref sources configured (knowledge.sources type "ref", knowledge.refRoots, or ELANOUS_REF_ROOTS)');
 
   // ko↔en glossary expansion (search-terms.ts) — «판정국 부하» also searches «judge load».
   const expanded = expandQueryWords(query);
@@ -121,13 +132,17 @@ export async function dispatchDocsSearch(args: Record<string, unknown>, deps: Do
     try { indexMatches = await indexSearch(expanded.query, limit); } catch (error) {
       debug.log('tools.docs-search', 'index-failed', { error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
     }
-    for (const m of indexMatches) hits.push({ path: m.path, cite: citeSourcePath(m.path, sources), snippet: m.snippet, via: 'index' });
+    for (const m of indexMatches) {
+      if (isPathInNonPublicRef(m.path, sources)) continue;
+      hits.push({ path: m.path, cite: citeRefSourcePath(m.path, sources), snippet: m.snippet, via: 'index' });
+    }
   }
   if (scope !== 'repo' || isLowConfidence(indexMatches)) {
     const seen = new Set(hits.map((h) => h.path));
     for (const f of fallbackDocsSearch(expanded.query, searchRoots, limit)) {
       if (seen.has(f.path)) continue;
-      hits.push({ path: f.path, cite: citeSourcePath(f.path, sources), snippet: snippetOf(f.path, expanded.query), via: 'fallback' });
+      if (isPathInNonPublicRef(f.path, sources)) continue;
+      hits.push({ path: f.path, cite: citeRefSourcePath(f.path, sources), snippet: snippetOf(f.path, expanded.query), via: 'fallback' });
     }
   }
   const ranked = hits.slice(0, limit);

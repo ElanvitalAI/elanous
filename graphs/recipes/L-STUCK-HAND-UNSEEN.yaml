@@ -1,0 +1,24 @@
+# L-STUCK-HAND-UNSEEN — ✋ 막힌 손을 KPI 가 못 셈 — 원격 패널 상태 unknown
+schema: recipe/1
+id: L-STUCK-HAND-UNSEEN
+title: "✋ 막힌 손을 KPI 가 못 셈 — 원격 패널 상태 unknown"
+signals:
+  - { source: status-board, match: "unknown" }
+  - { source: top-blocker, match: "hand-unanswered" }
+  - { source: anomaly, match: "hand-unanswered" }
+words: ["막힌 손", "✋", "unknown", "원격", "KPI", "집계", "stuck"]
+check:
+  - "eln msg hand list"
+  - "els status-board"
+device:
+  state: missing
+  name: "원격 패널 unknown = 막힘 후보로 셈 · ✋ 원장 열린 수 = KPI 입력"
+  cell: "KPI-STUCK-HAND-COUNT"
+manual:
+  - "eln msg hand list 와 원격 패널 화면을 직접 본다 — unknown 을 «정상» 으로 읽지 않는다"
+owner: "DSP"
+lesson: "못 보는 손은 0 이 아니라 모름 — 측정 실패를 «막힘 없음» 으로 세지 않는다"
+source:
+  date: "2026-12-01"
+  refs: ["12-01 원격 패널 unknown · ✋ 미집계"]
+related: [L-HAND-ALL-RAISED, L-UNFREEZE]

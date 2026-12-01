@@ -13,14 +13,14 @@ import { join } from 'node:path';
 import type { CellTrail, OwnCell } from '../land-graph/cell-link.js';
 import { bindingOf, type PrBindingPolicy } from '../land-graph/pr-binding.js';
 import { security4Hits, type PrFacts, type ReceiptFacts } from './done-when.js';
-import { diffScenesOf, loadSimEvidencePolicy, scenesNamed, simSceneIndex, simTestsInReceipt, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
+import { diffScenesOf, loadSimEvidencePolicy, scenesInOwnDiff, scenesNamed, simSceneIndex, simTestsInReceipt, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
 
 /** `body` absent = a cache row from before JUDGE-GREEN-PR-BINDING (re-read) · null = the PR has no body. */
 export interface PrMeta { readonly head: string | null; readonly files: readonly string[] | null; readonly title?: string; readonly body?: string | null; readonly headRef?: string | null;
   /** SIM-SCENES-OWN-DIFF: the registered scene ids in the PR-own change lines of `ownScenesHead` (cached · a merged head never changes). */
-  readonly ownScenes?: readonly string[]; readonly ownScenesHead?: string;
+  readonly ownScenes?: readonly string[]; readonly ownScenesHead?: string; readonly ownScenesScoped?: boolean;
   /** JUDGE-SCENE-FROM-PR-DIFF: the scenes the PR-own change registers under sim_evidence.scene_paths at `diffScenesHead` (cached). */
-  readonly diffScenes?: readonly string[]; readonly diffScenesHead?: string }
+  readonly diffScenes?: readonly string[]; readonly diffScenesHead?: string; readonly diffScenesScoped?: boolean }
 export type ReceiptIn = ReceiptFacts;
 export interface CollectorDeps {
   /** PRs merged on origin/main (number → merge sha). */
@@ -33,6 +33,8 @@ export interface CollectorDeps {
   readonly receipt: (pr: number, head: string) => ReceiptIn | null;
   /** The newest GREEN receipt head ≠ `head` (only read when no receipt counts — names the refusal). */
   readonly olderReceiptHead?: (pr: number, head: string) => string | null;
+  /** RECEIPT-VALIDITY: the delta verdict of that older receipt for `head` (judge-standards receiptValidity) — names the delta gate. */
+  readonly receiptDelta?: (pr: number, oldHead: string, head: string) => PrFacts['receiptDelta'];
   readonly security: (pr: number, head: string) => string[];
   /** JUD-LOOP-STANDARDS: the review verdict of `head` (the land graph's Terra read · security-4 paths only) · absent = none on file. */
   readonly terra?: (pr: number, head: string) => { readonly verdict: string } | null;
@@ -76,6 +78,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     const receipt = landedHead ? (() => { try { return d.receipt(pr, landedHead); } catch { return null; } })() : null;
     const securityFindings = landedHead ? (() => { try { return d.security(pr, landedHead); } catch { return []; } })() : [];
     const olderReceiptHead = landedHead && !receipt && d.olderReceiptHead ? (() => { try { return d.olderReceiptHead!(pr, landedHead); } catch { return null; } })() : null;
+    const receiptDelta = olderReceiptHead && landedHead && d.receiptDelta ? (() => { try { return d.receiptDelta!(pr, olderReceiptHead, landedHead) ?? null; } catch { return null; } })() : null;
     // JUDGE-SIM-RECEIPT: the PR body's scene table · SIM-SCENES-OWN-DIFF (11-28 11:44Z): only the scenes the PR's OWN change
     // touches — a body that names other PRs' scenes in prose (a status line · a projection · a copied body) bound them too
     // («GRD-FUEL-ALL-DRY · JB-SIM-CARRY-MERGE 영수 없음» on #40715 · «C4·C6·GRD…» on SIM-RECEIPT-CARRY).
@@ -85,23 +88,25 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     let scenes = meta.body ? scenesNamed(meta.body, index) : [];
     if (scenes.length && landedHead && d.ownChange) {
       const row = cache[String(pr)];
-      let own: readonly string[] | null = row?.ownScenesHead === landedHead && Array.isArray(row.ownScenes) ? row.ownScenes : null;
+      let own: readonly string[] | null = row?.ownScenesHead === landedHead && row.ownScenesScoped === true && Array.isArray(row.ownScenes) ? row.ownScenes : null;
       if (!own) {
         const text = readOwn(landedHead);
-        if (text !== null) { own = scenesNamed(text, index); if (row) { cache[String(pr)] = { ...cache[String(pr)]!, ownScenes: own, ownScenesHead: landedHead }; dirty = true; } }
+        if (text !== null) { own = scenesInOwnDiff(text, index); if (row) { cache[String(pr)] = { ...cache[String(pr)]!, ownScenes: own, ownScenesHead: landedHead, ownScenesScoped: true }; dirty = true; } }
       }
       if (own) { const mine = new Set(own); scenes = scenes.filter(s => mine.has(s)); }
     }
     // JUDGE-SCENE-FROM-PR-DIFF (11-30 · GH-PROXY-LAYER-FU · HAND-NAME-GENERAL …): the body names no scene of its own → the scenes
     // the PR-own diff registers (pack row · expect key · scene code under sim_evidence.scene_paths) — read only by a sim criterion
     let diffScenes: readonly string[] = [];
+    let diffReadFailed = false;
     if (!scenes.length && landedHead && d.ownChange) {
       const row = cache[String(pr)];
-      let ds: readonly string[] | null = row?.diffScenesHead === landedHead && Array.isArray(row.diffScenes) ? row.diffScenes : null;
+      let ds: readonly string[] | null = row?.diffScenesHead === landedHead && row.diffScenesScoped === true && Array.isArray(row.diffScenes) ? row.diffScenes : null;
       if (!ds && (d.metaFetchPerTick === undefined || diffReads < d.metaFetchPerTick)) {
         diffReads++;
         const text = readOwn(landedHead);
-        if (text !== null) { ds = diffScenesOf(text, index, simPolicy); if (row) { cache[String(pr)] = { ...cache[String(pr)]!, diffScenes: ds, diffScenesHead: landedHead }; dirty = true; } }
+        if (text !== null) { ds = diffScenesOf(text, index, simPolicy); if (row) { cache[String(pr)] = { ...cache[String(pr)]!, diffScenes: ds, diffScenesHead: landedHead, diffScenesScoped: true }; dirty = true; } }
+        else diffReadFailed = true;
       }
       diffScenes = ds ?? [];
     }
@@ -109,7 +114,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps): Map<num
     // (JUDGE-MAIN-RED-NOT-BLOCKING: a focused stage red only on main-also failures passed · FOCUSED_PREEXISTING_ONLY)
     const simTests = receipt ? simTestsInReceipt(meta.files, receipt.focusedList, receipt.focused, receipt.focusedExit, simPolicy, receipt.focusedBaseline) : [];
     const terraVerdict = landedHead && d.terra && meta.files && security4Hits(meta.files).length ? (() => { try { return d.terra!(pr, landedHead)?.verdict ?? null; } catch { return null; } })() : null;
-    out.set(pr, { pr, merged: true, landedHead, receipt, files: meta.files, securityFindings, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(simTests.length ? { simTests } : {}) });
+    out.set(pr, { pr, merged: true, landedHead, receipt, files: meta.files, securityFindings, binding: own, ...(terraVerdict ? { terraVerdict } : {}), ...(olderReceiptHead ? { olderReceiptHead } : {}), ...(receiptDelta ? { receiptDelta } : {}), ...(scenes.length ? { scenes } : {}), ...(diffScenes.length ? { diffScenes } : {}), ...(diffReadFailed ? { diffReadFailed: true } : {}), ...(simTests.length ? { simTests } : {}) });
   }
   if (dirty && cachePath) { try { mkdirSync(d.cacheDir!, { recursive: true }); writeFileSync(cachePath, JSON.stringify(cache)); } catch { /* cache only */ } }
   return out;

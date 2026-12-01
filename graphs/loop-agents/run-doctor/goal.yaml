@@ -12,7 +12,7 @@ soul:
     - 기반 RED 는 작성자 탓이 아니다 — 다른 호스트로 바로 한 번(L5).
     - main 도 실패하는 시험은 착지를 막지 않는다 — 이름 대조만(OPS-RULES 11-27 ④).
     - 수리는 head 당 한 번 — 두 번째는 사람·구조의 몫.
-subject: RED pregate(RES evidence/PREGATE-RED) · 실패한 TA/그래프 런(run-ledger stop·run-status failed) · tsc 시간초과
+subject: RED pregate(RES evidence/PREGATE-RED) · 실패한 TA/그래프 런(run-ledger stop·run-status failed) · tsc 시간초과 · 멈춘 손(kit/hand-stall)
 goal: 실패→재성공 비율을 0.5 이상으로 — 진단 카드 ⊕ 기반 실패 자동 재실행 1회
 kpi:
   name: re_success_ratio
@@ -25,13 +25,20 @@ rights:
   actions:
     - diagnose
     - retry-other-host
+    - overlap-notice
     - retry-loop
     - card-loop-owner
+    - safe-approve
+    - retarget-hand
+    - deadline-card
+    - escalate-stall
   never_auto:
     - 작성자 코드·PR 수정
     - 같은 head 두 번째 재실행
     - 허용 밖 호스트(aws1·VM) 배정
     - 게이트 기준 완화
+    - 파괴·비밀·노출 명령 승인(hand-stall.yaml safe_approval 밖)
+    - 승인 창에 키 입력
   max_per_tick: 4
   cooldown_min: 30
 wake:
@@ -39,7 +46,8 @@ wake:
     - RED pregate 생김(PREGATE-RED 새 폴더)
     - 런 실패(run-ledger stop·run-status failed)
     - changed-tsc exit 124
-  max_wait_min: 30
+    - 멈춘 손(승인 창 · 외부 결정 · 판정/착지/pregate 대기 · 무출력) — max_wait 로 5분마다 본다
+  max_wait_min: 5
 heartbeat_every_min: 10
 voice:
   per_hour_max: 6
@@ -47,6 +55,8 @@ voice:
 escalate_after_min: 120
 policies:
   re_success_ratio_min: 0.5
+  hand_stall_p50_min_max: 10
+  stalled_hands_over_10m_max: 0
   max_per_tick: 4
   cooldown_min: 30
   escalate_after_min: 120

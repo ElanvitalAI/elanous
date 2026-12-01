@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LogStore } from '../mss/logging/log-store.js';
 import { mockSeatPtySequence } from '../ux-sim/mock-seat-pty-sequence.js';
 import { TEST_FAKE_LLM_DELAY_MS_ENV, TEST_FAKE_LLM_DELAY_WHEN_ENV } from '../ux-sim/fake-llm.js';
 
@@ -89,7 +90,7 @@ test('queue panel: Up opens it during a turn, Tab moves steer↔queue, Delete ca
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 90_000);
+}, 90_000); // Source: #38496 — matches 90s PTY test bound in this file
 
 test('#38095 r1: typing with the panel open closes it and goes to the composer; Backspace and Enter never touch an item', async () => {
   const root = mkdtempSync(join(tmpdir(), 'next-queue-controls-typing-'));
@@ -125,7 +126,7 @@ test('#38095 r1: typing with the panel open closes it and goes to the composer; 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 90_000);
+}, 90_000); // Source: #38496 — matches 90s PTY test bound in this file
 
 // ELN-QUEUE-ITEM-CONTROLS live check (11-18, #38369): Esc on the open panel must close only the panel — the turn keeps
 // running and nothing leaves the queue. It used to reach the busy-turn handler first: the turn stopped and an item went
@@ -205,3 +206,84 @@ test('Esc with no panel open still interrupts the running turn (unchanged)', asy
   expect(run.exitCode).toBe(0);
   expect(stopped(run.frames.find((entry) => entry.label === 'esc')?.screen ?? '')).toBe(true);
 }, 90_000);
+
+// ELN-QUEUE-ITEM-CONTROLS (JUD-B #224992 / #224995): 3 queued items injected → 1 steer↔queue toggle + 1 cancel + 1 edit
+// reflected on screen with status-line counts matching the real queue, followed by a NATURAL turn completion while
+// editing → remaining queued item does NOT drain and logs.db records `queue-drain-held-by-edit` internally.
+test('3 items: Tab toggle, Delete cancel, Enter edit, then natural turn completion holds remaining queue drain and logs hold', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'next-queue-controls-3items-'));
+  const naturalDelayMs = '10000'; // Source: #38496 — natural turn completion window for 3-item PTY test
+  const drainWatchMs = 3000; // Source: #38496 — post-completion quiet window matching DRAIN_WATCH_MS above
+  let doneAt = 0;
+  try {
+    writeFileSync(join(root, 'config.json'), JSON.stringify({ onboarding: { completed: true }, errorReports: { enabled: false } }));
+    const run = await mockSeatPtySequence({
+      executable: process.execPath,
+      args: [BIN, '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
+      root, rows: 32, cols: 120,
+      env: {
+        ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
+        ELANOUS_TEST_FAKE_LLM_RESPONSE: 'QC-DONE', [TEST_FAKE_LLM_DELAY_MS_ENV]: naturalDelayMs, [TEST_FAKE_LLM_DELAY_WHEN_ENV]: SLOW,
+      },
+      ready: { label: 'boot', until: (screen) => /Ctrl\+Q (종료|quit)/.test(screen) },
+      steps: [
+        { label: 'slow', text: `${SLOW} 시작`, until: running },
+        { label: 'three sent', chunks: ['QC-ONE 첫 말', '\r', 'QC-TWO 둘째 말', '\r', 'QC-THREE 셋째 말', '\r'], gapMs: 150, // Source: #38496 — matches line 55 send pacing
+          until: waitingCount(3) },
+        { label: 'panel3', keys: '\x1b[A',
+          until: (screen) => /steer · QC-ONE/.test(screen) && /steer · QC-TWO/.test(screen) && /steer · QC-THREE/.test(screen) },
+        // 1 toggle: QC-ONE moves steer → queue (selection follows QC-ONE to row 3).
+        { label: 'toggled', keys: '\t',
+          until: (screen) => /▸ queued · QC-ONE/.test(screen) && /steer · QC-TWO/.test(screen) && /steer · QC-THREE/.test(screen) },
+        // Move up to QC-THREE and cancel it (1 cancel).
+        { label: 'select-three', keys: '\x1b[A', until: (screen) => /▸ steer · QC-THREE/.test(screen) },
+        { label: 'cancelled', keys: '\x1b[3~',
+          until: (screen) => !screen.includes('QC-THREE') && /steer · QC-TWO/.test(screen) && /queued · QC-ONE/.test(screen) },
+        // Move up to QC-TWO and press Enter to edit it (1 edit), leaving QC-ONE still queued.
+        { label: 'select-two', keys: '\x1b[A', until: (screen) => /▸ steer · QC-TWO/.test(screen) },
+        { label: 'edit', keys: '\r',
+          until: (screen) => screen.includes('Editing queued item') && promptRow(screen).includes('QC-TWO') },
+        // Natural turn completion arrives while editing QC-TWO: QC-DONE renders, drain is held for remaining QC-ONE.
+        { label: 'natural-done', text: '', enter: false,
+          until: (screen) => { if (!screen.includes('QC-DONE')) return false; doneAt = Date.now(); return true; },
+          timeoutMs: 25_000 }, // Source: #38496 — naturalDelayMs (10s) + loaded-host margin
+        { label: 'held-after-done', text: '', enter: false,
+          until: (screen) => Date.now() - doneAt >= drainWatchMs && screen.includes('QC-DONE') && composerText(screen).includes('QC-TWO'),
+          timeoutMs: drainWatchMs * 3 },
+      ],
+    });
+    const frame = (label: string) => run.frames.find((entry) => entry.label === label)?.screen ?? '';
+    expect(run.exitCode).toBe(0);
+    expect(waitingCount(3)(frame('three sent'))).toBe(true);
+    const toggledLines = frame('toggled').split('\n');
+    expect(toggledLines.findIndex((row) => row.includes('steer · QC-TWO'))).toBeLessThan(toggledLines.findIndex((row) => row.includes('queued · QC-ONE')));
+    expect(frame('cancelled')).not.toContain('QC-THREE');
+
+    const held = frame('held-after-done');
+    expect(held).toContain('QC-DONE');
+    expect(composerText(held)).toContain('QC-TWO 둘째 말');
+    // Status line reflects the 1 remaining queued item (QC-ONE, 0 steers) and QC-ONE was never drained into a turn.
+    expect(/Queue 1|\bQ1\b|· 1 queued/.test(held)).toBe(true);
+    expect(held.split('\n').some((row) => /^\s*>\s*QC-ONE/.test(row))).toBe(false);
+    expect(held.split('\n').some((row) => /^\s*>\s*QC-TWO/.test(row))).toBe(false);
+
+    // Internal instrumentation proof in logs.db (JUD-B #224995): edit start + drain hold on natural turn completion.
+    const store = LogStore.openReadOnly(join(root, 'logs', 'logs.db'));
+    try {
+      const rows = store.query({ limit: 20_000 }) // Source: src/tui/capsule-done-knock-scope-pty.test.ts:50
+        .filter((row) => row.category === 'tui.next')
+        .map((row) => ({ event: row.event, data: row.data ? JSON.parse(row.data) as Record<string, unknown> : {} }));
+      const editStarted = rows.find((row) => row.event === 'queue-edit-started');
+      expect(editStarted).toBeDefined();
+      expect(editStarted!.data.queued).toBe(1);
+      const drainHeld = rows.find((row) => row.event === 'queue-drain-held-by-edit' || row.event === 'queue-dispatch-held-by-edit' || row.event === 'queue-wake-held-by-edit');
+      expect(drainHeld).toBeDefined();
+      expect(drainHeld!.data.editingId).toBe(editStarted!.data.id);
+      expect(drainHeld!.data.count ?? drainHeld!.data.queued).toBe(1);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 90_000); // Source: #38496 — matches 90s PTY test bound in this file

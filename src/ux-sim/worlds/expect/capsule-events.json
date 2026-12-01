@@ -131,6 +131,16 @@
       "expect": "green",
       "greenSince": "BUS-P0-STEER-BUSY",
       "reason": "Simulated tool boundary and bus wake gate; not a real PTY integration."
+    },
+    "capsule-events/TURN-PROGRESS-CAPSULE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 TURN-PROGRESS-CAPSULE",
+      "reason": "Merged #41165 turn-progress capsule verified across 5 seeds × legacy/graph: 0 tool lines while collapsed, 1-line 80-col English status inside 2s, delegation failure direct continuation fallback, <=3-line completion with deduplicated artifact paths + #40736 folding, Ctrl+O on-demand expand/refold, and Esc calm stopped row."
+    },
+    "capsule-events/S6-HARNESS-WORKER": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HARNESS-AS-WORKER (this PR)",
+      "reason": "HARNESS-AS-WORKER (WORKER-UNIFY §6-7): fake-LLM goal-loop child and run-detached HITL child register as pane-agent workers in WorkerRegistryStore + UnifiedWorkerRegistry, observe working->needs-approval->working->done across HITLREQ/HITLRES relay, deliver the exact same CapsuleDoneEvent to TUI and Telegram, stop via the one stop door, and verify 2026-12-10 expiry of IdleEventWake & PROGRESS_FRAME (5 seeds · legacy+graph)."
     }
   }
 }

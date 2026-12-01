@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLOUD-VM-IMAGE-ROLLOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CLOUD-VM-IMAGE (this PR)",
+      "reason": "Fake cloud device rollout: rail desired SHA advance emits exactly 1 bake request, updates pin atomically, launches VM on pinned image with 0 SHA mismatches, deduplicates repeated reconciles, prunes old unpinned images while keeping pinned image, and cold reloads cleanly (5 seeds · legacy+graph)"
+    },
+    "supervisors/CLOUD-VM-IMAGE-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CLOUD-VM-IMAGE (this PR)",
+      "reason": "Cloud VM image controller fails closed on unpinned/lagging launches, preserves old pin on failed bake, enforces daily bake cost cap, rejects device SHA mismatch, and fails closed on corrupt ledger JSON (5 seeds · legacy+graph)"
+    }
+  }
+}

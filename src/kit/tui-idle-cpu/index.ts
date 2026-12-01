@@ -9,6 +9,7 @@ export interface TuiIdleCpuPolicy {
     readonly observeSeconds: number;
     readonly maxCpuDeltaSeconds: number;
     readonly topFunctions: number;
+    readonly idleSidetabPollMs: number;
     readonly settleMs: number;
     readonly sigintGraceMs: number;
     readonly sigtermGraceMs: number;
@@ -87,6 +88,7 @@ export function loadTuiIdleCpuPolicy(policyPath: string = DEFAULT_POLICY_PATH): 
   const observeSeconds = Number(single.observe_seconds);
   const maxCpuDeltaSeconds = Number(single.max_cpu_delta_seconds);
   const topFunctions = Number(single.top_functions);
+  const idleSidetabPollMs = Number(single.idle_sidetab_poll_ms);
   const settleMs = Number(single.settle_ms);
   const sigintGraceMs = Number(single.sigint_grace_ms);
   const sigtermGraceMs = Number(single.sigterm_grace_ms);
@@ -95,6 +97,7 @@ export function loadTuiIdleCpuPolicy(policyPath: string = DEFAULT_POLICY_PATH): 
   if (!Number.isFinite(observeSeconds) || observeSeconds <= 0
     || !Number.isFinite(maxCpuDeltaSeconds) || maxCpuDeltaSeconds <= 0
     || !Number.isInteger(topFunctions) || topFunctions < 1
+    || !Number.isFinite(idleSidetabPollMs) || idleSidetabPollMs <= 0
     || !Number.isFinite(settleMs) || settleMs < 0
     || !Number.isFinite(sigintGraceMs) || sigintGraceMs <= 0
     || !Number.isFinite(sigtermGraceMs) || sigtermGraceMs <= 0
@@ -104,19 +107,29 @@ export function loadTuiIdleCpuPolicy(policyPath: string = DEFAULT_POLICY_PATH): 
   }
   return {
     version: Number(raw.version) || 1,
-    singlePid: { observeSeconds, maxCpuDeltaSeconds, topFunctions, settleMs, sigintGraceMs, sigtermGraceMs },
+    singlePid: { observeSeconds, maxCpuDeltaSeconds, topFunctions, idleSidetabPollMs, settleMs, sigintGraceMs, sigtermGraceMs },
     fleetIdle: { seatCount, maxTotalCpuPercent },
   };
 }
 
-/** Skip redundant idle 1s sidetab redraws when the sidetab snapshot is unchanged and no turn is running. */
-export function createIdleSidetabTickGate(): {
+/** Skip redundant idle 1s sidetab polls & redraws when the sidetab snapshot is unchanged and no turn is running. */
+export function createIdleSidetabTickGate(options?: { readonly idlePollMs?: number }): {
+  shouldPoll(nowMs: number, busy: boolean): boolean;
   shouldRender(signature: string, busy: boolean): boolean;
   reset(): void;
 } {
+  const idlePollMs = options?.idlePollMs ?? loadTuiIdleCpuPolicy().singlePid.idleSidetabPollMs;
+  let lastPollMs: number | null = null;
   let lastSignature: string | null = null;
   let lastBusy = false;
   return {
+    shouldPoll(nowMs: number, busy: boolean): boolean {
+      if (busy || lastPollMs === null || nowMs - lastPollMs >= idlePollMs) {
+        lastPollMs = nowMs;
+        return true;
+      }
+      return false;
+    },
     shouldRender(signature: string, busy: boolean): boolean {
       const changed = lastSignature === null || signature !== lastSignature || busy !== lastBusy;
       lastSignature = signature;
@@ -124,10 +137,41 @@ export function createIdleSidetabTickGate(): {
       return changed || busy;
     },
     reset(): void {
+      lastPollMs = null;
       lastSignature = null;
       lastBusy = false;
     },
   };
+}
+
+/** Parse `ps -eo pid,pcpu,cputime,etime,command` rows for live `elanous.mjs` seat TUI processes. */
+export function parseFleetPsOutput(
+  rawPsStdout: string,
+  options?: { readonly busyPids?: ReadonlySet<number> },
+): FleetIdleSeatSample[] {
+  const samples: FleetIdleSeatSample[] = [];
+  for (const rawLine of rawPsStdout.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line || /^PID\b/iu.test(line)) continue;
+    const match = /^(\d+)\s+([0-9.]+)\s+([^\s]+)\s+([^\s]+)\s+(.+)$/u.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const cpuPercent = Number(match[2]);
+    const cpuTime = match[3]!;
+    const command = match[5]!;
+    if (!Number.isInteger(pid) || !Number.isFinite(cpuPercent)) continue;
+    if (!command.includes('elanous.mjs') || command.includes('holder-main') || command.includes('side serve')) continue;
+    const seatMatch = /(?:--name\s+([^\s]+)|seats\/([A-Z0-9_-]+))/u.exec(command);
+    const seat = seatMatch?.[1] ?? seatMatch?.[2] ?? `pid-${pid}`;
+    samples.push({
+      seat,
+      pid,
+      cpuPercent,
+      cpuTime,
+      idle: !(options?.busyPids?.has(pid) ?? false),
+    });
+  }
+  return samples;
 }
 
 /** Parse `ps -o cputime=` (`MM:SS.ss`, `HH:MM:SS`, or `DD-HH:MM:SS`) into seconds. */

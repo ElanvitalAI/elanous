@@ -12,10 +12,8 @@ verify-effect:
 record:
   command: bun scripts/memory-lifecycle-graph-node.ts record
 post-turn-lesson-review:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/knowhow/promotion-sweep.ts"'
-  dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../src/knowhow/promotion-sweep.ts" --dry-run'
+  handler: learn-knowhow
   timeout_ms: 60000
 promote:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/knowhow/promotion-sweep.ts"'
-  dry_run_command: 'bun "$ELANOUS_GRAPH_DIR/../../src/knowhow/promotion-sweep.ts" --dry-run'
+  handler: learn-knowhow
   timeout_ms: 60000

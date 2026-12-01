@@ -533,9 +533,11 @@ async function defaultRecallSelf(query: string, limit: number): Promise<string[]
  *  [[PLAN-reasoning-corpus-unification-2026-07-20]] §3 P2. */
 export async function groundMissionInMemory(
   goal: string,
-  deps: { recallMemory?: RecallMemoryFn; recallSelf?: RecallSelfFn } = {},
+  deps: { recallMemory?: RecallMemoryFn; recallSelf?: RecallSelfFn; memory?: 'on' | 'off' | boolean; env?: NodeJS.ProcessEnv } = {},
   limit = 5,
 ): Promise<{ facts: string[] }> {
+  const { resolveTaskMemoryMode } = await import('../seat-memory/seat-memory-layers.js');
+  if (resolveTaskMemoryMode(deps.memory, deps.env) === 'off') return { facts: [] };
   const [mem, self] = await Promise.all([
     Promise.resolve().then(() => (deps.recallMemory ?? defaultRecallMemory)(goal, limit)).catch(() => [] as string[]),
     (deps.recallSelf ?? defaultRecallSelf)(goal, limit).catch(() => [] as string[]),
@@ -643,7 +645,7 @@ export function isCorpusGrounded(corpus: {
 }
 
 export async function groundMissionInCodebase(
-  goal: string, deps: { cwd?: string; seedPaths?: readonly string[]; searchTerms?: SearchTermFn; skillIndex?: SkillIndexFn; pickSkills?: SkillPickFn; recallMemory?: RecallMemoryFn; recallSelf?: RecallSelfFn; refDigest?: RefDigestFn; persistent?: PersistentGroundingDeps | false; mockScenarioCatalog?: string } & CapsuleGroundingDeps = {},
+  goal: string, deps: { cwd?: string; seedPaths?: readonly string[]; searchTerms?: SearchTermFn; skillIndex?: SkillIndexFn; pickSkills?: SkillPickFn; recallMemory?: RecallMemoryFn; recallSelf?: RecallSelfFn; refDigest?: RefDigestFn; persistent?: PersistentGroundingDeps | false; mockScenarioCatalog?: string; memory?: 'on' | 'off' | boolean; env?: NodeJS.ProcessEnv } & CapsuleGroundingDeps = {},
 ): Promise<CodebaseGrounding> {
   // 호출자가 준 root를 모든 저장소 채널과 corpus 관측에 공유한다. 미지정 호출은 기존처럼 프로세스 cwd를 쓴다.
   // ⛔ seam 은 «읽기» 만 하지 않는다 — 시작 자리를 소유자(acquireCwdSeam)에게서 받고 finally 에서 돌려준다.

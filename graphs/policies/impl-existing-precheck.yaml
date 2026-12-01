@@ -1,0 +1,14 @@
+# IMPL-EXISTING-PRECHECK declarative policy (0.4.12)
+# Pre-implementation duplicate check across merged PRs, open PRs, and main code.
+schema: 1
+minKeywordLength: 3
+maxMatchesPerSource: 20
+partialCodeMatchThreshold: 1
+strongCodeMatchThreshold: 3
+strongMergedPrMatchWeight: 10
+openPrExactMatchWeight: 6
+targetPathMatchWeight: 5
+keywordMatchWeight: 2
+alreadyExistsScoreThreshold: 10
+partialScoreThreshold: 2
+gitGrepTimeoutMs: 5000

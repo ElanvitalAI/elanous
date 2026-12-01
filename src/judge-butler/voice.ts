@@ -15,6 +15,8 @@
 import type { Hold } from '../hold-ledger/hold-ledger.js';
 import type { CellIn, Verdict } from './done-when.js';
 import { BUTLER_DEMOTERS, BUTLER_LEVELS, BUTLER_SEAT, BUTLER_SUPERVISOR, type ButlerLevel, type ButlerMemory, type Case } from './memory.js';
+import { denyCards } from '../kit/agent-rights/profile.js';
+import { escalationTarget } from '../kit/judge-standards/index.js';
 
 export interface VoiceMessage { readonly id: number | string; readonly from: string; readonly body: string; readonly at: string; readonly channel: string }
 /** The input adapter: mail today, the els channel (`loop:judge-butler`) later — the agent never knows which. */
@@ -45,6 +47,12 @@ export interface VoiceCommands {
   expireDue(): { line: string; refs: string[] };
   escalate(to: 'JUD' | 'OP', why: string, msg: VoiceMessage): { line: string; ref?: string };
   demote(to: ButlerLevel, by: string, why: string): { ok: boolean; line: string };
+  /** JUDGE-BUTLER-RIGHTS: the declared rights table (judge-standards.yaml#rights · src/kit/agent-rights) — its prompt lines … */
+  readonly rightsText?: string;
+  /** … and its runner: null = not a declared command (the old «권한 밖» path) · denied = a deny-list row → one L0 card. */
+  declared?(cmd: Record<string, unknown>, msg: VoiceMessage): Promise<{ status: 'done' | 'refused' | 'denied'; line: string; refs: readonly string[]; why?: string; to?: string } | null>;
+  /** DENY-TO-DECIDER: one mail to any address (a deny card to its decider · the L0 as I) — absent = escalate('OP'). */
+  notify?(to: string, body: string, msg: VoiceMessage, kind: 'request' | 'info'): { line: string; ref?: string };
 }
 
 const VOICE_RIGHTS = `혼자 할 수 있는 행동(이 JSON 명령만 · 다른 것은 실행되지 않는다):
@@ -54,7 +62,7 @@ const VOICE_RIGHTS = `혼자 할 수 있는 행동(이 JSON 명령만 · 다른 
 - {"cmd":"expire-due"} — 만료·해제 조건 충족 HOLD 걷기.
 - {"cmd":"escalate","to":"JUD|OP","why":"…"} — 권한 밖(기준 변경·HOLD 신설/해제·보안 4종 → JUD · 우선순위·영역 밖 → OP).
 - {"cmd":"demote","to":"L1|shadow|off|live"} — 보낸 이가 JUD·OP·CLAUDE-OP·CEO 일 때만.
-하지 않는 것: 기준 낮추기 · 증거 없는 서명 · 보안 4종 칸 서명 · HOLD 신설·넓히기·해제 · 셸 실행.`;
+하지 않는 것: 기준 낮추기 · 증거 없는 서명 · 보안 4종 칸 서명 · 셸 실행 · 아래 «선언된 행동» 표 밖의 HOLD 변경.`;
 
 export function cellsNamed(text: string, cells: readonly CellIn[]): CellIn[] {
   const tokens = new Set(text.toUpperCase().split(/[^A-Z0-9_.-]+/u).filter(Boolean));
@@ -67,7 +75,7 @@ export function holdsNamed(text: string, holds: readonly Hold[]): Hold[] {
 const verdictLine = (c: CellIn, v: Verdict | undefined): string =>
   `${c.id} [${c.status}${c.owner ? ` · ${c.owner}` : ''}] ${v ? `${v.kind}: ${v.why}` : c.status === 'green' ? `green by ${c.updatedBy ?? '?'}` : 'not judged (no merged PR in evidence)'}`;
 
-export function buildVoicePrompt(input: { soulText: string; goalText: string; msg: VoiceMessage; state: VoiceState; cases: readonly Case[]; lessons: readonly { cell: string; text: string }[]; knowhow?: string }): { system: string; user: string } {
+export function buildVoicePrompt(input: { soulText: string; goalText: string; msg: VoiceMessage; state: VoiceState; cases: readonly Case[]; lessons: readonly { cell: string; text: string }[]; knowhow?: string; /** JUDGE-BUTLER-RIGHTS: declared rights lines (kit/agent-rights rightsPrompt) */ rights?: string; /** SITUATION-AWARE seams (default live kit/liaison) */ primer?: string; situation?: string }): { system: string; user: string } {
   const { state, msg } = input;
   const active = state.holds.filter(h => h.state === 'active' && Date.parse(h.expiresAt) > state.now.getTime());
   const named = cellsNamed(msg.body, state.cells);
@@ -75,10 +83,12 @@ export function buildVoicePrompt(input: { soulText: string; goalText: string; ms
   const system = [
     input.soulText.trim(),
     '## 목표 카드', input.goalText.trim() || '(기본값)',
-    '## 권한', VOICE_RIGHTS,
+    '## 권한', input.rights ? `${VOICE_RIGHTS}\n${input.rights}` : VOICE_RIGHTS,
     '## 답 형식', '오직 JSON 한 덩어리: {"reply":"<한국어 답 · 판정 집사로서 · 증거 id(칸·PR·HOLD·case) 포함 · 5줄 이하>","actions":[<위 명령 0개 이상>]}. 권한 밖이면 reply 에 그렇다고 말하고 escalate 를 넣는다.',
+    // SITUATION-AWARE: the fixed head (shared knowhow ⊕ board definitions · cached)
+    input.primer ?? '',
     '## 사실 규칙', '칸·HOLD 에 대한 사실은 «말한 칸의 판정 사실»·«말한 HOLD»·«지금» 절에 적힌 것만이다. `missing:` 뒤에 적힌 항목은 모두 «빠진 것»이다 — 채워졌다고 쓰지 마라. 모르면 모른다고 하고 explain 을 넣는다.',
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
   const user = [
     `## 지금 (${state.now.toISOString()}) · 수준 ${state.level}`,
     `판정 대기 ${state.judgeQueue.count} · 중앙 대기 ${state.judgeQueue.medianWaitMin ?? '?'}분 · 묶인 손 ${state.frozenHands} · 활성 HOLD ${active.length}: ${active.map(h => `${h.id}(${h.owner} · ${h.cells.join(',')} · ~${h.expiresAt.slice(11, 16)}Z · 해제 ${h.unlock})`).join(' ') || '없음'}`,
@@ -88,6 +98,8 @@ export function buildVoicePrompt(input: { soulText: string; goalText: string; ms
     input.knowhow ? `## 노하우 팩 (loop-agents/judge-butler/knowhow)\n${input.knowhow}` : '',
     input.lessons.length ? `## 교훈\n${input.lessons.slice(-5).map(l => `${l.cell}: ${l.text.slice(0, 140)}`).join('\n')}` : '',
     `## 받은 말 (${msg.channel} #${msg.id} · 보낸 이 ${msg.from})\n${msg.body.slice(0, 2_000)}`,
+    // SITUATION-AWARE: the shared situation ⊕ «너의 영역» — the prompt's LAST part (it changes; the head stays cached)
+    input.situation ?? '',
   ].filter(Boolean).join('\n\n');
   return { system, user };
 }
@@ -126,6 +138,28 @@ export async function runVoiceActions(actions: readonly VoiceAction[], msg: Voic
         const r = cmds.demote(to, msg.from, a.why ?? `voice #${msg.id}`); lines.push(r.line); tokens.push(actionToken(r.ok ? 'demote' : 'demote-refused', to)); break;
       }
       default: {
+        // JUDGE-BUTLER-RIGHTS: a command of the declared rights table runs through its ports; a deny-list row → one L0 card
+        let d: Awaited<ReturnType<NonNullable<VoiceCommands['declared']>>> = null;
+        try { d = cmds.declared ? await cmds.declared(a as unknown as Record<string, unknown>, msg) : null; } catch { d = null; }
+        if (d) {
+          lines.push(d.line); refs.push(...d.refs);
+          if (d.status === 'denied') {
+            const what = `거부 목록 ${String((a as { cmd?: unknown }).cmd)} — ${d.why ?? ''} (보낸 이 ${msg.from})`;
+            tokens.push(actionToken('denied', String((a as { cmd?: unknown }).cmd)));
+            if (cmds.notify) {
+              // DENY-TO-DECIDER: the deny category's decider gets the card · the butler's L0 (OP) is I when it is not the decider
+              for (const c of denyCards({ status: 'denied', id: String((a as { cmd?: unknown }).cmd), why: d.why ?? '', line: d.line, refs: d.refs, ...(d.to ? { to: d.to } : {}) }, escalationTarget('JUD'))) {
+                const r = cmds.notify(c.to, `[판정 집사 · ${c.kind === 'request' ? `거부 목록 → 결정 ${c.to}` : '참조(I)'}] ${what}`, msg, c.kind);
+                lines.push(`→ ${c.kind === 'request' ? '결정' : '참조'} ${c.to}: ${r.line}`); if (r.ref) refs.push(r.ref);
+                if (c.kind === 'request') { tokens.push(actionToken('escalate', c.to)); escalated = true; }
+              }
+            } else {
+              const r = cmds.escalate('OP', what, msg);
+              lines.push(`→ OP 카드: ${r.line}`); if (r.ref) refs.push(r.ref); tokens.push(actionToken('escalate', 'OP')); escalated = true;
+            }
+          } else tokens.push(actionToken(d.status === 'done' ? String((a as { cmd?: unknown }).cmd) : 'refused', String((a as { cmd?: unknown }).cmd)));
+          break;
+        }
         const r = cmds.escalate('JUD', `권한 밖 명령 ${JSON.stringify(a).slice(0, 120)} (보낸 이 ${msg.from})`, msg);
         lines.push(`권한 밖 명령 ${String((a as { cmd?: unknown }).cmd).slice(0, 20)} 실행 안 함 → JUD: ${r.line}`); if (r.ref) refs.push(r.ref); tokens.push(actionToken('refused', String((a as { cmd?: unknown }).cmd)), actionToken('escalate', 'JUD')); escalated = true;
       }
@@ -158,10 +192,13 @@ export function foldedReply(msg: VoiceMessage, state: VoiceState, why: string, c
 export async function voiceTurn(msg: VoiceMessage, state: VoiceState, deps: VoiceDeps, budgetOk: boolean): Promise<VoiceResult> {
   const mem = deps.memory;
   let folded = false; let reply = ''; let refs: string[] = []; let model: string | null = null; let escalated = false; let actions: string[] = [];
-  const why = state.level !== 'live' ? `수준 ${state.level}` : !deps.llm ? 'LLM 없음' : !budgetOk ? `예산 초과(${deps.perHourMax}/h)` : null;
+  // MAIL-CAPS-IMPORTANCE: `budgetOk` false = a duplicate (same dedupe key in the window) or no voice (per_hour_max 0) — never a count
+  const why = state.level !== 'live' ? `수준 ${state.level}` : !deps.llm ? 'LLM 없음' : !budgetOk ? (deps.perHourMax <= 0 ? '목소리 없음(per_hour_max 0)' : '중복(같은 내용 1시간 안)') : null;
   if (why) { folded = true; ({ reply, refs } = foldedReply(msg, state, why, deps.cmds)); escalated = true; actions = [actionToken('escalate', 'JUD')]; }
   else {
-    const prompt = buildVoicePrompt({ soulText: deps.soulText, goalText: deps.goalText, msg, state, cases: mem.cases(30), lessons: mem.lessons(10), knowhow: deps.knowhow?.(msg.body) ?? '' });
+    const { liveSituationPort } = require('../loop-agent/v3/smart.js') as typeof import('../loop-agent/v3/smart.js');
+    const prompt = buildVoicePrompt({ soulText: deps.soulText, goalText: deps.goalText, msg, state, cases: mem.cases(30), lessons: mem.lessons(10), knowhow: deps.knowhow?.(msg.body) ?? '', ...(deps.cmds.rightsText ? { rights: deps.cmds.rightsText } : {}),
+      primer: liveSituationPort.primer(), situation: liveSituationPort.tail('JUDGE-BUTLER') });
     try {
       const out = await deps.llm!.complete(prompt.system, prompt.user);
       model = out.model;
@@ -180,5 +217,6 @@ export async function voiceTurn(msg: VoiceMessage, state: VoiceState, deps: Voic
   return { msg, folded, reply, refs: caseRefs, model, escalated, actions };
 }
 
-export const voiceBudgetOk = (turns: readonly number[], nowMs: number, perHourMax: number): boolean => turns.filter(t => nowMs - t < 3_600_000).length < perHourMax;
+/** MAIL-CAPS-IMPORTANCE: no count — the voice answers whenever it has one (per_hour_max > 0 = has a voice · the turns are a metric). */
+export const voiceBudgetOk = (_turns: readonly number[], _nowMs: number, perHourMax: number): boolean => perHourMax > 0;
 export const mayDemote = (by: string): boolean => BUTLER_DEMOTERS.has(by.trim().toUpperCase());

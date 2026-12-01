@@ -34,7 +34,7 @@ test('a joined line echoes under the latest tool row, during the turn and after 
       },
       ready: { label: 'boot', until: (s) => s.includes('elanous') && s.includes('Enter send') },
       steps: [
-        { label: 'steer-waiting', chunks: [TURN_LINE, '\r', STEER_LINE, '\r'], gapMs: 350, until: (s) => s.includes('steer pending') },
+        { label: 'steer-waiting', chunks: ['\x0f', TURN_LINE, '\r', STEER_LINE, '\r'], gapMs: 350, until: (s) => s.includes('steer pending') },
         // The line joined (pending mark gone) and the next model request — which carries it — is still running.
         { label: 'joined-running', until: (s) => !s.includes('steer pending') && s.includes(`❯ ${STEER_LINE}`) && !s.includes('ECHO-DONE') },
         { label: 'settled', until: (s) => s.includes('ECHO-DONE') && !s.includes('steer pending') },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-MODE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 INCIDENT-MODE (this PR)",
+      "reason": "Codified emergency incident mode (open/close, commander, steward priority cells, info mail batching with unfolded alerts/crown-directives, land/rail freeze with emergency repair override, 10m report cadence, and closure retro markdown) passes across 5 seeds on legacy+graph engines"
+    }
+  }
+}

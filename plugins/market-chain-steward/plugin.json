@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "market-chain-steward",
+  "name": "market-chain-steward",
+  "version": "1.0.0",
+  "description": "Market causal chain steward — proposes L1 re-measurement on repeated diverging streaks, freezes promotion on regime transition, and records every action in an append-only ledger.",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [],
+      "graphManifests": {},
+      "capabilities": [
+        "proc:elanous"
+      ],
+      "authoredTrust": "builtin",
+      "loopAgents": [
+        {
+          "id": "market-chain-steward",
+          "agent": "./graphs/loop-agents/market-chain-steward/agent.yaml",
+          "trigger": "./graphs/triggers/market-chain-steward-agent.yaml",
+          "kpis": [
+            "diverging_streak",
+            "l1_proposals_per_window",
+            "promotion_frozen"
+          ]
+        }
+      ]
+    }
+  }
+}

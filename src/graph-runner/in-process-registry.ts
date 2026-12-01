@@ -1,5 +1,6 @@
 import type { GraphEvent } from './graph-events.js';
 import type { GraphSupervisorObservationInput } from './graph-progress-observation.js';
+import type { KgsPackNodeContext } from './kgs-pack-binding.js';
 import type { GraphNodeProgress } from './node-progress.js';
 
 /** A run-scoped registry keeps in-process graph effects out of YAML and shell recipes. */
@@ -50,6 +51,8 @@ export interface InProcessHandlerContext {
   readonly emitEvent?: (type: string, data?: Readonly<Record<string, unknown>>) => Promise<GraphEvent>;
   /** Runner-owned `node-progress` ledger event for this node (no `emits` declaration needed); never fails the node. */
   readonly reportProgress?: (progress: GraphNodeProgress) => Promise<void>;
+  /** GRAPH-KGS-PACK-RUNNER-BINDING-FU: allowed/fresh KGS pack cards and selection/exclusion provenance for this node. */
+  readonly kgsPacks?: KgsPackNodeContext;
 }
 
 export interface InProcessHandlerResult {

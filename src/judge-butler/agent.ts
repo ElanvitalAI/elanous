@@ -1,4 +1,5 @@
 // 판정 집사 — one wake: body tick (L1) → voice turns for the messages waiting in its inbox adapter. Shared by live and sim.
+import { noteVoiceSeen } from '../kit/mail-importance/index.js';
 import { judgeCell, type CellIn, type Verdict } from './done-when.js';
 import { namedByHold, planTick, runTick, type ButlerPorts, type ButlerView, type HandIn, type TickReport, ANSWER_DEADLINE_MS } from './body.js';
 import { BUTLER_SEAT, BUTLER_SUPERVISOR, type ButlerLevel } from './memory.js';
@@ -9,6 +10,12 @@ import { fileAgentMemory, knowhowFor } from '../loop-agent/memory.js';
 import { median } from '../kit/kpi/index.js';
 import { refreshHome } from '../loop-agent/live.js';
 import { smartButlerPorts, type ButlerSmartInput, type ButlerSmartReport } from './smart.js';
+import { escalationTarget } from '../kit/judge-standards/index.js';
+import { cachedRights, rightsPrompt, runRight } from '../kit/agent-rights/index.js';
+import { agentRightsFor, profilePrompt, runProfileCommand } from '../kit/agent-rights/profile.js';
+
+/** JUDGE-BUTLER-RIGHTS: the butler's declared rights = rnr 판정 rights (graphs/policies/liaison-map.yaml) → this policy key. */
+export const BUTLER_RIGHTS_REF = 'graphs/policies/judge-standards.yaml#rights';
 
 /** LOOP-AGENT v2 shell (대표 11-27 09:2x): the butler's knowhow pack lives in the same home as its cases/lessons
  *  (<stateRoot>/loop-agents/judge-butler/knowhow/ · seeded from graphs/loop-agents/judge-butler/knowhow.md). Fail-open → ''. */
@@ -47,7 +54,14 @@ export function judgeQueue(view: ButlerView, verdicts: ReadonlyMap<string, Verdi
 export function makeCommands(view: ButlerView, ports: ButlerPorts, verdicts: ReadonlyMap<string, Verdict>, opts: { forwardOnly?: boolean } = {}): VoiceCommands {
   const mem = ports.memory; const now = view.now;
   const cellOf = (id: string): CellIn | undefined => view.cells.find(c => c.id.toUpperCase() === id.trim().toUpperCase());
+  // COORDINATOR-RIGHTS-PROFILE: agent.yaml rights: { profile: coordinator, also: [judge-standards.yaml#rights] } — the profile ⊕ the table;
+  // without the profile ports the table alone (JUDGE-BUTLER-RIGHTS)
+  const eff = ports.profile ? agentRightsFor('judge-butler') : null;
+  const rights = !eff && ports.rights ? cachedRights(BUTLER_RIGHTS_REF) : null;
   return {
+    ...(eff ? { rightsText: profilePrompt(eff), declared: (cmd: Record<string, unknown>, msg: { from: string; channel: string; id: number | string }) => runProfileCommand(eff, cmd, ports.profile!, { agent: 'JUDGE-BUTLER', by: msg.from, why: `${msg.channel}#${msg.id}` }, ports.rights) } : {}),
+    ...(rights ? { rightsText: rightsPrompt(rights) } : {}),
+    ...(rights && ports.rights ? { declared: (cmd: Record<string, unknown>) => runRight(rights, cmd, ports.rights!) } : {}),
     async sign(id) {
       const c = cellOf(id);
       if (!c) return { ok: false, line: `${id}: 없는 칸` };
@@ -89,7 +103,13 @@ export function makeCommands(view: ButlerView, ports: ButlerPorts, verdicts: Rea
       const rows = ports.expireHolds(BUTLER_SEAT, { merged: ports.merged, green });
       return { line: rows.length ? `HOLD 만료 ${rows.map(r => r.id).join(',')}` : '만료할 HOLD 없음', refs: rows.map(r => `hold:${r.id}`) };
     },
-    escalate(to, why, msg) {
+    notify(to, body, msg, kind) {
+      if (opts.forwardOnly) return { line: `→ ${to} (✋ 전달)` };
+      const id = ports.post(`voice-deny:${msg.channel}:${msg.id}:${to}`, to, body, kind);
+      return { line: `→ ${to}${id ? ` #${id}` : ' (이미 올림)'}`, ...(id ? { ref: `msg:${id}` } : {}) };
+    },
+    escalate(toIn, why, msg) {
+      const to = escalationTarget(toIn);
       if (opts.forwardOnly) return { line: `→ ${to} (✋ 전달)` };
       const id = ports.post(`voice-esc:${msg.channel}:${msg.id}:${to}`, to, `[판정 집사 → ${to}] ${msg.from} #${msg.id}: ${why}`, 'request');
       return { line: `→ ${to}${id ? ` #${id}` : ''}`, ...(id ? { ref: `msg:${id}` } : {}) };
@@ -114,7 +134,7 @@ export async function wakeButler(input: WakeInput): Promise<WakeResult> {
   const spend = (): boolean => {
     const s = mem.readState(); const nowMs = view.now.getTime();
     s.voiceTurns = s.voiceTurns.filter(t => nowMs - t < 3_600_000);
-    const ok = voiceBudgetOk(s.voiceTurns, nowMs, perHour);
+    const ok = voiceBudgetOk(s.voiceTurns, nowMs, perHour); // a ✋ — immediate, never a count (MAIL-CAPS-IMPORTANCE)
     if (ok) { s.voiceTurns.push(nowMs); mem.writeState(s); }
     return ok;
   };
@@ -150,12 +170,19 @@ export async function voiceOnce(input: Omit<WakeInput, 'inbox'>, msg: VoiceMessa
     return { msg, folded: true, reply: `[판정 집사 · ${level} (by ${lvl.by} ${lvl.at})] 지금은 판단도 행동도 하지 않는다 — 판정은 JUD 에 직접.`, refs: [`${msg.channel}:${msg.id}`], model: null, escalated: false, actions: [] };
   const verdicts = planTick(view, mem.readState()).verdicts;
   const state: VoiceState = { now: view.now, level, cells: view.cells, verdicts, holds: view.holds, frozenHands, judgeQueue: judgeQueue(view, verdicts, mem.readState().reversed) };
-  let budgetOk = false;
+  let budgetOk = false; let seen: ReturnType<typeof noteVoiceSeen> | null = null;
   if (llm && level === 'live') {
     const s = mem.readState(); const nowMs = view.now.getTime();
     s.voiceTurns = s.voiceTurns.filter(t => nowMs - t < 3_600_000);
-    budgetOk = voiceBudgetOk(s.voiceTurns, nowMs, perHour);
-    if (budgetOk) { s.voiceTurns.push(nowMs); mem.writeState(s); }
+    // MAIL-CAPS-IMPORTANCE: no count — only the same body (or dedupKey:/causeRef:) inside the policy window is refused
+    seen = noteVoiceSeen(s.voiceSeen, msg.from, msg.body, null, nowMs);
+    s.voiceSeen = seen.seen;
+    budgetOk = voiceBudgetOk(s.voiceTurns, nowMs, perHour) && !seen.duplicate;
+    if (budgetOk) s.voiceTurns.push(nowMs);
+    mem.writeState(s);
   }
-  return voiceTurn(msg, state, { memory: mem, llm, cmds: makeCommands(view, ports, verdicts), soulText: cards.soulText, goalText: cards.goalText, perHourMax: perHour, knowhow: butlerKnowhow(mem, view.now) }, budgetOk);
+  const res = await voiceTurn(msg, state, { memory: mem, llm, cmds: makeCommands(view, ports, verdicts), soulText: cards.soulText, goalText: cards.goalText, perHourMax: perHour, knowhow: butlerKnowhow(mem, view.now) }, budgetOk);
+  // record the dedupe key only once answered (a folded / failed turn is not «already answered»)
+  if (seen && !res.folded) { const s2 = mem.readState(); s2.voiceSeen = [...(s2.voiceSeen ?? []), seen.entry]; mem.writeState(s2); }
+  return res;
 }

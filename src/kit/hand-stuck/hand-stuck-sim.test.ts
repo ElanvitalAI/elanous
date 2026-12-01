@@ -4,7 +4,7 @@
 // supply event · syncWaitingCases with the case ledger). Expectations are literals (rule 11), never recomputed with the product.
 //   ① «만료된 결정 → 철회 · 막던 손 재개» — an OP decision with no expiry, 80 h old, cited by HAND-29 · HAND-18 blocks.
 //   ② «쉬는 손 6 · 준비 칸 0 → BRD 공급 사건 1».
-//   ③ «루프 상대 대기 → 주인으로 재라우팅» — HAND-* waits on DSP (hand-steward · voice folded) · BRD waits on CLAUDE-OP (coach).
+//   ③ «루프 상대 대기 → 주인으로 재라우팅» — HAND-* waits on DSP (dsp · voice folded) · BRD waits on CLAUDE-OP (coach).
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

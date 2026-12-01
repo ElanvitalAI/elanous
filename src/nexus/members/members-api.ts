@@ -31,6 +31,7 @@ import type { MemberAppSlot } from "./member-store.js";
 import type { VerifiedAppOwner } from "../apps/app-host.js";
 import type { GraphCapabilityRegistry } from "../../graph-runner/capabilities.js";
 import { createMemberTokenApi } from "./member-token-api.js";
+import { createMemberByokRoute } from "./member-byok-route.js";
 import { createMemberConnectEntry } from "./member-connect-entry-api.js";
 import type { MemberAccessMatch } from "./member-store.js";
 import {
@@ -187,10 +188,24 @@ export interface MembersApi {
   activeSessionDigest?(memberId: string, sessionDigest: string): boolean;
 }
 
+export interface OrgSignupRequestAlert {
+  readonly requestId: string;
+  readonly memberId: string;
+  readonly memberName: string;
+  readonly memberEmail: string;
+  readonly companyName: string;
+  readonly contactNote: string | null;
+  readonly createdAt: string;
+}
+
 export interface MembersApiOptions {
   readonly store: MemberStore;
+  /** ENT-SIGNUP-ORG-STEP: optional CEO alert hook fired when a member requests an enterprise space without a code. */
+  readonly onOrgSignupRequest?: (alert: OrgSignupRequestAlert) => void | Promise<void>;
   /** Injected only by the isolated member backup route tests; production uses the member store and Nexus state root. */
   readonly cloudBackupRoute?: ReturnType<typeof createMemberCloudBackupRoute>;
+  /** MEMBER-BYOK-KEYS: encrypted member-owned AI service keys & server proxy route. */
+  readonly byokRoute?: ReturnType<typeof createMemberByokRoute>;
   /** Server grant ledger and live authorization adapters; absent adapters refuse all grant operations. */
   readonly deploymentGrants?: DeploymentGrantRouteOptions;
   readonly deploymentApprovals?: DeploymentApprovalRouteOptions;
@@ -379,6 +394,8 @@ function signupIntent(body: unknown): MemberSignupIntent | null {
           "legacyPublicId",
           "referralCode",
           "eventCode",
+          "orgCode",
+          "orgSignupRequest",
           "appRedirectUri",
           "appCodeChallenge",
           "newsletterPreference",
@@ -430,6 +447,41 @@ function signupIntent(body: unknown): MemberSignupIntent | null {
   )
     return null;
   if (
+    value.orgCode !== undefined &&
+    (typeof value.orgCode !== "string" ||
+      !/^[A-Za-z0-9_-]{3,80}$/.test(value.orgCode.trim()))
+  )
+    return null;
+  let orgSignupRequest: MemberSignupIntent["orgSignupRequest"];
+  if (value.orgSignupRequest !== undefined) {
+    if (
+      !value.orgSignupRequest ||
+      typeof value.orgSignupRequest !== "object" ||
+      Array.isArray(value.orgSignupRequest)
+    )
+      return null;
+    const req = value.orgSignupRequest as Record<string, unknown>;
+    if (
+      Object.keys(req).some(
+        (key) => !["companyName", "contactNote"].includes(key),
+      ) ||
+      typeof req.companyName !== "string" ||
+      !req.companyName.trim() ||
+      req.companyName.trim().length > 120 ||
+      (req.contactNote !== undefined &&
+        (typeof req.contactNote !== "string" || req.contactNote.length > 300))
+    )
+      return null;
+    orgSignupRequest = {
+      companyName: req.companyName.trim(),
+      ...(typeof req.contactNote === "string" && req.contactNote.trim()
+        ? { contactNote: req.contactNote.trim() }
+        : {}),
+    };
+  }
+  if (value.orgCode !== undefined && orgSignupRequest !== undefined)
+    return null;
+  if (
     value.appRedirectUri !== undefined &&
     (typeof value.appRedirectUri !== "string" ||
       value.appRedirectUri.length > 512)
@@ -467,6 +519,10 @@ function signupIntent(body: unknown): MemberSignupIntent | null {
     ...(typeof value.eventCode === "string" && value.eventCode.trim()
       ? { eventCode: value.eventCode.trim() }
       : {}),
+    ...(typeof value.orgCode === "string" && value.orgCode.trim()
+      ? { orgCode: value.orgCode.trim().toUpperCase() }
+      : {}),
+    ...(orgSignupRequest ? { orgSignupRequest } : {}),
     ...(typeof value.appRedirectUri === "string" && value.appRedirectUri.trim()
       ? { appRedirectUri: value.appRedirectUri.trim() }
       : {}),
@@ -615,6 +671,12 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
   const cloudBackupRoute =
     options.cloudBackupRoute ??
     createMemberCloudBackupRoute({ memberStore: options.store });
+  const byokRoute =
+    options.byokRoute ??
+    createMemberByokRoute({
+      memberStore: options.store,
+      now: () => new Date(now()),
+    });
   const deploymentGrantRoute = createDeploymentGrantRoute(
     options.deploymentGrants ?? {},
   );
@@ -751,7 +813,8 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
       if (
         request.method === "OPTIONS" &&
         (path.startsWith("/v1/member/keys") ||
-          path.startsWith("/v1/member/tokens"))
+          path.startsWith("/v1/member/tokens") ||
+          byokRoute.matches(path))
       ) {
         if (origin !== webOrigin) return new Response(null, { status: 403 });
         return withCors(
@@ -774,7 +837,8 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
         origin === callback.origin &&
         request.method === "POST" &&
         (path === "/v1/members/app-slot" ||
-          path === "/v1/members/app-slot/name");
+          path === "/v1/members/app-slot/name" ||
+          path === "/v1/members/org-code");
       if (
         origin &&
         origin !== webOrigin &&
@@ -791,6 +855,13 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
         return withCors(
           request,
           (await cloudBackupRoute.handle(request))!,
+          webOrigin,
+        );
+      }
+      if (byokRoute.matches(path)) {
+        return withCors(
+          request,
+          (await byokRoute.handle(request))!,
           webOrigin,
         );
       }
@@ -1028,6 +1099,31 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             new Date(now()).toISOString(),
             false,
           );
+          if (member.orgSignupRequest) {
+            const req = member.orgSignupRequest;
+            debug.log("members.org", "signup-request-created", {
+              requestId: req.id,
+              memberId: member.id,
+              companyName: req.companyName,
+              status: req.status,
+              notify: "ceo",
+            });
+            if (options.onOrgSignupRequest) {
+              try {
+                await options.onOrgSignupRequest({
+                  requestId: req.id,
+                  memberId: member.id,
+                  memberName: member.name,
+                  memberEmail: member.email,
+                  companyName: req.companyName,
+                  contactNote: req.contactNote,
+                  createdAt: req.createdAt,
+                });
+              } catch {
+                // Notification failure never blocks member signup completion.
+              }
+            }
+          }
           if (appRedirectUri && appCodeChallenge) {
             phase = "member-slot";
             const nativeSlot = options.store.ensureNativeAppSlotForMember(
@@ -1249,6 +1345,13 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
               return { slug: null, unknown: true as const };
             }
           })(),
+          orgs: (() => {
+            try {
+              return options.store.listOrgsForMember(member.id);
+            } catch {
+              return [];
+            }
+          })(),
           nonce,
         });
         return new Response(html, {
@@ -1259,6 +1362,100 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
           },
         });
+      }
+      if (path === "/v1/members/org-code") {
+        if (request.method !== "POST")
+          return withCors(
+            request,
+            json({ error: "method-not-allowed" }, 405),
+            webOrigin,
+          );
+        const token = sessionFromCookie(request);
+        const member = token
+          ? options.store.memberForSession(token, new Date(now()).toISOString())
+          : null;
+        if (!member)
+          return withCors(request, json({ error: "unauthorized" }, 401), webOrigin);
+        let body: unknown;
+        try {
+          body = await readJson(request);
+        } catch {
+          return withCors(
+            request,
+            json({ error: "invalid-request" }, 400),
+            webOrigin,
+          );
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body))
+          return withCors(
+            request,
+            json({ error: "invalid-request" }, 400),
+            webOrigin,
+          );
+        const payload = body as Record<string, unknown>;
+        if (
+          Object.keys(payload).some(
+            (key) => !["code", "consentAdminVisibility"].includes(key),
+          ) ||
+          typeof payload.code !== "string" ||
+          !payload.code.trim() ||
+          payload.code.trim().length > 80
+        )
+          return withCors(
+            request,
+            json({ error: "invalid-org-code" }, 400),
+            webOrigin,
+          );
+        if (payload.consentAdminVisibility !== true)
+          return withCors(
+            request,
+            json({ error: "consent-required" }, 400),
+            webOrigin,
+          );
+        const redeemed = options.store.redeemOrgSignupCode(
+          member.id,
+          payload.code,
+          new Date(now()).toISOString(),
+        );
+        if (redeemed.outcome === "member-not-found")
+          return withCors(request, json({ error: "unauthorized" }, 401), webOrigin);
+        if (redeemed.outcome === "invalid")
+          return withCors(
+            request,
+            json({ error: "invalid-org-code" }, 400),
+            webOrigin,
+          );
+        if (redeemed.outcome === "inactive")
+          return withCors(
+            request,
+            json({ error: "org-code-inactive" }, 400),
+            webOrigin,
+          );
+        if (redeemed.outcome === "exhausted")
+          return withCors(
+            request,
+            json({ error: "org-code-exhausted" }, 400),
+            webOrigin,
+          );
+        if (
+          redeemed.outcome === "joined" ||
+          redeemed.outcome === "already-member"
+        ) {
+          return withCors(
+            request,
+            json({
+              ok: true,
+              outcome: redeemed.outcome,
+              membership: redeemed.membership,
+            }),
+            webOrigin,
+          );
+        }
+        return withCors(
+          request,
+          json({ error: "invalid-org-code" }, 400),
+          webOrigin,
+        );
       }
       if (path === "/v1/members/validate-code") {
         if (request.method !== "POST")
@@ -1291,7 +1488,8 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           (input.kind !== undefined &&
             input.kind !== "member" &&
             input.kind !== "referral" &&
-            input.kind !== "event")
+            input.kind !== "event" &&
+            input.kind !== "org")
         )
           return withCors(
             request,
@@ -1321,6 +1519,13 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           );
           if (event.valid || event.reason !== "invalid")
             return withCors(request, json(event), webOrigin);
+          const org = options.store.validateCode(
+            input.code,
+            "org",
+            checkedAt,
+          );
+          if (org.valid || org.reason !== "invalid")
+            return withCors(request, json(org), webOrigin);
           const referral = options.store.validateCode(
             input.code,
             "referral",
@@ -1345,7 +1550,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           json(
             options.store.validateCode(
               input.code,
-              input.kind as "referral" | "event" | undefined,
+              input.kind as "referral" | "event" | "org" | undefined,
               new Date(now()).toISOString(),
             ),
           ),
@@ -1665,11 +1870,29 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             intent.eventCode,
             "event",
             new Date(now()).toISOString(),
+          ).valid &&
+          !options.store.validateCode(
+            intent.eventCode,
+            "org",
+            new Date(now()).toISOString(),
           ).valid
         )
           return withCors(
             request,
             json({ error: "invalid-event-code" }, 400),
+            webOrigin,
+          );
+        if (
+          intent.orgCode &&
+          !options.store.validateCode(
+            intent.orgCode,
+            "org",
+            new Date(now()).toISOString(),
+          ).valid
+        )
+          return withCors(
+            request,
+            json({ error: "invalid-org-code" }, 400),
             webOrigin,
           );
         try {

@@ -51,10 +51,21 @@ answers:
     owner: { ref: waiting-on, else: TC }
     deadline_min: 60
     # QA retro 11-30 09: 602 of 2,439 questions in 24 h were this ✋ — the answer starts with the writer-state door (C-proceed form).
-    text: "먼저 eln work who <칸> — 작성자·lease 나이·PR/HEAD·원출력·영수 경로가 한 번에 나온다. 작성자가 stale(lease 45분·PR 240분 지남)이면 단일 승계자 = 너: 인계 요청 1회 · 30분 무응답이면 보존 사본(가지 push 또는 diff+SHA)을 칸 근거에 남기고 인수(재발사 아님). 살아 있으면 기다림 주차 — 칸을 주차한다(eln work block <칸> --on <주인> --reason \"<기다리는 것 한 줄>\" — 주인이 답하면 칸이 네게 먼저 돌아온다). 지금은 eln work next 로 다음 칸. 읽기·결과 수거·스냅샷 검증은 중복 실행이 아니다 — 재발사만 금지. 주인이 답하면 이 칸으로 돌아온다."
+    # QA retro 12-01 05·09 (AUTHOR-RESOLVE PR): 109 in 4 h, 94 % «resolve» — TC wrote 75 by hand, nearly all one sentence
+    # (msg:254683 · 254734 · 250382 · 252728 · 254521): «재개 — 격리 사본에서 읽기·독립 검증 계속 · 작성자에게 인계 요청 1회 · 30분
+    # 무응답이면 보존 사본 후 인수 · 기존 PR 동시 push·공유 runner 재발사 금지 · 30분 안에 원출력 또는 구체 차단». hand-routes.yaml now
+    # sends every DEPENDENCY_WAIT ✋ here (root fixed-answer) — the text is that sentence, so the hand resumes instead of waiting
+    # again; a real «어디·어떻게» question goes to TC as a question mail (not a ✋ — it does not stop the hand).
+    text: "재개 — 기다리지 않는다. ① eln work who <칸>: 작성자·lease 나이·PR/HEAD·원출력·영수 경로가 한 번에 나온다. ② 작성자가 살아 있으면 인계 요청 1회(eln msg post --to <작성자> --refs cell:<칸>) — 그동안 별도 격리 가지·작업트리에서 읽기·독립 검증·수정 준비를 계속한다(기존 PR 에 동시 push 금지). 30분 무응답이거나 stale(lease 45분·PR 240분 지남)이면 단일 승계자 = 너: 보존 사본(가지 push 또는 diff+SHA)을 칸 근거에 남기고 인수(재발사 아님). ③ 할 일이 정말 없고 기다림뿐이면 칸을 주차(eln work block <칸> --on <주인> --reason \"<기다리는 것 한 줄>\" — 주인이 답하면 칸이 네게 먼저 돌아온다)하고 eln work next. ④ 기술 질문(어디·어떻게)은 ✋ 가 아니라 eln msg post --to TC --kind question 한 줄 — 답을 기다리는 동안 ①② 를 계속. 읽기·결과 수거·스냅샷 검증은 중복 실행이 아니다 — 공유 runner 재발사·비용·운영 변경만 금지. 30분 안에 명령·원출력·SHA 또는 구체 차단을 칸 근거에 남긴다."
     notify:
       every_min: 60
       text: "이 손이 당신의 원장 확인(발사·수행선·결과 좌표)을 기다린다 — 한 줄로 답하거나 칸에 근거를 남겨 달라"
+  - id: owner-unknown
+    # QA retro 12-01 09 (AUTHOR-RESOLVE PR): OWNER_UNKNOWN 3 in 4 h · TC resolve 100 % («DSP 정렬선에 연결 · 겹치지 않는 일 계속 ·
+    # 타인 신원·release·재발사 금지») — the answer is the writer lookup: hand-routes.yaml sends it here; the space steward's
+    # resolver (writer-handover · open PRs · recent commits · worktree) answers with the facts, and what it cannot answer briefs.
+    when: { reason: [OWNER_UNKNOWN] }
+    door: writer-check
   - id: work-refusal
     # «eln work block/next 가 거절 → ✋ 로 우회» — 8. The A answer of the block table (release · one WIP at a time).
     when: { jev: [work-refusal] }
@@ -98,7 +109,7 @@ jev:
 
 # The authority ceiling — the answer rules this agent may run itself. A rule that matched but is not listed → brief (권한 밖 → 올림).
 authority:
-  answer_rules: [plan-limit, runner-status, dependency-wait, work-refusal, judgement-evidence]
+  answer_rules: [plan-limit, runner-status, dependency-wait, owner-unknown, work-refusal, judgement-evidence]
   never: ["crown 원문 ack·답", "돈·보안·발행·되돌릴 수 없는 결정", "OP 이름으로 답(발신은 언제나 actor)", "같은 ✋ 에 두 번 답"]
 
 # ⓒ the brief — COS-BATCH-OP-INBOUND: ONE «결정 대기 N» card per tick per recipient (same shape = one line · top 3 ⊕ the close

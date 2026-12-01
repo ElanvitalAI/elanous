@@ -710,7 +710,7 @@ export function syncSeatRegistryFromEls(live: readonly LiveSeatPane[], opened: R
  * REMOTE-HAND-TABS — bind a hand row to a pane on another els host (host · `els:<ws/tab/pane>` of that host · wake els ·
  * opt-in · runtime eln). A row already bound elsewhere is replaced; its aliases stay. Same lock · atomic write as every writer.
  */
-export function bindRemoteSeatRow(seatRaw: string, host: string, target: string, deps: WakeDeps = {}): { registryFile: string; row: SeatRegistryEntry } {
+export function bindRemoteSeatRow(seatRaw: string, host: string, target: string, deps: WakeDeps = {}, opts: { keepRuntime?: boolean } = {}): { registryFile: string; row: SeatRegistryEntry } {
   const seat = seatRaw.trim().toUpperCase();
   const registryFile = deps.registryPath ?? seatRegistryPath(resolveSeatStateRoot(deps));
   const unlock = acquireLockSync(`${registryFile}.lock`, { breakDeadHolder: false, staleMs: 5 * 60_000 });
@@ -719,7 +719,7 @@ export function bindRemoteSeatRow(seatRaw: string, host: string, target: string,
     if (current.status === 'invalid') throw new Error(`invalid seat registry: ${current.reason}`);
     const rows = current.status === 'ready' ? current.registry.seats : [];
     const old = rows.find((r) => r.address === seat);
-    const row = { ...(old ?? {}), address: seat, host, target, wake: 'els', replyBody: 'agent', optIn: true, runtime: 'eln' } as SeatRegistryEntry;
+    const row = { ...(old ?? {}), address: seat, host, target, wake: 'els', replyBody: 'agent', optIn: true, runtime: opts.keepRuntime ? old?.runtime ?? 'eln' : 'eln' } as SeatRegistryEntry;
     const seats = [...rows.filter((r) => r.address !== seat), row].sort((a, b) => a.address.localeCompare(b.address));
     atomicPrivateWrite(registryFile, JSON.stringify({ version: 1, seats }, null, 2) + '\n', current.status === 'ready');
     debug.log('loops.msg-wake', 'seat-registry-remote-bind', { registryFile, seat, host, target });
@@ -937,7 +937,7 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
         const sent = await run(host, ['send-keys', '-t', pane, '--', line, 'Enter'], remaining());
         if (sent.code !== 0) return done('failed', 'tmux-send-unknown');
       } else if (resolution.wake === 'els') {
-        const target = resolution.target!;
+        let target = resolution.target!;
         const request = deps.elsRequest ?? (resolution.host && !isLocalWakeHost(resolution.host, deps)
           ? (r: ElsRequest) => (deps.elsRequestForHost ?? remoteElsRequest)(resolution.host!, r, Math.max(1, deadline - Date.now()))
           : (r: ElsRequest) => requestEls(elsSocketPath(), r, Math.max(1, deadline - Date.now())));
@@ -945,9 +945,24 @@ export async function wakeRecipient(address: string, msgId: number, message: { f
         if (listed.exitCode !== 0) return done('failed', `els-list: ${listed.message}`);
         let pane: string | undefined;
         try {
-          const rows = (JSON.parse(listed.message) as { panes: { address: string; pane: string }[] }).panes;
+          const rows = (JSON.parse(listed.message) as { panes: { address: string; pane: string; seat?: string }[] }).panes;
           const matches = rows.filter(row => row.address === target.slice(4));
           if (matches.length === 1) pane = matches[0]!.pane;
+          // REMOTE-HAND-HQ-LEDGER-VIEW (0.4.3 P0 · 12-01) — a remote seat row is never rebound by the local reconcile
+          // (reconcileElsBindings binds local els addresses only): a hand reopened on its host (loop-stall restart · reboot ·
+          // move) left HQ waking its dead pane — 12-01 21:0x ten remote hands «els-pane-not-found-or-ambiguous» for 30 min+.
+          // The row already consented (optIn · the hand door bound it); its seat's ONE live pane on the same host takes it.
+          else if (matches.length === 0 && resolution.optIn === true && resolution.host && !isLocalWakeHost(resolution.host, deps)) {
+            const seat = address.trim().toUpperCase().replace(/^SEAT:/, '');
+            const mine = rows.filter(row => (row.seat ?? '').trim().toUpperCase() === seat && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row.address));
+            let bound = false;
+            const healed = mine.length === 1 ? `els:${mine[0]!.address}` : '';
+            if (healed) { try { bindRemoteSeatRow(seat, resolution.host, healed, deps, { keepRuntime: true }); bound = true; } catch { bound = false; } }
+            if (bound) {
+              debug.log('loops.msg-wake', 'remote-els-rebound', { seat, host: resolution.host, from: target, to: healed });
+              target = healed; resolution = { ...resolution, target: healed }; pane = mine[0]!.pane;
+            }
+          }
         } catch { return done('failed', 'els-list-invalid'); }
         if (!pane) return done('busy', 'els-pane-not-found-or-ambiguous');
         const status = await request({ op: 'status', pane });

@@ -34,3 +34,4 @@ scenarios:
   - { id: KIT-HB-FAIL-SOFT, module: src/ux-sim/sim-world/machine-infra/kit-heartbeat.ts }
   - { id: WT-EPHEMERAL-ELIGIBLE, module: src/ux-sim/sim-world/machine-infra/worktree-ephemeral.ts }
   - { id: WT-EPHEMERAL-ACTIVE-PTY, module: src/ux-sim/sim-world/machine-infra/worktree-ephemeral.ts }
+  - { id: POD-JOB-ONE, module: src/ux-sim/sim-world/machine-infra/pod-job-one.ts }

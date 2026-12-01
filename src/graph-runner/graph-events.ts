@@ -213,9 +213,26 @@ export interface GraphExternalTriggerEvent {
 }
 
 export type GraphExternalTriggerDispatchResult =
-  | { readonly disposition: 'ignored'; readonly reason: 'event-not-declared'; readonly graphId: string; readonly eventId: string }
+  | { readonly disposition: 'ignored'; readonly reason: 'event-not-declared' | 'condition-not-met' | 'condition-unevaluable'; readonly graphId: string; readonly eventId: string }
   | { readonly disposition: 'started' | 'resumed' | 'duplicate' | 'busy'; readonly graphId: string; readonly eventId: string;
       readonly runId: string; readonly state?: import('./runner.js').GraphRunState };
+
+function scalarConditionContext(payload: Readonly<Record<string, unknown>>): Record<string, string | number | boolean> {
+  const ctx: Record<string, string | number | boolean> = Object.create(null);
+  const visit = (value: Readonly<Record<string, unknown>>, prefix: string): void => {
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === '__proto__' || key === 'prototype' || key === 'constructor') continue;
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (typeof entry === 'string' || typeof entry === 'boolean' || (typeof entry === 'number' && Number.isFinite(entry))) {
+        ctx[path] = entry;
+      } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        visit(entry as Readonly<Record<string, unknown>>, path);
+      }
+    }
+  };
+  visit(payload, '');
+  return ctx;
+}
 
 /** Starts a graph only when its YAML declares this external event; the dispatch registry owns idempotency.
  *  Internal GraphEventBus subscribers remain scoped to an existing graph/run and never call this ingress. */
@@ -249,7 +266,13 @@ export async function dispatchDeclaredGraphExternalEvent(graphPath: string, even
   const document: unknown = parseYaml(readFileSync(graphPath, 'utf8'));
   const root = document && typeof document === 'object' && !Array.isArray(document)
     ? document as Record<string, unknown> : {};
-  const graphId = typeof root.graph_id === 'string' ? root.graph_id : '';
+  const v2Head = root.apiVersion === 'elanous.dev/graph/v2' && root.graph && typeof root.graph === 'object' && !Array.isArray(root.graph)
+    ? root.graph as Record<string, unknown> : undefined;
+  const graphId = typeof root.graph_id === 'string' && root.graph_id.trim()
+    ? root.graph_id
+    : typeof v2Head?.id === 'string' && v2Head.id.trim()
+      ? v2Head.id
+      : '';
   if (!graphId) throw new Error('external graph event target requires graph_id');
   if (root.loop !== undefined && (!root.loop || typeof root.loop !== 'object' || Array.isArray(root.loop)))
     throw new Error('external graph event target requires an object loop declaration');
@@ -265,6 +288,25 @@ export async function dispatchDeclaredGraphExternalEvent(graphPath: string, even
   const declarations = Array.isArray(trigger.events) ? trigger.events : [];
   if (!declarations.includes(delivery.type))
     return { disposition: 'ignored', reason: 'event-not-declared', graphId, eventId: delivery.eventId };
+  if (trigger.when !== undefined) {
+    const conditions = typeof trigger.when === 'string' && trigger.when.trim()
+      ? [trigger.when]
+      : Array.isArray(trigger.when) && trigger.when.length > 0 && trigger.when.every(c => typeof c === 'string' && c.trim().length > 0)
+        ? trigger.when as string[]
+        : undefined;
+    if (!conditions) throw new Error('external graph event target requires non-empty string or string[] trigger.when');
+    const { evaluateOverlayCondition } = await import('../self-implement/graph-overlay-condition.js');
+    const conditionState = scalarConditionContext(delivery.payload);
+    for (const expression of conditions) {
+      const verdict = evaluateOverlayCondition(expression, conditionState);
+      if (verdict.kind === 'does-not-apply') {
+        return { disposition: 'ignored', reason: 'condition-not-met', graphId, eventId: delivery.eventId };
+      }
+      if (verdict.kind !== 'applies') {
+        return { disposition: 'ignored', reason: 'condition-unevaluable', graphId, eventId: delivery.eventId };
+      }
+    }
+  }
 
   const { dispatchGraphTriggerRun } = await import('../loops/graph-trigger-dispatch.js');
   const result = await dispatchGraphTriggerRun({
@@ -330,4 +372,85 @@ export async function dispatchHookInGraphTrigger(
   if (typeof envelope.graphPath !== 'string' || !envelope.graphPath.trim())
     throw new Error('hook.in trigger requires a graph path');
   return dispatchDeclaredGraphExternalEvent(envelope.graphPath, hookInGraphEventEnvelope(envelope), options);
+}
+
+// ─── ⑤ MCP trigger (GRAPH-SCHEDULER §1-1 ⑤, §1-3, §6-1 TRIGGER-MCP) ───
+
+/** Shared external trigger risk class vocabulary across ④ HOOK-IN and ⑤ MCP. */
+export type ExternalGraphTriggerDanger = HookInGraphTriggerDanger;
+
+/** Default event type declared in loop.trigger.events for inbound MCP `graph.event` / `graph.run` calls. */
+export const MCP_INBOUND_EVENT_TYPE = 'graph.event';
+
+/** Prefix for subscribed external MCP server notifications: `mcp.notify:<server>/<method>`. */
+export const MCP_NOTIFY_EVENT_PREFIX = 'mcp.notify:';
+
+const MCP_SAFE_SERVER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MCP_SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const MCP_SAFE_METHOD = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+
+/** Build the canonical subscribed MCP notification event type `mcp.notify:<server>/<method>`. */
+export function mcpNotifyEventType(server: string, method: string): string {
+  if (typeof server !== 'string' || !MCP_SAFE_SERVER.test(server))
+    throw new Error('mcp.notify trigger requires a valid server id');
+  if (typeof method !== 'string' || !MCP_SAFE_METHOD.test(method))
+    throw new Error('mcp.notify trigger requires a valid notification method');
+  return `${MCP_NOTIFY_EVENT_PREFIX}${server}/${method}`;
+}
+
+/** A verified MCP trigger envelope (inbound tool call or subscribed external server notification). */
+export interface McpGraphTriggerEnvelope {
+  readonly direction: 'inbound' | 'subscribed';
+  /** MCP route/caller/server identifier used in dedupeKey `mcp:<server>:<id>` (GRAPH-SCHEDULER §1-1 ⑤). */
+  readonly server: string;
+  /** Stable call or notification id for idempotency (`mcp:<server>:<id>`). */
+  readonly id: string;
+  /** Graph external event type (e.g. `graph.event` or `mcp.notify:<server>/<method>`). */
+  readonly eventType: string;
+  /** ISO timestamp of the trigger firing. */
+  readonly at: string;
+  /** Parsed JSON object payload delivered into the graph run. */
+  readonly payload: Readonly<Record<string, unknown>>;
+  /** Target graph yaml; its loop.trigger.events must declare `eventType`. */
+  readonly graphPath: string;
+  /** §1-3 risk class; write/external-send hold the first firing for a person. */
+  readonly danger: ExternalGraphTriggerDanger;
+}
+
+/** §1-1 ⑤: dedupeKey = `mcp:<server>:<id>` — shared across inbound tool calls and subscribed notifications. */
+export function mcpGraphEventEnvelope(envelope: McpGraphTriggerEnvelope): GraphExternalTriggerEvent {
+  const dedupeKey = `mcp:${envelope.server}:${envelope.id}`;
+  return {
+    eventId: dedupeKey,
+    type: envelope.eventType,
+    dedupeKey,
+    at: envelope.at,
+    payload: { ...envelope.payload },
+  };
+}
+
+/** §5 one entrance: both inbound MCP `graph.event`/`graph.run` and subscribed `mcp.notify:<server>/<method>`
+ *  converge onto `dispatchDeclaredGraphExternalEvent` — the exact same dispatch entrance and registry lease
+ *  as `dispatchHookInGraphTrigger` (no direct MCP→runGraph bypass). */
+export async function dispatchMcpGraphTrigger(
+  envelope: McpGraphTriggerEnvelope,
+  options: Parameters<typeof dispatchDeclaredGraphExternalEvent>[2] = {},
+): Promise<GraphExternalTriggerDispatchResult> {
+  if (envelope.direction !== 'inbound' && envelope.direction !== 'subscribed')
+    throw new Error('mcp trigger requires direction inbound or subscribed');
+  if (typeof envelope.server !== 'string' || !MCP_SAFE_SERVER.test(envelope.server))
+    throw new Error('mcp trigger requires a valid server id');
+  if (typeof envelope.id !== 'string' || !MCP_SAFE_ID.test(envelope.id))
+    throw new Error('mcp trigger requires a valid trigger id');
+  if (typeof envelope.eventType !== 'string' || !envelope.eventType.trim())
+    throw new Error('mcp trigger requires an event type');
+  if (typeof envelope.at !== 'string' || !Number.isFinite(Date.parse(envelope.at)))
+    throw new Error('mcp trigger requires a valid at timestamp');
+  if (!envelope.payload || typeof envelope.payload !== 'object' || Array.isArray(envelope.payload))
+    throw new Error('mcp trigger requires an object payload');
+  if (envelope.danger !== 'read' && envelope.danger !== 'write' && envelope.danger !== 'external-send')
+    throw new Error('mcp trigger requires a danger class');
+  if (typeof envelope.graphPath !== 'string' || !envelope.graphPath.trim())
+    throw new Error('mcp trigger requires a graph path');
+  return dispatchDeclaredGraphExternalEvent(envelope.graphPath, mcpGraphEventEnvelope(envelope), options);
 }

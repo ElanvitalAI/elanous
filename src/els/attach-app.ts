@@ -16,9 +16,10 @@ import { readActiveBaton } from './baton.js';
 import { isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachFrame, type AttachHandlers, type Attached } from './attach-client.js';
 import { createKeyRouter, type KeyAction } from './attach-keys.js';
 import { AFTER_PREFIX, tileActionOf, type ShortcutContext } from './key-bindings.js';
-import { composeView, emptyCoordinatorSpaces, emptyRemoteCoordinators, FIRST_RUN_HINT, NARROW_BELOW_COLS, parsePaneRows, parseRemoteRows, sidebarWidthFor, UNREACHABLE_MARK, type PaneRow } from './attach-view.js';
+import { composeView, emptyCoordinatorSpaces, emptyRemoteCoordinators, FIRST_RUN_HINT, NARROW_BELOW_COLS, parsePaneRows, parseRemoteRows, hostReachVerdict, sidebarWidthFor, type PaneRow } from './attach-view.js';
 import { withLoopStates } from './loop-agents.js';
-import { buildTabDropdown, layoutSpaceList, isActiveSeat, buildTabRow, dropdownTargets, withCommands, type DropdownTarget } from './space-tabs-view.js';
+import { createActiveIdleGrace } from './active-idle-grace.js';
+import { buildTabDropdown, layoutSpaceList, isActiveSeat, spaceTabKey, buildTabRow, dropdownTargets, withCommands, type DropdownTarget } from './space-tabs-view.js';
 import { interpretMouse, wheelBytes, type MouseLayout, type MouseReport } from './attach-mouse.js';
 import type { WheelRoute } from '../pty-shell/registry.js';
 import { withNewDefaults } from './cli-args.js';
@@ -32,6 +33,7 @@ import { createPopupTerm, isPopupRow } from './popup-term-client.js';
 import { POPUP_WS } from './elements/term.js';
 import { resolveRect, shownIn } from './overlay-stack.js';
 import { assignSlots, drawTileFrame, modelOf, parseStageFeed, spaceTile, stageHeader, stageLane, stageRibbon, tileLayout, type StageFeed, moveFocus, tileGrid, MAX_TILES, TILE_REFRESH_MS, type TileFrameInput, type TileGridSpec, type TileInput } from './tile-view.js';
+import { boundTileScreen, createTileFpsTuner } from './tile-fps.js';
 
 /** ELS-STALE-CLIENT: the one-line hint while this client is older than the server it talks to. */
 export const STALE_CLIENT_HINT = '새 빌드 있음 · q 로 나갔다 다시 els';
@@ -114,7 +116,10 @@ export interface AttachAppDeps {
   readonly seatDisplay?: { readonly name: (seat: string, host?: string) => string | undefined; readonly hands?: { readonly isHand: (seat: string) => boolean; readonly home: string } };
   readonly remote?: { readonly list: () => Promise<ElsResult>; readonly read: (address: string) => Promise<ElsResult>;
     /** REMOTE-PANE-SIZE: set the remote pane's PTY to this viewer's pane area (the remote SIGWINCH). */
-    readonly resize?: (address: string, cols: number, rows: number) => Promise<ElsResult> };
+    readonly resize?: (address: string, cols: number, rows: number) => Promise<ElsResult>;
+    /** ELS-REMOTE-LS-TOLERANCE (graphs/policies/els-remote-ls.yaml): the remote list runs every `pollEveryTicks` local polls, and a
+     *  host (or the whole list) is shown down only after `downAfterFailures` failed answers in a row. Absent = every poll · first failure (tests). */
+    readonly tolerance?: { readonly pollEveryTicks: number; readonly downAfterFailures: number } };
 }
 
 /** ELS-ZAXIS S2: what the app needs from the overlay owner (the els server). */
@@ -153,6 +158,10 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let remoteEmpty: ReturnType<typeof emptyRemoteCoordinators> = [];
   let lastLocal = deps.memory.load().lastPane;                    // the last LOCAL pane: a remote selection is not remembered
   let remoteBusy = false;
+  let remoteAgain = false;                                       // ELS-REMOTE-LS-TOLERANCE: a due poll that came while one was in flight
+  let remoteTicks = 0;
+  let remoteListFailures = 0;                                    // failed whole-list answers in a row
+  const hostFailures = new Map<string, number>();                // per host: failed answers in a row
   let remoteStatus = '';
   let readError = '';                                            // the last remote read failure (its own status channel, apart from `note`)
   let readSeq = 0;                                               // the newest remote read; an older answer never paints over it
@@ -363,8 +372,9 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     // The selection jumps to the nearest visible (active) entry when the filter hides it.
     const all = everyRow();
     const at = all.findIndex((row) => row.pane === selected);
-    if (activeOnly && at >= 0 && !isActiveSeat(all[at]!)) {
-      const near = all.map((row, index) => ({ row, d: Math.abs(index - at) })).filter((one) => isActiveSeat(one.row)).sort((a, b) => a.d - b.d)[0];
+    const active = (row: PaneRow): boolean => isActiveSeat(row) || activeIdleGrace.has(row);
+    if (activeOnly && at >= 0 && !active(all[at]!)) {
+      const near = all.map((row, index) => ({ row, d: Math.abs(index - at) })).filter((one) => active(one.row)).sort((a, b) => a.d - b.d)[0];
       if (near) { select(near.row.pane); return; }
     }
     render();
@@ -454,6 +464,9 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let tileArmed = false;
   const tileScreens = new Map<string, string>();
   const now = deps.now ?? Date.now;
+  const activeIdleGrace = createActiveIdleGrace(now);
+  // ELS-TILE-FPS-SOAK: adaptive FPS tuner + bounded screen retention for 12-pane burst stress.
+  const tileFps = createTileFpsTuner(undefined, now);
   const tileFirstSeen = new Map<string, number>();
   let stageFeed: StageFeed | undefined;
   let stageSpot: { pane: string; until: number; key: string } | undefined;
@@ -570,7 +583,16 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   };
   const pollTiles = async (): Promise<void> => {
     if (!tileMode || tileBusy || finished) return;
+    const pollAt = now();
+    if (!stageCfg && !tileFps.shouldPoll(pollAt)) {
+      tileFps.recordSkip();
+      return;
+    }
     tileBusy = true;
+    const pollStart = performance.now();
+    let changedCount = 0;
+    let totalWanted = 0;
+    let rendered = false;
     try {
       if (deps.tile?.autoPageMs && now() - tilePageAt >= deps.tile.autoPageMs) {   // ① auto-advance (wraps)
         const pages = frameLayout(frameInput()).pages;
@@ -580,13 +602,18 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       const shownPanes = tileLevel === 'spaces' ? new Set(spaceGroups().map((g) => repOf(g.rows)?.pane))
         : new Set(frameLayout(frameInput()).visible.map((tile) => tile?.pane));
       const wanted = tileRows().filter((row) => shownPanes.has(row.pane) && !row.remote && row.state !== 'exited');
+      totalWanted = wanted.length;
       const keep = new Set(wanted.map((row) => row.pane));
       for (const pane of tileScreens.keys()) if (!keep.has(pane)) tileScreens.delete(pane);   // flat memory: gone panes leave
       let changed = false;
+      const { maxScreenBytes, maxScreenLines } = tileFps.policy;
       await Promise.all(wanted.map(async (row) => {
         try {
           const answer = await deps.request({ op: 'tile-frame', pane: row.pane });
-          if (answer.exitCode === 0 && tileScreens.get(row.pane) !== answer.message) { tileScreens.set(row.pane, answer.message); changed = true; }
+          if (answer.exitCode === 0) {
+            const bounded = boundTileScreen(answer.message, maxScreenBytes, maxScreenLines);
+            if (tileScreens.get(row.pane) !== bounded) { tileScreens.set(row.pane, bounded); changed = true; changedCount++; }
+          }
         } catch { /* a pane gone mid-read shows its last screen until the list drops it */ }
       }));
       if (stageCfg) {
@@ -614,13 +641,17 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         stageFeed = feed;
         changed = true;                                         // the pulse and the feed repaint every tick (damage-only)
       }
-      if (changed && tileMode && !finished) renderTile();
-    } finally { tileBusy = false; }
+      if (changed && tileMode && !finished) { renderTile(); rendered = true; }
+    } finally {
+      tileFps.recordPoll({ durationMs: performance.now() - pollStart, changedPanes: changedCount, totalPanes: totalWanted, rendered, nowMs: pollAt });
+      tileBusy = false;
+    }
   };
   const enterTile = (): void => {
     if (finished) return;
     tileMode = true;
     tileArmed = false;
+    tileFps.reset(now());
     const at = tileRows().findIndex((row) => row.pane === selected);
     if (at >= 0) tileFocus = at;
     generation++; attached?.detach(); attached = undefined;   // no pane is attached while the grid shows
@@ -949,7 +980,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     // Read at every paint so return/expiry removes the badge on the next poll, without trusting a pane title.
     let actingSeat: string | undefined;
     try { actingSeat = deps.actingSeat ? deps.actingSeat() : readActiveBaton(dirname(elsJournalPath()), Date.now())?.acting; } catch { /* unavailable is not an active badge */ }
-    const list = width ? layoutSpaceList(shown, selected, width, height - 1, deps.env.HOME, ceoSideUnavailable ? -1 : ceoPendingRed, [...emptyCoordinatorSpaces(lsAnswer, rows), ...remoteEmpty], selectedEmpty, agentsGrouped ? 'grouped' : 'status', actingSeat, listTop, groupFolds, activeOnly, spacesTop, deps.loopFacts?.facts()) : undefined;
+    const recentlyIdle = new Set(shown.filter((row) => activeIdleGrace.has(row)).map(spaceTabKey));
+    const list = width ? layoutSpaceList(shown, selected, width, height - 1, deps.env.HOME, ceoSideUnavailable ? -1 : ceoPendingRed, [...emptyCoordinatorSpaces(lsAnswer, rows), ...remoteEmpty], selectedEmpty, agentsGrouped ? 'grouped' : 'status', actingSeat, listTop, groupFolds, activeOnly, spacesTop, deps.loopFacts?.facts(), recentlyIdle) : undefined;
     listMarks = { heads: list?.groupHeads ?? [], ...(list?.foldAll ? { foldAll: list.foldAll } : {}), ...(list?.activeBox ? { active: list.activeBox } : {}) };
     listScroll = list?.scroll;
     spacesScroll = list?.spacesScroll;
@@ -1119,37 +1151,56 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   };
   /** Re-read the other hosts' panes (own guard and cadence: a host that is down for 2 s must not slow the local list). */
   const refreshRemote = async (): Promise<void> => {
-    if (!deps.remote || remoteBusy || finished) return;
+    if (!deps.remote || finished) return;
+    if (remoteBusy) { remoteAgain = true; return; }               // never overlapping; the due poll runs once this one ends
     remoteBusy = true;
+    const downAfter = deps.remote.tolerance?.downAfterFailures ?? 1;
     try {
       let answer: ElsResult;
       try { answer = await deps.remote.list(); }
       catch (error) { answer = { exitCode: 1, message: `els: ${error instanceof Error ? error.message : String(error)}` }; }
       if (finished) return;
-      if (answer.exitCode !== 0) { remoteStatus = '원격 목록 확인 불가'; dropRemote(); return; }
-      const downHosts = new Set<string>();
-      try {
-        const parsed = JSON.parse(answer.message) as { hosts?: unknown };
-        if (Array.isArray(parsed?.hosts)) for (const host of parsed.hosts as { name?: unknown; reach?: unknown }[]) {
-          if (host && typeof host.name === 'string' && host.reach === 'down') downHosts.add(host.name);
-        }
-        remoteStatus = Array.isArray(parsed?.hosts) ? parsed.hosts
-          .filter((host: unknown): host is { name: string; reach: string } => !!host && typeof host === 'object'
-            && typeof (host as { name?: unknown }).name === 'string'
-            && /^[a-zA-Z0-9._-]+$/.test((host as { name: string }).name)
-            && (host as { reach?: unknown }).reach === 'down')
-          .map((host: { name: string }) => `⇄${host.name} ${UNREACHABLE_MARK}`).join(' · ') : '';
-      } catch { remoteStatus = '원격 목록 확인 불가'; }
-      // ELS-REMOTE-MARKER: a host reported down keeps its last known panes in the list (dimmed «?»), so they do not
-      // silently vanish; they are replaced as soon as the host answers again. A failed list as a whole still drops them.
+      if (answer.exitCode !== 0) {
+        // ELS-REMOTE-LS-TOLERANCE: one failed list keeps the last known rows as they were; only N in a row drop them.
+        remoteListFailures += 1;
+        if (remoteListFailures >= downAfter) { remoteStatus = '원격 목록 확인 불가'; dropRemote(); }
+        return;
+      }
+      remoteListFailures = 0;
+      // down N times in a row: stale «✕» · down fewer times: the last rows stay as they were (hostReachVerdict — one rule with the agents list view)
+      const verdict = hostReachVerdict(answer.message, hostFailures, downAfter);
+      const downHosts: ReadonlySet<string> = verdict?.down ?? new Set<string>();
+      const graceHosts: ReadonlySet<string> = verdict?.grace ?? new Set<string>();
+      const hostOrder: readonly string[] = verdict?.order ?? [];
+      if (verdict) {
+        hostFailures.clear();
+        for (const [name, count] of verdict.failures) hostFailures.set(name, count);
+        remoteStatus = verdict.status;
+      } else remoteStatus = '원격 목록 확인 불가';
+      // ELS-REMOTE-MARKER: a host reported down keeps its last known panes in the list, so they do not silently vanish; they
+      // are replaced as soon as the host answers again. ELS-REMOTE-LS-TOLERANCE: each host's rows keep their place in the list
+      // (host blocks in their previous order), unchanged while the host is in grace, marked stale «✕» once it is down.
       const wasRemote = remoteRows.some(row => row.pane === selected);
       const fresh = withDisplay(parseRemoteRows(answer.message, deps.seatDisplay?.hands));
-      remoteEmpty = [...emptyRemoteCoordinators(answer.message, fresh), ...remoteEmpty
-        .filter((space) => downHosts.has(space.remote) && !fresh.some((row) => row.wsId === space.wsId))
-        .map((space) => ({ ...space, stale: true }))];
-      remoteRows = [...fresh, ...remoteRows
-        .filter((row) => row.remote !== undefined && downHosts.has(row.remote) && !fresh.some((next) => next.pane === row.pane))
-        .map((row) => ({ ...row, stale: true }))];
+      const freshEmpty = emptyRemoteCoordinators(answer.message, fresh);
+      const keptOf = <T extends { readonly remote?: string; readonly stale?: boolean }>(host: string, previous: readonly T[]): T[] =>
+        graceHosts.has(host) ? previous.filter((item) => item.remote === host)
+          : downHosts.has(host) ? previous.filter((item) => item.remote === host).map((item) => ({ ...item, stale: true }))
+            : [];
+      const order = [...new Set([...remoteRows.map((row) => row.remote ?? ''), ...remoteEmpty.map((space) => space.remote), ...hostOrder,
+        ...fresh.map((row) => row.remote ?? ''), ...freshEmpty.map((space) => space.remote)])];
+      const nextRows: PaneRow[] = [];
+      const nextEmpty: typeof remoteEmpty = [];
+      for (const host of order) {
+        const hostRows = fresh.filter((row) => (row.remote ?? '') === host);
+        const hostEmpty = freshEmpty.filter((space) => space.remote === host);
+        if (hostRows.length > 0 || hostEmpty.length > 0 || !(graceHosts.has(host) || downHosts.has(host))) { nextRows.push(...hostRows); nextEmpty.push(...hostEmpty); continue; }
+        nextRows.push(...keptOf(host, remoteRows));
+        nextEmpty.push(...keptOf(host, remoteEmpty));
+      }
+      remoteRows = nextRows;
+      remoteEmpty = nextEmpty;
+      activeIdleGrace.observe([...rows, ...remoteRows]);
       if (selectedEmpty && !remoteEmpty.some((space) => space.wsId === selectedEmpty)
         && !emptyCoordinatorSpaces(lsAnswer, rows).some((space) => space.wsId === selectedEmpty)) {
         const next = everyRow().find((row) => row.wsId === selectedEmpty)?.pane ?? rows[0]?.pane;
@@ -1157,7 +1208,10 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       }
       if (wasRemote && selected && !everyRow().some((row) => row.pane === selected)) { select(rows.find((row) => row.state !== 'exited')?.pane ?? rows[0]?.pane); return; }
       if (current()?.remote) await showRemote(generation); else render();
-    } finally { remoteBusy = false; }
+    } finally {
+      remoteBusy = false;
+      if (remoteAgain && !finished) { remoteAgain = false; void refreshRemote(); }
+    }
   };
 
   /** Re-read the list; keep the selection when its pane still exists, else the neighbour that took its place. */
@@ -1179,6 +1233,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     rows = withDisplay(parsePaneRows(answer.message));
     popupRows = rows.filter(isPopupRow);                         // ELS-POPUP-TERM: the reserved workspace stays out of every view
     rows = rows.filter((row) => !isPopupRow(row));
+    activeIdleGrace.observe([...rows, ...remoteRows]);
     lsAnswer = answer.message;
     staleClient = deps.ownBuild ? clientIsStale(deps.ownBuild, answer.message) : false;
     try {
@@ -1600,7 +1655,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         const myWorkspaces = (): string[] => [...new Set(rows.flatMap((row) => [row.workspace, row.wsId]))];
         let stageBaseline = false;
         timer = deps.setInterval(() => {
-          void refreshRemote();
+          remoteTicks += 1;                                        // ELS-REMOTE-LS-TOLERANCE: the other hosts on their own, slower cadence
+          if (remoteTicks % (deps.remote?.tolerance?.pollEveryTicks ?? 1) === 0) void refreshRemote();
           if (deps.stageWatch && !finished && stageBaseline) {
             let run: ReturnType<NonNullable<AttachAppDeps['stageWatch']>>;
             try { run = deps.stageWatch(myWorkspaces()); } catch { run = undefined; }

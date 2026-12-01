@@ -1,0 +1,12 @@
+schema: 1
+policyId: idle-vm-auto-stop-proposal
+cellId: IDLE-VM-AUTO-STOP-PROPOSAL
+idleThresholdMs: 1800000
+proposalCooldownMs: 1800000
+approverSeat: OP
+requireOpApproval: true
+protectedRoles:
+  - hq
+  - gateway
+  - relay
+  - primary-db

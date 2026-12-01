@@ -76,9 +76,9 @@ describe('D18 pair: a graph names its supervisor · the supervisor lists the gra
 });
 
 describe('alias data: a demoted body seat names its owner supervisor (the address guard reads it)', () => {
-  test('8 seats → the owner of the graph (same as each graph supervisors: primary) · AUD = the auditor\'s voice (11-30)', () => {
+  test('8 seats → the owner of the graph (same as each graph supervisors: primary) · AUD = the auditor\'s voice (11-30) · LAND-STEWARD → TRAIN-MANAGER (absorbed 12-01)', () => {
     expect(DEMOTED_AGENT_OWNER_SEATS).toEqual({ 'WATCHERS-CHECK': 'GUARDIAN', 'SILENCE-WATCH': 'GUARDIAN', MACROPHAGE: 'GUARDIAN', 'FED-ANALYST': 'GUARDIAN',
-      'RUN-SUPERVISOR': 'RUN-DOCTOR', AUTOPSY: 'RUN-DOCTOR', 'SUPERVISOR-AUDITOR': 'JUDGE-BUTLER', AUD: 'JUDGE-BUTLER' });
+      'RUN-SUPERVISOR': 'RUN-DOCTOR', AUTOPSY: 'RUN-DOCTOR', 'SUPERVISOR-AUDITOR': 'JUDGE-BUTLER', AUD: 'JUDGE-BUTLER', 'LAND-STEWARD': 'TRAIN-MANAGER' });
     const ownerSeat: Record<string, string> = { guardian: 'GUARDIAN', 'run-doctor': 'RUN-DOCTOR', 'judge-butler': 'JUDGE-BUTLER' };
     for (const [graph, id, owner] of DEMOTED) expect([graph, DEMOTED_AGENT_OWNER_SEATS[V2_AGENT_SEATS[id] ?? id.toUpperCase()]]).toEqual([graph, ownerSeat[owner]]);
   });

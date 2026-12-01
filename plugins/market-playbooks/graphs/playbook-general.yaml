@@ -1,0 +1,50 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: playbook-general
+  version: 1.0.0
+  layer: flow
+  purpose: "Evaluate a declarative market causal chain seed and route to confirming, diverging, or inconclusive exits for card and paper outputs"
+entry: ingest_signal
+packs: [fed-krw-seed]
+policy:
+  hitl: [paper_proposal]
+observe:
+  categories: [market.playbook.fed-krw]
+nodes:
+  - id: ingest_signal
+    type: capability
+    requires: market.ingest@1
+    with:
+      seed: $input.seed
+      observations: $input.observations
+  - id: evaluate_chain
+    type: capability
+    requires: market.evaluate@1
+    with:
+      chain: $ingest_signal.result.chain
+      observations: $ingest_signal.result.observations
+  - id: emit_card
+    type: capability
+    requires: market.card@1
+    with:
+      verdict: $evaluate_chain.result.exit
+      summary: $evaluate_chain.result.summary
+  - id: paper_proposal
+    type: hitl
+    with: { approval: "Approve paper-only proposal (live orders disabled)?" }
+    hitl:
+      options:
+        - { key: y, exit: approved, default: false }
+        - { key: N, exit: declined, default: true }
+  - id: confirming
+    type: gate
+  - id: diverging
+    type: gate
+  - id: inconclusive
+    type: gate
+edges:
+  - { from: ingest_signal, on: outcome, map: { done: evaluate_chain, failed: inconclusive } }
+  - { from: evaluate_chain, on: outcome, map: { confirming: emit_card, diverging: emit_card, inconclusive: emit_card, failed: inconclusive } }
+  - { from: emit_card, on: outcome, map: { confirming: paper_proposal, diverging: diverging, inconclusive: inconclusive, failed: inconclusive } }
+  - { from: paper_proposal, on: outcome, map: { approved: confirming, declined: inconclusive } }
+terminal: [confirming, diverging, inconclusive]

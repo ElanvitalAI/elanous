@@ -1239,11 +1239,6 @@ function gateReceiptIdentity(
   const repositoryUrl = remoteIdentity && /^(?:[a-z][a-z0-9+.-]*:\/\/[^/]+\/.+|[a-z0-9.-]+\/.+)$/i.test(remoteIdentity)
     ? remoteIdentity : remote?.status === 0 ? normalizedRepositoryUrl(remote.stdout ?? '') : undefined;
   if (!repositoryUrl) return { reason: 'repository-origin-unavailable' };
-  const branch = selection.prHeadRefName?.trim() || (() => {
-    const result = command(['branch', '--show-current']);
-    return result.status === 0 ? (result.stdout ?? '').trim() : '';
-  })();
-  if (!branch) return { reason: 'branch-unavailable' };
   if (selection.baseRef === 'HEAD') return { reason: 'uncommitted-or-no-stable-base' };
   const resolveRev = deps.resolveRev ?? defaultRevResolver(cwd);
   const baseSha = resolveRev(selection.baseRef);
@@ -1251,6 +1246,14 @@ function gateReceiptIdentity(
   if (!baseSha || !headSha || !/^[0-9a-f]{40}$/.test(baseSha) || !/^[0-9a-f]{40}$/.test(headSha)) {
     return { reason: 'base-or-head-sha-unavailable' };
   }
+  const namedBranch = selection.prHeadRefName?.trim();
+  const branch = namedBranch || (() => {
+    const result = command(['branch', '--show-current']);
+    if (result.status !== 0 || result.error) return undefined;
+    // Detached HEAD remote children have no branch ref; bind receipt identity to headSha.
+    return (result.stdout ?? '').trim() || `detached:${headSha}`;
+  })();
+  if (!branch) return { reason: 'branch-unavailable' };
   const lockfile = ['bun.lock', 'bun.lockb'].map((name) => join(cwd, name)).find((path) => existsSync(path));
   if (!lockfile) return { reason: 'lockfile-unavailable' };
   let lockfileHash: string;

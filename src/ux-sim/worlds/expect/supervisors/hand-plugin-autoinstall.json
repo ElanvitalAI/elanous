@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-PLUGIN-AUTOINSTALL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HAND-PLUGIN-AUTOINSTALL (this PR)",
+      "reason": "Fresh hand boot across agy, Claude Code, and codex reconciles builtin and enterprise market (ENT-MARKET-SERVE) plugins with durable receipts, stays idempotent on repeat boot, upgrades cleanly on version bump, and fails closed on SHA-256 mismatch (5 seeds · legacy+graph)"
+    }
+  }
+}

@@ -11,7 +11,7 @@ test('same UID is allowed with no key; a different or unknown UID is refused', (
   expect(localOperatorAllowed(0, 501)).toBe(false);
   expect(localOperatorAllowed(undefined, 501)).toBe(false);
   expect(localOperatorAllowed(501, undefined)).toBe(false);
-  expect(LOCAL_OPERATOR_OPS).toEqual(['read', 'status', 'send']);
+  expect(LOCAL_OPERATOR_OPS).toEqual(['read', 'status', 'send', 'grep', 'tile-frame']);
 });
 
 test('audit writes one JSON line per call with the text length, never the text', () => {

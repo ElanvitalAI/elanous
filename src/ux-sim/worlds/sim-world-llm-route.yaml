@@ -24,3 +24,7 @@ scenarios:
   - { id: LR-REVIEW-GIT-MERGE-BASE, module: src/ux-sim/sim-world/llm-route/scenarios.ts }
   - { id: LR-REVIEW-GIT-RANGE-DIFF, module: src/ux-sim/sim-world/llm-route/scenarios.ts }
   - { id: LR-REVIEW-GIT-HEAD-MOVED, module: src/ux-sim/sim-world/llm-route/scenarios.ts }
+
+  - { id: LR-PHASE-DWELL, module: src/ux-sim/sim-world/llm-route/scenarios.ts }
+  - { id: LR-PHASE-LADDER, module: src/ux-sim/sim-world/llm-route/scenarios.ts }
+  - { id: LR-PHASE-CEO-OVERRIDE, module: src/ux-sim/sim-world/llm-route/scenarios.ts }

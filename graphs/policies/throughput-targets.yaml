@@ -5,3 +5,19 @@ version: 1
 targets:
   lands_per_hour: 20   # CEO 11-22 «시간당 착지 20»
   greens_per_hour: 10  # CEO 11-22 «초록 10»
+
+# THROUGHPUT-FAST-MODE (대표 12-01 18:2x «자동 계산으로 늘어나는 것 외에 사용자가 FAST 확장을 원하면 더 공격적으로 가야 합니다»).
+# `eln pulse fast --for <dur>` opens a window (kit/stage-slots/fast.ts · {stateRoot}/loop-agents/guardian/throughput-fast.json ·
+# one ledger row in throughput-fast.jsonl: who · when · until · how much). While open the stage slot allocator (kit/stage-slots):
+#   · lane room per host = ⌊ncpu × <lane_headroom_policy> − load1⌋ — the guardian's OVERLOAD line instead of scale_headroom
+#     (an overloaded host still gives 0 · paid VMs stay unapproved · the GitHub budget still blocks an up step);
+#   · a queue over the land cap jumps to the queue at once (no sustain · no cooldown);
+#   · the down rule holds unless the loss rate surges over loss_rate_abort;
+#   · each unblocked reviewer half gives review_per_reviewer_slots (no fixed review ceiling · overload surges still shrink).
+# The window ends by itself at `until` (one `expired` row · normal rules) or `eln pulse fast --stop`.
+fast:
+  lane_headroom_policy: host_load_per_cpu_max   # graphs/loop-agents/guardian/agent.yaml key (1.0 = load ÷ ncpu at the overload line)
+  review_per_reviewer_slots: 6                  # Source: stage-slots.yaml review per_reviewer_slots 4 × 1.5 (one more review in flight per 2)
+  loss_rate_abort: 0.6                          # Source: 2 × stage-slots.yaml land conflict_rate_down 0.3 — a surge, not noise
+  default_window_min: 120                       # Source: one rail period (2 h · 대표 11-27 레일 2시간 정규)
+  max_window_min: 480                           # Source: one work shift — a forgotten window still ends the same day

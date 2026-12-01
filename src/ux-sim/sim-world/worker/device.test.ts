@@ -25,7 +25,6 @@ test('worker device emits existing wire frames and deterministic injected anomal
   expect(simWorldScenarios.map(item => item.id)).toEqual(['WORKER-STALL', 'WORKER-DEATH', 'WORKER-APPROVAL', 'WORKER-REORDER', 'WORKER-FLOOD', 'WORKER-MIXED', 'WORKER-BINDINGS', 'WORKER-WIRE-ACCEPT', 'WORKER-WIRE-REJECT']);
 });
 
-
 test('four kinds forward their frames to the supplied nexus port without replacing it', async () => {
   const calls: Array<{ kind: string; pane: string | undefined; seq: number }> = [];
   const port = { async publish(kind: string, frame: { pane?: string; seq: number }) { calls.push({ kind, pane: frame.pane, seq: frame.seq }); } };
@@ -41,17 +40,36 @@ test('four kinds forward their frames to the supplied nexus port without replaci
   ]);
 });
 
-test('worker world through the kernel: wire accept/reject are measured green, the seven injections stay red with the stated reason', async () => {
+test('worker world through the kernel: all 7 worker scenarios + wire accept/reject pass across both engines (seeds 1–5)', async () => {
   const root = mkdtempSync(join(tmpdir(), 'worker-world-'));
   try {
-    const summary = await runSimWorlds({ worldId: 'worker', seed: 1, engine: 'legacy', only: null, expectBaseFile: null, stateRoot: root, runId: 'w', isolate: 'inline' });
-    expect(summary.scenarios.map(row => `${row.scenario}:${row.verdict}`)).toEqual([
-      'WORKER-STALL:xfail', 'WORKER-DEATH:xfail', 'WORKER-APPROVAL:xfail', 'WORKER-REORDER:xfail', 'WORKER-FLOOD:xfail', 'WORKER-MIXED:xfail', 'WORKER-BINDINGS:xfail',
-      'WORKER-WIRE-ACCEPT:pass', 'WORKER-WIRE-REJECT:pass',
-    ]);
-    expect(summary.ok).toBe(true);
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const summary = await runSimWorlds({
+        worldId: 'worker',
+        seed,
+        engine: 'both',
+        only: null,
+        expectBaseFile: null,
+        stateRoot: root,
+        runId: `w-s${seed}`,
+        isolate: 'inline',
+      });
+      const workerRows = summary.scenarios.filter(row => row.scenario.startsWith('WORKER-'));
+      expect(workerRows.map(row => `${row.scenario}:${row.engine}:${row.verdict}`)).toEqual([
+        'WORKER-STALL:legacy:pass', 'WORKER-STALL:graph:pass',
+        'WORKER-DEATH:legacy:pass', 'WORKER-DEATH:graph:pass',
+        'WORKER-APPROVAL:legacy:pass', 'WORKER-APPROVAL:graph:pass',
+        'WORKER-REORDER:legacy:pass', 'WORKER-REORDER:graph:pass',
+        'WORKER-FLOOD:legacy:pass', 'WORKER-FLOOD:graph:pass',
+        'WORKER-MIXED:legacy:pass', 'WORKER-MIXED:graph:pass',
+        'WORKER-BINDINGS:legacy:pass', 'WORKER-BINDINGS:graph:pass',
+        'WORKER-WIRE-ACCEPT:legacy:pass', 'WORKER-WIRE-ACCEPT:graph:pass',
+        'WORKER-WIRE-REJECT:legacy:pass', 'WORKER-WIRE-REJECT:graph:pass',
+      ]);
+      expect(summary.ok).toBe(true);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 30_000); // 출처: kernel.test.ts inline runs — allowance for a loaded gate host.
+});
 
 test('a restarted sender in the same pane is a new sid whose seq starts again at 1 (WORKER-CONTRACT §1: restart = new sid, same chain)', () => {
   const worker = createWorkerSim('pane-R', () => 7);

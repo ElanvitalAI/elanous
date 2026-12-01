@@ -174,7 +174,7 @@ export function isNormalized(lines: TaHealthHourLine[], nowMs: number = Date.now
 if (import.meta.main) {
   // 실제 매시 관측 경로(r3 잔여 mustFix ②): 인자 없으면 직전 완료 시간까지의 완료된 3시간 창을 관측해 줄들 ⊕ 3시간 판정을 출력 —
   // 진행 중 현재 시간은 출력하지 않는다. 인자를 주면 그 시간 한 줄만 관측(운영자 지정).
-  const ledgerRoot = process.env['ELANOUS_HOME'] ?? join(process.env['HOME'] ?? '/', '.elanous');
+  const ledgerRoot = process.env['ELANOUS_STATE_DIR']?.trim() || process.env['ELANOUS_CONFIG_DIR']?.trim() || join(process.env['HOME'] ?? '/', '.elanous');
   const arg = process.argv[2];
   if (arg) {
     console.log(formatTaHealthLine(probeHour(ledgerRoot, arg)));

@@ -3,6 +3,7 @@ import { APP_BUILD_PLUGIN_ID, appBuildDeclinedFailure } from './app-build-declin
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { debug } from '../../debug/log.js';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import { parsePluginManifest, type PluginAIToolRoute } from './manifest.js';
 import type { LLMToolDef } from './types.js';
@@ -228,6 +229,9 @@ function loadNativeRouteTools(pluginRoot: string): NativePluginRouteTool[] {
     let manifest: ReturnType<typeof parsePluginManifest>;
     let graphFiles = new Map<string, string>();
     let rawAiTools: Record<string, unknown>[] = [];
+    // GLM-HAND-FIRST-TURN (12-01 23:3x P0): one malformed plugin manifest threw out of buildReplTools and killed every
+    // Next TUI child turn in 0.6 s («Could not process the request»). A bad plugin is skipped and logged, never fatal.
+    try {
     if (existsSync(yamlPath)) {
       const raw = parseYaml(readFileSync(yamlPath, 'utf8')) as Record<string, unknown>;
       // LOOP-AGENTS-AS-PLUGINS P3: a loop-agent plugin (plugin.yaml `loopAgent:`) contributes a trigger, never a route tool
@@ -247,6 +251,10 @@ function loadNativeRouteTools(pluginRoot: string): NativePluginRouteTool[] {
       const extensions = raw.extensions as Record<string, unknown> | undefined;
       const elanous = extensions?.['ai.elanous'] as Record<string, unknown> | undefined;
       graphFiles = graphFilesForAssets(directory, Array.isArray(elanous?.graphs) ? elanous.graphs : manifest.contributes.graphs ?? []);
+    }
+    } catch (error) {
+      debug.log('plugin.route', 'manifest-skipped', { plugin: name, error: String(error).slice(0, 240) }, { level: 'warn' });
+      continue;
     }
     for (const contribution of manifest.contributes.aiTools ?? []) {
       if (!contribution.route || !(contribution.handler?.startsWith('native:') || contribution.handler?.startsWith('graph:') || contribution.handler?.startsWith('./graph:'))) continue;

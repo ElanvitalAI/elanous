@@ -19,6 +19,7 @@ import {
   type SessionMeta, type SerializedMessage, type CreateSessionOpts,
 } from './index.js';
 import { debug } from '../debug/log.js';
+import { emitTurnLife } from '../debug/turn-life.js';
 import { createRequestSizeGuard, formatRequestSizeStatus, type RequestSizeGuard } from './request-size-guard.js';
 import type { InputSourceKind } from '../input/input-source-kind.js';
 import { getProviderForConfigAsync, streamLLM, streamLLMWithTools, resolveDefaultOutputTokens, type LLMMessage, type LLMOpts, type LLMProvider, type ContentBlock } from '../llm.js';
@@ -392,6 +393,12 @@ export function takeResumeBoundary(sessionId: string, priorUserTurns: number): b
   return priorUserTurns > 0;
 }
 
+/** Test helper: simulate a fresh process boot so resume-boundary fires again on the next turn. */
+export function resetResumeBoundaryForTest(sessionId?: string): void {
+  if (sessionId === undefined) resumeBoundaryShownSessions.clear();
+  else resumeBoundaryShownSessions.delete(sessionId);
+}
+
 /** Run one conversational turn, persisting both sides to the session
  *  JSONL. Never throws on LLM failure — reraises with context. */
 export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
@@ -437,6 +444,14 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
   if (meta.source === 'tui' && takeResumeBoundary(opts.sessionId, priorUserTurns)) {
     turnVolatileBlocks.push(RESUME_BOUNDARY_BLOCK);
     try { debug.log('session', 'resume-boundary', { sessionId: opts.sessionId, priorUserTurns }); } catch { /* observability is fail-open */ }
+    // TURN-FIELD-BUG-2: expose resumed-session boundary in turn-life with explicit source + origin for `eln logs --category turn-life --trace <eventId>`.
+    emitTurnLife('turn-life:resume-boundary', {
+      source: 'session-resume',
+      origin: 'src/session/chat.ts:takeResumeBoundary',
+      sessionId: opts.sessionId,
+      eventId: opts.sessionId,
+      priorUserTurns,
+    });
   }
   // The Next TUI runs through this shared session adapter rather than the classic dashboard
   // preamble. Give research turns the same verified-reconciliation instruction on this path.
@@ -922,7 +937,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
     const toolCallArgs = new Map<string, unknown>();
     // ⭐ substrate 통합 — goal-loop 아밍 시 canonical 엔진(runGoalLoop→runCoreTurn→
     // streamLLMWithTools)으로 라우팅. 미아밍이면 아래 기존 single-turn 경로 그대로(회귀 0).
-    // CHAT-GOAL-LOOP-DEFAULT-OFF(0.3.33 · 대표 «골 루프가 해롭다») — 골 루프는 «명시 골» 호출자만 켠다
+    // CHAT-GOAL-LOOP-DEFAULT-OFF(0.3.33 · CEO «골 루프가 해롭다») — 골 루프는 «명시 골» 호출자만 켠다
     //   (`opts.goalLoop === true`: chat --goal-loop · dev --implement 자식 · PWA :agent goalLoop).
     //   보통 대화·TUI·자리 턴·알림 턴은 config(`llm.goalLoop.enabled` 삭제)나 문장 분류로 켜지지 않는다.
     const goalLoopCfg = opts.userConfig.llm.goalLoop;
@@ -1114,7 +1129,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
     };
     text = await streamLLM(kept, (delta) => { opts.onDelta?.(delta); }, { ...plainOpts, provider, preferExplicitProvider: true });
   }
-  // OPENROUTER-CLAUDE(대표 11-17 · P0) — 공급자 실패·빈 응답을 «완료»로 넘기지 않는다(화면 ✗ ⊕ turn.* 사건).
+  // OPENROUTER-CLAUDE(CEO 11-17 · P0) — 공급자 실패·빈 응답을 «완료»로 넘기지 않는다(화면 ✗ ⊕ turn.* 사건).
   //   🩸 골 루프 갈래는 auth_rejected 를 turnFailed 로만 접어 1초 빈 «Turn done» 을 냈다.
   assertTurnNotSilentFailure({
     sessionId: opts.sessionId,
@@ -1139,12 +1154,12 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
   };
   const updatedMeta = appendMessage(opts.sessionId, asstMsg);
 
-  // ⭐⭐⭐ `A3`ⓑ(2026-08-19 · 대표 관측) — 중단된 턴에는 «표식»을 남긴다.
+  // ⭐⭐⭐ `A3`ⓑ(2026-08-19 · CEO 관측) — 중단된 턴에는 «표식»을 남긴다.
   //   📏 실측: ***부분 출력은 이미 위에서 보존된다*** — 빠져 있던 것은 이 한 줄뿐이었다.
   //   ⭐ ref claude-code 의 이력 순서 `[user, partial-assistant, [Request interrupted by user]]`
   //     와 «같은 모양»이 된다. ⇒ 🔑 반복 인터럽트는 이 삼중항이 «쌓이는» 것이고,
   //     그래서 다음 발화 때 모델이 「어디까지 했고 몇 번 멈췄는지」를 «스스로» 종합한다(`A4`).
-  //     ⛔ 종합기를 따로 만들지 않는다 — 대표 이 관측한 동작이 정확히 이 구조에서 나온다.
+  //     ⛔ 종합기를 따로 만들지 않는다 — CEO 이 관측한 동작이 정확히 이 구조에서 나온다.
   if (opts.signal?.aborted) {
     try {
       const { buildTurnInterruptedMarker } = require('../chat/interjection.js') as typeof import('../chat/interjection.js');

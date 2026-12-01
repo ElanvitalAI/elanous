@@ -11,6 +11,8 @@ export interface BoardTerminalSession {
   frame(width: number, height: number): string[];
   /** Returns true to quit. */
   key(data: string): boolean;
+  /** LOOP-TAB-TALK: an async step (a sent line's result) asks for one refresh ⊕ repaint — the session keeps the callback. */
+  onRepaint?(repaint: () => void): void;
 }
 
 export interface BoardTerminalOptions {
@@ -24,6 +26,8 @@ export interface BoardTerminalOptions {
   /** Paths whose change triggers a refresh (missing paths are skipped · re-read after every refresh). */
   readonly watch?: () => readonly string[];
   readonly debounceMs?: number;
+  /** LOOP-VIEW-HISTORY: SGR mouse reporting on (the wheel arrives as keys «ESC[<64;x;yM» / «ESC[<65;x;yM») — off again on exit. */
+  readonly mouse?: boolean;
 }
 
 export async function runBoardTerminal(session: BoardTerminalSession, o: BoardTerminalOptions): Promise<void> {
@@ -51,7 +55,7 @@ export async function runBoardTerminal(session: BoardTerminalSession, o: BoardTe
       try { watchers.set(p, fsWatch(p, { persistent: false }, onEvent)); } catch { /* not there yet — the next refresh retries */ }
     }
   };
-  out.write('\x1b[?1049h\x1b[?25l');
+  out.write(`\x1b[?1049h\x1b[?25l${o.mouse ? '\x1b[?1000h\x1b[?1006h' : ''}`);
   const stdin = process.stdin;
   let done = false;
   let finish: () => void = () => {};
@@ -71,6 +75,7 @@ export async function runBoardTerminal(session: BoardTerminalSession, o: BoardTe
       rewatch();
     })();
   }, o.tickMs);
+  session.onRepaint?.(() => { if (done) return; session.refresh(); paint(); rewatch(); });
   session.refresh();
   paint();
   rewatch();
@@ -82,6 +87,6 @@ export async function runBoardTerminal(session: BoardTerminalSession, o: BoardTe
     out.off('resize', onResize);
     if (stdin.isTTY) stdin.setRawMode(false);
     stdin.pause();
-    out.write('\x1b[?25h\x1b[?1049l');
+    out.write(`${o.mouse ? '\x1b[?1000l\x1b[?1006l' : ''}\x1b[?25h\x1b[?1049l`);
   }
 }

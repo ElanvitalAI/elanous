@@ -113,6 +113,7 @@ import type { DevRequestRoutingConfig } from './skills/dev-request-router.js';
 import type { UrlRoutingConfig } from './skills/url-router.js';
 import { migrateLegacyXdgUserConfig } from './storage/legacy-elanous-config-migrate.js';
 import { withFileLockSync } from './storage/file-lock.js';
+import { guardConfigWrite, type ConfigWriteIntent } from './kit/config-overwrite-guard/index.js';
 import { debug } from './debug/log.js';
 import { setConfigTimeZoneSource } from './time/time-zone.js';
 import { parseGeminiServerTools } from './user-config/gemini-server-tools.js';
@@ -1248,13 +1249,18 @@ function parseToolsConfig(raw: unknown): ToolsConfig {
     try { process.stderr.write(`[user-config] tools.selfImplement.salvageRetention.mode 값이 알 수 없습니다(${JSON.stringify(salvageRetentionModeRaw)}) — 'shadow' 로 진행합니다. 허용값: shadow | live\n`); } catch { /* swallow */ }
   }
   const salvageRetention = { mode: salvageRetentionModeRaw === 'live' ? 'live' as const : 'shadow' as const };
+  const engineRaw = (selfImplRaw as { engine?: unknown }).engine;
+  if (engineRaw !== undefined && engineRaw !== 'legacy' && engineRaw !== 'graph') {
+    try { process.stderr.write(`[user-config] tools.selfImplement.engine 값이 알 수 없습니다(${JSON.stringify(engineRaw)}) — 'legacy' 로 진행합니다. 허용값: legacy | graph\n`); } catch { /* swallow */ }
+  }
+  const engine = engineRaw === 'graph' ? 'graph' as const : engineRaw === 'legacy' ? 'legacy' as const : undefined;
   return {
     deferred: { mode },
     agentSpawn: { hopCap },
     runDevHarness,
     selfOrchestrate,
     nativeStructure,
-    selfImplement: { worktreeRoot, childInstanceMode, prApprovalDelivery, observeOnly, goalRecordInDoc, goalAuthorPersistentGrounding, goalAuthorReviewerPrecheck, fabricDecompose, fabricDecomposeAutoPathThreshold, autoOpenPr, supervisor, draftOnStop, salvageRetention, autoStop, autoAssist, screenStallTermination, reworkBudget, decompositionShadow, clarificationEscalation, ...(childLlm ? { childLlm } : {}), ...(escalateChild && Object.keys(escalateChild).length ? { escalateChild } : {}), ...(selfImplRaw.podChildDefault !== undefined ? { podChildDefault: selfImplRaw.podChildDefault } : {}), ...(runTtlHours !== undefined ? { runTtlHours } : {}), ...(draftSweepCloseCap !== undefined ? { draftSweepCloseCap } : {}), ...(runTtl ? { runTtl } : {}), ...(autoheal ? { autoheal } : {}) },
+    selfImplement: { worktreeRoot, childInstanceMode, prApprovalDelivery, observeOnly, goalRecordInDoc, goalAuthorPersistentGrounding, goalAuthorReviewerPrecheck, fabricDecompose, fabricDecomposeAutoPathThreshold, autoOpenPr, supervisor, draftOnStop, salvageRetention, autoStop, autoAssist, screenStallTermination, reworkBudget, decompositionShadow, clarificationEscalation, ...(childLlm ? { childLlm } : {}), ...(escalateChild && Object.keys(escalateChild).length ? { escalateChild } : {}), ...(selfImplRaw.podChildDefault !== undefined ? { podChildDefault: selfImplRaw.podChildDefault } : {}), ...(runTtlHours !== undefined ? { runTtlHours } : {}), ...(draftSweepCloseCap !== undefined ? { draftSweepCloseCap } : {}), ...(runTtl ? { runTtl } : {}), ...(autoheal ? { autoheal } : {}), ...(engine ? { engine } : {}) },
   };
 }
 
@@ -3852,6 +3858,7 @@ export function restoreUserConfig(
 ): boolean {
   if (!existsSync(backupPath)) return false;
   const raw = readFileSync(backupPath, 'utf-8');
+  guardConfigWrite(path, raw, { intent: 'restore', what: 'restore config.json from .bak' });
   writeFileSync(path, raw);
   return true;
 }
@@ -4041,7 +4048,9 @@ export function removeRotationEntry(
 }
 
 
-export function saveUserConfig(cfg: UserConfig, path: string = defaultPath()): void {
+/** `opts.intent` — only a real reset/uninstall (`reset`) or a restore of earlier bytes (`restore`) may drop a protected
+ *  block (llm · onboarding) from the ops config; see kit/config-overwrite-guard. */
+export function saveUserConfig(cfg: UserConfig, path: string = defaultPath(), opts: { intent?: ConfigWriteIntent } = {}): void {
   const serializerDeps = {
     parseProjectRubricAxes,
     stripUndef,
@@ -4064,8 +4073,11 @@ export function saveUserConfig(cfg: UserConfig, path: string = defaultPath()): v
   // updates. Read phase is NOT inside the lock — callers that need full
   // R-M-W exclusion should re-read inside a withFileLockSync block.
   withFileLockSync(path + '.lock', () => {
+    const text = JSON.stringify(out, null, 2) + '\n';
+    // OPS-CONFIG-OVERWRITE-GUARD — inside the lock so the guard compares against what is really on disk.
+    guardConfigWrite(path, text, { ...opts, what: 'save the user config' });
     const tmp = path + '.tmp';
-    writeFileSync(tmp, JSON.stringify(out, null, 2) + '\n', 'utf-8');
+    writeFileSync(tmp, text, 'utf-8');
     renameSync(tmp, path);
     // Bundle 2' (2026-04-27) · always chmod 600. Was previously gated on
     // `cfg.telegram.botToken` — but the file also contains `llm.apiKey`,

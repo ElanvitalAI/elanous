@@ -1,0 +1,136 @@
+# BRD · 판·피처 서브 조율자 (brd · 주소 BRD) — LOOP-AGENT v3 YAML definition (BRD-LOOP-AGENT · 대표 12-01 11:3x «BRD 도 루프 에이전트 전환을
+# 하고 실행에 제약이 없도록»). The BRD eln tab (OP space) kept the board — cells added, done criteria rewritten (synthetic E4),
+# evidence lines, priorities, carry / pull between versions, closes — and the ready supply (ready_cells · L-SUPPLY); all of it ran
+# only while the tab had a turn. This agent takes the SAME address: while the BRD tab is live the tab works and answers (the loop
+# observes only · rights_turn.tab); once the tab is closed the loop reads BRD's mail ⊕ ✋ and keeps the supply.
+# A PLUGIN (대표 11-28 08:4x): an instance of the shared executor kind `rights-turn.observe` (src/loop-agent/v3/rights-turn-kind.ts ⊕
+# src/kit/agent-rights) — no agent-specific TS. Its hands are the rights table graphs/policies/brd.yaml#rights (coordinator-grade ·
+# deny list = one L0 card: 판 발행 · 컷 시각 · merge · force push · 칸 삭제 · 돈 · 비밀 · pkill · 오토파일럿) — a new action is one
+# line there. Its KPI is the situation board's readyCells (kit/liaison · kpi_tree stage 공급 · A = BRD).
+# Schema: src/loop-agent/v3/agent-yaml.ts · executor: src/loop-agent/v3/supervisor.ts · lint: eln loop agent lint brd
+# The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/brd-agent.yaml is only
+# the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen brd).
+apiVersion: elanous/loop-agent@3
+manifest:
+  name: brd
+  version: 1.0.0
+  description: "판·피처 서브 조율자 — 지금 판의 준비 칸이 목표(시간당 착지 20)보다 모자라면 행동권 표(칸 등록·완료조건·선행 비우기·당김·우선순위·근거)에서 골라 직접 공급하고, BRD 앞 우편·✋ 에 같은 표로 답한다 · 판 발행·컷 시각·merge·돈은 OP 카드"
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [rights-turn.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate]
+    facts: []
+  provides:
+    agent: brd
+    kpis: [ready_cells]
+    nodes: []   # tier ② is the shared kind rights-turn.observe — nothing agent-specific
+identity:
+  id: brd
+  address: BRD
+  rank: sub-coordinator
+  soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE: the shared coordinator profile (graphs/policies/agent-rights/coordinator.yaml) · deny list → decider card.
+rights: { profile: coordinator }
+supervisor:
+  duty: escalation-parent
+# LOOP-AGENT-SPACE: a member of the OP space (대표 12-01 — DSP · COS 와 같이 OP 스페이스 · the BRD tab sat there) · L0 = OP by duty
+space: OP
+rights_turn:
+  rights: graphs/policies/brd.yaml#rights          # the hands (kit/agent-rights) — the KPI turn and the voice pick from it
+  measure: readyCells                               # the situation board number (kit/liaison situation.json · kpi_tree 공급)
+  tab: BRD                                          # the seat tab this loop replaces — live tab = it works and answers · the loop observes
+  context:                                          # read-only facts that ride the KPI turn
+    - [release, checklist, green-triage, --json]
+    - [release, checklist, status, --json]
+# v2 card fields that live only here — graphs/loop-agents/brd/goal.yaml is GENERATED from this file
+card:
+  name: BRD (판·피처 서브 조율자)
+  role: &purpose 연방 판·피처 흐름의 주인 — 판 장부(칸 등록·완료조건 합성 E4·근거·우선순위·이월·당김·닫기)를 다듬고, 지금 판의 준비 칸이 착지 목표보다 모자라지 않게 직접 공급한다 · 배정은 DSP · 기술 판단은 TC · 판 범위와 돈·비가역은 OP
+  temperament: &voice 짧다. 칸 id · 판 · 주인 · 우선순위 · 완료조건 한 줄로 말한다. 모르면 모른다고 쓰고 재는 명령을 붙인다
+  values: &values
+    - 조정이 생성보다 먼저 — 오컴(삭제 > 병합 > 유지 > 신규) · 코어만 칸 · 엣지는 칸으로 만들지 않는다
+    - 완료조건은 합성 E4(시뮬 월드·시험 우주 이벤트 주입)로 — live 꼴은 고쳐 쓴다
+    - 준비 칸 공급은 내 KPI — 모자라면 선행 비우기·당김·쪼개기로 내가 메운다(요청하고 기다리지 않는다)
+    - 내 영역(판·칸) 결정은 내가 닫는다 · 판 발행·컷 시각·돈·보안·비가역만 OP 카드
+  subject: 지금 판 체크리스트(노랑 칸 · 선행 · 주인 · 우선순위 · 완료조건) ⊕ 다음 판 로스터 ⊕ 상황판 준비 칸 수(readyCells) ⊕ BRD 앞 우편·✋
+  actions:
+    - rights-turn
+  wake_events:
+    - 체크리스트 칸 상태 변경(features.sqlite)
+    - 30분마다 (max_wait 30분)
+  voice_role: coordinator
+  fallback_seat: OP
+goal: "지금 판의 준비 칸 ≥ 시간당 착지 목표 · BRD 앞 요청은 15분 안에 행동권 표의 행동이나 OP 카드로 닫힌다"
+policies:   # tier ① — the loop numbers (the kind reads them through pv())
+  ready_cells_min: 20       # KPI: = graphs/policies/throughput-targets.yaml lands_per_hour (kpi_tree 공급 want: at_least $targets.lands_per_hour)
+  turn_every_min: 30        # one KPI turn (one LLM call) at most this often while the KPI misses
+  turn_commands_max: 6      # commands one turn may run (each through the rights table)
+  context_chars_max: 4000   # each context argv output is cut here before it rides the turn
+  max_per_tick: 1           # one rights-turn per tick
+  cooldown_min: 30
+  escalate_after_min: 60    # the KPI missed this long (turns did not bring it back) → one L0 card (the runtime ladder)
+  heartbeat_every_min: 30
+  subject_lost_ticks: 3     # situation / rights table unreadable this many ticks → reattach proposal to the L0
+kpis:
+  - { name: ready_cells, at_least: $policies.ready_cells_min, unit: "칸" }
+done_when:
+  - "상황판 준비 칸(readyCells) ≥ ready_cells_min 한 틱"
+  - "BRD 앞 요청 우편마다 행동권 표의 행동 ⊕ 답, 또는 거부 목록이면 OP 카드 한 장"
+never_auto: &never
+  - "판 발행 · 컷·발행 시각 변경 (비가역 — OP)"
+  - "merge · force push · 칸 삭제(rm) (비가역)"
+  - "돈(VM·크레딧·공급자·예산) · 비밀·자격 (OP)"
+  - "제품 코드 직접 수정 (구현은 손·하니스)"
+  - "손 이름으로 배정 (DSP 몫 — ask-dsp)"
+soul:
+  purpose: *purpose
+  values: *values
+  do_not: *never
+  voice: *voice
+  serves:
+    - "OP (L0) — 판 범위 · 돈 · 비가역 결정"
+    - "DSP — 배정할 준비 칸"
+    - "손 · TC · UX · MK · JUD — 칸 등록·조정 요청"
+wake:
+  registered_as: brd-agent
+  trigger:
+    condition:
+      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/release/features.sqlite"},{"file":"{stateRoot}/release/features.sqlite-wal"}]}
+      cooldown_min: 5
+      max_wait_min: 30
+      on_max_wait: fire
+  failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [120] }
+body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)
+  entry_node: observe
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: observe, kind: rights-turn.observe, max_visits: 1 }
+    - { node_id: act, kind: loop-agent.act, max_visits: 1 }
+    - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
+    - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: observe, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
+    - { from: act, on: outcome, map: { ok: learn } }
+    - { from: learn, on: outcome, map: { ok: judge } }
+    - { from: judge, on: outcome, map: { ok: finish } }
+    - { from: finish, on: outcome, map: { ok: done } }
+authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the turn runs the table itself (each row's undo = the table's opposite row)
+  executes: [rights-turn]
+  undo: { rights-turn: observe-only }
+  limits: [turn_every_min, turn_commands_max, max_per_tick]
+  respect_hold: true
+voice:   # «BRD, 이 칸 등록해줘» — one LLM turn when spoken to (role router · coordinator) · it picks from the same rights table
+  channel: loop:brd
+  speak_on: [kpi-breach, kpi-recovered, subject-lost]
+  mail: l0-only
+  per_hour_max: 12
+  model: luna-openrouter   # 대표 12-01 23:3x «상도 grok 과 luna openrouter 를 섞어서» — 상 등급 7 중 3 = luna · 4 = grok
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 14
+levels:
+  start: live
+  values: [live, L1, shadow, off]

@@ -1,0 +1,47 @@
+# HOST-SCHEDULE-INTERNAL — how `eln schedule migrate --to-triggers` (dry-run) sorts a host crontab into trigger candidates.
+# 내부 문서 `HOST-SCHEDULE-INTERNAL` · src/loops/host-schedule-migrate.ts. Tokens are matched (case-insensitive) against
+# the launched payload (the command inside `hq-fence <role> '…'` / `hq fence --role … --`). First matching bucket wins:
+# outside → host → retire → hq (default). Change a judgement here, not in TS.
+version: 1
+# Stays outside elanous: the ONE crontab line (safety net of the daemon beat). launchd keeps the daemon — not a crontab line.
+outside:
+  - { id: trigger-tick, tokens: ['loop trigger tick', 'elanous-loop=graph-trigger-tick'], reason: 'the registry tick itself — the one safety-net line' }
+# scope: host — every host does it for itself, whatever the lease says. (tmp-gc.sh <host> sshes into a NAMED host = fleet
+# work done from one place → stays hq; it becomes host-scoped only as «tmp-gc.sh self» on each host.)
+host:
+  - { id: hq-heartbeat, tokens: ['hq heartbeat'], reason: 'lease renewal / standby view — must run on every host' }
+  - { id: guardian-deadman, tokens: ['guardian deadman'], reason: 'outside deadman — watches this host, lease-agnostic' }
+  - { id: worktree-hygiene, tokens: ['wt-hygiene'], reason: 'host-local disk upkeep' }
+  - { id: image-bake, tokens: ['bake_edge_dir'], reason: 'host-local image build' }
+  - { id: host-ready, tokens: ['host-ready.py'], reason: 'host readiness probe (each host reports itself)' }
+# Retire candidates (OP reviews; nothing is removed by the dry-run). Exact duplicate lines are always retire candidates.
+retire:
+  - { id: decommissioned-host, tokens: ['decom/evidence/step-perso'], reason: 'runs a step script out of the decommissioned host evidence folder (MBP-DECOM)' }
+  - { id: demo-window-over, tokens: ['demo-live-smoke'], reason: 'demo smoke for a demo date that has passed (11-26)' }
+# Where the generated trigger YAMLs go. They are copies of a real HQ crontab (real hosts · real paths), so they are NEVER
+# committed (the repo ships to members): `--apply` writes BOTH shares into the ops trigger folder, from the live crontab, at
+# apply time. The split stays as a label — repo = host-neutral payload · ops = runs a seat-state ops script — for the table
+# and the `--out` review copy (`<out>/repo` · `<out>/ops`). Registration = the runbook, from the ops folder only.
+folders:
+  repo: '{seatState}/OPS/triggers'
+  ops: '{seatState}/OPS/triggers'
+  ops_tokens: ['/seat-state/', 'elanous-hq/seat-state']
+# The candidate trigger graph around one moved line (`eln schedule migrate --to-triggers --out`): the entry node runs the payload
+# (cmd:host-schedule-run · input command ⊕ stamp filled per line) · the rest is copied as written. Change the shape here, not in TS.
+candidate_graph:
+  supervisors: [{ ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }]
+  entry_node: run
+  terminal_nodes: [done, failed]
+  nodes:
+    - { node_id: run, kind: agent, recipe: 'cmd:host-schedule-run', max_visits: 1 }
+    - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+    - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  edges: [{ from: run, on: outcome, map: { ok: done, fail: done, error: failed } }]   # fail = ran, exited non-zero (cron never paged either) · error = did not finish
+# HOST-SCHEDULE-RUN-RECIPE: every moved line's run node (cmd:host-schedule-run · src/loops/host-schedule-run.ts).
+run:
+  # The node stops the command's process group past this (cron had no limit; an hour bounds a hung job).
+  timeout_sec: 3600
+  # Must outlast timeout_sec: the registry holds the next window while a run is alive for 2 × this (no overlap, unlike cron).
+  goal_deadline_min: 65
+  # One attempt: a moved cron job is not retried (cron never retried either) — a run that did not finish pages the owner once.
+  max_attempts: 1

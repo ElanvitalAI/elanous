@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MEMORY-COHERENCE-DIRECTORY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MEMORY-COHERENCE-DIRECTORY (this PR)",
+      "reason": "Directory-based memory coherence (CXL 3.0 Back-Invalidate / reduced MESI shared/invalid): durable SQLite WAL ledger (actor x card x state x version), 1 card replaced -> 3 holding sessions invalidated (3), 2 non-holding sessions untouched (0), broadcast 0, survives restart, holding sessions adopt fresh revision on next turn (5 seeds · legacy+graph)"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COORD-TEMPLATE-MK-UX, module: src/ux-sim/sim-world/supervisors/coord-template-mk-ux.ts }

@@ -25,7 +25,18 @@ import { dirname } from 'node:path';
 import type { Message, MsgStore } from '../msg/msg-store.js';
 import type { HandLadderDeps } from '../msg/hand-raise-ladder.js';
 import type { SeatBusSpace } from '../op-context-bus/spaces.js';
-import { answerOwnInbox, OWN_INBOX_LOOKBACK_MS, type OwnInboxDeps, type OwnInboxReport, type OwnInboxVoice } from './own-inbox.js';
+import {
+  answerOwnInbox,
+  disposeInboxBacklog,
+  isCrownProtectedInboxMail,
+  OWN_INBOX_LOOKBACK_MS,
+  readInboxDispositionPolicy,
+  unackedInboxCount,
+  type DisposeInboxReport,
+  type OwnInboxDeps,
+  type OwnInboxReport,
+  type OwnInboxVoice,
+} from './own-inbox.js';
 import type { VoiceMessage } from './runtime.js';
 import { loopVoiceLine } from './voice-line.js';
 
@@ -141,6 +152,8 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
   const bySender = new Map<string, number[]>();
   const hr = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   for (const r of rows) {
+    const rawMsg = d.store.getMessage(r.id);
+    if (rawMsg && isCrownProtectedInboxMail(rawMsg)) continue;
     if (r.hand) {
       // a ✋ is the ladder's until it is closed; a closed one (resolved · rejected · escalated · replied) is history — seen
       let closed = false;
@@ -206,7 +219,13 @@ export type OwnBusRead = import('../op-context-bus/seat-turn.js').SeatSpacesDige
 
 // ── the pass ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface OwnInboxPassReport extends OwnInboxReport { hands: OwnHandsReport; fold: FoldReport; busRead: number; busAcked: string[] }
+export interface OwnInboxPassReport extends OwnInboxReport {
+  hands: OwnHandsReport;
+  fold: FoldReport;
+  disposition?: DisposeInboxReport;
+  busRead: number;
+  busAcked: string[];
+}
 export interface OwnInboxPassDeps extends Omit<OwnInboxDeps, 'context'> {
   readonly stateRoot: string;
   /** agent.yaml identity.voices (old addresses). */
@@ -217,6 +236,10 @@ export interface OwnInboxPassDeps extends Omit<OwnInboxDeps, 'context'> {
   readonly ladder?: HandLadderDeps;
   readonly undoFile?: string;
   readonly undoCommand?: (run: string) => string;
+  /** COS-INBOX-BACKLOG: JSONL disposition ledger path (written when backlog disposition runs). */
+  readonly disposeLedgerFile?: string;
+  /** COS-INBOX-BACKLOG: 'auto' (default: runs when unread > policy.unreadCap), 'always', or 'off'. */
+  readonly disposeMode?: 'auto' | 'always' | 'off';
   /** off / shadow level: answer only (the voice folds) — no ✋ outcome (no ladder passed) and no fold. */
   readonly noFold?: boolean;
 }
@@ -226,6 +249,36 @@ export async function runOwnInboxPass(d: OwnInboxPassDeps): Promise<OwnInboxPass
   const st = require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js');
   let bus: OwnBusRead = { text: null, blocks: [] };
   try { bus = st.seatBusDigests(d.stateRoot, { seat: d.address, now: d.now.getTime(), spaces: ownBusSpaces(d.space ?? d.l0), maxChars: OWN_BUS_MAX_CHARS }); } catch { /* fail-open */ }
+  let disposition: DisposeInboxReport | undefined;
+  const disposeMode = d.noFold ? 'off' : (d.disposeMode ?? 'auto');
+  if (disposeMode !== 'off') {
+    try {
+      const addresses = [...new Set([d.address, ...(d.aliases ?? [])].map(up))];
+      const shouldDispose = disposeMode === 'always' || unackedInboxCount(d.store, addresses) > readInboxDispositionPolicy().unreadCap;
+      if (shouldDispose) {
+        disposition = disposeInboxBacklog({
+          address: d.address,
+          ...(d.aliases ? { aliases: d.aliases } : {}),
+          store: d.store,
+          now: d.now,
+          ...(d.disposeLedgerFile ? { ledgerFile: d.disposeLedgerFile } : {}),
+          ...(d.undoCommand ? { undoCommand: d.undoCommand } : {}),
+        });
+        const ent = disposition.entry;
+        if (disposition.ok && ent && ent.disposed.total > 0 && d.bus) {
+          try {
+            d.bus({
+              type: 'status',
+              from: d.address,
+              key: `own-inbox-dispose:${d.address}:${ent.run}`,
+              refs: [`dispose:${ent.run}`],
+              body: `${d.address} 우편함 백로그 처분: 미읽음 ${ent.beforeUnread}→${ent.afterUnread}(상한 ${ent.unreadCap}) · 정보성 ${ent.disposed.infoAuto} · 목소리접힘 ${ent.disposed.voiceFolded} · 만료 ${ent.disposed.expired} · 같은꼴접기 ${ent.disposed.foldedDuplicates} · 상한초과 ${ent.disposed.capOverflow} · 남김 요청 ${ent.kept.requests}${ent.undoCommand ? ` · 되돌리기 ${ent.undoCommand}` : ''}`,
+            }, d.l0);
+          } catch { /* context only */ }
+        }
+      }
+    } catch { /* fail-soft */ }
+  }
   const inbox = await answerOwnInbox({ ...d, context: bus.text });
   const hands = d.ladder ? await answerOwnHands({ address: d.address, store: d.store, now: d.now, ladder: d.ladder, voice: d.voice }) : { open: 0, resolved: [], escalated: [], failed: [] };
   const fold = d.noFold ? { run: '', scanned: 0, info: 0, answered: 0, questions: 0, notes: [], seen: 0, handsClosed: 0 } : foldOwnBacklog({ address: d.address, ...(d.aliases ? { aliases: d.aliases } : {}), store: d.store, now: d.now,
@@ -239,7 +292,7 @@ export async function runOwnInboxPass(d: OwnInboxPassDeps): Promise<OwnInboxPass
   let busAcked: string[] = [];
   try { busAcked = st.ackSeatDigests(d.stateRoot, d.address, bus); } catch { busAcked = []; }
   const busRead = bus.blocks.filter(b => b.ackTo).length;
-  return { ...inbox, hands, fold, busRead, busAcked };
+  return { ...inbox, hands, fold, ...(disposition ? { disposition } : {}), busRead, busAcked };
 }
 
 /** The pending work a pass would do — cheap reads only (a pulse decides whether to build its voice). */
@@ -272,6 +325,15 @@ export function ownInboxAgent(id: string, fallback: { address: string; l0: strin
 }
 
 /** Live: the whole pass for agent `id` on the live ledgers (msg store · bus · ✋ ladder · undo ledger in its home). Never throws. */
+/** RECIPE-REACH — the message a loop agent's voice turn reads carries the recipe line for the live signals ⊕ its own text (every
+ *  loop agent's inbox voice — v2 card · judge-butler · guardian — passes here) · no hit = the message unchanged. */
+export function recipeVoiceMessage(m: VoiceMessage, dir?: string): VoiceMessage {
+  try {
+    const line = (require('../kit/recipe-book/live.js') as typeof import('../kit/recipe-book/live.js')).liveRecipeReachLine({ text: m.body, ...(dir ? { dir } : {}) });
+    return line ? { ...m, body: `${m.body}\n${line}` } : m;
+  } catch { return m; }
+}
+
 export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; acts?: boolean; /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string }): Promise<OwnInboxPassReport | null> {
   try {
     const a = ownInboxAgent(id, o.fallback);
@@ -284,10 +346,23 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
     try {
       let ladder: HandLadderDeps | undefined;
       try { ladder = { ladder: hr.loadFederationLadder(), now: () => o.now.getTime(), raiseDecision: hr.spawnHandDecision }; } catch { ladder = undefined; }
-      return await runOwnInboxPass({ address: a.address, aliases: a.aliases, l0: o.l0 ?? a.l0, space: a.space, store, stateRoot: o.stateRoot, now: o.now, voice: o.voice,
+      // GUARDIAN-CAPACITY-DOOR: the doors the agent declares (agent.yaml `doors:`) act on a ref-tagged mail before the voice
+      const dk = require('../kit/mail-act-door/index.js') as typeof import('../kit/mail-act-door/index.js');
+      const doors = o.acts === false ? [] : dk.agentDoors(id);
+      const door = doors.length ? async (m: Message) => {
+        const match = dk.matchDoor(doors, { refs: m.refs ?? [] });
+        if (!match) return null;
+        const ports = (require('../kit/mail-act-door/live.js') as typeof import('../kit/mail-act-door/live.js')).liveDoorPorts({ agent: id, address: a.address, stateRoot: o.stateRoot, store, msgId: m.id });
+        if (!ports) return null;
+        const r = await dk.runDoor(match, { id: m.id, from: m.from, body: m.body, refs: m.refs ?? [] }, ports);
+        return { reply: r.reply, refs: r.refs };
+      } : undefined;
+      return await runOwnInboxPass({ address: a.address, aliases: a.aliases, l0: o.l0 ?? a.l0, space: a.space, store, stateRoot: o.stateRoot, now: o.now, voice: (m) => o.voice(recipeVoiceMessage(m)), ...(door ? { door } : {}),
         ...(o.max ? { max: o.max } : {}), ...(ladder && o.acts !== false ? { ladder } : {}), ...(o.acts === false ? { noFold: true } : {}),
         bus: (item, space) => { const r = busPost(o.stateRoot, item, { space }); return r.kind === 'posted' ? r.entry.id : r.id; },
-        undoFile: join(agentHome(o.stateRoot, id), 'inbox-fold.jsonl'), undoCommand: (run) => `eln loop agent ${id} inbox undo ${run}` });
+        undoFile: join(agentHome(o.stateRoot, id), 'inbox-fold.jsonl'),
+        disposeLedgerFile: join(agentHome(o.stateRoot, id), 'backlog-disposition.jsonl'),
+        undoCommand: (run) => `eln loop agent ${id} inbox undo ${run}` });
     } finally { store.close(); }
   } catch { return null; }
 }

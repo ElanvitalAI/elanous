@@ -10,3 +10,4 @@ scenarios:
   - { id: ALLOC-UNATTRIBUTED, module: src/ux-sim/sim-world/alloc-budget/scenarios.ts }
   - { id: ALLOC-MODE-SHIFT, module: src/ux-sim/sim-world/alloc-budget/scenarios.ts }
   - { id: ALLOC-METERING, module: src/ux-sim/sim-world/alloc-budget/scenarios.ts }
+  - { id: ALLOC-TRAFFIC-HOST-LIVENESS, module: src/ux-sim/sim-world/alloc-budget/release-traffic-liveness.ts }

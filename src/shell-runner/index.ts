@@ -47,3 +47,25 @@ export {
   makeOsc133RcFile,
 } from './osc133-rc.js';
 export type { SupportedShell, RcFileHandle } from './osc133-rc.js';
+export {
+  loadRemoteFanoutPolicy,
+  buildRemoteSshArgv,
+  resolveRegisteredRemoteTargets,
+  defaultRemoteSshExecutor,
+  reduceRemoteFanoutResults,
+  fanoutRunShellScript,
+} from './remote-fanout.js';
+export type {
+  RemoteFanoutPolicy,
+  RemoteTargetRefusalReason,
+  ResolvedRemoteTarget,
+  RefusedRemoteTarget,
+  RemoteTargetResolution,
+  RemoteHostScriptResult,
+  RemoteExecRequest,
+  RemoteExecResponse,
+  RemoteScriptExecutor,
+  RemoteFanoutSummary,
+  RemoteFanoutOutcome,
+  FanoutRunShellScriptOpts,
+} from './remote-fanout.js';

@@ -25,3 +25,48 @@ test('a script line in package.json, a source file, an added next.md line, or no
   expect(versionBumpOnly(DEV_BUMP.replace('-- shipped line two', '+- new claim'), policy)).toEqual({ ok: false, reason: 'release/next.md: added line' });
   expect(versionBumpOnly('diff --git a/server.json b/server.json\n-  "version": "1",\n+  "version": "2",', policy)).toEqual({ ok: false, reason: 'package.json version unchanged' });
 });
+
+test('RELEASE-NEXT-MD-CLEAR: brand-new next-version draft skeleton is exempt, while existing draft edits or prose additions are rejected', () => {
+  const draftBlock = [
+    'diff --git a/release/0.4.6-draft.md b/release/0.4.6-draft.md',
+    'new file mode 100644',
+    'index 0000000..1111111',
+    '--- /dev/null',
+    '+++ b/release/0.4.6-draft.md',
+    '@@ -0,0 +1,11 @@',
+    '+# Elanous 0.4.6',
+    '+',
+    '+## What you get',
+    '+',
+    '+## Feat',
+    '+',
+    '+## Fix',
+    '+',
+    '+## Security',
+    '+',
+    '+## Known issues',
+  ].join('\n');
+  expect(versionBumpOnly(`${DEV_BUMP}\n${draftBlock}`, policy)).toEqual({
+    ok: true,
+    files: ['package.json', 'server.json', 'release/next.md', 'release/0.4.6-draft.md'],
+  });
+
+  // Modifying an existing draft file (not new file / not --- /dev/null) is NOT exempt
+  const modifiedExisting = draftBlock.replace('new file mode 100644\n', '').replace('--- /dev/null', '--- a/release/0.4.6-draft.md');
+  expect(versionBumpOnly(`${DEV_BUMP}\n${modifiedExisting}`, policy)).toEqual({
+    ok: false,
+    reason: 'release/0.4.6-draft.md: existing draft modified',
+  });
+
+  // Adding non-skeleton prose/bullet into a new draft is NOT exempt
+  expect(versionBumpOnly(`${DEV_BUMP}\n${draftBlock}\n+- unreviewed release claim`, policy)).toEqual({
+    ok: false,
+    reason: 'release/0.4.6-draft.md: non-skeleton draft line',
+  });
+
+  // Non-draft filename under release/ is NOT exempt
+  expect(versionBumpOnly(`${DEV_BUMP}\ndiff --git a/release/notes.md b/release/notes.md\nnew file mode 100644\n--- /dev/null\n+++ b/release/notes.md\n+## Feat`, policy)).toEqual({
+    ok: false,
+    reason: 'file release/notes.md is not a version file',
+  });
+});

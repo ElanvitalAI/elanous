@@ -11,16 +11,16 @@ test('the map parses with no structural error', () => {
 });
 
 test('aliases resolve to the main address · answerable=false climbs up', () => {
-  expect(mainAddress(map, 'hand-steward', aliases)).toBe('DSP');
+  expect(mainAddress(map, 'dsp', aliases)).toBe('DSP');
   expect(rerouteWait(map, 'HAND-STEWARD', aliases)).toBeNull();
-  expect(rerouteWait(map, 'LAND-STEWARD', aliases)?.to).toBe('TC');
+  expect(rerouteWait(map, 'LAND-STEWARD', { ...aliases, forwards: new Map([...aliases.forwards, ['LAND-STEWARD', 'TRAIN-MANAGER']]) })).toBeNull(); // absorbed 12-01: TRAIN-MANAGER answers
   expect(rerouteWait(map, 'CLAUDE-OP', aliases)?.to).toBe('OP');
 });
 
-test('land-stall fans out to the R&R 착지 R·C·I ⊕ also (seven), never back to the owner', () => {
+test('land-stall fans out to the R&R 착지 C·I ⊕ also (six · R = the A since the land steward was absorbed), never back to the owner', () => {
   const lines = fanoutLines(map, { key: 'land-stall', state: 'opened', owner: 'TRAIN-MANAGER', detail: 'x', since: '2026-11-30T10:00:00.000Z' });
-  expect(lines.map(l => l.to)).toEqual(['LAND-STEWARD', 'GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET', 'DSP', 'BRD', 'OP']);
-  expect(lines[0]!.key).toBe('liaison:land-stall:2026-11-30T10:00:00.000Z:opened:LAND-STEWARD');
+  expect(lines.map(l => l.to)).toEqual(['GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET', 'DSP', 'BRD', 'OP']);
+  expect(lines[0]!.key).toBe('liaison:land-stall:2026-11-30T10:00:00.000Z:opened:GUARDIAN');
   expect(fanoutLines(map, { key: 'unknown-kind:1', state: 'opened', owner: 'OP', detail: 'x', since: 's' })).toEqual([]);
 });
 

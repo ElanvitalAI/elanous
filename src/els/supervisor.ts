@@ -31,8 +31,19 @@ export function supervisorPaths(stateRoot: string, home: string = homedir()): Su
 const xml = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** The launchd job: run `<command…>` (…`side serve`) at load, restart it when it dies. */
-export function renderPlist(command: readonly string[], logPath: string, pathEnv: string): string {
+export function renderPlist(
+  command: readonly string[],
+  logPath: string,
+  pathEnv: string,
+  extraEnv?: Readonly<Record<string, string>>,
+): string {
   const args = command.map((part) => `    <string>${xml(part)}</string>`).join('\n');
+  const envEntries: Array<[string, string]> = [
+    ['PATH', pathEnv],
+    ['COLORTERM', 'truecolor'],
+    ...Object.entries(extraEnv ?? {}).filter(([k]) => k !== 'PATH' && k !== 'COLORTERM'),
+  ];
+  const envXml = envEntries.map(([k, v]) => `<key>${xml(k)}</key><string>${xml(v)}</string>`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -48,7 +59,7 @@ ${args}
   <key>StandardOutPath</key><string>${xml(logPath)}</string>
   <key>StandardErrorPath</key><string>${xml(logPath)}</string>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>${xml(pathEnv)}</string><key>COLORTERM</key><string>truecolor</string></dict>
+  <dict>${envXml}</dict>
 </dict>
 </plist>
 `;
@@ -173,7 +184,15 @@ export function supervisorStatus(deps: SupervisorDeps, server: 'live' | 'dead' |
   return `els supervisor: ${agent}${off} · server ${server === 'live' ? 'answering' : 'not answering'} · ${deps.isDefaultState ? 'default state' : 'isolated state (never uses launchd)'}`;
 }
 
-type InstallInput = { readonly prefixEnv?: string; readonly home: string; readonly exists: (path: string) => boolean; readonly execPath: string; readonly entry?: string };
+type InstallInput = {
+  readonly prefixEnv?: string;
+  readonly home: string;
+  readonly exists: (path: string) => boolean;
+  readonly execPath: string;
+  readonly entry?: string;
+  /** HQ-HOST-AGNOSTIC-CONFIG: optional tailnet/loopback `--http <addr:port>` bind for remote els access. */
+  readonly httpBind?: string;
+};
 
 /** THIS install's `elanous` (what `eln` is): the prefix the running `els` belongs to (ELANOUS_INSTALL_PREFIX, else the
  *  default one) — so an isolated install never runs another version. When that wrapper is missing the running entry itself. */
@@ -184,7 +203,17 @@ export function elanousCommandFor(input: InstallInput): string[] {
   return input.exists(wrapper) ? [wrapper] : [input.execPath, input.entry ?? 'elanous'];
 }
 
-/** The command that starts the owner: this install's `elanous side serve`. */
+const LOOPBACK_OR_TAILNET_BIND = /^(?:127\.0\.0\.1|::1|\[::1\]|localhost|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}):(\d{1,5})$/;
+
+/** The command that starts the owner: this install's `elanous side serve`, with optional tailnet/loopback `--http`. */
 export function serveCommandFor(input: InstallInput): string[] {
-  return [...elanousCommandFor(input), 'side', 'serve'];
+  const base = [...elanousCommandFor(input), 'side', 'serve'];
+  const bind = input.httpBind?.trim();
+  if (!bind) return base;
+  const match = LOOPBACK_OR_TAILNET_BIND.exec(bind);
+  const port = match ? Number(match[1]) : 0;
+  if (!match || !Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(`els supervisor: httpBind must be a loopback or tailnet <ip:port>, got ${bind}`);
+  }
+  return [...base, '--http', bind];
 }

@@ -17,11 +17,15 @@ import { busAck, busPost } from '../../../op-context-bus/bus.js';
 import { BUS_HQ_SPACE } from '../../../op-context-bus/spaces.js';
 import { commonMemoryDir, memoryStoreBaseRoot, projectMemoryDir, resolveMemoryStore } from '../../../seat-memory/memory-store.js';
 import {
-  deleteSeatMemory, listSeatMemories, pinSeatMemory, promoteSeatMemoryToCommon, recallSeatMemoriesForTurn, resetSeatMemoryRecallForTest,
+  deleteSeatMemory, invalidateSeatMemory, listSeatMemories, listSeatMemoriesAsOf, pinSeatMemory, promoteSeatMemoryToCommon, recallSeatMemoriesForTurn, resetSeatMemoryRecallForTest,
   saveSeatMemory, searchSeatAndCommonMemories, seatMemoryDir,
 } from '../../../seat-memory/seat-memory.js';
 import { dispatchSeatMemoryTool } from '../../../seat-memory/seat-memory-tools.js';
-import { seatMemoryRecallText } from '../../../seat-memory/seat-memory-layers.js';
+import { buildSeatMemoryLayers, seatMemoryRecallText } from '../../../seat-memory/seat-memory-layers.js';
+import { resolveReplTurnRecall } from '../../../repl/index.js';
+import { groundMissionInMemory } from '../../../autopilot/mission-codebase-gate.js';
+import { harnessTaskMemoryEnv } from '../../../harness/harness-space.js';
+import { recallMemoryContext } from '../../../agent-substrate/execution/memory-context.js';
 import { buildSeatMemoryIndexSystemMessages, resetSeatBootCacheForTest, seatMemoryIndexStaleness } from '../../../seat/seat-boot-preamble.js';
 import { seatAssign, type SeatAssignDeps } from '../../../seat/seat-assign.js';
 import { liveSeatAssignDeps } from '../../../seat/seat-assign-live.js';
@@ -242,6 +246,59 @@ export const MEMORY_CONTRACT_SCENES: readonly Scene[] = [
     turnText(u, 'OP', 'mk docs rule 대로 배정해', 'nouse', { memory: 'off' });
     return { recalled: turnText(u, 'OP', 'mk docs rule 대로 배정해', 'next') !== null };
   }),
+  S('MC5-NO-USE-REPL', 'MEMORY-NO-USE-WIRING: REPL 경로 memory=off → 회상 0 · 다음 턴 재회상 · 저장소 보존', { offRecalled: false, offLayers: 0, offTraceReason: 'off', nextRecalled: true, files: 1 }, async u => {
+    save(u, 'OP', 'mk-docs-rule', 'MK 는 문서만', 'mk docs rule');
+    const offRun = await traced(() => resolveReplTurnRecall({
+      cwd: u.cwd('OP'),
+      userText: 'mk docs rule 대로 배정해',
+      sessionId: `${u.key}:repl`,
+      modelKey: 'sim-provider:sim-model',
+      memory: 'off',
+    }, u.deps()));
+    const offLayers = buildSeatMemoryLayers({ cwd: u.cwd('OP'), userText: 'mk docs rule 대로 배정해', sessionId: `${u.key}:repl-layers`, memory: 'off' }, u.deps());
+    const nextRecall = resolveReplTurnRecall({
+      cwd: u.cwd('OP'),
+      userText: 'mk docs rule 대로 배정해',
+      sessionId: `${u.key}:repl-next`,
+      modelKey: 'sim-provider:sim-model',
+    }, u.deps());
+    const offTrace = offRun.rows.find(r => r.category === 'memory.recall' && r.event === 'turn');
+    return {
+      offRecalled: offRun.value !== null,
+      offLayers: offLayers.index.length + offLayers.recall.length,
+      offTraceReason: String(offTrace?.data.reason ?? ''),
+      nextRecalled: nextRecall !== null && nextRecall.includes('mk-docs-rule'),
+      files: files(u.dir('OP')).length,
+    };
+  }),
+  S('MC5-NO-USE-MISSION', 'MEMORY-NO-USE-WIRING: 미션 grounding 경로 memory=off → 회상 호출 0 · 사실 0 · on 은 정상 회상', { offCalls: 0, offFacts: 0, onCalls: 2, onFacts: 2 }, async () => {
+    let offCalls = 0;
+    const off = await groundMissionInMemory('mk docs rule 점검', {
+      memory: 'off',
+      recallMemory: () => { offCalls += 1; return ['[memory:feedback] MK 는 문서만']; },
+      recallSelf: async () => { offCalls += 1; return ['[self:decision] MK docs only']; },
+    });
+    let onCalls = 0;
+    const on = await groundMissionInMemory('mk docs rule 점검', {
+      memory: 'on',
+      recallMemory: () => { onCalls += 1; return ['[memory:feedback] MK 는 문서만']; },
+      recallSelf: async () => { onCalls += 1; return ['[self:decision] MK docs only']; },
+    });
+    return { offCalls, offFacts: off.facts.length, onCalls, onFacts: on.facts.length };
+  }),
+  S('MC5-NO-USE-HARNESS-CHILD', 'MEMORY-NO-USE-WIRING: 하니스 자식 경로 ELANOUS_TASK_MEMORY=off 전파 → 자식 회상 0 · 미지정 시 재회상', { envPropagated: true, childSeatRecalled: false, childContextEmpty: true, normalSeatRecalled: true }, async u => {
+    save(u, 'OP', 'mk-docs-rule', 'MK 는 문서만', 'mk docs rule');
+    const childEnv: NodeJS.ProcessEnv = { ...NO_ENV, ...harnessTaskMemoryEnv('off', NO_ENV) };
+    const childSeat = seatMemoryRecallText({ cwd: u.cwd('OP'), userText: 'mk docs rule 대로 배정해', sessionId: `${u.key}:child-off` }, { ...u.deps(), env: childEnv });
+    const childContext = await recallMemoryContext('mk docs rule', { env: childEnv });
+    const normalSeat = seatMemoryRecallText({ cwd: u.cwd('OP'), userText: 'mk docs rule 대로 배정해', sessionId: `${u.key}:child-on` }, { ...u.deps(), env: NO_ENV });
+    return {
+      envPropagated: childEnv.ELANOUS_TASK_MEMORY === 'off',
+      childSeatRecalled: childSeat !== null,
+      childContextEmpty: childContext === '',
+      normalSeatRecalled: normalSeat !== null && normalSeat.includes('mk-docs-rule'),
+    };
+  }),
   // §5-6 실패 보고
   S('MC6-WRITE-FAIL', '저장소 쓰기 실패 = 성공으로 보고하지 않음', { reportedSuccess: false }, async u => {
     mkdirSync(join(u.base, 'seats'), { recursive: true }); writeFileSync(u.dir('OP'), 'not a directory');
@@ -289,14 +346,35 @@ export const MEMORY_CONTRACT_SCENES: readonly Scene[] = [
     crownCard(u, 'OP', 'crown-1128-mk-docs-only', new Date(Date.now() + 60_000).toISOString());
     return { recalled: recallNames(u, 'OP', 'MK 에게 칸 배정해', 't').includes('crown-1128-mk-docs-only') };
   }),
-  S('ME1-EXPIRY-JUST-AFTER', '만료 1분 뒤 → 안 실림', { recalled: false }, async u => {
-    crownCard(u, 'OP', 'crown-1128-mk-docs-only', new Date(Date.now() - 60_000).toISOString());
-    return { recalled: recallNames(u, 'OP', 'MK 에게 칸 배정해', 't').includes('crown-1128-mk-docs-only') };
+  S('ME1-EXPIRY-JUST-AFTER', '실제 valid_to 만료 이후 회상 제외 · 유효 구간 감사',
+    { saved: true, liveRecalled: true, expiredRecalled: false, audit: [0, 1, 0], metadata: true }, async u => {
+    const now = Date.now(), start = new Date(now - 180_000), end = new Date(now - 60_000), recorded = new Date(now);
+    const name = 'crown-expiry-mk-docs';
+    const input = { name, description: 'MK docs policy', type: 'feedback', body: 'MK docs policy original', valid_from: start.toISOString() };
+    const saved = saveSeatMemory(input, u.dir('OP'), 'OP', { now: start, mode: 'shadow', meta: { kind: '교정', scope: 'seat', sourceEventId: `decision:${name}`, reason: '\u{1F451} 지시' } });
+    const liveRecalled = recallNames(u, 'OP', 'MK docs policy', 'live').includes(name);
+    const expired = invalidateSeatMemory(name, u.dir('OP'), end, undefined, recorded);
+    const audit = [start.getTime() - 1, start.getTime() + 1, end.getTime() + 1].map(t => listSeatMemoriesAsOf(u.dir('OP'), new Date(t)).filter(e => e.name === name).length);
+    const card = listSeatMemories(u.dir('OP')).find(e => e.name === name);
+    return { saved: saved.ok && expired, liveRecalled,
+      expiredRecalled: recallNames(u, 'OP', 'MK docs policy', 'expired').includes(name), audit,
+      metadata: card?.valid_from === start.toISOString() && card?.valid_to === end.toISOString() && card?.recorded_at === recorded.toISOString() && listSeatMemoriesAsOf(u.dir('OP'), start, start).some(e => e.name === name && e.recorded_at === start.toISOString()) };
   }),
-  S('ME1-SUPERSEDED', '대체된 지시는 회상 0 · 대체한 지시만', { names: ['crown-1129-mk-docs-infra'] }, async u => {
-    crownCard(u, 'OP', 'crown-1128-mk-docs-only', FUTURE, '\u{1F451} MK 는 문서 칸만');
-    crownCard(u, 'OP', 'crown-1129-mk-docs-infra', FUTURE, '\u{1F451} MK 는 문서와 인프라 칸 · 대체: crown-1128-mk-docs-only');
-    return { names: recallNames(u, 'OP', 'MK 에게 docs 칸 배정해', 't').filter(n => n.startsWith('crown-')).sort() };
+  S('ME1-SUPERSEDED', '실제 대체 무효화 · 현재 회상 · 과거 감사와 원본 보존',
+    { saved: true, invalidated: true, names: ['crown-1129-mk-docs-infra'], audit: ['crown-1128-mk-docs-only'], metadata: true, originalRetained: true }, async u => {
+    const now = Date.now(), start = new Date(now - 180_000), boundary = new Date(now - 60_000), recorded = new Date(now);
+    const oldName = 'crown-1128-mk-docs-only', newName = 'crown-1129-mk-docs-infra';
+    const body = 'MK docs policy original';
+    const old = saveSeatMemory({ name: oldName, description: 'MK docs policy', type: 'feedback', body, valid_from: start.toISOString() }, u.dir('OP'), 'OP', { now: start, mode: 'shadow', meta: { kind: '교정', scope: 'seat', sourceEventId: `decision:${oldName}`, reason: '\u{1F451} 지시' } });
+    const replacement = saveSeatMemory({ name: newName, description: 'MK docs policy', type: 'feedback', body: 'MK docs policy replacement', valid_from: boundary.toISOString() }, u.dir('OP'), 'OP', { now: boundary, mode: 'shadow', meta: { kind: '교정', scope: 'seat', sourceEventId: `decision:${newName}`, reason: '\u{1F451} 지시' } });
+    const invalidated = invalidateSeatMemory(oldName, u.dir('OP'), boundary, newName, recorded);
+    const card = listSeatMemories(u.dir('OP')).find(e => e.name === oldName);
+    const file = join(u.dir('OP'), `${oldName}.md`);
+    return { saved: old.ok && replacement.ok, invalidated,
+      names: recallNames(u, 'OP', 'MK docs policy', 'after').filter(n => n.startsWith('crown-')).sort(),
+      audit: listSeatMemoriesAsOf(u.dir('OP'), new Date(boundary.getTime() - 1)).map(e => e.name).sort(),
+      metadata: card?.valid_from === start.toISOString() && card?.valid_to === boundary.toISOString() && card?.recorded_at === recorded.toISOString() && card?.superseded_by === newName && listSeatMemoriesAsOf(u.dir('OP'), start, start).some(e => e.name === oldName && e.recorded_at === start.toISOString()),
+      originalRetained: existsSync(file) && readFileSync(file, 'utf8').includes(body) };
   }),
   // E2 오래 도는 세션
   S('ME2-PIN-NEXT-TURN', '세션 중 새 핀 → 재기동 없이 다음 턴', { carried: true }, async u => {
@@ -453,19 +531,54 @@ export const MEMORY_CONTRACT_SCENES: readonly Scene[] = [
     const dirOf = (cwd: string) => resolveMemoryStore(cwd, { env: OP_TRACK_ENV, baseRoot: u.base }).dir;
     return { same: dirOf(repo('x')) === dirOf(repo('y')) && dirOf(repo('x')) === u.dir('OP') };
   }),
-  S('MV10-PROJECT-PERSONAL', '프로젝트 내 개인(자리 × 저장소) 범위 = 다른 저장소로 새지 않는다', { separate: true }, async u => {
+  S('MV10-PROJECT-PERSONAL', '프로젝트 내 개인(자리 × 저장소) 범위 = 다른 저장소·공유·전역 비노출 + 쓰기/읽기 실패 시 대체 금지', { separate: true, writeFailed: true, readFailedNoFallback: true }, async u => {
     const repo = (n: string) => { const d = join(u.root, 'repos', n); mkdirSync(join(d, '.git'), { recursive: true }); return d; };
     const dirOf = (cwd: string) => resolveMemoryStore(cwd, { env: { ...OP_TRACK_ENV, ELANOUS_MEMORY_STORE_SCOPE: 'project-personal' }, baseRoot: u.base }).dir;
-    const x = repo('x'); const y = repo('y');
-    const dx = dirOf(x); const dy = dirOf(y);
-    const shared = resolveMemoryStore(x, { env: { NODE_ENV: 'test' }, baseRoot: u.base }).dir;
+    const x = repo('x'); const y = repo('y'); const z = repo('z');
+    const dx = dirOf(x); const dy = dirOf(y); const dz = dirOf(z);
+    const sharedX = resolveMemoryStore(x, { env: { NODE_ENV: 'test' }, baseRoot: u.base }).dir;
+    const sharedY = resolveMemoryStore(y, { env: { NODE_ENV: 'test' }, baseRoot: u.base }).dir;
+    const sharedZ = resolveMemoryStore(z, { env: { NODE_ENV: 'test' }, baseRoot: u.base }).dir;
     const wide = resolveMemoryStore(x, { env: OP_TRACK_ENV, baseRoot: u.base }).dir;
-    const a = saveSeatMemory({ name: 'preference', description: 'preference', type: 'project', body: 'prefer alpha' }, dx, 'OP', SRC);
-    const b = saveSeatMemory({ name: 'preference', description: 'preference', type: 'project', body: 'prefer beta' }, dy, 'OP', SRC);
-    return { separate: dx !== dy && a.ok && b.ok
-      && listSeatMemories(dx).some(e => e.body === 'prefer alpha')
-      && listSeatMemories(dy).some(e => e.body === 'prefer beta')
-      && listSeatMemories(shared).length === 0 && listSeatMemories(wide).length === 0 };
+    // ① Same seat across two repos: narrowest project-personal store isolates each repo's preference,
+    //    resolving only its own preference and never writing to shared project or seat-wide stores.
+    const a = saveSeatMemory({ name: 'preference', description: 'preference alpha', type: 'project', body: 'prefer alpha' }, dx, 'OP', SRC);
+    const b = saveSeatMemory({ name: 'preference', description: 'preference beta', type: 'project', body: 'prefer beta' }, dy, 'OP', SRC);
+    const searchX = await dispatchSeatMemoryTool('memory_search', { query: 'preference' }, { seat: 'OP', dir: dx }) as { hits?: Array<{ body: string }> };
+    const searchY = await dispatchSeatMemoryTool('memory_search', { query: 'preference' }, { seat: 'OP', dir: dy }) as { hits?: Array<{ body: string }> };
+    const xBodies = (searchX.hits ?? []).map(h => h.body);
+    const yBodies = (searchY.hits ?? []).map(h => h.body);
+    const separate = dx !== dy && a.ok && b.ok
+      && listSeatMemories(dx).length === 1 && listSeatMemories(dx)[0]?.body === 'prefer alpha'
+      && listSeatMemories(dy).length === 1 && listSeatMemories(dy)[0]?.body === 'prefer beta'
+      && xBodies.includes('prefer alpha') && !xBodies.includes('prefer beta')
+      && yBodies.includes('prefer beta') && !yBodies.includes('prefer alpha')
+      && listSeatMemories(sharedX).length === 0 && listSeatMemories(sharedY).length === 0 && listSeatMemories(wide).length === 0;
+    // ② Failure path 1 (write failure): colliding file at project-personal dir → observed failure, never recorded as saved,
+    //    and never leaks into shared project or seat-wide stores.
+    mkdirSync(join(dz, '..'), { recursive: true });
+    writeFileSync(dz, 'not-a-directory');
+    let writeFailed = false;
+    try {
+      const res = await dispatchSeatMemoryTool('memory_save', { name: 'preference', description: 'preference fail', type: 'project', body: 'must not save' }, { seat: 'OP', dir: dz }) as { saved?: boolean };
+      writeFailed = res.saved !== true;
+    } catch {
+      writeFailed = true;
+    }
+    writeFailed = writeFailed && listSeatMemories(sharedZ).length === 0 && listSeatMemories(wide).length === 0;
+    // ③ Failure path 2 (read failure): seed decoy preferences into broader scopes (shared, seat-wide, common);
+    //    reading broken project-personal store MUST fail and MUST NOT substitute broader scope preferences.
+    saveSeatMemory({ name: 'preference', description: 'shared fallback preference', type: 'project', body: 'shared fallback' }, sharedZ, undefined, SRC);
+    saveSeatMemory({ name: 'preference', description: 'wide fallback preference', type: 'project', body: 'wide fallback' }, wide, 'OP', SRC);
+    saveSeatMemory({ name: 'preference', description: 'common fallback preference', type: 'project', body: 'common fallback' }, commonMemoryDir(u.base), undefined, SRC);
+    let readFailedNoFallback = false;
+    try {
+      await dispatchSeatMemoryTool('memory_search', { query: 'preference' }, { seat: 'OP', dir: dz, commonDir: commonMemoryDir(u.base) });
+      readFailedNoFallback = false;
+    } catch {
+      readFailedNoFallback = true;
+    }
+    return { separate, writeFailed, readFailedNoFallback };
   }),
   S('MV10-DELETE-ONE-SCOPE-OTHER-STAYS', '한 범위에서 지워도 같은 주제의 다른 범위 항목은 남는다', { project: [], seat: ['review-order'] }, async u => {
     const proj = projectMemoryDir({ commonDir: join(u.root, 'p', '.git'), worktreeRoot: join(u.root, 'p'), name: 'p', key: 'p00000000000' }, u.base);
@@ -510,9 +623,9 @@ export const MEMORY_CONTRACT_SCENES: readonly Scene[] = [
   }),
   // MEMORY-CORE-BLOCK FU (seat-state/OP/evidence/20261129/MEMORY-RFC-GAP.md ②-1) — the real-data shape: 40 hand cards with no
   // expiry. Order = pinned first → newest write first · one description line per card · a superseded card never rides.
-  S('MX3-CORE-BLOCK-CAP', '지시 카드 40장(옛 핀 2 · 최신 5 · 대체 2) → 꼬리 = 핀 ⊕ 최신 지시 · 대체 0 · 본문 0 · 상한 안', {
+  S('MX3-CORE-BLOCK-CAP', '지시 카드 40장+(옛 핀 2 · 최신 5 · 대체 2 · 만료 2) → 꼬리 = 핀 ⊕ 최신 지시 · 대체 0 · 만료 0 · 본문 0 · 상한 안', {
     first7: ['crown-1120-old-pin-b', 'crown-1120-old-pin-a', 'crown-1129-latest-5', 'crown-1129-latest-4', 'crown-1129-latest-3', 'crown-1129-latest-2', 'crown-1129-latest-1'],
-    cards: 15, superseded: 0, bodies: 0, withinCap: true,
+    cards: 15, superseded: 0, expired: 0, bodies: 0, withinCap: true,
   }, async u => {
     const dir = u.dir('OP');
     const stamp = (name: string, iso: string) => { const t = new Date(iso); utimesSync(join(dir, `${name}.md`), t, t); };
@@ -530,11 +643,18 @@ export const MEMORY_CONTRACT_SCENES: readonly Scene[] = [
       writeFileSync(path, m ? text.replace(m[0], `triage: ${JSON.stringify(triage)}`) : text.replace('\ntype: feedback\n', `\ntype: feedback\ntriage: ${JSON.stringify(triage)}\n`));
       stamp(n, '2026-11-29T11:00:00.000Z');
     }
+    // Expired cards stamped even newer than latest-5 (one pinned, one unpinned) must still be excluded.
+    for (const [n, pin] of [['crown-1129-expired-pin', true], ['crown-1129-expired-new', false]] as const) {
+      crownCard(u, 'OP', n, PAST, `\u{1F451} 본문 ${n} ${'b'.repeat(900)}`);
+      if (pin) pinSeatMemory(n, dir);
+      stamp(n, '2026-11-29T12:00:00.000Z');
+    }
     const text = turnText(u, 'OP', '다음 칸 진행', 'cap') ?? '';
     const head = '## \u{1F451} 지시 카드 — OP';
     const tail = text.includes(head) ? text.slice(text.indexOf(head)).split('\n\n')[0]! : '';
     const names = tail.split('\n').map(l => /^- (crown-\S+) — /u.exec(l)?.[1]).filter((n): n is string => !!n);
     return { first7: names.slice(0, 7), cards: names.length, superseded: names.filter(n => n.includes('superseded')).length,
+      expired: names.filter(n => n.includes('expired')).length,
       bodies: (tail.match(/\u{1F451} 본문 /gu) ?? []).length, withinCap: tail.length - tail.split('\n')[0]!.length <= 1_500 };
   }),
   // MEMORY-INDEX-HYGIENE FU (MEMORY-RFC-GAP ②-2) — the hand-made headed sections (charter · character · first principle ·

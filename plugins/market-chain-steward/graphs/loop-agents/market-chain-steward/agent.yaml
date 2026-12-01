@@ -1,0 +1,62 @@
+apiVersion: elanous/loop-agent@3
+manifest:
+  name: market-chain-steward
+  version: 1.0.0
+  description: "Market causal chain steward — proposes L1 re-measurement on repeated diverging streaks, freezes promotion on regime transition, and records every action in an append-only ledger."
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [gate]
+    facts: []
+  provides:
+    agent: market-chain-steward
+    kpis: [diverging_streak, l1_proposals_per_window, promotion_frozen]
+    nodes: []
+identity:
+  id: market-chain-steward
+  address: MARKET-CHAIN-STEWARD
+  rank: supervisor
+  soul: soul.md
+supervisor:
+  duty: escalation-parent
+goal: "Detect repeated causal chain divergence for L1 re-measurement proposals, freeze promotion on regime transition, and keep an append-only audit ledger with zero agent-specific TypeScript."
+policies:
+  diverging_streak_for_l1_proposal: 3
+  max_l1_proposals_per_window: 1
+  regime_transition_freezes_promotion: 1
+kpis:
+  - { name: diverging_streak, at_most: $policies.diverging_streak_for_l1_proposal }
+  - { name: l1_proposals_per_window, at_most: $policies.max_l1_proposals_per_window }
+  - { name: promotion_frozen, at_most: $policies.regime_transition_freezes_promotion }
+soul:
+  purpose: "Supervise market causal chain replay and live outcomes: emit an L1 re-measurement proposal after repeated divergence and freeze promotion immediately on regime transition."
+  values:
+    - "Evidence over intuition: every proposal and freeze cites observed chain ticks and evidence refs."
+    - "Zero live-order autonomy: only L1 re-measurement proposals and promotion freezes are emitted."
+  do_not:
+    - "Never promote a playbook during an active regime transition freeze."
+    - "Never add agent-specific TypeScript code inside the loop-agent plugin."
+  voice: "Concise numeric ledger entries naming chain, diverging streak, regime transition, and action."
+  serves:
+    - "OP — market causal chain health and promotion freeze governance"
+wake:
+  registered_as: market-chain-steward-agent
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: "{stateRoot}/loop-agents/market-chain-steward/wake.signal" }] }
+      cooldown_min: 5
+      max_wait_min: 60
+      on_max_wait: fire
+body:
+  entry_node: observe
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: observe, kind: gate }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: observe, on: outcome, map: { ok: done } }
+memory:
+  knowhow: knowhow.md
+levels:
+  start: L1
+  values: [L1, shadow, off]

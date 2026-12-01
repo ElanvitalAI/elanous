@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync, type Stats } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { hostname } from 'node:os';
@@ -22,10 +22,26 @@ export type { LoopEntry, LoopRoot, LoopRun, LoopStage } from './registry-contrac
 import { readUnreadCount } from '../msg/msg-store.js';
 import { loopMessageRoute, SEAT_MESSAGE_ROUTES, type LoopReplyBody, type MessageWake } from './msg-address.js';
 import { resolveWake, type WakeDeps, type WakeResolution } from './msg-wake.js';
-import { registerGraphTriggerDispatchBinding, type GraphTriggerDispatchBindingInput,
-  type RegisteredGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
-export { claimGraphTriggerDispatchLease, renewGraphTriggerDispatchLease, releaseGraphTriggerDispatchLease } from './graph-trigger-dispatch-lease.js';
-export type { GraphTriggerDispatchLease, GraphTriggerDispatchLeaseClaim, GraphTriggerDispatchLeaseInput } from './graph-trigger-dispatch-lease.js';
+import {
+  registerGraphTriggerDispatchBinding,
+  type GraphTriggerDispatchBindingInput,
+  type RegisteredGraphTriggerDispatchBinding,
+} from './graph-trigger-dispatch-lease.js';
+export {
+  claimGraphTriggerDispatchLease,
+  getGraphTriggerDispatchBinding,
+  getGraphTriggerDispatchBinding as getGraphTriggerRun,
+  listGraphTriggerDispatchBindings,
+  listGraphTriggerDispatchBindings as listGraphTriggerRuns,
+  renewGraphTriggerDispatchLease,
+  releaseGraphTriggerDispatchLease,
+} from './graph-trigger-dispatch-lease.js';
+export type {
+  GraphTriggerDispatchBindingRecord,
+  GraphTriggerDispatchLease,
+  GraphTriggerDispatchLeaseClaim,
+  GraphTriggerDispatchLeaseInput,
+} from './graph-trigger-dispatch-lease.js';
 
 const LOOP_STAGES: readonly LoopStage[] = ['proposed', 'shadow', 'live', 'retiring', 'retired'];
 
@@ -890,6 +906,21 @@ export async function setLoopEnabled(id: string, enabled: boolean, yes = false, 
   const header = (parseYaml(readFileSync(join(resolve(opts.root ?? defaultLoopRoot()), loop.file), 'utf8')) as { loop?: { managed_by?: unknown } } | null)?.loop;
   if (header?.managed_by === 'trigger-registry')
     throw new Error(`loop ${id} is managed by the graph trigger registry — use: eln loop trigger register / install`);
+  if (enabled) {
+    // SCHEDULER-CRON-PORT-ALL: also refuse re-arming a legacy loop cron once ported into graph-trigger-registry.db.
+    const stateRoot = opts.stateRoot ?? effectiveInstanceRoot();
+    const { openTriggerRegistry, triggerRegistryPath } = await import('./trigger-registry.js');
+    const regPath = triggerRegistryPath(stateRoot);
+    if (existsSync(regPath)) {
+      const regDb = openTriggerRegistry(stateRoot);
+      try {
+        const active = regDb.query(`SELECT stage FROM graph_trigger_registry WHERE graph_id = ? AND stage != 'retired'`).get(id) as { stage?: string } | null;
+        if (active) {
+          throw new Error(`loop ${id} is managed by the graph trigger registry (${active.stage}) — use: eln loop trigger register / install`);
+        }
+      } finally { regDb.close(); }
+    }
+  }
   if (!loop.jobs.length && (!enabled || !loop.trigger.cron)) throw new Error(`loop ${id} has no cron job to ${action}`);
   // Registration creates a new cron; toggling an already installed legacy cron remains supported.
   if (enabled && !loop.jobs.length && !loop.root) throw new Error(`loop ${id} requires root (조율자|수호자) for new registration`);

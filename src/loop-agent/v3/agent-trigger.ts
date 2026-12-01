@@ -20,6 +20,24 @@ export const agentYamlBesideTrigger = (triggerFile: string, id: string): string 
 /** The goal file the v2 shell writes at the end of every tick (the trigger's done-when). */
 export const agentGoalPath = (id: string): string => `{stateRoot}/loop-agents/${id}/last-tick.json`;
 
+/** LOOP-TAB-TALK (대표 12-01 09:5x): the file a person's line in the agent's els tab touches (`eln loop view` · loop-tab-talk.ts). */
+export const agentWakeSignal = (id: string): string => `{stateRoot}/loop-agents/${id}/wake.signal`;
+
+/**
+ * LOOP-TAB-TALK — every condition wake also fires when the agent's own wake.signal changes: a person who speaks in the agent's
+ * tab is answered at the registry's next tick, not after the agent's max_wait (admin 1440 min · release-rocket 30). Default
+ * behaviour (no option): a `state-changed` predicate gains the part once · any other predicate or a cron wake is returned as
+ * written (its own cadence answers). Pure.
+ */
+export function withTabWake(trigger: Record<string, unknown>, id: string): Record<string, unknown> {
+  const cond = isObj(trigger.condition) ? trigger.condition : null;
+  const pred = cond && isObj(cond.predicate) ? cond.predicate : null;
+  if (!cond || !pred || pred.kind !== 'state-changed' || !Array.isArray(pred.parts)) return trigger;
+  const file = agentWakeSignal(id);
+  if (pred.parts.some(p => isObj(p) && p.file === file)) return trigger;
+  return { ...trigger, condition: { ...cond, predicate: { ...pred, parts: [...pred.parts, { file }] } } };
+}
+
 /**
  * The trigger-registry `loop:` block for a shim that names `from_agent: <id>` — built from that agent's agent.yaml.
  * Throws (with the reason) when the package cannot define a trigger: the registry then refuses the registration.
@@ -46,7 +64,7 @@ export function agentTriggerLoop(triggerFile: string, id: string): Record<string
     managed_by: 'trigger-registry',
     description: typeof man.description === 'string' ? man.description : '',
     owner,
-    trigger: wake.trigger,
+    trigger: withTabWake(wake.trigger, id),
     // GUARDIAN-V3-SMART: `wake.goal` = the agent's own result file when it is not the v2 shell (the guardian pulse writes
     // last-pulse.json) · absent = the shell's last-tick.json
     goal: isObj(wake.goal) ? wake.goal : { kind: 'file-mtime', path: agentGoalPath(id) },

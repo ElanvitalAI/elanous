@@ -2,7 +2,7 @@
 // 어싸인하고 액션이 없지 않도록 바로 조치»).
 //
 // S: 11-30 새벽 HND 손 15개가 옛 build · 우편 감시 끊김 · 입력 대기열 막힘 · 턴 없음으로 서 있었고, 누가 고칠지 정해진 감독이
-//    없었다 — 손이 «노는지»(hand-steward idle_hands_with_ready_cells)는 보였지만 «탭이 아픈지»는 아무 KPI 도 아니었다.
+//    없었다 — 손이 «노는지»(dsp idle_hands_with_ready_cells)는 보였지만 «탭이 아픈지»는 아무 KPI 도 아니었다.
 // C: 한 손탭의 건강은 이미 한 줄로 읽힌다 — fed snapshot SeatRow(els pane 상태 · build.age · stalled · 입력 대기열 · 마지막 턴 ·
 //    안 읽은 우편 · 손 풀 칸). 수복 문도 이미 있다: seat-control migrate(같은 pane · 같은 session 으로 현재 설치본) ⊕ 닫힌 pane 은
 //    같은 session 을 --resume 으로 다시 연다 ⊕ OP 깨움 문(opSeatWake).

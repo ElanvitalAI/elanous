@@ -1,0 +1,67 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "id": "mkt-playbook-screen",
+  "name": "Market Playbook Pack Screen",
+  "version": "1.0.0",
+  "description": "Declarative pure-YAML market playbook screen pack bundling playbook graph, market-war-room@1 and @2 side-by-side layouts, and 6 composites for els and PWA.",
+  "extensions": {
+    "ai.elanous": {
+      "graphs": [
+        "./graphs/playbook-screen-flow.yaml"
+      ],
+      "graphManifests": {
+        "playbook-screen-flow": {
+          "purpose": "Project declarative market-war-room screen templates and 6 composites onto els and PWA targets",
+          "allow": {
+            "recipes": [],
+            "skills": [],
+            "domainPacks": [
+              "composites-6",
+              "market-war-room-v1",
+              "market-war-room-v2"
+            ]
+          },
+          "hitl": [],
+          "observe": {
+            "categories": [
+              "market.screen.pack"
+            ]
+          }
+        }
+      },
+      "capabilities": [
+        "graph:read",
+        "ui:layout"
+      ],
+      "authoredTrust": "builtin",
+      "packs": [
+        {
+          "id": "composites-6",
+          "version": 1,
+          "path": "./screens/composites-6.yaml"
+        },
+        {
+          "id": "market-war-room-v1",
+          "version": 1,
+          "path": "./screens/market-war-room@1.yaml"
+        },
+        {
+          "id": "market-war-room-v2",
+          "version": 2,
+          "path": "./screens/market-war-room@2.yaml"
+        }
+      ],
+      "ext": {
+        "category": "market-screen-pack",
+        "screens": [
+          "market-war-room@1",
+          "market-war-room@2"
+        ],
+        "targets": [
+          "els",
+          "pwa"
+        ]
+      }
+    }
+  }
+}

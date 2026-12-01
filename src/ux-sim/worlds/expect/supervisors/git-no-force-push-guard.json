@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GIT-NO-FORCE-PUSH-GUARD": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Seat worktree push guard blocks --force/--force-with-lease/+refspec and non-fast-forward updates, directs to git merge origin/main, and records incidents durably"
+    }
+  }
+}

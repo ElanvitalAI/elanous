@@ -8,6 +8,6 @@
 #   reopened it in OP / TC / JUD.
 version: 1
 tabs:
-  # The els space (its id, or its name) that holds the one «↻ loops (N)» tab listing every live loop agent. The reconciler
+  # The els space (its id, or its name) that holds «↻ loops (N)» (loop agents) and, after it, «⏱ triggers (M)» (live triggers · CEO 12-01 split). The reconciler
   # finds it in `els ls` by id first, then by name; a space that is not there = a named error and no tab is closed or opened.
   space: SUP

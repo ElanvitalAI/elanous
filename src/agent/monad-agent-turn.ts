@@ -31,6 +31,7 @@ import { dispatchReleaseChange } from '../domains/release-tool.js';
 import { surfaceEventsDbPath, openSurfaceEventsDb, recentSentDigest, recordInboundTurn } from '../domains/surface-events.js';
 import { elanousSelfAccessPrompt, elanousSelfAmbientParts } from './self-ambient.js';
 import { localRefGroundingAmbient } from './ref-grounding.js';
+import { timelyGroundingAmbient } from './grounding-first-gate.js';
 import { resolveRouteDecision } from '../llm/route-decision.js';
 import { explicitTurnTier } from '../model-tier/turn-tier.js';
 import type { RouteDecision } from '../llm/route-decision.js';
@@ -265,6 +266,7 @@ export function makeElanousAgentRunTurn(cfg: UserConfig, surface: SessionSource,
       // 단일 출처(self-ambient.ts) 공유 — 표면 패리티(P3 · 2026-07-13).
       ...elanousSelfAmbientParts(opts.userText),
       localRefGroundingAmbient(opts.userText), // 로컬 ~/source/ref canonical 그라운딩(웹 우회 방지)
+      timelyGroundingAmbient(opts.userText, specs.map((spec) => spec.name)), // 시간 민감·시사·시장 질문 검색 선행 규율
       opts.systemPrompt ?? '',
     ].filter(Boolean);
     // Fold the four terminal adapters (budgetGrant · cancel→PTY ·

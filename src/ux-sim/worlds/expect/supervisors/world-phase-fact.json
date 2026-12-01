@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORLD-PHASE-FACT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 WORLD-PHASE-FACT (this PR)",
+      "reason": "Single world.phase ledger fact + kit:phase-guard node records both skipped (denied phase) and unknown (unreadable source) rows to logs.db across 5 seeds on legacy+graph engines"
+    }
+  }
+}

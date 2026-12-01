@@ -35,7 +35,7 @@ level_min:
   strong: 2
 
 # Actions per level (each has one owner):
-#   weak   → hand steward bundles the pair at claim time (same hand or one first · FEATURE-OVERLAP-AT-CLAIM · read only here)
+#   weak   → DSP bundles the pair at claim time (same hand or one first · FEATURE-OVERLAP-AT-CLAIM · read only here)
 #   medium → recorded on the map only — no mail (대표 11-29 22:3x «알림으로 해결될 일 아님» · the structural moves are next PRs:
 #            claim bundling · WIP limit per hot area · early smart merge on push · coupling-smell refactor cells)
 #   strong → train manager: serialize the landing order (a runtime lane pin · the second PR then goes through the smart refresh)
@@ -52,3 +52,22 @@ merge_tree_pairs_max: 40
 symbol_heads_max: 30
 fetch_heads_max: 10
 git_timeout_ms: 30000
+
+# HOT-FILE-SPLIT-FROM-OVERLAP (src/kit/feature-overlap/hot-split.ts): the same file hot on the map day after day = a coupling
+# smell → ONE file-split refactor cell (owner below · evidence = the window's overlap weight ⊕ the overlapping feature pairs).
+# A file's day weight = the largest per-tick sum of its medium/strong edge weights that day (ticks never inflate it); the
+# window weight = the sum of its day weights over window_days (heat before the file's last split event does not count).
+#   min_weight_sum 1.5 ≈ three days of a strong pair (2.43 each) is far over it · three days of one medium pr-opened pair
+#                  (0.49 each = 1.47) is just under — one more day or one strong day crosses it
+#   min_days 3     «day after day»: one bad day is a collision, not a coupling smell
+#   min_pairs 2    two different feature pairs — one long-lived pair is the train manager's serialize job, not a split
+#   max_cells_per_tick bounds the registrations of one tick (the rest come next tick · nothing is lost: the ledger keeps the heat)
+hot_file_split:
+  window_days: 7
+  levels: [medium, strong]
+  min_weight_sum: 1.5
+  min_days: 3
+  min_pairs: 2
+  owner: TC
+  priority: P2
+  max_cells_per_tick: 2

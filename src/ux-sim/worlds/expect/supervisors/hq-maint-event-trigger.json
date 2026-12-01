@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-MAINT-EVENT-TRIGGER": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HQ-MAINT-EVENT-TRIGGER",
+      "reason": "hq.unhealthy event routes maint-drill through full A3 promote -> maint -> handback with 0 human cmds, requires 3x arbiter dual-detection for emergency transfer, and ignores unmarked short blips (5 seeds · legacy+graph)"
+    }
+  }
+}

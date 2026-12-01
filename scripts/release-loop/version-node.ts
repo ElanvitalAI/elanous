@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { emitNodeResult } from './node-verdict.js';
 import { debug } from '../../src/debug/log.js';
 import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot } from '../../src/instance/resolve.js';
@@ -130,6 +130,17 @@ function versionAt(repo: string, ref = 'origin/main'): string {
   const pkg = JSON.parse(git(repo, 'show', `${ref}:package.json`)) as { version?: unknown };
   if (typeof pkg.version !== 'string') throw new Error(`${ref} package.json has no version`);
   return pkg.version;
+}
+
+/** Relative path of the next release's draft notes file (`0.4.2-dev.0` → `release/0.4.2-draft.md`). */
+export function nextDraftRelativePath(targetVersion: string): string | null {
+  const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev\.\d+)?$/.exec(targetVersion);
+  return m ? `release/${m[1]}.${m[2]}.${m[3]}-draft.md` : null;
+}
+
+/** Initial skeleton for a newly created `release/<v>-draft.md` file. */
+export function nextDraftSkeleton(version: string): string {
+  return `# Elanous ${version}\n\n## What you get\n\n## Feat\n\n## Fix\n\n## Security\n\n## Known issues\n`;
 }
 
 /** next.md list lines (trimmed) present at the cut commit, or null when the cut or its next.md cannot be read. */
@@ -481,8 +492,24 @@ function landing(repo: string, kind: Kind, releaseVersion: string, cut?: string,
           droppingItem = false;
           return true;
         }).join('');
-        if (reset !== original) writeFileSync(nextPath, reset);
+        if (reset !== original) {
+          writeFileSync(nextPath, reset);
+          files.push('release/next.md');
+        }
         debug.log('release-loop.notes', 'next-md-reset', { removed, keptLater, keptAfterCut });
+      }
+      // RELEASE-NEXT-MD-CLEAR: auto-create the next release's draft notes file (`release/<next>-draft.md`) when absent,
+      // even if `release/next.md` does not exist yet.
+      const draftRel = nextDraftRelativePath(target);
+      if (draftRel) {
+        const draftPath = join(worktree, draftRel);
+        if (!existsSync(draftPath)) {
+          const nextBare = target.replace(/-dev\.\d+$/, '');
+          mkdirSync(dirname(draftPath), { recursive: true });
+          writeFileSync(draftPath, nextDraftSkeleton(nextBare));
+          files.push(draftRel);
+          debug.log('release-loop.notes', 'next-draft-created', { path: draftRel, version: nextBare });
+        }
       }
     }
     const title = kind === 'release' ? `release: ${target}` : `version: ${target}`;
@@ -620,6 +647,10 @@ export function main(args: string[] = process.argv.slice(2), repo = process.cwd(
         // forbidden-argument guard below (a pinned cut run resumes instead of throwing).
         if (args[0] === 'gate-image-prebuild') { if (cut === undefined) cut = context.input.cutCommit; }
         else cutCommit = context.input.cutCommit;
+      }
+      // RELEASE-NEXT-MD-CLEAR: dev-bump also consumes ELANOUS_GRAPH_CONTEXT.input.cutCommit when --cut is absent.
+      if (kind === 'dev-bump' && !cut && typeof context.input?.cutCommit === 'string' && context.input.cutCommit.trim()) {
+        cut = context.input.cutCommit.trim();
       }
       // The cut = the commit version-release landed (what cutoff and the gate measured).
       // RELEASE-APPEND-BASE-AUTO: cut-branch consumes that same record as its ledger seam

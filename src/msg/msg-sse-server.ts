@@ -1,11 +1,21 @@
 import { timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { appendTriggerEvent, triggerEventLedgerPath } from '../loops/trigger-events.js';
 import { clearPostOffice, livePostOffice, writeResidentPostOffice, type PostOfficeInfo } from './msg-post-office.js';
 import { canonicalSeatId, openMsgStore, openMsgStoreReadOnly, type Message, type MsgStore } from './msg-store.js';
 import { receiptMatches, type Receipt } from './msg-receipts.js';
 
 type Subscriber = { to: string; lastId: number; heartbeatAt: number; replaying: boolean; controller: ReadableStreamDefaultController<Uint8Array> };
+/** MAIL-RELAY-ON-SSE — `GET /events?[to=A,B][&from=X,Y][&since=N]` · single post-office event stream (`event: msg.posted`). */
+type EventSubscriber = {
+  to: ReadonlySet<string> | null;
+  from: ReadonlySet<string> | null;
+  lastId: number;
+  heartbeatAt: number;
+  replaying: boolean;
+  controller: ReadableStreamDefaultController<Uint8Array>;
+};
 /** SEAT-INBOX B1-C §4c — `GET /receipts?from=<seat>|msg=<id>` · cursor = receipt id (separate from /stream's message id). */
 type ReceiptSubscriber = { filter: { messageId?: number; from?: string }; lastId: number; heartbeatAt: number;
   /** #38216 REVIEW-1 ①: catching up from the ledger under backpressure (like /stream) — live ticks skip it until done. */
@@ -32,6 +42,32 @@ function addressed(message: Message, to: string, store: MsgStore): boolean {
   return message.to === to || (message.to === 'ALL' && message.from !== to) || store.isGroupDelivery(message, to);
 }
 
+function parseSeatFilter(raw: string | null): ReadonlySet<string> | null {
+  if (raw === null || !raw.trim()) return null;
+  const seats = new Set<string>();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    seats.add(canonicalSeatId(trimmed));
+  }
+  return seats.size > 0 ? seats : null;
+}
+
+function matchesEventFilter(message: Message, subscriber: EventSubscriber, store: MsgStore): boolean {
+  if (subscriber.from && !subscriber.from.has(message.from)) return false;
+  if (subscriber.to) {
+    let hit = false;
+    for (const target of subscriber.to) {
+      if (target === 'ALL' ? message.to === 'ALL' : addressed(message, target, store)) {
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) return false;
+  }
+  return true;
+}
+
 /** The SQLite ledger remains authoritative; this independent process only accelerates delivery. */
 export function startMsgSseServer(input: {
   store: MsgStore;
@@ -39,7 +75,11 @@ export function startMsgSseServer(input: {
   port: number;
   hostname?: string;
   pollMs?: number;
-}): { port: number; stats: () => { subscribers: number; maxQueuedEvents: number }; stop: () => void } {
+  /** MAIL-RELAY-ON-SSE: optional observer invoked once per newly posted message scanned by the post office. */
+  onMessage?: (message: Message) => void;
+  /** MAIL-RELAY-ON-SSE: optional `{stateRoot}/loops/trigger-events.jsonl` ledger to emit `msg.posted` events for `event`/`mail-from` triggers. */
+  triggerEventLedger?: string;
+}): { port: number; stats: () => { subscribers: number; eventSubscribers: number; maxQueuedEvents: number }; stop: () => void } {
   if (!input.token) throw new Error('message SSE token is required');
   if (!Number.isSafeInteger(input.port) || input.port < 0 || input.port > 65535) throw new Error('invalid SSE port');
   const hostname = input.hostname ?? '127.0.0.1';
@@ -47,6 +87,7 @@ export function startMsgSseServer(input: {
   const pollMs = input.pollMs ?? 250;
   if (!Number.isSafeInteger(pollMs) || pollMs < 1 || pollMs > 500) throw new Error('SSE ledger poll must be 1–500ms');
   const subscribers = new Set<Subscriber>();
+  const eventSubscribers = new Set<EventSubscriber>();
   const receiptSubscribers = new Set<ReceiptSubscriber>();
   let maxQueuedEvents = 0;
   let scanned = input.store.latestId();
@@ -128,6 +169,49 @@ export function startMsgSseServer(input: {
       subscriber.controller.error(error);
     }
   };
+  const sendEvent = (subscriber: EventSubscriber, message: Message) => {
+    if (message.id <= subscriber.lastId || !matchesEventFilter(message, subscriber, input.store)) return;
+    if ((subscriber.controller.desiredSize ?? 0) < -256) throw new Error('slow SSE subscriber; reconnect for ledger replay');
+    subscriber.controller.enqueue(encoder.encode(`event: msg.posted\nid: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`));
+    maxQueuedEvents = Math.max(maxQueuedEvents, Math.max(0, 1 - (subscriber.controller.desiredSize ?? 0)));
+    subscriber.lastId = message.id;
+  };
+  const replayEvents = (subscriber: EventSubscriber) => {
+    if (!subscriber.replaying) return;
+    try {
+      while ((subscriber.controller.desiredSize ?? 0) > 0) {
+        const batch = input.store.listAfter(subscriber.lastId);
+        if (!batch.length) { subscriber.replaying = false; break; }
+        for (const message of batch) {
+          if ((subscriber.controller.desiredSize ?? 0) <= 0) break;
+          if (matchesEventFilter(message, subscriber, input.store)) sendEvent(subscriber, message);
+          else subscriber.lastId = message.id;
+        }
+      }
+    } catch (error) {
+      eventSubscribers.delete(subscriber);
+      try { subscriber.controller.error(error); } catch { /* already disconnected */ }
+    }
+  };
+  const emitPostedEvent = (message: Message) => {
+    if (input.onMessage) {
+      try { input.onMessage(message); }
+      catch (error) { debug.log('msg.sse', 'on-message-failed', { msgId: message.id, error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
+    }
+    if (input.triggerEventLedger) {
+      try {
+        appendTriggerEvent(input.triggerEventLedger, 'msg.posted', {
+          msgId: message.id,
+          from: message.from,
+          to: message.to,
+          kind: message.kind ?? 'info',
+          priority: message.priority ?? 2,
+        });
+      } catch (error) {
+        debug.log('msg.sse', 'trigger-event-emit-failed', { msgId: message.id, error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+      }
+    }
+  };
   const tick = () => {
     try {
       let batch: Message[];
@@ -136,10 +220,18 @@ export function startMsgSseServer(input: {
         batch = input.store.listAfter(scanned);
         for (const message of batch) {
           scanned = message.id;
+          emitPostedEvent(message);
           for (const subscriber of subscribers) {
             if (subscriber.replaying) continue;
             try { send(subscriber, message); } catch (error) {
               subscribers.delete(subscriber);
+              try { subscriber.controller.error(error); } catch { /* already disconnected */ }
+            }
+          }
+          for (const subscriber of eventSubscribers) {
+            if (subscriber.replaying) continue;
+            try { sendEvent(subscriber, message); } catch (error) {
+              eventSubscribers.delete(subscriber);
               try { subscriber.controller.error(error); } catch { /* already disconnected */ }
             }
           }
@@ -155,6 +247,14 @@ export function startMsgSseServer(input: {
           subscriber.controller.enqueue(encoder.encode(': keepalive\n\n'));
           subscriber.heartbeatAt = now;
         } catch { subscribers.delete(subscriber); }
+      }
+      for (const subscriber of eventSubscribers) {
+        if (subscriber.replaying || (subscriber.controller.desiredSize ?? 0) <= 0) continue;
+        if (now - subscriber.heartbeatAt < 1000) continue;
+        try {
+          subscriber.controller.enqueue(encoder.encode(': keepalive\n\n'));
+          subscriber.heartbeatAt = now;
+        } catch { eventSubscribers.delete(subscriber); }
       }
     } catch (error) {
       // The next tick retries from the last scanned ID; the durable ledger is unchanged.
@@ -200,6 +300,33 @@ export function startMsgSseServer(input: {
           Connection: 'keep-alive',
         } });
       }
+      if (url.pathname === '/events' && request.method === 'GET') {
+        if (!authorized(request, input.token)) return new Response('Unauthorized', { status: 401 });
+        let toFilter: ReadonlySet<string> | null;
+        let fromFilter: ReadonlySet<string> | null;
+        let after: number;
+        try {
+          toFilter = parseSeatFilter(url.searchParams.get('to'));
+          fromFilter = parseSeatFilter(url.searchParams.get('from'));
+          after = Math.max(cursor(url.searchParams.get('since')), cursor(request.headers.get('last-event-id')));
+        } catch (error) { return new Response(error instanceof Error ? error.message : String(error), { status: 400 }); }
+        let eventSubscriber: EventSubscriber;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            eventSubscriber = { to: toFilter, from: fromFilter, lastId: after, heartbeatAt: Date.now(), replaying: true, controller };
+            eventSubscribers.add(eventSubscriber);
+            controller.enqueue(encoder.encode(': connected\n\n'));
+          },
+          pull() { replayEvents(eventSubscriber); },
+          cancel() { eventSubscribers.delete(eventSubscriber); },
+        });
+        request.signal.addEventListener('abort', () => eventSubscribers.delete(eventSubscriber), { once: true });
+        return new Response(stream, { headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        } });
+      }
       if (url.pathname !== '/stream' || request.method !== 'GET') return new Response('Not Found', { status: 404 });
       if (!authorized(request, input.token)) return new Response('Unauthorized', { status: 401 });
       let to: string;
@@ -230,11 +357,13 @@ export function startMsgSseServer(input: {
   const timer = setInterval(tick, pollMs);
   timer.unref();
   return { port: server.port ?? input.port,
-    stats: () => ({ subscribers: subscribers.size, maxQueuedEvents }),
+    stats: () => ({ subscribers: subscribers.size, eventSubscribers: eventSubscribers.size, maxQueuedEvents }),
     stop: () => {
     clearInterval(timer);
     for (const subscriber of subscribers) { try { subscriber.controller.close(); } catch { /* disconnected */ } }
     subscribers.clear();
+    for (const subscriber of eventSubscribers) { try { subscriber.controller.close(); } catch { /* disconnected */ } }
+    eventSubscribers.clear();
     for (const subscriber of receiptSubscribers) { try { subscriber.controller.close(); } catch { /* disconnected */ } }
     receiptSubscribers.clear();
     server.stop(true);
@@ -247,6 +376,8 @@ export async function startResidentMsgSseServer(input: {
   token: string;
   port?: number;
   pollMs?: number;
+  emitTriggerEvents?: boolean;
+  triggerEventLedger?: string;
 }): Promise<{ port: number; stop: () => void } | null> {
   const skip = (owner: PostOfficeInfo) => {
     debug.log('msg.sse', 'resident-skipped-live-owner', { owner,
@@ -260,8 +391,10 @@ export async function startResidentMsgSseServer(input: {
   const store = openMsgStoreReadOnly(path);
   let service: ReturnType<typeof startMsgSseServer> | undefined;
   try {
+    const ledger = input.triggerEventLedger ?? (input.emitTriggerEvents ? triggerEventLedgerPath(input.stateRoot) : undefined);
     service = startMsgSseServer({ store, token: input.token, port: input.port ?? 0,
-      ...(input.pollMs === undefined ? {} : { pollMs: input.pollMs }) });
+      ...(input.pollMs === undefined ? {} : { pollMs: input.pollMs }),
+      ...(ledger === undefined ? {} : { triggerEventLedger: ledger }) });
     const registered = await writeResidentPostOffice(input.stateRoot, { port: service.port });
     if (registered.port !== service.port) {
       service.stop();

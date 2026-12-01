@@ -4,6 +4,7 @@ import type { ApprovalOutcome } from '../graph-runner/approval-outcome.js';
 import type { MessageSource } from '../session/index.js';
 import { safeAgentSpend, safeAgentSummary, safeToolActivityTarget } from '../tui/chat/tool-activity.js';
 import { parsePlanWire, type PlanWire } from '../code-edit/plan-wire.js';
+import { parseProcessWaitWire, type ProcessWaitState } from '../tui/input/process-wait-wire.js';
 import { isGraphProgressObservation, type GraphProgressObservation } from '../graph-runner/graph-progress-observation.js';
 /** Keep one REPL child per session so background tasks and their completion queue survive turns. */
 import type { NextTuiCompactDeps, NextTuiCompactOutcome } from '../tui/slash/compact.js';
@@ -40,6 +41,7 @@ import { CAPSULE_FRAME_PREFIX, parseCapsuleFrame } from '../turn-capsule/capsule
 import { TURN_CANCEL_GRACE_MS, TURN_CANCEL_TYPE, type TurnCancelReason } from '../turn-capsule/turn-cancel.js';
 import { emitTurnLife } from '../debug/turn-life.js';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
+import { registerOwnedChildPid } from '../tui/defunct-reaper.js';
 import type { CapsuleEvent } from '../turn-capsule/contract.js';
 import { answerMemberBoardSessionCall, isMemberBoardSessionCall, type MemberBoardSessionSource } from './next-member-board-session.js';
 
@@ -114,6 +116,8 @@ interface TurnResult {
   goalCompletionVia?: string;
   /** The turn's plan state as the REPL child sees it (untrusted until parsePlanWire). */
   planOutcome?: unknown;
+  /** Structured external runtime process-wait state (untrusted until parseProcessWaitWire). */
+  processWait?: unknown;
   name?: string;
   target?: string;
   startedAtMonotonicMs?: number;
@@ -294,7 +298,8 @@ class LocalChatSession {
     if (!input || typeof input === 'number' || !output || typeof output === 'number'
       || !errors || typeof errors === 'number') throw new Error('REPL pipe unavailable');
     this.writeInput = async (payload) => { input.write(payload); await input.flush(); };
-    this.exited = this.child.exited;
+    const releaseOwnedChild = registerOwnedChildPid(this.child.pid);
+    this.exited = this.child.exited.finally(releaseOwnedChild);
     let stdoutClosedWhileAlive = false;
     let stderrReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     const stderrDrained = this.readLines(errors, (line) => {
@@ -768,6 +773,14 @@ export async function closeLocalChatSession(sessionId: string): Promise<void> {
   await session?.close();
 }
 
+/** ELN-DEFUNCT-REAP — close and reap every sticky REPL child held by this TUI before exit or execve. */
+export async function closeAllLocalChatSessions(): Promise<void> {
+  const entries = [...sessions.entries()];
+  sessions.clear();
+  for (const [sessionId] of entries) lastModels.delete(sessionId);
+  await Promise.allSettled(entries.map(([, session]) => session.close()));
+}
+
 export function requestLocalChatShellActivitySnapshot(sessionId: string): boolean {
   return sessions.get(sessionId)?.requestShellActivitySnapshot() ?? false;
 }
@@ -859,7 +872,7 @@ async function runLocalChatTurnOnce(
   /** Called after the prompt is flushed to the child, not an acknowledgement from the provider. */
   onPromptWritten?: () => void,
   workReferences?: readonly import('../core-turn/seat-owner-check.js').WorkReference[],
-): Promise<{ goalComplete: boolean; goalStopReason?: string; goalCompletionVia?: string; planOutcome?: PlanWire }> {
+): Promise<{ goalComplete: boolean; goalStopReason?: string; goalCompletionVia?: string; planOutcome?: PlanWire; processWait?: ProcessWaitState }> {
   if (signal.aborted) throw new Error('응답을 취소했습니다');
   if (!cli) throw new Error('elanous CLI entry is unavailable');
   // An auth refusal in the child can leave the Next TUI waiting indefinitely.
@@ -1029,6 +1042,7 @@ async function runLocalChatTurnOnce(
       ...(typeof result.goalStopReason === 'string' ? { goalStopReason: result.goalStopReason } : {}),
       ...(typeof result.goalCompletionVia === 'string' ? { goalCompletionVia: result.goalCompletionVia } : {}),
       ...(() => { const planOutcome = parsePlanWire(result.planOutcome); return planOutcome ? { planOutcome } : {}; })(),
+      ...(() => { const processWait = parseProcessWaitWire(result.processWait); return processWait ? { processWait } : {}; })(),
     };
   } finally {
     observeLatency(signal.aborted ? 'cancelled' : outcome);

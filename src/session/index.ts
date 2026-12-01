@@ -39,8 +39,33 @@ import { telegramEndpointKey, discordEndpointKey, telegramOldPathTarget } from '
 import { truncateBeforeNthUser } from '../acp/session-fork.js';
 import { mintTurnUri } from '../mss/uri/builder.js';
 import { recordRemovedMessages } from './message-tombstones.js';
+import {
+  acquireSessionLock,
+  withSessionLock,
+  withSessionLockDefaults,
+  sessionLockPath,
+  SessionLockTimeoutError,
+  SESSION_LOCK_TIMEOUT_MS,
+  SESSION_LOCK_RETRY_MS,
+  SESSION_LOCK_UNINITIALIZED_STALE_MS,
+  type SessionLockOpts,
+  type SessionLockHandle,
+} from './session-lock.js';
 import type { TurnUri } from '../mss/uri/brand.js';
 import type { ContentBlock } from '../llm.js';
+
+export {
+  acquireSessionLock,
+  withSessionLock,
+  withSessionLockDefaults,
+  sessionLockPath,
+  SessionLockTimeoutError,
+  SESSION_LOCK_TIMEOUT_MS,
+  SESSION_LOCK_RETRY_MS,
+  SESSION_LOCK_UNINITIALIZED_STALE_MS,
+  type SessionLockOpts,
+  type SessionLockHandle,
+};
 
 /** Existing origin field value that marks a session as harness-created.
  *  Reuses SessionMeta.origin — no new identity axis. */
@@ -314,7 +339,7 @@ export interface SessionSubscriber {
   presence: SubscriberPresence;
 }
 
-/** MSG-SOURCE-HIERARCHY (대표 11-17 DESIGN-MESSAGE-SOURCE-AND-STATUSLINE §1): who sent a user-role message — from a
+/** MSG-SOURCE-HIERARCHY (CEO 11-17 DESIGN-MESSAGE-SOURCE-AND-STATUSLINE §1): who sent a user-role message — from a
  *  structured field, never from its wording. human = typed at the keyboard (the default when absent) · agent = another
  *  seat or OP through the inbox · system = the harness itself (wakers, automatic continues, mail wake). */
 export interface MessageSource {
@@ -790,10 +815,13 @@ export function forkSessionFromHistory(
   return loadSession(meta.id, root)!;
 }
 
-export function appendMessage(id: string, msg: SerializedMessage, root: string = sessionRoot()): SessionMeta {
+export function appendMessage(
+  id: string,
+  msg: SerializedMessage,
+  root: string = sessionRoot(),
+): SessionMeta {
   ensureRoots(root);
   const file = sessionFile(id, root);
-  if (!existsSync(file)) throw new Error(`session not found: ${id}`);
   // SAM S0 seed — auto-populate `turn_id` when caller omitted so
   // future turn-level primitives can reference turns without rebuilding
   // persistence. Caller-supplied ids are preserved (migration tooling).
@@ -801,21 +829,29 @@ export function appendMessage(id: string, msg: SerializedMessage, root: string =
     ? msg
     : { ...msg, turn_id: mintTurnUri() };
   const line = JSON.stringify(enriched) + '\n';
-  appendFileSync(file, line, 'utf-8');
 
-  // Bubble to front of index so listSessions returns newest-first.
-  const meta = updateSessionMeta(id, (m) => {
-    m.updatedAt = msg.ts || new Date().toISOString();
-    m.messageCount = m.messageCount + 1;
-    // Auto-title on first user message.
-    if (m.title === '(new session)' && msg.role === 'user' && msg.content) {
-      m.title = msg.content.replace(/\s+/g, ' ').slice(0, 60).trim() || '(empty)';
-    }
-  }, root, { bubble: true });
-  if (!meta) throw new Error(`session missing from index: ${id}`);
-  // Tier 1 Phase 3 — fire AFTER on-disk write + index update.
+  // OP-LONG-SESSION-COMPACT-LOCK: serialize per-session file writes across processes.
+  // Fail-closed: on timeout, SessionLockTimeoutError throws before appendFileSync ever runs.
+  const meta = withSessionLock(id, root, () => {
+    if (!existsSync(file)) throw new Error(`session not found: ${id}`);
+    appendFileSync(file, line, 'utf-8');
+
+    // Bubble to front of index so listSessions returns newest-first.
+    const updated = updateSessionMeta(id, (m) => {
+      m.updatedAt = msg.ts || new Date().toISOString();
+      m.messageCount = m.messageCount + 1;
+      // Auto-title on first user message.
+      if (m.title === '(new session)' && msg.role === 'user' && msg.content) {
+        m.title = msg.content.replace(/\s+/g, ' ').slice(0, 60).trim() || '(empty)';
+      }
+    }, root, { bubble: true });
+    if (!updated) throw new Error(`session missing from index: ${id}`);
+    return updated;
+  });
+
+  // Tier 1 Phase 3 — fire AFTER on-disk write + index update + lock release.
   // Listeners (daemon-mirror) read the just-appended message + meta
-  // from a consistent state.
+  // from a consistent state without extending the lock hold.
   fireMessageAppended(id, enriched, meta);
   return meta;
 }
@@ -839,29 +875,27 @@ export function rewriteSessionMessages(
 ): SessionMeta {
   ensureRoots(root);
   const file = sessionFile(id, root);
-  if (!existsSync(file)) throw new Error(`session not found: ${id}`);
-  // TUI-ANSWER-VANISH ⑤ — a dropped chat row leaves a tombstone + `tui.transcript message-removed` (fail-open).
-  try {
-    const before = loadSession(id, root)?.messages ?? [];
-    recordRemovedMessages(id, before, messages, cause, root);
-  } catch { /* observability is fail-open */ }
-  const body = messages
-    .map(m => JSON.stringify(m.turn_id !== undefined ? m : { ...m, turn_id: mintTurnUri() }))
-    .join('\n');
-  const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  writeFileSync(tmp, body ? body + '\n' : '', 'utf-8');
-  renameSync(tmp, file);
+  return withSessionLock(id, root, () => {
+    if (!existsSync(file)) throw new Error(`session not found: ${id}`);
+    // TUI-ANSWER-VANISH ⑤ — a dropped chat row leaves a tombstone + `tui.transcript message-removed` (fail-open).
+    try {
+      const before = loadSession(id, root)?.messages ?? [];
+      recordRemovedMessages(id, before, messages, cause, root);
+    } catch { /* observability is fail-open */ }
+    const body = messages
+      .map(m => JSON.stringify(m.turn_id !== undefined ? m : { ...m, turn_id: mintTurnUri() }))
+      .join('\n');
+    const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    writeFileSync(tmp, body ? body + '\n' : '', 'utf-8');
+    renameSync(tmp, file);
 
-  const idx = readIndex(root);
-  const pos = idx.findIndex(m => m.id === id);
-  if (pos < 0) throw new Error(`session missing from index: ${id}`);
-  const meta = idx[pos];
-  meta.messageCount = messages.length;
-  meta.updatedAt = new Date().toISOString();
-  idx.splice(pos, 1);
-  idx.unshift(meta);
-  writeIndex(idx, root);
-  return meta;
+    const meta = updateSessionMeta(id, (m) => {
+      m.messageCount = messages.length;
+      m.updatedAt = new Date().toISOString();
+    }, root, { bubble: true });
+    if (!meta) throw new Error(`session missing from index: ${id}`);
+    return meta;
+  });
 }
 
 /** Replace the persisted transcript used by TUI resume. Request-size
@@ -1077,17 +1111,23 @@ export function getOrCreatePersonaSession(
   });
 }
 
-export function deleteSession(id: string, root: string = sessionRoot()): boolean {
-  const file = sessionFile(id, root);
-  if (existsSync(file)) unlinkSync(file);
-  const idx = readIndex(root);
-  const before = idx.length;
-  const next = idx.filter(m => m.id !== id);
-  if (next.length === before) return false;
-  writeIndex(next, root, [id]);
-  // Clear active marker if it pointed at the deleted session.
-  if (getActiveSessionId() === id) clearActiveSessionId();
-  return true;
+export function deleteSession(
+  id: string,
+  root: string = sessionRoot(),
+): boolean {
+  if (!existsSync(root)) return false;
+  return withSessionLock(id, root, () => {
+    const file = sessionFile(id, root);
+    if (existsSync(file)) unlinkSync(file);
+    const idx = readIndex(root);
+    const before = idx.length;
+    const next = idx.filter(m => m.id !== id);
+    if (next.length === before) return false;
+    writeIndex(next, root, [id]);
+    // Clear active marker if it pointed at the deleted session.
+    if (getActiveSessionId() === id) clearActiveSessionId();
+    return true;
+  });
 }
 
 /** Remove a member conversation only after checking its owner under the index lock. */

@@ -20,6 +20,10 @@ export interface ElsGraphProducerOpts {
   readonly ws: string;
   readonly socketPath: string;
   readonly cwd?: string;
+  /** Optional existing ELS child id to nest the graph run under (ELS-ORCHESTRATION §7-5). */
+  readonly parent?: string;
+  /** Optional run id filter so a per-task producer only forwards events for its own run. */
+  readonly runId?: string;
   readonly sources: ElsGraphProducerSources;
   readonly request: (socketPath: string, request: ElsRequest) => Promise<ElsResult>;
 }
@@ -47,15 +51,18 @@ export function wireElsGraphProducer(opts: ElsGraphProducerOpts): { dispose(): v
   const blocked = new Set<string>(); // runs parked for approval (a node start in this process wakes them)
   const openNode = new Map<string, string>(); // `${runId}\0${nodeId}` -> child id of the visit now running
 
+  const matchesRun = (runId: string): boolean => !opts.runId || opts.runId === runId;
+
   const ensureRun = (graphId: string, runId: string): void => {
     if (runs.has(runId)) return;
     runs.add(runId);
     post({ op: 'child', action: 'start', id: runChild(runId), ws: opts.ws, source: 'graph', label: `${graphId} · ${runId.slice(0, 8)}`,
+      ...(opts.parent ? { parent: opts.parent } : {}),
       ...(opts.cwd ? { cwd: opts.cwd } : {}) });
   };
 
   const offLifecycle = opts.sources.onLifecycle((event) => {
-    if (event.dryRun) return;
+    if (event.dryRun || !matchesRun(event.runId)) return;
     const key = `${event.runId}\0${event.nodeId}`;
     if (event.phase === 'start') {
       ensureRun(event.graphId, event.runId);
@@ -75,14 +82,14 @@ export function wireElsGraphProducer(opts: ElsGraphProducerOpts): { dispose(): v
   });
 
   const offProgress = opts.sources.onProgress((notice) => {
-    if (notice.dryRun) return;
+    if (notice.dryRun || !matchesRun(notice.runId)) return;
     const id = openNode.get(`${notice.runId}\0${notice.nodeId}`);
     if (!id) return;
     post({ op: 'child', action: 'progress', id, line: graphProgressLine(notice.progress) });
   });
 
   const offRunEnd = opts.sources.onRunEnd((wake) => {
-    if (wake.dryRun || !runs.has(wake.runId)) return;
+    if (wake.dryRun || !matchesRun(wake.runId) || !runs.has(wake.runId)) return;
     if (wake.status === 'awaiting-approval') {
       blocked.add(wake.runId);
       post({ op: 'child', action: 'status', id: runChild(wake.runId), state: 'blocked', line: wake.nodeId ? `승인 대기 · ${wake.nodeId}` : '승인 대기' });

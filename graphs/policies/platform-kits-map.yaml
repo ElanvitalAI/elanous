@@ -1,0 +1,369 @@
+# PLATFORM-KITS-CONSOLIDATE (0.4.2 P0):
+# Authoritative duplication map across all 17 enumerated common capabilities, ranked by
+# `priority_score = duplication_score * incident_impact`.
+# Scope of this PR: complete 17-capability map + rank #1 extraction (`tick-lock` -> `src/kit/tick-lock/index.ts`)
+# and caller cutover (`judge-butler`, `loop-agent/v3/kind-runners`, `sim-world/supervisors/scenarios`).
+# Remaining unmigrated consumers and kits are tracked explicitly with owner and done_when (NOT claimed complete).
+schema: platform-kits-map/1
+version: 1
+defaults:
+  tick_lock_stale_min: 15
+capabilities:
+  - id: tick-lock
+    label: "트리거 잠금"
+    rank: 1
+    duplication_score: 4
+    incident_impact: 5
+    priority_score: 20
+    status: extracted-this-pr
+    canonical_kit: src/kit/tick-lock/index.ts
+    implementations:
+      - src/kit/tick-lock/index.ts
+      - src/judge-butler/tick-lock.ts
+      - src/graph-runner/graph-tick.ts
+    consumers:
+      - src/loop-agent/v3/kind-runners.ts
+      - src/ux-sim/sim-world/supervisors/scenarios.ts
+      - src/judge-butler/tick-lock.test.ts
+      - src/graph-runner/graph-tick.ts
+    migrated_consumers:
+      - src/judge-butler/tick-lock.ts
+      - src/loop-agent/v3/kind-runners.ts
+      - src/ux-sim/sim-world/supervisors/scenarios.ts
+    unmigrated_consumers:
+      - src/graph-runner/graph-tick.ts
+    followup_owner: TC
+    followup_done_when: "Migrate graph-runner/graph-tick.ts private acquireTickLock to src/kit/tick-lock/index.ts with lease-owner metadata parity"
+
+  - id: heartbeat
+    label: "heartbeat"
+    rank: 2
+    duplication_score: 4
+    incident_impact: 4
+    priority_score: 16
+    status: kit-exists-partial
+    canonical_kit: src/kit/heartbeat/index.ts
+    implementations:
+      - src/kit/heartbeat/index.ts
+      - src/loops/graph-trigger-dispatch.ts
+      - src/seat-loop/seat-loop.ts
+    consumers:
+      - src/loop-agent/v3/kind-runners.ts
+      - src/loops/graph-trigger-dispatch.ts
+      - src/seat-loop/seat-loop.ts
+    migrated_consumers:
+      - src/loop-agent/v3/kind-runners.ts
+    unmigrated_consumers:
+      - src/loops/graph-trigger-dispatch.ts
+      - src/seat-loop/seat-loop.ts
+    followup_owner: TC
+    followup_done_when: "Share interval lifecycle helper from src/kit/heartbeat/index.ts across graph-trigger-dispatch and seat-loop"
+
+  - id: demote-switch
+    label: "강등 스위치"
+    rank: 3
+    duplication_score: 3
+    incident_impact: 5
+    priority_score: 15
+    status: follow-up
+    canonical_kit: src/loop-agent/memory.ts
+    implementations:
+      - src/judge-butler/memory.ts
+      - src/loop-agent/memory.ts
+      - src/guardian-agent/body.ts
+    consumers:
+      - src/judge-butler/butler-cli.ts
+      - src/loop-agent/v3/supervisor.ts
+    migrated_consumers: []
+    unmigrated_consumers:
+      - src/judge-butler/memory.ts
+      - src/guardian-agent/body.ts
+    followup_owner: TC
+    followup_done_when: "Extract single level/demote kit in src/kit/loop-level/index.ts shared by butler-cli, judge-butler, guardian, and v3 supervisor"
+
+  - id: memory
+    label: "기억"
+    rank: 4
+    duplication_score: 3
+    incident_impact: 5
+    priority_score: 15
+    status: kit-exists-partial
+    canonical_kit: src/seat-memory/seat-memory.ts
+    implementations:
+      - src/seat-memory/seat-memory.ts
+      - src/kit/hand-memory/index.ts
+      - src/kit/memory-steward/index.ts
+      - src/loop-agent/memory.ts
+    consumers:
+      - src/op-context-bus/bus.ts
+      - src/loop-agent/runtime.ts
+    migrated_consumers:
+      - src/kit/hand-memory/index.ts
+    unmigrated_consumers:
+      - src/loop-agent/memory.ts
+    followup_owner: OP
+    followup_done_when: "Unify loop-agent memory file persistence on shared memory-store resolver without breaking agent isolation"
+
+  - id: llm-routing
+    label: "LLM 라우팅"
+    rank: 5
+    duplication_score: 3
+    incident_impact: 5
+    priority_score: 15
+    status: kit-exists-partial
+    canonical_kit: src/kit/resource-facts/llm-decide.ts
+    implementations:
+      - src/kit/resource-facts/llm-decide.ts
+      - src/kit/authoring-llm/index.ts
+      - src/kit/review-mix/index.ts
+    consumers:
+      - src/loop-agent/v3/review-loop-kind.ts
+      - src/kit/authoring-llm/index.ts
+    migrated_consumers:
+      - src/loop-agent/v3/review-loop-kind.ts
+    unmigrated_consumers:
+      - src/kit/authoring-llm/index.ts
+    followup_owner: RES
+    followup_done_when: "Route authoring-llm account selection exclusively through llm-decide policy pack"
+
+  - id: receipts
+    label: "영수"
+    rank: 6
+    duplication_score: 3
+    incident_impact: 4
+    priority_score: 12
+    status: kit-exists-partial
+    canonical_kit: src/kit/stage-ledger/review.ts
+    implementations:
+      - src/kit/stage-ledger/review.ts
+      - src/kit/qa-ledger/ledger.ts
+      - src/kit/requirement-judge/sim-evidence.ts
+    consumers:
+      - src/judge-butler/body.ts
+      - src/loop-agent/v3/review-loop-kind.ts
+    migrated_consumers:
+      - src/judge-butler/body.ts
+      - src/loop-agent/v3/review-loop-kind.ts
+    unmigrated_consumers:
+      - src/kit/qa-ledger/ledger.ts
+    followup_owner: JUD
+    followup_done_when: "Align qa-ledger receipt schema with stage-ledger same-head verification helpers"
+
+  - id: mail-route
+    label: "우편 경로"
+    rank: 7
+    duplication_score: 3
+    incident_impact: 4
+    priority_score: 12
+    status: kit-exists-partial
+    canonical_kit: src/kit/mail-route/index.ts
+    implementations:
+      - src/kit/mail-route/index.ts
+      - src/kit/mail-door/index.ts
+      - src/kit/mail-relay/index.ts
+    consumers:
+      - src/kit/liaison/index.ts
+      - src/judge-butler/body.ts
+    migrated_consumers:
+      - src/kit/liaison/index.ts
+    unmigrated_consumers:
+      - src/judge-butler/body.ts
+    followup_owner: OP
+    followup_done_when: "Route remaining judge-butler escalations through mail-route canonical target resolution"
+
+  - id: lease-line
+    label: "임대 줄"
+    rank: 8
+    duplication_score: 3
+    incident_impact: 4
+    priority_score: 12
+    status: kit-exists-partial
+    canonical_kit: src/kit/loop-scale-out/index.ts
+    implementations:
+      - src/kit/loop-scale-out/index.ts
+      - src/kit/hand-pool-scale/index.ts
+    consumers:
+      - src/loop-agent/v3/scale-out-kind.ts
+    migrated_consumers:
+      - src/loop-agent/v3/scale-out-kind.ts
+    unmigrated_consumers:
+      - src/kit/hand-pool-scale/index.ts
+    followup_owner: RES
+    followup_done_when: "Consolidate hand-pool-scale lease TTL and generation fencing onto kit/loop-scale-out"
+
+  - id: cell-link
+    label: "칸 연결"
+    rank: 9
+    duplication_score: 2
+    incident_impact: 5
+    priority_score: 10
+    status: follow-up
+    canonical_kit: src/land-graph/cell-link.ts
+    implementations:
+      - src/land-graph/cell-link.ts
+      - src/land-graph/main-cell-link.ts
+    consumers:
+      - src/judge-butler/collector.ts
+    migrated_consumers: []
+    unmigrated_consumers:
+      - src/land-graph/cell-link.ts
+      - src/land-graph/main-cell-link.ts
+    followup_owner: TC
+    followup_done_when: "Extract shared PR-to-cell binding kit under src/kit/cell-link/ consumed by land-graph and judge-butler"
+
+  - id: policy-defaults
+    label: "정책 기본값"
+    rank: 10
+    duplication_score: 3
+    incident_impact: 3
+    priority_score: 9
+    status: kit-exists-partial
+    canonical_kit: src/kit/judge-standards/index.ts
+    implementations:
+      - src/kit/judge-standards/index.ts
+      - src/kit/restriction-policy/restriction-policy.ts
+      - src/loop-agent/policy-context.ts
+    consumers:
+      - src/judge-butler/body.ts
+      - src/loop-agent/v3/kind-runners.ts
+    migrated_consumers:
+      - src/loop-agent/v3/kind-runners.ts
+    unmigrated_consumers:
+      - src/judge-butler/body.ts
+    followup_owner: TC
+    followup_done_when: "Centralize fallback policy YAML reader in src/kit/policy-defaults/index.ts"
+
+  - id: host-select
+    label: "호스트 선택"
+    rank: 11
+    duplication_score: 2
+    incident_impact: 4
+    priority_score: 8
+    status: kit-exists-partial
+    canonical_kit: src/kit/resource-facts/index.ts
+    implementations:
+      - src/kit/resource-facts/index.ts
+      - src/kit/remote-hand/index.ts
+    consumers:
+      - src/kit/loop-scale-out/index.ts
+      - src/kit/remote-hand/index.ts
+    migrated_consumers:
+      - src/kit/loop-scale-out/index.ts
+    unmigrated_consumers:
+      - src/kit/remote-hand/index.ts
+    followup_owner: RES
+    followup_done_when: "Delegate remote-hand host picking exclusively to resource-facts host selector"
+
+  - id: orphan-reap
+    label: "고아 회수"
+    rank: 12
+    duplication_score: 2
+    incident_impact: 4
+    priority_score: 8
+    status: kit-exists-partial
+    canonical_kit: src/kit/pin-liveness/index.ts
+    implementations:
+      - src/kit/pin-liveness/index.ts
+      - scripts/ops/host-orphan-pty-sweep.py
+    consumers:
+      - src/kit/pin-liveness/dispose.ts
+    migrated_consumers:
+      - src/kit/pin-liveness/dispose.ts
+    unmigrated_consumers:
+      - scripts/ops/host-orphan-pty-sweep.py
+    followup_owner: RES
+    followup_done_when: "Replace host-orphan-pty-sweep.py with thin wrapper over src/kit/pin-liveness"
+
+  - id: audit
+    label: "감사"
+    rank: 13
+    duplication_score: 2
+    incident_impact: 4
+    priority_score: 8
+    status: kit-exists-partial
+    canonical_kit: src/kit/audit-ledger/index.ts
+    implementations:
+      - src/kit/audit-ledger/index.ts
+      - src/kit/fleet-audit/index.ts
+    consumers:
+      - src/kit/fleet-audit/index.ts
+    migrated_consumers:
+      - src/kit/fleet-audit/index.ts
+    unmigrated_consumers: []
+    followup_owner: OP
+    followup_done_when: "Ensure every loop audit emitter appends via src/kit/audit-ledger/index.ts"
+
+  - id: voice
+    label: "목소리"
+    rank: 14
+    duplication_score: 2
+    incident_impact: 3
+    priority_score: 6
+    status: follow-up
+    canonical_kit: src/judge-butler/voice-channel.ts
+    implementations:
+      - src/judge-butler/voice-channel.ts
+      - src/judge-butler/voice.ts
+    consumers:
+      - src/judge-butler/butler-cli.ts
+    migrated_consumers: []
+    unmigrated_consumers:
+      - src/judge-butler/voice-channel.ts
+    followup_owner: TC
+    followup_done_when: "Extract shared loop voice adapter kit under src/kit/loop-voice/ for all v3 loop agents"
+
+  - id: kpi
+    label: "KPI"
+    rank: 15
+    duplication_score: 2
+    incident_impact: 3
+    priority_score: 6
+    status: kit-exists-partial
+    canonical_kit: src/kit/kpi/index.ts
+    implementations:
+      - src/kit/kpi/index.ts
+    consumers:
+      - src/judge-butler/butler-cli.ts
+      - src/loop-agent/v3/kind-runners.ts
+    migrated_consumers:
+      - src/judge-butler/butler-cli.ts
+      - src/loop-agent/v3/kind-runners.ts
+    unmigrated_consumers: []
+    followup_owner: OP
+    followup_done_when: "Keep all window KPI calculations pinned to src/kit/kpi/index.ts"
+
+  - id: knowhow
+    label: "노하우"
+    rank: 16
+    duplication_score: 2
+    incident_impact: 3
+    priority_score: 6
+    status: kit-exists-partial
+    canonical_kit: src/kit/knowhow/index.ts
+    implementations:
+      - src/kit/knowhow/index.ts
+    consumers:
+      - src/ux-sim/sim-world/memory/kit-knowhow.ts
+    migrated_consumers:
+      - src/ux-sim/sim-world/memory/kit-knowhow.ts
+    unmigrated_consumers: []
+    followup_owner: OP
+    followup_done_when: "Retain single knowhow kernel in src/kit/knowhow/index.ts"
+
+  - id: git-smart-merge
+    label: "git 스마트 머지"
+    rank: 17
+    duplication_score: 1
+    incident_impact: 5
+    priority_score: 5
+    status: kit-exists-partial
+    canonical_kit: src/kit/smart-merge/index.ts
+    implementations:
+      - src/kit/smart-merge/index.ts
+    consumers:
+      - src/ux-sim/sim-world/smart-merge/scenarios.ts
+    migrated_consumers:
+      - src/ux-sim/sim-world/smart-merge/scenarios.ts
+    unmigrated_consumers: []
+    followup_owner: TC
+    followup_done_when: "Retain single smart-merge kit in src/kit/smart-merge/index.ts"

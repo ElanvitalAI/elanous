@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OBJECT-CACHE-BUS-INVALIDATED": {
+      "expect": "green",
+      "greenSince": "2026-12-01 OBJECT-CACHE-BUS-INVALIDATED (this PR)",
+      "reason": "Shared bus-invalidated object cache (exact bus-event invalidation leaving sibling entries cached, composite object+container invalidation, single-flight coalescing across 20 concurrent readers, mid-flight invalidation guard, and auxiliary TTL bound) passes across 5 seeds on legacy+graph engines"
+    }
+  }
+}

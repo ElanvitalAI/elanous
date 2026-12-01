@@ -40,7 +40,6 @@ import {
   discoverWorkflows,
   findWorkflow,
   parseWorkflowYaml,
-  runWorkflow,
   saveWorkflow,
   topoSort,
   type WorkflowDeps,
@@ -49,6 +48,7 @@ import {
   type NodeOutput,
   type RunWorkflowOpts,
 } from '../../workflow-runtime/index.js';
+import { runWorkflowViaGraph as runWorkflow } from '../../graph-unify/wf-graph-native.js';
 import { buildRunCft, buildRunSkill } from '../../workflow-runtime/deps-bridge.js';
 import {
   listPendingApprovals,

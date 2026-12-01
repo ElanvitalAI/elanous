@@ -1,0 +1,147 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import {
+  ALWAYS_RATCHETS_POLICY_PATH,
+  loadAlwaysRatchetPatterns,
+  parseAlwaysRatchetsPolicy,
+  resolveAlwaysRatchetTests,
+  runAlwaysRatchetsCli,
+} from './always-ratchets.js';
+
+const REPO = resolve(import.meta.dir, '../..');
+const TOOLS_DIR = join(REPO, 'seat-state', 'RES', 'tools');
+const PREGATE_PY = join(TOOLS_DIR, 'pregate.py');
+const ENQUEUE_REMOTE_SH = join(REPO, 'seat-state', 'OP', 'tools', 'enqueue-ratchet-remote.sh');
+
+const tempRoots: string[] = [];
+afterEach(() => {
+  for (const root of tempRoots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function makeFixture(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'always-ratchets-'));
+  tempRoots.push(root);
+  for (const [rel, body] of Object.entries(files)) {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, body);
+  }
+  return root;
+}
+
+function resolveWithPregatePython(repoRoot: string): string[] {
+  const py = [
+    'import importlib.util, json, sys',
+    `spec = importlib.util.spec_from_file_location('p', ${JSON.stringify(PREGATE_PY)})`,
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'print(json.dumps(mod.resolve_always_ratchet_tests(sys.argv[1])))',
+  ].join('\n');
+  const res = spawnSync('python3', ['-c', py, repoRoot], { encoding: 'utf8', timeout: 30_000 }); // Source: #41245 30s subprocess cap for python3 startup on loaded remote gate hosts.
+  expect(res.status, `python3 stderr: ${res.stderr}`).toBe(0);
+  return JSON.parse(res.stdout.trim()) as string[];
+}
+
+describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', () => {
+  test('canonical policy resolves every required ratchet and matches pregate.py 1:1', () => {
+    const patterns = loadAlwaysRatchetPatterns(REPO);
+    expect(patterns).toEqual([
+      'test/rules-contract.test.ts',
+      'src/self-implement/l8-merge-queue.test.ts',
+      'scripts/ratchets/*.test.ts',
+      'src/instance/*ratchet*.test.ts',
+      'src/self-implement/graph-engine-map.test.ts',
+      'src/self-implement/elanous-tui-spawn-identity.test.ts',
+      'apps/pwa/src/components/shell/sidebar-nav-items.test.ts',
+    ]);
+
+    const tsResolved = resolveAlwaysRatchetTests(REPO);
+    expect(tsResolved).toContain('test/rules-contract.test.ts');
+    expect(tsResolved).toContain('scripts/ratchets/policy-constants.test.ts');
+    expect(tsResolved).toContain('scripts/ratchets/resource-facts-literals.test.ts');
+    expect(tsResolved).toContain('scripts/ratchets/gh-door-spawn.test.ts');
+    expect(tsResolved).toContain('scripts/ratchets/no-shadow-stage.test.ts');
+    expect(tsResolved).toContain('scripts/ratchets/plugin-first-supervisor.test.ts');
+    expect(tsResolved).toContain('scripts/ratchets/setinterval-hidden-sched.test.ts');
+    expect(tsResolved).toContain('scripts/ratchets/test-interference-patterns.test.ts');
+    expect(tsResolved).toContain('scripts/ratchets/always-ratchets.test.ts');
+    expect(tsResolved).toContain('src/self-implement/l8-merge-queue.test.ts');
+    expect(tsResolved).toContain('src/instance/state-dir-provenance-ratchet.test.ts');
+    expect(tsResolved).toContain('src/self-implement/graph-engine-map.test.ts');
+    expect(tsResolved).toContain('src/self-implement/elanous-tui-spawn-identity.test.ts');
+    expect(tsResolved).toContain('apps/pwa/src/components/shell/sidebar-nav-items.test.ts');
+
+    const pyResolved = resolveWithPregatePython(REPO);
+    expect(pyResolved).toEqual(tsResolved);
+  });
+
+  test('mutating graphs/policies/always-ratchets.yaml updates both TS CLI and pregate.py identically', () => {
+    const root = makeFixture({
+      'test/rules-contract.test.ts': 'export {};\n',
+      'scripts/ratchets/alpha.test.ts': 'export {};\n',
+      'scripts/ratchets/beta.test.ts': 'export {};\n',
+      'scripts/ratchets/not-a-test.ts': 'export {};\n',
+      [ALWAYS_RATCHETS_POLICY_PATH]: [
+        'schema: 1',
+        'tests:',
+        '  - test/rules-contract.test.ts',
+        '  - scripts/ratchets/*.test.ts',
+        '',
+      ].join('\n'),
+    });
+
+    const cliOut: string[] = [];
+    const cliErr: string[] = [];
+    expect(runAlwaysRatchetsCli(['--list'], root, { log: (l) => cliOut.push(l), error: (l) => cliErr.push(l) })).toBe(0);
+    expect(cliErr).toEqual([]);
+    const expected = ['test/rules-contract.test.ts', 'scripts/ratchets/alpha.test.ts', 'scripts/ratchets/beta.test.ts'];
+    expect(cliOut).toEqual(expected);
+    expect(resolveWithPregatePython(root)).toEqual(expected);
+
+    // Add a new ratchet file under the existing glob and verify both pick it up immediately.
+    writeFileSync(join(root, 'scripts/ratchets/gamma.test.ts'), 'export {};\n');
+    const updatedExpected = [...expected, 'scripts/ratchets/gamma.test.ts'];
+    expect(resolveAlwaysRatchetTests(root)).toEqual(updatedExpected);
+    expect(resolveWithPregatePython(root)).toEqual(updatedExpected);
+  });
+
+  test('fails closed on invalid policy, unmatched pattern, traversal, and symlinks', () => {
+    expect(() => parseAlwaysRatchetsPolicy('schema: 2\ntests:\n  - test/a.test.ts\n')).toThrow('ALWAYS_RATCHETS_POLICY_INVALID');
+    expect(() => parseAlwaysRatchetsPolicy('schema: 1\ntests:\n')).toThrow('ALWAYS_RATCHETS_POLICY_INVALID');
+    expect(() => parseAlwaysRatchetsPolicy('schema: 1\ntests:\n  - ../escape.test.ts\n')).toThrow('ALWAYS_RATCHETS_POLICY_INVALID');
+    expect(() => parseAlwaysRatchetsPolicy('schema: 1\ntests:\n  - scripts/**/*.test.ts\n')).toThrow('ALWAYS_RATCHETS_POLICY_INVALID');
+
+    const root = makeFixture({
+      'outside.test.ts': 'export {};\n',
+      [ALWAYS_RATCHETS_POLICY_PATH]: 'schema: 1\ntests:\n  - scripts/ratchets/*.test.ts\n',
+    });
+    expect(() => resolveAlwaysRatchetTests(root)).toThrow('ALWAYS_RATCHET_PATTERN_UNMATCHED');
+    mkdirSync(join(root, 'scripts/ratchets'), { recursive: true });
+    symlinkSync(join(root, 'outside.test.ts'), join(root, 'scripts/ratchets/link.test.ts'));
+    expect(() => resolveAlwaysRatchetTests(root)).toThrow('ALWAYS_RATCHET_PATTERN_UNMATCHED');
+  });
+
+  test('both pregate.py and enqueue-ratchet-remote.sh consume the shared definition and pass syntax/unit tests', () => {
+    const pregateSrc = readFileSync(PREGATE_PY, 'utf8');
+    expect(pregateSrc).toContain("ALWAYS_RATCHETS_POLICY_PATH = 'graphs/policies/always-ratchets.yaml'");
+    expect(pregateSrc).toContain('always_ratchets = resolve_always_ratchet_tests(work)');
+    expect(pregateSrc).toContain("run('rules-and-ratchets', guarded_command(binding, ['test', *always_ratchets]), work, rules_env, heavy=True)");
+
+    const remoteSrc = readFileSync(ENQUEUE_REMOTE_SH, 'utf8');
+    expect(remoteSrc).toContain('graphs/policies/always-ratchets.yaml');
+    expect(remoteSrc).toContain('bun scripts/ratchets/always-ratchets.ts --list');
+    expect(remoteSrc).toContain('bun run test:deterministic "${RATCHET_FILES[@]}"');
+
+    const bashCheck = spawnSync('bash', ['-n', ENQUEUE_REMOTE_SH], { encoding: 'utf8', timeout: 30_000 }); // Source: #41245 30s subprocess cap for bash -n on loaded remote gate hosts.
+    expect(bashCheck.status, `bash -n stderr: ${bashCheck.stderr}`).toBe(0);
+
+    const pyUnit = spawnSync('python3', ['-m', 'unittest', 'discover', '-s', TOOLS_DIR, '-p', 'test_pregate_always_ratchets.py'], {
+      encoding: 'utf8',
+      timeout: 30_000, // Source: #41245 30s subprocess cap for python3 unittest discovery on loaded remote gate hosts.
+    });
+    expect(pyUnit.status, `pyUnit stderr: ${pyUnit.stderr}`).toBe(0);
+  });
+});

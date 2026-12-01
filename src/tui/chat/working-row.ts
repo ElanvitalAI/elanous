@@ -12,7 +12,13 @@ export type WorkingPhase =
   | { readonly kind: 'working' }
   | { readonly kind: 'thinking' }
   | { readonly kind: 'responding' }
-  | { readonly kind: 'tool'; readonly name: string; readonly target?: string };
+  | { readonly kind: 'tool'; readonly name: string; readonly target?: string }
+  | {
+      readonly kind: 'capsule';
+      readonly summary?: string;
+      readonly step?: { readonly current: number; readonly total: number };
+      readonly fallbackDirect?: boolean;
+    };
 
 /** codex-style compact elapsed: `7s` · `1m 05s` · `1h 02m 03s`. */
 export function formatWorkingElapsed(elapsedMs: number): string {
@@ -36,6 +42,13 @@ export function workingVerb(phase: WorkingPhase): string {
     case 'thinking': return 'Thinking';
     case 'responding': return 'Responding';
     case 'tool': return phase.target ? `Running ${phase.name}(${phase.target})` : `Running ${phase.name}`;
+    case 'capsule': {
+      const stepPrefix = phase.step && phase.step.total > 0
+        ? `Step ${Math.max(1, Math.min(phase.step.current, phase.step.total))}/${phase.step.total} · `
+        : '';
+      if (phase.fallbackDirect) return `${stepPrefix}Delegation failed · continuing directly`;
+      return phase.summary ? `${stepPrefix}Working on ${phase.summary}` : `${stepPrefix}Working`;
+    }
     default: return 'Working';
   }
 }
@@ -44,11 +57,33 @@ export function isWorkingRow(line: string): boolean {
   return WORKING_SPINNER_FRAMES.some((frame) => line.startsWith(`${frame} `));
 }
 
+function fittedHead(phase: WorkingPhase, elapsedMs: number, columns: number): string {
+  const suffix = ` (${formatWorkingElapsed(elapsedMs)} • ${WORKING_INTERRUPT_HINT})`;
+  const prefix = `${workingSpinnerFrame(elapsedMs)} `;
+  const full = `${prefix}${workingVerb(phase)}${suffix}`;
+  if (Bun.stringWidth(full) <= columns) return full;
+  if (phase.kind === 'capsule' && !phase.fallbackDirect && phase.summary) {
+    const budget = columns - Bun.stringWidth(prefix) - Bun.stringWidth(suffix);
+    const stepPrefix = phase.step && phase.step.total > 0
+      ? `Step ${Math.max(1, Math.min(phase.step.current, phase.step.total))}/${phase.step.total} · `
+      : '';
+    const base = `${stepPrefix}Working on `;
+    const summaryBudget = budget - Bun.stringWidth(base);
+    if (summaryBudget >= 4) {
+      const cut = `${fitLogLine(phase.summary, summaryBudget - 1)}…`;
+      return `${prefix}${base}${cut}${suffix}`;
+    }
+    const compact = `${prefix}${stepPrefix}Working${suffix}`;
+    if (Bun.stringWidth(compact) <= columns) return compact;
+  }
+  return fitLogLine(full, columns);
+}
+
 /** The row, fitted to `columns`: the `· N queued` suffix is dropped first, then the verb is cut. */
 export function workingRowLine(input: {
   readonly phase: WorkingPhase; readonly elapsedMs: number; readonly queued: number; readonly columns: number;
 }): string {
-  const head = `${workingSpinnerFrame(input.elapsedMs)} ${workingVerb(input.phase)} (${formatWorkingElapsed(input.elapsedMs)} • ${WORKING_INTERRUPT_HINT})`;
+  const head = fittedHead(input.phase, input.elapsedMs, input.columns);
   const full = input.queued > 0 ? `${head} · ${input.queued} queued` : head;
-  return Bun.stringWidth(full) <= input.columns ? full : fitLogLine(head, input.columns);
+  return Bun.stringWidth(full) <= input.columns ? full : head;
 }

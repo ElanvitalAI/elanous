@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: INDEX-RETIRE-NEEDS-ACT-COVER, module: src/ux-sim/sim-world/supervisors/index-retire-needs-act-cover.ts }

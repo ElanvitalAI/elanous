@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SIM-SUPERVISORS-SHARD": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SIM-SUPERVISORS-SHARD (this PR)",
+      "reason": "Per-supervisor pack/expect sharding preserves 100% lossless equivalence with monolithic supervisors world, rejects missing/empty/duplicate/foreign shards, preserves existing files on read/write failure, merges two concurrent supervisor branches via git with zero shared-index conflict, and regenerates deterministic byte-identical indexes after interruption+restart (5 seeds · legacy+graph)"
+    }
+  }
+}

@@ -10,7 +10,7 @@ import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { registerMsgCommands } from '../../../cli/msg-cli.js';
-import { acquireTickLock } from '../../../judge-butler/tick-lock.js';
+import { acquireTickLock } from '../../../kit/tick-lock/index.js';
 import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers, type TriggerTickDeps } from '../../../loops/trigger-registry.js';
 import type { ConditionProbes } from '../../../loops/trigger-conditions.js';
 import type { WakeDeps } from '../../../loops/msg-wake.js';

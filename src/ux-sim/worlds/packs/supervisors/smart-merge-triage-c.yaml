@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SMART-MERGE-TRIAGE-C-LADDER, module: src/ux-sim/sim-world/supervisors/smart-merge-triage-c.ts }

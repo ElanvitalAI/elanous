@@ -18,21 +18,36 @@
 //          «분할로 대체» …) — the reader took only the PR body. The text now includes the last comments, and a death whose row says
 //          `unclassified` but whose fresh evidence classifies gets `reclassify` (a newer row for the same id — the ladder step
 //          that was missing; a death with still no evidence stays unclassified and goes to OP, never a guess).
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subject } from '../runtime.js';
 import { agentHome } from '../memory.js';
 import { readJsonlFile, scanRunLedgers } from './run-lifecycle-shared.js';
 import { pn } from '../policy-context.js';
+import { extractLandRefusalDeaths } from '../../land-graph/red-receipt.js';
+import { computeHandsPerLand, countHandRaiseFacts } from '../../fed-state/kpi.js';
+import { readFacts } from '../../fed-state/ledger.js';
+import { cellBlocksPath, readCellBlockRows } from '../../steward/space/cell-block.js';
+import {
+  classifyHandRaise,
+  isHandRaiseRootCause,
+  loadHandRaiseAutopsyPolicy,
+  type HandRaiseAutopsyPolicy,
+  type HandRaiseEvidence,
+} from '../../kit/hand-raise-autopsy/index.js';
 
 
-export type DeathKind = 'land-refused' | 'pr-closed' | 'run-died';
+export type DeathKind = 'land-refused' | 'pr-closed' | 'run-died' | 'hand-raise';
+
 export interface Death {
   readonly id: string; readonly kind: DeathKind; readonly ref: string; readonly at: string;
-  /** Structured cause when the source has one (RefusalClass · stop class · node outcome · prior refusal of the PR). */
+  /** Structured cause when the source has one (RefusalClass · stop class · node outcome · prior refusal of the PR · hand root cause). */
   readonly cls: string | null;
-  /** Bounded free text (refusal line · closing comment) — used only when cls is null. */
+  /** Bounded free text (refusal line · closing comment · resolved answer) — used only when cls is null. */
   readonly text: string;
+  /** HAND-RAISE-ZERO-BY-DESIGN — structured fields of a resolved hand-raise (`reasons`, `answerText`, `cell`). */
+  readonly handRaise?: HandRaiseEvidence;
 }
 export interface AutopsyRow { readonly id: string; readonly at: string; readonly kind: DeathKind; readonly ref: string; readonly cls: string; readonly basis: 'structured' | 'text' | 'none'; readonly removed?: boolean }
 export interface CellRow { readonly cls: string; readonly cellId: string; readonly at: string; readonly removed?: boolean }
@@ -45,10 +60,25 @@ export interface AutopsyDeps {
   cells(): CellRow[];
   openCell(cellId: string, title: string, body: string, source: string): { ok: boolean; line: string };
   recordCell(c: CellRow): void;
+  /** Optional audit-ledger hands_per_land reader for the observation window. */
+  handsPerLand?(now: Date): { hands: number; landed: number; ratio: number | null };
+  /** Optional hand-raise policy override (defaults to graphs/policies/hand-raise-autopsy.yaml). */
+  handRaisePolicy?(): HandRaiseAutopsyPolicy;
 }
 
 /** Cause class of one death — structured first, closing text second, else `unclassified`. */
-export function classifyDeath(d: Death): { cls: string; basis: AutopsyRow['basis'] } {
+export function classifyDeath(
+  d: Death,
+  handPolicy?: HandRaiseAutopsyPolicy,
+): { cls: string; basis: AutopsyRow['basis'] } {
+  if (d.kind === 'hand-raise') {
+    if (isHandRaiseRootCause(d.cls)) return { cls: `hand:${d.cls}`, basis: 'structured' };
+    if (d.handRaise) return classifyHandRaise(d.handRaise, handPolicy);
+    if (d.text.trim()) {
+      return classifyHandRaise({ cell: d.ref, reasons: [], answerText: d.text }, handPolicy);
+    }
+    return { cls: 'unclassified', basis: 'none' };
+  }
   const prefix = d.kind === 'land-refused' ? 'land' : d.kind === 'pr-closed' ? 'pr' : 'run';
   if (d.cls) return { cls: `${prefix}:${d.cls}`, basis: 'structured' };
   if (d.kind === 'pr-closed') {
@@ -101,23 +131,14 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
       const since = now.getTime() - pn('window_h') * 3_600_000;
       const deaths: Death[] = []; const unknown: string[] = [];
       // land refusals (+ last refusal per PR, used to explain closed PRs)
-      const lastRefusal = new Map<number, string>();
+      let lastRefusal = new Map<number, string>();
       try {
         const lg = require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js');
         if (!fs.existsSync(join(lg.landHome(stateRoot), 'ledger.jsonl'))) unknown.push('land-graph');
         else {
-          const seen = new Set<string>();
-          for (const r of lg.readLedger(stateRoot)) {
-            const isRefusal = r.event === 'refused' || (r.event === 'decision' && r.action === 'refuse');
-            if (!isRefusal || r.synthetic || r.mode !== 'live') continue;
-            const cls = r.cls ?? lg.classifyLandExit(1, r.why ?? '') ?? null;
-            if (cls) lastRefusal.set(r.pr, cls);
-            if (Date.parse(r.at) < since) continue;
-            const id = `land:${r.pr}:${String(r.head).slice(0, 12)}:${cls ?? '?'}`;
-            if (seen.has(id)) continue;
-            seen.add(id);
-            deaths.push({ id, kind: 'land-refused', ref: `pr:${r.pr}`, at: r.at, cls, text: String(r.why ?? '').slice(0, 300) });
-          }
+          const extracted = extractLandRefusalDeaths(lg.readLedger(stateRoot), since, lg.classifyLandExit);
+          deaths.push(...extracted.deaths);
+          lastRefusal = extracted.lastRefusal;
         }
       } catch { unknown.push('land-graph'); }
       // closed-unmerged PRs
@@ -142,7 +163,39 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
         const cls = r.terminal.kind === 'stop' ? r.terminal.cls : r.lastNodeOutcome ? `${r.graphId}:${r.lastNodeOutcome}` : r.stage ? `${r.graphId}@${r.stage}` : null;
         deaths.push({ id: `run:${r.runId}`, kind: 'run-died', ref: `run:${r.runId}`, at: r.terminal.at, cls, text: '' });
       }
+      // resolved hand-raises (steward/cell-blocks.jsonl: block paired with later resume)
+      try {
+        const blocksFile = cellBlocksPath(stateRoot);
+        if (existsSync(blocksFile)) {
+          const lastBlock = new Map<string, ReturnType<typeof readCellBlockRows>[number]>();
+          for (const row of readCellBlockRows(blocksFile)) {
+            const key = `${row.version}:${row.cell}`;
+            if (row.op === 'block') { lastBlock.set(key, row); continue; }
+            if (Date.parse(row.at) < since) continue;
+            const prior = lastBlock.get(key);
+            const reasons = [prior?.about, prior?.kind, prior?.reason].filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+            const answerText = (row.reason ?? '').trim();
+            deaths.push({
+              id: `hand:${row.cell}:${row.at}`,
+              kind: 'hand-raise',
+              ref: `cell:${row.cell}`,
+              at: row.at,
+              cls: null,
+              text: answerText,
+              handRaise: { cell: row.cell, reasons, answerText, hand: prior?.by ?? row.by, answeredBy: row.on },
+            });
+          }
+        }
+      } catch { unknown.push('cell-blocks'); }
       return { deaths, unknown };
+    },
+    handsPerLand(now) {
+      const since = new Date(now.getTime() - pn('window_h') * 3_600_000);
+      const { facts } = readFacts({ since, until: now, path: join(stateRoot, 'fed-state', 'facts.jsonl') });
+      const landFacts = facts.filter(f => f.type === 'land');
+      const landed = new Set(landFacts.filter(f => f.ref).map(f => f.ref)).size + landFacts.filter(f => !f.ref).length;
+      const hands = countHandRaiseFacts(facts);
+      return { hands, landed, ratio: computeHandsPerLand(hands, landed) };
     },
     rows: () => fold(readJsonlFile<AutopsyRow>(rowsPath), r => r.id),
     record: rows => append(rowsPath, rows),
@@ -162,6 +215,7 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
 }
 
 export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateRoot)): AgentBody {
+  const handPolicy = (): HandRaiseAutopsyPolicy => (deps.handRaisePolicy ? deps.handRaisePolicy() : loadHandRaiseAutopsyPolicy());
   const pending = (deaths: readonly Death[], rows: readonly AutopsyRow[]): Death[] => {
     const have = new Map(rows.map(r => [r.id, r] as const));
     return deaths.filter(d => !have.has(d.id));
@@ -177,18 +231,19 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
 
   const observe = (ctx: BodyCtx): Observation => {
     const nowMs = ctx.now.getTime();
+    const hp = handPolicy();
     const { deaths, unknown } = deps.deaths(ctx.now);
     const rows = deps.rows();
     const ids = new Set(deaths.map(d => d.id));
     const todo = pending(deaths, rows);
     const stuck = stuckRows(rows, ids);
     const byId = new Map(deaths.map(d => [d.id, d] as const));
-    const fixable = stuck.filter(r => { const d = byId.get(r.id); return !!d && classifyDeath(d).cls !== 'unclassified'; });
+    const fixable = stuck.filter(r => { const d = byId.get(r.id); return !!d && classifyDeath(d, hp).cls !== 'unclassified'; });
     const subjects: Subject[] = [];
     for (const d of todo.slice(0, 30)) subjects.push({ id: d.id, kind: `death-${d.kind}`, summary: `${d.ref} 미분류 (${d.cls ?? '구조 원인 없음'})`, ageMin: (nowMs - Date.parse(d.at)) / 60_000 });
     for (const r of stuck.slice(0, 10)) {
       const fix = fixable.includes(r);
-      subjects.push({ id: r.id, kind: fix ? 'death-reclassifiable' : 'death-unclassified', summary: fix ? `${r.ref} 미분류 행 — 새 근거로 분류 가능(${classifyDeath(byId.get(r.id)!).cls})` : `${r.ref} 원인 근거 없음 — 사람 판정 필요`, ageMin: (nowMs - Date.parse(r.at)) / 60_000 });
+      subjects.push({ id: r.id, kind: fix ? 'death-reclassifiable' : 'death-unclassified', summary: fix ? `${r.ref} 미분류 행 — 새 근거로 분류 가능(${classifyDeath(byId.get(r.id)!, hp).cls})` : `${r.ref} 원인 근거 없음 — 사람 판정 필요`, ageMin: (nowMs - Date.parse(r.at)) / 60_000 });
     }
     const cells = new Set(deps.cells().map(c => c.cls));
     const repeated = repeatedClasses(rows, nowMs);
@@ -196,12 +251,17 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
     const today = cellsToday(deps.cells(), ctx.now);
     const counts = new Map<string, number>();
     for (const d of deaths) counts.set(d.kind, (counts.get(d.kind) ?? 0) + 1);
+    const hpl = deps.handsPerLand ? deps.handsPerLand(ctx.now) : null;
+    const hplMax = pn('hands_per_land_max');
+    const hplLine = hpl
+      ? [`hands_per_land ${hpl.ratio === null ? 'unknown' : hpl.ratio} (${hpl.hands}/${hpl.landed} · 상한 <= ${hplMax}${hpl.ratio === null || hpl.ratio > hplMax ? ' · 초과' : ' · 정상'})`]
+      : [];
     const facts = [`사망 ${deaths.length} (창 ${pn('window_h')}h · ${[...counts].map(([k, v]) => `${k} ${v}`).join(' · ') || '없음'})`, `미분류 대기 ${todo.length} · 근거 없음 ${stuck.length - fixable.length} · 새 근거로 재분류 가능 ${fixable.length}`,
-      `반복 꼴 ${repeated.size} · 칸 연 꼴 ${cells.size} · 오늘 연 칸 ${today}/${pn('cells_per_day')}${today >= pn('cells_per_day') ? ' — 나머지 꼴은 내일' : ''}`, ...(unknown.length ? [`읽기 실패: ${unknown.join(', ')} — KPI 모름`] : [])];
+      `반복 꼴 ${repeated.size} · 칸 연 꼴 ${cells.size} · 오늘 연 칸 ${today}/${pn('cells_per_day')}${today >= pn('cells_per_day') ? ' — 나머지 꼴은 내일' : ''}`, ...hplLine, ...(unknown.length ? [`읽기 실패: ${unknown.join(', ')} — KPI 모름`] : [])];
     // patterns: one per class among deaths not yet classified (each death counted once)
     const pseen = new Set<string>(); const patterns: { key: string; lesson: string }[] = [];
     for (const d of todo) {
-      const c = classifyDeath(d).cls;
+      const c = classifyDeath(d, hp).cls;
       if (c === 'unclassified' || pseen.has(c)) continue;
       pseen.add(c); patterns.push({ key: `death:${c}`, lesson: `${c} 사망이 반복된다 — 같은 꼴 ${pn('cell_repeat')}회면 구조 칸으로 옮긴다(부검 E3).` });
     }
@@ -224,11 +284,12 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
     classify: {
       describe: `미분류 사망을 최대 ‹classify_batch›건 원인 분류해 부검 원장(autopsy.jsonl)에 쓴다 — 구조 원인(거부 꼴·stop 꼴) 먼저 · 되돌림: 같은 id 의 removed 행`,
       run(_target, ctx): ActionResult {
+        const hp = handPolicy();
         const { deaths } = deps.deaths(ctx.now);
         const todo = pending(deaths, deps.rows()).slice(0, pn('classify_batch'));
         if (!todo.length) return { ok: true, line: '분류할 사망 없음' };
         const at = ctx.now.toISOString();
-        const rows = todo.map(d => { const c = classifyDeath(d); return { id: d.id, at, kind: d.kind, ref: d.ref, cls: c.cls, basis: c.basis } satisfies AutopsyRow; });
+        const rows = todo.map(d => { const c = classifyDeath(d, hp); return { id: d.id, at, kind: d.kind, ref: d.ref, cls: c.cls, basis: c.basis } satisfies AutopsyRow; });
         deps.record(rows);
         const un = rows.filter(r => r.cls === 'unclassified').length;
         const top = [...rows.reduce((m, r) => m.set(r.cls, (m.get(r.cls) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, n]) => `${c}×${n}`).join(' · ');
@@ -238,11 +299,12 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
     reclassify: {
       describe: '원장에 «미분류»로 남은 사망 중 새 근거(닫는 댓글·구조 꼴)로 이제 분류되는 것에 새 행을 쓴다(같은 id · 최신 행이 이긴다) — 근거가 여전히 없으면 건드리지 않는다 · 되돌림: 같은 id 의 removed 행',
       run(_target, ctx): ActionResult {
+        const hp = handPolicy();
         const { deaths } = deps.deaths(ctx.now);
         const byId = new Map(deaths.map(d => [d.id, d] as const));
         const at = ctx.now.toISOString();
         const rows = stuckRows(deps.rows(), new Set(byId.keys())).flatMap(r => {
-          const d = byId.get(r.id)!; const c = classifyDeath(d);
+          const d = byId.get(r.id)!; const c = classifyDeath(d, hp);
           return c.cls === 'unclassified' ? [] : [{ id: d.id, at, kind: d.kind, ref: d.ref, cls: c.cls, basis: c.basis } satisfies AutopsyRow];
         });
         if (!rows.length) return { ok: false, line: '재분류할 미분류 행 없음(새 근거 없음)' };
@@ -263,8 +325,16 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
         if (!rs) return { ok: false, line: `${cls}: 다시 세니 ${pn('cell_repeat')}회 미만` };
         const cellId = cellIdFor(cls);
         const refs = rs.slice(-6).map(r => r.ref).join(' ');
-        const r = deps.openCell(cellId, `[부검] ${cls} 반복 ${rs.length}회 — 구조 수리`,
-          `부검반: ${pn('cell_window_days')}일 안 같은 원인 꼴 ${cls} ${rs.length}회. 사례 ${refs}. 처방을 반복하지 말고 이 꼴이 생기는 구조를 고친다.`, `loop:autopsy ${refs}`);
+        const handRule = cls.startsWith('hand:')
+          ? handPolicy().rootCauses.find(rule => `hand:${rule.id}` === cls)
+          : undefined;
+        const title = handRule
+          ? `[부검·손듦] ${handRule.label}(${cls}) 반복 ${rs.length}회 → ${handRule.upstreamTarget} 상류 수리`
+          : `[부검] ${cls} 반복 ${rs.length}회 — 구조 수리`;
+        const bodyText = handRule
+          ? `부검반: ${pn('cell_window_days')}일 안 같은 손듦 뿌리 꼴 ${handRule.label}(${cls}) ${rs.length}회. 상류 수리 대상: ${handRule.upstreamTarget} (${handRule.upstreamPath}). 사례 ${refs}. 질문을 반복 답하지 말고 상류 구멍을 막는다.`
+          : `부검반: ${pn('cell_window_days')}일 안 같은 원인 꼴 ${cls} ${rs.length}회. 사례 ${refs}. 처방을 반복하지 말고 이 꼴이 생기는 구조를 고친다.`;
+        const r = deps.openCell(cellId, title, bodyText, `loop:autopsy ${refs}`);
         if (r.ok) deps.recordCell({ cls, cellId, at: ctx.now.toISOString() });
         return { ok: r.ok, line: r.line, ref: `cell:${cellId}`, ...(r.ok ? { undo: `eln release checklist rm ${cellId}` } : {}) };
       },

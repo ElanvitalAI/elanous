@@ -11,7 +11,7 @@
  *    tick's ready count · release schedules ⊕ release-graph run dirs · BULLETIN-NOW.md mtime). A reading is `bad` when the
  *    outcome is zero or stale; bad for `holdMin` → ONE alarm card to the graph owner and OP through the trigger card path,
  *    deduped per episode key (a new card only after the outcome recovers and goes bad again, or for a new version).
- *    The latest reading shows on the loop's row in the space's «↻ loops (N)» tab.
+ *    The latest reading shows on the trigger's row in the «⏱ triggers (M)» tab.
  *
  * 세 얼굴: 관측 = graph_trigger_outcomes row per graph (summary · bad · since) ⊕ `outcome-alarm` tick event ⊕ the loop tab line ·
  * 판단 근거 = the reading's detail (counts / versions / age) in the card · 수복과 인계 = the card names the fix command.

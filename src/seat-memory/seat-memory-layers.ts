@@ -103,11 +103,36 @@ function liveCrownTail(seat: string, dir: string, cwd: string, stale: boolean): 
   }
 }
 
+/** Per-task memory mode (MEMORY-CONTRACT E-9 · MEMORY-NO-USE-WIRING). */
+export type TaskMemoryMode = 'on' | 'off';
+
+/** Env marker propagated into harness child / subprocess runs when a task opts out of memory recall. */
+export const TASK_MEMORY_ENV = 'ELANOUS_TASK_MEMORY';
+
+/** Parse an untrusted wire/JSON value into a structured TaskMemoryMode (never inferred from prose). */
+export function parseTaskMemoryMode(value: unknown): TaskMemoryMode | undefined {
+  if (value === 'off' || value === false) return 'off';
+  if (value === 'on' || value === true) return 'on';
+  return undefined;
+}
+
+/** Resolve effective per-task memory mode: explicit structured flag wins over env (`ELANOUS_TASK_MEMORY=off`); default is `'on'`. */
+export function resolveTaskMemoryMode(
+  explicit?: TaskMemoryMode | boolean | null,
+  env: NodeJS.ProcessEnv = process.env,
+): TaskMemoryMode {
+  const parsed = parseTaskMemoryMode(explicit);
+  if (parsed !== undefined) return parsed;
+  const raw = env[TASK_MEMORY_ENV]?.trim().toLowerCase();
+  if (raw === 'off' || raw === '0' || raw === 'false') return 'off';
+  return 'on';
+}
+
 /** One turn / task of a seat session. `memory: 'off'` = «do not use memory for this task» (MEMORY-CONTRACT E-9) — a structured
  *  input from the task, never guessed from its words. It holds for this call only: the store is untouched and the next task
  *  without it recalls again. `modelKey` scopes turn-recall dedup to the active provider/model so a model switch inside a live
  *  session re-delivers relevant memories to the new model instead of skipping them as already-shown. */
-export interface SeatMemoryTurnCtx { cwd: string; userText: string; sessionId?: string; modelKey?: string; memory?: 'on' | 'off' }
+export interface SeatMemoryTurnCtx { cwd: string; userText: string; sessionId?: string; modelKey?: string; memory?: TaskMemoryMode }
 
 /** 턴 회상 블록 문면(없으면 null) — REPL 은 이것을 사용자 역할 텍스트 블록으로 싣는다. ELN-OP-CROWN-MEMORY: 회상 ⊕ 지시 카드 꼬리.
  *  MEMORY-NO-USE-FLAG-PER-TASK — `memory: 'off'` = 회상 0 · 꼬리 0 · 저장소는 그대로 · memory.recall turn reason=off. */
@@ -115,7 +140,7 @@ export function seatMemoryRecallText(ctx: SeatMemoryTurnCtx, deps: SeatBootDeps 
   try {
     const target = resolveSessionMemoryStore(ctx.cwd, deps); // MEMORY-STORE-SPLIT — CLI 와 같은 해석기
     if (!target) return null;
-    if (ctx.memory === 'off') {
+    if (resolveTaskMemoryMode(ctx.memory, deps.env) === 'off') {
       traceMemoryRecall({ store: 'seat', via: 'turn', seat: target.seat, hit: false, reason: 'off', ...(ctx.sessionId !== undefined ? { session: ctx.sessionId } : {}) });
       return null;
     }
@@ -147,6 +172,10 @@ export function seatMemoryRecallText(ctx: SeatMemoryTurnCtx, deps: SeatBootDeps 
 }
 
 export function buildSeatMemoryLayers(ctx: SeatMemoryTurnCtx, deps: SeatBootDeps = {}): SeatMemoryLayers {
+  if (resolveTaskMemoryMode(ctx.memory, deps.env) === 'off') {
+    seatMemoryRecallText({ ...ctx, memory: 'off' }, deps);
+    return { index: [], recall: [] };
+  }
   let index: LLMMessage[] = [];
   try {
     index = buildSeatMemoryIndexSystemMessages({ cwd: ctx.cwd, ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}) }, deps);

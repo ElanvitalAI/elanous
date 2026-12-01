@@ -56,15 +56,15 @@ describe('kit/incident raise · merge · ladder', () => {
 describe('kit/incident readback', () => {
   test('met → closed · not met → one retry → failed + incident owned by the issuer', () => {
     const w = io();
-    readback(w, { action: 'wake', target: 'HAND-01', by: 'HAND-STEWARD', ref: 'msg:1' }, at(0));
-    readback(w, { action: 'request', target: 'HAND-02', by: 'HAND-STEWARD', ref: 'msg:2' }, at(0));
+    readback(w, { action: 'wake', target: 'HAND-01', by: 'DSP', ref: 'msg:1' }, at(0));
+    readback(w, { action: 'request', target: 'HAND-02', by: 'DSP', ref: 'msg:2' }, at(0));
     const met = new Set<string>(['msg:1']);
     const probe = (rb: { ref?: string }) => met.has(rb.ref ?? '');
     expect(checkReadbacks(w, at(1), probe).met.map(r => r.ref)).toEqual(['msg:1']);
     expect(checkReadbacks(w, at(29), probe).waiting).toBe(1);                 // request deadline 30
     expect(checkReadbacks(w, at(30), probe).retry.map(r => `${r.ref}:${r.attempt}:${r.deadlineAt}`)).toEqual([`msg:2:1:${at(60).toISOString()}`]);
     const f = checkReadbacks(w, at(60), probe);
-    expect([f.failed.map(r => r.ref), f.incidents.map(i => `${i.outcome}:${i.incident?.key}:${i.incident?.owner}`)]).toEqual([['msg:2'], ['opened:readback:request:HAND-02:msg:2:HAND-STEWARD']]);
+    expect([f.failed.map(r => r.ref), f.incidents.map(i => `${i.outcome}:${i.incident?.key}:${i.incident?.owner}`)]).toEqual([['msg:2'], ['opened:readback:request:HAND-02:msg:2:DSP']]);
     expect(checkReadbacks(w, at(61), probe)).toMatchObject({ met: [], retry: [], failed: [], waiting: 0 }); // closed rows are not walked again
   });
 

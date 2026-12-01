@@ -1,0 +1,9 @@
+NOTICE — Exhibition Booth Editor (booth-edit-sample-app)
+
+This sample enterprise application is original Elanous code licensed under the MIT License.
+- AI image editing and 3D GLB generation are invoked strictly through the server-side
+  Elanous BYOK proxy (`ai.proxy:higgsfield`). Zero provider API keys are bundled or stored
+  inside this application package.
+- Optional canvas masking and 3D GLB viewer integrations follow standard open-source
+  MIT / Apache-2.0 interface boundaries; any third-party libraries bundled at build time
+  retain their original LICENSE and NOTICE attributions.

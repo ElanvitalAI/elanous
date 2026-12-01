@@ -3,7 +3,7 @@
 // receipt → judge now» — JUD signs, no hand has a move) and CAPSULE-A1-POLICY (lane b «merged, no receipt») to 3 hands in
 // 40 min. A seeded world (0.3.39 roster under OP · one lane-a cell under OP · one lane-a cell under a hand · one lane-b cell
 // · TC hands idle 2–6 min) through ONE lane reader (sources.ts liveCellLanes ⊕ cell-wait.ts) and every consumer of «ready
-// for a hand»: the steward:hq pair plan · live R1 · `eln work next` · hand-steward. Two engines per scene: A = the pure
+// for a hand»: the steward:hq pair plan · live R1 · `eln work next` · dsp. Two engines per scene: A = the pure
 // planners, B = the real node runner (r0 → r1 → x) with world effects. Every scope is live (no shadow stage · CEO 11-29):
 // engine B changes the world it runs on, so a scene that needs the untouched board runs B on its own copy of the world. Expectations are literals or counted from the fixture
 // (rule 11), never from the product's constants.
@@ -88,7 +88,7 @@ function world(seed: number) {
       return { outcome: 'swapped' };
     },
   });
-  /** hand-steward's view: the hand pool (a seat holding a cell says so) ⊕ the board with the shared lane. */
+  /** dsp's view: the hand pool (a seat holding a cell says so) ⊕ the board with the shared lane. */
   const handSteward = (): { hands: HsHand[]; cells: HsCell[] } => {
     const l = w.withLanes ? lanes().cells : {};
     return {
@@ -156,7 +156,7 @@ describe('SIM STEWARD-READY-LANES — seeds 1 · 7 · 42 · 1127 · 2026', () =>
   });
 
   for (const seed of SEEDS) {
-    test(`seed ${seed} · S1 a lane-a cell is never given to a hand — steward:hq plan (A = B) · live R1 (A = B) · work next · hand-steward`, () => {
+    test(`seed ${seed} · S1 a lane-a cell is never given to a hand — steward:hq plan (A = B) · live R1 (A = B) · work next · dsp`, () => {
       const w = world(seed);
       const ros = w.rosterOldestFirst;
       // The hand that holds only a lane-a cell is free (it waits on JUD) · cap 4 · EVID-B (P0 · oldest workable) first.
@@ -173,11 +173,11 @@ describe('SIM STEWARD-READY-LANES — seeds 1 · 7 · 42 · 1127 · 2026', () =>
       expect(live.assigns).toEqual(pure);
     });
 
-    test(`seed ${seed} · S1b work next and hand-steward read the same lane: no JUD-* claim or hint`, () => {
+    test(`seed ${seed} · S1b work next and dsp read the same lane: no JUD-* claim or hint`, () => {
       const w = world(seed);
       const ros = w.rosterOldestFirst;
       const hs = w.handSteward();
-      // hand-steward ranks ready cells by priority then id; TC-W0 is held (hand pool names its cell).
+      // dsp ranks ready cells by priority then id; TC-W0 is held (hand pool names its cell).
       expect(handStewardPairs(hs.hands, hs.cells, {}).map((p) => `${p.hand.seat}->${p.cell.id}`)).toEqual(['TC-H2->EVID-B', 'TC-H1->ROS-0', 'TC-H0->ROS-1']);
       // Without the lane (the pre-fix reading) the same pool hinted the lane-a cell.
       w.withLanes = false;

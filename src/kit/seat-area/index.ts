@@ -179,7 +179,7 @@ export interface AreaCell {
   readonly owner?: string;
   readonly body?: string;
   readonly doneCriterion?: string;
-  /** Target paths the caller already parsed (hand steward) — merged with what the text declares. */
+  /** Target paths the caller already parsed (DSP) — merged with what the text declares. */
   readonly paths?: readonly string[];
 }
 
@@ -206,7 +206,7 @@ export function cellAreaPaths(cell: AreaCell): string[] {
 }
 
 /** A board row as the area rule sees it — labelled target `paths` ⊕ every named repo path (`areaPaths`) — so a door that
- *  carries its cells in a slim shape (the hand steward) sees what `eln seat assign` sees (SEAT-AREA-GUARD-ALL-PATHS). */
+ *  carries its cells in a slim shape (DSP) sees what `eln seat assign` sees (SEAT-AREA-GUARD-ALL-PATHS). */
 export function areaCellOf(c: { readonly id: string; readonly title?: string; readonly owner?: string; readonly paths?: readonly string[]; readonly areaPaths?: readonly string[] }): AreaCell {
   return { id: c.id, ...(c.title !== undefined ? { title: c.title } : {}), ...(c.owner ? { owner: c.owner } : {}), paths: [...new Set([...(c.paths ?? []), ...(c.areaPaths ?? [])])] };
 }

@@ -1,0 +1,70 @@
+graph_id: hq-maint-event
+loop:
+  title: HQ Maintenance & Unhealthy Event Graph
+  owner: GUARDIAN
+  description: >-
+    Event-driven HQ transfer, maintenance, and handback graph (HQ-MAINT-EVENT-TRIGGER ·
+    topic hq.unhealthy · scope host · supervisor GUARDIAN). Routes maint-drill markers directly
+    to full A3 transfer + worktree/ref cleanup + handback; real failures require 3x arbiter
+    dual-detection; unmarked short blips ignore with 0 promotions.
+  trigger:
+    condition:
+      when:
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: hq.unhealthy } }
+      cooldown_min: 5
+    events: [manual]
+version: 1
+entry_node: classify-event
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: classify-event
+    kind: gate
+    recipe: handler:hq-maint-event-classify
+    max_visits: 1
+  - node_id: promote-full-a3
+    kind: gate
+    recipe: handler:hq-maint-event-promote-a3
+    max_visits: 1
+  - node_id: maint-cleanup
+    kind: gate
+    recipe: handler:hq-maint-event-maint
+    max_visits: 1
+  - node_id: handback-primary
+    kind: gate
+    recipe: handler:hq-maint-event-handback
+    max_visits: 1
+  - node_id: handback-after-fail
+    kind: gate
+    recipe: handler:hq-maint-event-handback
+    max_visits: 1
+  - node_id: verify-checklist
+    kind: gate
+    recipe: handler:hq-maint-event-verify
+    max_visits: 1
+  - node_id: done
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: failed
+    kind: gate
+    recipe: none
+    max_visits: 1
+edges:
+  - from: classify-event
+    on: outcome
+    map: { drill-transfer: promote-full-a3, emergency-transfer: promote-full-a3, ignore: done, fail: failed }
+  - from: promote-full-a3
+    on: outcome
+    map: { ok: maint-cleanup, fail: failed }
+  - from: maint-cleanup
+    on: outcome
+    map: { ok: handback-primary, fail: handback-after-fail }
+  - from: handback-primary
+    on: outcome
+    map: { ok: verify-checklist, fail: failed }
+  - from: verify-checklist
+    on: outcome
+    map: { ok: done, fail: failed }
+  - from: handback-after-fail
+    on: outcome
+    map: { ok: failed, fail: failed }

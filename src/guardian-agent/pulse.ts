@@ -16,7 +16,10 @@ import { gp, guardianDef, type GuardianSub } from './def.js';
 import { mergeLadder, reconcileDetector, type DetectorObs, type LadderResult } from './ladder.js';
 import { openGuardianSmart, type GuardianSmartReport } from './smart.js';
 import { runKpiRollup } from '../kit/kpi/rollup.js';
+import { reconcileOpenRouterBalanceIncident } from '../kit/or-balance/index.js';
 import { runResourceCheck, type ActResult, type Row, type RunResult } from '../loop-agent/v3/resource-check.js';
+import { liveApprovalFacts, reconcileGuardianEnvHands, type GuardianApprovalFact, type GuardianEnvHandsReport, type HandRoutesTable } from '../kit/mail-route/index.js';
+import type { MsgStore } from '../msg/msg-store.js';
 
 export interface PulseDeps {
   readonly stateRoot: string;
@@ -25,6 +28,9 @@ export interface PulseDeps {
   /** the guardian package dir (agent.yaml) — absent = the shipped graphs/loop-agents/guardian (sims run an edited copy) */
   readonly defDir?: string;
   probes(): HostProbe[];
+  /** LAND-LANE-ROOM-BY-CAPACITY: write this pulse's probes into the hosts' world rows (hosts.ts writeHostFacts · health · load1 ·
+   *  ncpu · leases · factsAt) — kit/resource-facts and the land lane read them · absent = not written (sims). Returns rows written. */
+  hostFacts?(probes: readonly HostProbe[]): number;
   /** <state>/status/llm-usage.json (#40354) — null = none yet */
   fuelSnapshot(): UsageSnapshot | null;
   /** one bounded `eln usage status-cache` (the 연료관 refreshes a stale snapshot) */
@@ -61,6 +67,17 @@ export interface PulseDeps {
   fuelRoutes?(): FuelRoutes | null;
   /** LLM-PHASE-BY-GUARDIAN — the 연료관's phase ports (absent = no phase evaluation, e.g. sim worlds without a pack). */
   fuelPhase?(sent: Readonly<Record<string, string>>, mark: (key: string, value: string) => void): import('./fuel-phase-run.js').FuelPhasePorts;
+  /** STATE-CONVERGE — the generic kind's target ports (exec on self / a federation host · the host ledger) · absent = the
+   *  state-converge subs report «no port» (sims without hosts never ssh) */
+  converge?(): Pick<import('../loop-agent/v3/state-converge.js').ConvergePorts, 'exec' | 'ledgerHosts' | 'selfHost' | 'appendLedger'>;
+  /** GUARDIAN-HAND-SLA-ENV — mail store for direct env-reason ✋ self-answer ⊕ loopHands SLA handoff · absent = skipped. */
+  envHandsStore?(): MsgStore | null;
+  /** GUARDIAN-HAND-SLA-ENV — structured approval facts (decisions ledger) for APPROVAL_PENDING direct answers. */
+  approvalFacts?(): readonly GuardianApprovalFact[];
+  /** GUARDIAN-HAND-SLA-ENV — optional hand-routes table override (tests/sims). */
+  handRoutesTable?(): HandRoutesTable;
+  /** GUARDIAN-HAND-SLA-ENV — federation ladder parent lookup for loopHands coordinator fallback. */
+  parentOf?(): ((seat: string) => string) | null;
 }
 export interface PulseReport {
   readonly at: string; readonly level: string; readonly changes: WorldChange[]; readonly spawned: string[]; readonly reaped: string[]; readonly kpi: KpiRow[]; readonly route: string | null;
@@ -68,6 +85,8 @@ export interface PulseReport {
   readonly cases?: LadderResult;
   /** GUARDIAN-V3-SMART: plan lines that changed an action · lessons created · knowhow promoted · retro written */
   readonly smart?: GuardianSmartReport;
+  /** GUARDIAN-HAND-SLA-ENV: direct fact-based env ✋ answers ⊕ loopHands SLA handoffs this pulse */
+  readonly envHands?: GuardianEnvHandsReport;
   /** where the definition came from (agent.yaml · last-known-good) */
   readonly def?: string;
 }
@@ -86,7 +105,11 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   // 연료관: an account the llm-accounts decision already took off the subscription route is normalized (phase-set), not a miss
   const routes = (() => { try { return d.fuelRoutes?.() ?? null; } catch { return null; } })();
   let creds: CredentialIn[] = (() => { try { return d.credentials(); } catch { return []; } })();
-  let world: WorldEntry[] = [...hostEntries(d.probes(), at), ...supervisorEntries(d.supervisors(), d.now), ...annotateRoutes(accountEntries(d.fuelSnapshot(), nowMs), routes), ...credentialEntries(creds, nowMs)];
+  const probes = d.probes();
+  // LAND-LANE-ROOM-BY-CAPACITY (12-01 18:17): the probes reached last-pulse.json only — the world registry never got a load, so
+  // every land lane host was «unmeasured → 1 slot» (cap 4 with 169 ready). Write them each pulse (changed rows only · never throws).
+  try { d.hostFacts?.(probes); } catch { /* the pulse still aggregates */ }
+  let world: WorldEntry[] = [...hostEntries(probes, at), ...supervisorEntries(d.supervisors(), d.now), ...annotateRoutes(accountEntries(d.fuelSnapshot(), nowMs), routes), ...credentialEntries(creds, nowMs)];
   const changes = diffWorld(prev?.world ?? [], world, at);
   if (changes.length) mem.appendCase({ at, kind: 'world', subject: `${changes.length} change(s)`, why: changes.slice(0, 8).map(c => `${c.kind}:${c.id} ${c.from ?? '∅'}→${c.to ?? '∅'}`).join(' · '), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
   let kpi: KpiRow[] = prev?.kpi ?? [];
@@ -259,6 +282,13 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       at, nowMs, policies: def.policies, rows, sent: state.sent, mark: (k, v) => { mine[k] = v; }, post: (k, to, b) => d.post(k, to, b),
       act: (a, r) => actPorts[a]?.(r), run: a => runPorts[a]?.(), card: (a, r, x) => cardPorts[a]?.(r, x), ladder: (det, obs, o) => ladder(s.id, det, obs, o),
     });
+    if (s.kind === 'state-converge' && s.stateConverge) {
+      if (!d.converge) return { kpi: { value: `${s.id}: 수렴 포트 없음 (이 우주)`, ok: null }, actions: [] };
+      const sc = require('../loop-agent/v3/state-converge.js') as typeof import('../loop-agent/v3/state-converge.js');
+      const pre = `converge:${s.id}:`; const sent = Object.fromEntries(Object.entries(state.sent).filter(([k]) => k.startsWith(pre)).map(([k, v]) => [k.slice(pre.length), v]));
+      const r = sc.runStateConverge(s.stateConverge, { ...d.converge(), at, nowMs, stateRoot: d.stateRoot, sent, mark: (k, v) => { mine[`${pre}${k}`] = v; }, post: (k, to, b) => d.post(k, to, b), ladder: (det, obs, o) => ladder(s.id, det, obs, o) });
+      return { kpi: r.kpi, actions: [...r.actions] };
+    }
     return { kpi: { value: `${s.id}: sub kind ${s.kind ?? '—'} 없음 (agent.yaml subs[].kind)`, ok: null }, actions: [] };
   };
   const runners: Partial<Record<SubAgentId, SubAgentRunner>> = Object.fromEntries(def.subs.map(s => [s.id, () => runSub(s)]));
@@ -271,6 +301,43 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   // ③b 임대관 — ALLOCATION-BUDGET leases past their TTL go back (LLM 0 · one ledger lock · fail-open)
   const reclaimed = (() => { try { return d.reclaimAllocations?.() ?? []; } catch { return []; } })();
   if (reclaimed.length) mem.appendCase({ at, kind: 'reap', subject: `alloc ${reclaimed.length}`, why: `TTL 지난 할당 회수: ${reclaimed.slice(0, 8).join(' ')}`, decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
+  // ③c 연료관 — OR-BALANCE-ALERT (0.4.3 P1): reconcile hq-or-balance-low from uses.yaml alerts.openrouter_balance (fail-soft)
+  try {
+    reconcileOpenRouterBalanceIncident({
+      stateRoot: d.stateRoot,
+      now: d.now,
+      snap: d.fuelSnapshot(),
+      post: (k, to, b) => d.post(k, to, b),
+    });
+  } catch { /* fail-soft: never block pulse on alert reconciliation */ }
+  // ③d GUARDIAN-HAND-SLA-ENV — answer env-reason ✋ from guardian's own facts directly, else hand off past SLA via loopHands (0 OP beacon)
+  let envHands: GuardianEnvHandsReport | undefined;
+  if (d.envHandsStore) {
+    try {
+      const store = d.envHandsStore();
+      if (store) {
+        const approvals = (() => { try { return d.approvalFacts?.() ?? []; } catch { return []; } })();
+        const table = (() => { try { return d.handRoutesTable?.(); } catch { return undefined; } })();
+        const parentOf = (() => { try { return d.parentOf?.() ?? null; } catch { return null; } })();
+        envHands = reconcileGuardianEnvHands(store, {
+          nowMs,
+          facts: { world, routes, approvals },
+          ...(table ? { table } : {}),
+          parentOf,
+        });
+        if (envHands.closedCount > 0) {
+          mem.appendCase({
+            at,
+            kind: envHands.answered.length > 0 ? 'hand-answer' : 'hand-escalate',
+            subject: `env-hand ${envHands.closedCount}`,
+            why: envHands.line,
+            decidedBy: GUARDIAN_SEAT,
+            supervisedBy: GUARDIAN_SUPERVISOR,
+          });
+        }
+      }
+    } catch { /* fail-open: the next pulse or TUI tick reconciles the remaining open hands */ }
+  }
   kpi = [...kpi.filter(k => !ran.some(r => r.agent === k.agent)), ...ran];
   // ④ final load-switch decision: the body writes the route the 임대관 proposed (RES policy = thresholds; money = OP)
   const route = proposedRoute as ReturnType<typeof pickHost> | null;
@@ -285,7 +352,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     smartReport = smart.finish(un);
   }
   d.beat(changes.length + ran.length + reaped.length);
-  return { ...report(ran.map(r => `${r.agent}(${r.why})`), reaped, route?.host ?? null), cases, ...(smartReport ? { smart: smartReport } : {}), def: def.source };
+  return { ...report(ran.map(r => `${r.agent}(${r.why})`), reaped, route?.host ?? null), cases, ...(smartReport ? { smart: smartReport } : {}), ...(envHands ? { envHands } : {}), def: def.source };
 }
 
 /** 연료관 live routes: the llm-accounts decision (the same one the router · codex rotation read) → per usage account. */
@@ -386,6 +453,7 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
   return {
     stateRoot, now, memory,
     probes: () => LOCAL_HOSTS.map(h => probeHost(h)),
+    hostFacts: (probes) => (require('./hosts.js') as typeof import('./hosts.js')).writeHostFacts(probes, now),
     fuelSnapshot: () => {
       try {
         const u = require('../statusline/sources/llm-usage.js') as typeof import('../statusline/sources/llm-usage.js');
@@ -406,7 +474,7 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       catch { return null; }
     },
     scanSecrets: () => {
-      try { return (require('../guardian/secret-exposure-scan.js') as typeof import('../guardian/secret-exposure-scan.js')).scanSecretExposures({ publish: false }).candidates; }
+      try { return (require('../kit/guard/secret-exposure-scan.js') as typeof import('../kit/guard/secret-exposure-scan.js')).scanSecretExposures({ publish: false }).candidates; }
       catch { return []; }
     },
     refreshFuel: () => { require('node:child_process').spawnSync(process.execPath, [process.argv[1]!, 'usage', 'status-cache'], { stdio: 'ignore', timeout: 75_000 }); },
@@ -440,6 +508,23 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     // CREDIT-PACE-METERING: the live body must hand the 연료관 its phase ports — without this line (lost in the #40510 main
     // merge) no level/phase was ever evaluated live: «no guardian state yet» at 100 % with credits burning.
     fuelPhase: (sent, mark) => liveFuelPhasePorts(stateRoot, memory, now, sent, mark),
+    // STATE-CONVERGE: self = local python3 · a federation host = ssh BatchMode python3 · hosts = the els host ledger
+    converge: () => {
+      const sc = require('../loop-agent/v3/state-converge.js') as typeof import('../loop-agent/v3/state-converge.js');
+      return { exec: sc.liveConvergeExec, ledgerHosts: () => (require('../kit/credential-keeper/remote-mirror.js') as typeof import('../kit/credential-keeper/remote-mirror.js')).remoteTabHosts(stateRoot),
+        // self's real name = the HQ host of the resource facts (host-baseline.yaml carries only the `hq` label · no host name in YAML)
+        selfHost: () => (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).hqHosts()[0] ?? null };
+    },
+    // GUARDIAN-HAND-SLA-ENV: reuse the already-managed lazy MsgStore so every live pulse directly closes fact-answerable
+    // env ✋ and hands off remaining overdue env ✋ via hand-routes.yaml loopHands.
+    envHandsStore: () => { try { return msg(); } catch { return null; } },
+    approvalFacts: () => liveApprovalFacts(stateRoot),
+    parentOf: () => {
+      try {
+        const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
+        return loadFederationLadder().parentOf;
+      } catch { return null; }
+    },
     close: () => { (store as { close(): void } | null)?.close(); },
   };
 }

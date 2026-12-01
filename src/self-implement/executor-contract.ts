@@ -12,7 +12,7 @@ import type { AgentBackend } from '../agent-mission/driver.js';
  * CLI) superset 에 `elanous-chat`(elanous 자체 goal-loop 을 PTY 로 spawn)만 얹는다. `ExecutorPtyRef.backend`
  * 를 이 타입으로 못박아 문자열 drift 를 차단한다.
  */
-export const EXECUTOR_BACKENDS = ['elanous-chat', 'codex', 'claude', 'gemini', 'grok', 'aside', 'openclaw', 'hermes'] as const;
+export const EXECUTOR_BACKENDS = ['elanous-chat', 'codex', 'claude', 'gemini', 'agy', 'grok', 'aside', 'openclaw', 'hermes'] as const;
 export type ExecutorBackend = typeof EXECUTOR_BACKENDS[number];
 
 // 컴파일 drift 가드(Q5·실 drift 방지의 SSOT) — `ExecutorBackend` 는 `EXECUTOR_BACKENDS` 배열에서 파생하므로

@@ -102,6 +102,15 @@ const TOOL_REVIEW_PREAMBLE = [
   '',
 ].join('\n');
 
+/** agy (Antigravity CLI) reaches for its shell first; a refused command ends its turn silently. */
+const AGY_REVIEW_PREAMBLE = [
+  'Shell commands are refused in this review (read-only approval policy). Use only file read/search tools, or answer from the',
+  'diff and context below.',
+  '',
+].join('\n');
+const AGY_EMPTY_AFTER_DENY = 'Your shell command was refused (read-only review). Reply now with the full review in the required format, '
+  + 'based on the diff and context you already have.';
+
 /** ★ ACP 백엔드를 1회성 prompt→text 러너로 만들어 reviewPullRequest 의 llmReview 로 주입.
  *  - model 지정 시 selectSessionModel 로 tier 고정(picked 관측).
  *  - ⭐auto-allow permission approver — 리뷰어의 read-only 툴콜을 무조건 허가(대표 지시)해 Read 반복거부
@@ -142,6 +151,9 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
     //   ⛔ 더 나쁜 것: CLI 는 `reviewed=false` 일 때 *"관측: elanous logs --category acp-review"* 라
     //      «안내»한다 — ***도구가 「여기를 보라」고 말한 자리에 답이 없었다.***
     //   ⇒ 이 한 줄만 자기 catch 로 감싼다(전체 try 를 앞당기면 `start` 관측이 그 안으로 들어간다).
+    // REVIEW-MIX-GEMINI-ACP: `agy` (Antigravity CLI · `agy acp`) is a hand spec, not a chat-selectable registry entry —
+    //   a review on it reuses the same spec as the mission hand (src/acp/acp-hand-runner.ts AGY_ACP_HAND_SPEC).
+    if (backend === 'agy' && !backendSpec && !injected) backendSpec = (await import('../acp/acp-hand-runner.js')).AGY_ACP_HAND_SPEC;
     let transport: string | null;
     try {
       transport = injected ? null : backendSpec?.transport ?? getAcpBackend(backend).transport ?? 'acp';
@@ -273,7 +285,7 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
           // Observation must not prevent the review from running.
         }
       }
-      const promptAttempt = agent.prompt(sid, [{ type: 'text', text: TOOL_REVIEW_PREAMBLE + prompt }, ...imageBlocks], (u) => {
+      const onUpdate = (u: Parameters<Parameters<AcpAgent['prompt']>[2]>[0]): void => {
         if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
           observedToolCalls.add(u.toolCallId);
         }
@@ -281,7 +293,16 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
           const c = u.content;
           if (c.type === 'text' && c.text) text += c.text;
         }
-      });
+      };
+      const preamble = backend === 'agy' ? TOOL_REVIEW_PREAMBLE + AGY_REVIEW_PREAMBLE : TOOL_REVIEW_PREAMBLE;
+      const promptAttempt = agent.prompt(sid, [{ type: 'text', text: preamble + prompt }, ...imageBlocks], onUpdate)
+        // REVIEW-MIX-GEMINI-ACP (06:04 live): agy ends its turn with no text after a refused shell command — ask once more,
+        //   same session, for the review from what it already has.
+        .then(async (r) => {
+          if (backend !== 'agy' || text.trim() || denied === 0) return r;
+          debug.log('acp-review', 'empty-after-deny', { backend, denied });
+          return agent!.prompt(sid, [{ type: 'text', text: AGY_EMPTY_AFTER_DENY }], onUpdate);
+        });
       // Do not rely on cancel causing prompt() to settle: a stalled ACP child may never answer it.
       await Promise.race([promptAttempt, new Promise<never>((_, reject) => {
         timer = setTimeout(() => {

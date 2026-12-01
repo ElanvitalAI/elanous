@@ -137,4 +137,146 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       });
     },
   },
+  {
+    id: 'JB-SCENE-FAIL-CLOSED',
+    title: 'JUDGE-SCENE-FAIL-CLOSED-FU: diff read failure, empty diff, receipt write failure / missing summary, and stale-seed rerun failures all fail closed with 0 false signs',
+    async run(ctx) {
+      return scene(ctx, 'fail-closed', async (seed, engine) => {
+        const { stem, pr } = row(seed);
+        // 1. Diff read failure (`ownChange` throws) → explicit refusal «PR diff 읽기 실패», 0 runs, 0 signs.
+        {
+          const cell = `${stem}-DIFFERR`;
+          const ran: string[] = [];
+          const out = await wake(
+            ctx, `fc-differr-${engine}-s${seed}`, engine,
+            [withCriterion(yellow(cell, `#${pr}`), CRIT)], [declared(pr, cell)], [], undefined, side([]),
+            {
+              ownChange: () => { throw new Error('git diff unreadable'); },
+              ports: { runSimScene: (_w, sc) => { ran.push(sc); return { rc: 0, out: 'ok' }; } },
+            },
+          );
+          const want = '완료조건이 시뮬/합성 사건 꼴(«시험 우주») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음 · PR diff 읽기 실패 · 같은 head 영수 focused 에 PR 의 시뮬 시험 파일 없음';
+          if (out.signed.length || ran.length || out.refused[cell] !== want) {
+            return fail('diff-read-fail', `seed ${seed} ${engine}: signed=${JSON.stringify(out.signed)} ran=${JSON.stringify(ran)} refused=${JSON.stringify(out.refused[cell])}`);
+          }
+        }
+
+        // 2. Empty diff → explicit refusal «PR diff 에 등록 장면 없음», 0 runs, 0 signs.
+        {
+          const cell = `${stem}-EMPTYDIFF`;
+          const ran: string[] = [];
+          const out = await wake(
+            ctx, `fc-emptydiff-${engine}-s${seed}`, engine,
+            [withCriterion(yellow(cell, `#${pr}`), CRIT)], [declared(pr, cell)], [], undefined, side([]),
+            {
+              ownChange: () => '',
+              ports: { runSimScene: (_w, sc) => { ran.push(sc); return { rc: 0, out: 'ok' }; } },
+            },
+          );
+          const want = '완료조건이 시뮬/합성 사건 꼴(«시험 우주») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음 · PR diff 에 등록 장면 없음 · 같은 head 영수 focused 에 PR 의 시뮬 시험 파일 없음';
+          if (out.signed.length || ran.length || out.refused[cell] !== want) {
+            return fail('empty-diff', `seed ${seed} ${engine}: signed=${JSON.stringify(out.signed)} ran=${JSON.stringify(ran)} refused=${JSON.stringify(out.refused[cell])}`);
+          }
+        }
+
+        // 3. Receipt write failure (butler-build write throws + summary.json missing after rc 0) & stale-seed fault paths.
+        const tag = `fc-run-${engine}-s${seed}`;
+        const r = repo(join(ctx.universeRoot, tag, 'repo'), pr, seed);
+        const sc = 'JB-CRIT-EMPTY';
+        const h12 = r.b.slice(0, 12);
+        const b12 = r.squash.slice(0, 12);
+
+        // 3a. summary.json missing even when child returned rc 0 → fail closed (rc=1, receipt missing).
+        {
+          const runRoot = join(ctx.universeRoot, tag, 'missing', '.elanous-test');
+          const res = runNamedScene({
+            policy: loadSimEvidencePolicy(), git: r.git, buildSha: r.squash, runRoot, exists: existsSync,
+            read: p => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
+            moveAside: (from, to) => { mkdirSync(dirname(to), { recursive: true }); renameSync(from, to); },
+            write: (p, t) => writeFileSync(p, t),
+            run: () => ({ rc: 0, out: 'ok without writing summary.json' }),
+          }, 'supervisors', sc, pr, r.b);
+          if (res.rc === 0 || !res.out.includes('receipt missing')) {
+            return fail('receipt-missing', `seed ${seed} ${engine}: rc=${res.rc} out=${res.out}`);
+          }
+        }
+
+        // 3b. butler-build sidecar write throws ENOSPC → fail closed (rc=1, receipt write failed), never disguised as rc 0.
+        {
+          const runRoot = join(ctx.universeRoot, tag, 'writefail', '.elanous-test');
+          const dir = (s: number) => join(runRoot, 'sim-world', `${pr}-${h12}-s${s}-${sc}`);
+          const res = runNamedScene({
+            policy: loadSimEvidencePolicy(), git: r.git, buildSha: r.squash, runRoot, exists: existsSync,
+            read: p => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
+            moveAside: (from, to) => { mkdirSync(dirname(to), { recursive: true }); renameSync(from, to); },
+            write: () => { throw new Error('simulated ENOSPC'); },
+            run: argv => {
+              const s = Number(argv[argv.indexOf('--seed') + 1]);
+              mkdirSync(dir(s), { recursive: true });
+              writeFileSync(join(dir(s), 'summary.json'), JSON.stringify({ scenarios: ['legacy', 'graph'].map(e => ({ scenario: sc, engine: e, seed: s, verdict: 'pass' })) }));
+              return { rc: 0, out: '' };
+            },
+          }, 'supervisors', sc, pr, r.b);
+          if (res.rc === 0 || !res.out.includes('receipt write failed') || !res.out.includes('simulated ENOSPC')) {
+            return fail('receipt-write-fail', `seed ${seed} ${engine}: rc=${res.rc} out=${res.out}`);
+          }
+        }
+
+        // 3c. Stale seed from older build: moveAside failure fails closed; valid moveAside + failed rerun fails closed; butler signs 0.
+        {
+          const runRoot = join(ctx.universeRoot, tag, 'stale', '.elanous-test');
+          const dir = (s: number) => join(runRoot, 'sim-world', `${pr}-${h12}-s${s}-${sc}`);
+          const put = (s: number, verdict: string, build?: string) => {
+            mkdirSync(dir(s), { recursive: true });
+            writeFileSync(join(dir(s), 'summary.json'), JSON.stringify({ scenarios: ['legacy', 'graph'].map(e => ({ scenario: sc, engine: e, seed: s, verdict })) }));
+            if (build) writeFileSync(join(dir(s), 'butler-build'), build);
+          };
+          put(1, 'regression', 'oldbuild0001');
+          for (const s of [2, 3, 4, 5]) put(s, 'pass', b12);
+
+          const moveFail = runNamedScene({
+            policy: loadSimEvidencePolicy(), git: r.git, buildSha: r.squash, runRoot, exists: existsSync,
+            read: p => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
+            moveAside: () => { throw new Error('simulated rename EACCES'); },
+            write: (p, t) => writeFileSync(p, t),
+            run: () => ({ rc: 0, out: '' }),
+          }, 'supervisors', sc, pr, r.b);
+          if (moveFail.rc === 0 || !moveFail.out.includes('stale-move failed')) {
+            return fail('stale-move-fail', `seed ${seed} ${engine}: rc=${moveFail.rc} out=${moveFail.out}`);
+          }
+
+          const rerunFail = runNamedScene({
+            policy: loadSimEvidencePolicy(), git: r.git, buildSha: r.squash, runRoot, exists: existsSync,
+            read: p => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
+            moveAside: (from, to) => { mkdirSync(dirname(to), { recursive: true }); renameSync(from, to); },
+            write: (p, t) => writeFileSync(p, t),
+            run: () => ({ rc: 1, out: 'seed 1 failed on new build' }),
+          }, 'supervisors', sc, pr, r.b);
+          if (rerunFail.rc !== 1 || !rerunFail.out.includes('s1 stale→ · s1 rc 1')) {
+            return fail('stale-rerun-fail', `seed ${seed} ${engine}: rc=${rerunFail.rc} out=${rerunFail.out}`);
+          }
+          const aside = readdirSync(join(runRoot, 'sim-world-superseded'));
+          if (!same(aside, [`${pr}-${h12}-s1-${sc}@oldbuild0001`])) {
+            return fail('stale-aside', `seed ${seed} ${engine}: ${JSON.stringify(aside)}`);
+          }
+
+          // Wake butler when runSimScene returns that fail-closed rc=1 → 0 signed (no false sign).
+          const cell = `${stem}-FAILRUN`;
+          const own = 'diff --git a/src/ux-sim/worlds/sim-world-supervisors.yaml b/src/ux-sim/worlds/sim-world-supervisors.yaml\n'
+            + '+  - { id: JB-CRIT-EMPTY, module: src/ux-sim/sim-world/supervisors/judge-criterion.ts }\n';
+          const out = await wake(
+            ctx, `fc-wake-${engine}-s${seed}`, engine,
+            [withCriterion(yellow(cell, `#${pr}`), CRIT)], [declared(pr, cell)], [], undefined, side([]),
+            { ownChange: () => own, ports: { runSimScene: () => rerunFail, simSummaries: () => [] } },
+          );
+          if (out.signed.length || !out.refused[cell]) {
+            return fail('false-sign-after-fail', `seed ${seed} ${engine}: signed=${JSON.stringify(out.signed)} refused=${JSON.stringify(out.refused)}`);
+          }
+        }
+
+        ctx.recorder.event('scene-from-pr:fail-closed', { seed, engine, checked: ['diff-read-fail', 'empty-diff', 'receipt-missing', 'receipt-write-fail', 'stale-seed'] });
+        return null;
+      });
+    },
+  },
 ];

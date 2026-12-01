@@ -14,7 +14,9 @@ async function fixture() {
   const source = path.join(root, 'source');
   const publishRoot = path.join(root, 'publish');
   await mkdir(path.join(source, '_next'), { recursive: true });
+  await mkdir(path.join(source, 'term'), { recursive: true });
   await writeFile(path.join(source, 'index.html'), '<html>new</html>');
+  await writeFile(path.join(source, 'term', 'index.html'), '<html>new term</html>');
   await writeFile(path.join(source, '_next', 'asset.js'), 'new-asset');
   await mkdir(publishRoot, { recursive: true });
   return { root, source, publishRoot, out: path.join(publishRoot, 'out') };
@@ -23,7 +25,9 @@ async function fixture() {
 async function installOld(out: string) {
   const old = path.join(path.dirname(out), '.pwa-generations', 'old');
   await mkdir(path.join(old, '_next'), { recursive: true });
+  await mkdir(path.join(old, 'term'), { recursive: true });
   await writeFile(path.join(old, 'index.html'), '<html>old</html>');
+  await writeFile(path.join(old, 'term', 'index.html'), '<html>old term</html>');
   await writeFile(path.join(old, '_next', 'asset.js'), 'old-asset');
   await symlink(path.relative(path.dirname(out), old), out, 'dir');
   return old;
@@ -158,6 +162,44 @@ describe('publishStaticGeneration', () => {
 
     await expect(publishStaticGeneration(source, publishRoot)).rejects.toThrow(/service.*stop|stop.*service/i);
     expect(await readFile(path.join(out, 'index.html'), 'utf8')).toBe('<html>legacy</html>');
+  });
+
+  test('rejects missing or fallback terminal route without replacing active generation', async () => {
+    for (const terminal of ['missing', 'fallback'] as const) {
+      const { source, publishRoot, out } = await fixture();
+      const old = await installOld(out);
+      if (terminal === 'fallback') {
+        await mkdir(path.join(source, 'term'), { recursive: true });
+        await writeFile(path.join(source, 'term', 'index.html'), '<html>__next_error__</html>');
+      } else {
+        await rm(path.join(source, 'term'), { recursive: true, force: true });
+      }
+      await expect(publishStaticGeneration(source, publishRoot)).rejects.toThrow('term/index.html');
+      await expectOld(out, old);
+    }
+  });
+
+  test('requires and validates WASM magic in required mode', async () => {
+    const previous = process.env.ELANOUS_REQUIRE_LIBGHOSTTY_WASM;
+    try {
+      process.env.ELANOUS_REQUIRE_LIBGHOSTTY_WASM = '1';
+      const { source, publishRoot, out } = await fixture();
+      const old = await installOld(out);
+      await expect(publishStaticGeneration(source, publishRoot)).rejects.toThrow('ghostty-vt.wasm');
+      await expectOld(out, old);
+      await writeFile(path.join(source, 'ghostty-vt.wasm'), new Uint8Array([1, 2, 3]));
+      await expect(publishStaticGeneration(source, publishRoot)).rejects.toThrow('invalid WASM magic header');
+      await expectOld(out, old);
+      await writeFile(path.join(source, 'ghostty-vt.wasm'), new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+      const generation = await publishStaticGeneration(source, publishRoot);
+      expect(await readlink(out)).toBe(path.relative(path.dirname(out), generation));
+      expect(await readFile(path.join(out, 'index.html'), 'utf8')).toBe('<html>new</html>');
+      expect(await readFile(path.join(out, 'ghostty-vt.wasm'))).toEqual(Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+      expect(await readFile(path.join(old, 'index.html'), 'utf8')).toBe('<html>old</html>');
+    } finally {
+      if (previous === undefined) delete process.env.ELANOUS_REQUIRE_LIBGHOSTTY_WASM;
+      else process.env.ELANOUS_REQUIRE_LIBGHOSTTY_WASM = previous;
+    }
   });
 
   for (const [stage, code, expected] of [

@@ -12,7 +12,7 @@ export function registerRnrCommands(program: Command, out: RnrCliIo = { log: s =
   const setExit = out.setExit ?? ((c: number) => { process.exitCode = c; });
   const rnr = program.command('rnr').description('R&R map (책임 지도) — A·R·D·C·I per domain, from graphs/policies/liaison-map.yaml rnr');
   rnr.command('show').argument('[target]', 'a domain (공급 · 착지 · LLM 배분 …) or an actor/group address (OP · GUARDIAN · HANDS …)')
-    .description('One sheet: a seat\'s A domains · KPI · D powers · events it hears — or a domain\'s A·R·D·C·I — or every domain')
+    .description('One sheet: a seat\'s A domains · declared action_rights (commands·ledgers·policies / non-executing reason / deficit) · KPI · D powers · events — or a domain\'s A·R·D·C·I — or every domain')
     .option('--json', 'the domains as JSON')
     .action(async (target: string | undefined, opts: { json?: boolean }) => {
       const k = await import('../kit/liaison/index.js');

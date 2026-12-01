@@ -151,7 +151,7 @@ export async function readLiveSources(opts: { seatState?: string; now?: Date } =
     // mshq runs the burst's local hand tabs as well as its pregate slots: cap = hand max + review max + pregate slots.
     hosts = [{ host: 'mshq', kind: 'local', used: used.get('mshq') ?? 0, cap: pregateSlotCap(DEFAULT_RES_POLICY, 'mshq') + config.lanes.hands.max + config.lanes.review.max } as HostMeasure,
       ...loadCatalog(root).filter((h) => h.leasable !== false).map((h): HostMeasure => {
-        const lease = h.kind === 'cloud' ? liveLease(leases, h.host) : undefined;
+        const lease = h.kind === 'cloud' ? liveLease(leases, h.host, now) : undefined;
         return { host: h.host, kind: h.kind, used: used.get(h.host) ?? 0, cap: pregateSlotCap(DEFAULT_RES_POLICY, h.host), load: h.load1 ?? null,
           ...(h.kind === 'cloud' && !lease ? { off: true } : {}), ...(lease ? { role: `lease ${lease.state}` } : {}) };
       })].sort((x, y) => ['local', 'lan', 'cloud'].indexOf(x.kind) - ['local', 'lan', 'cloud'].indexOf(y.kind));

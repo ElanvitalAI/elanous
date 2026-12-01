@@ -29,7 +29,7 @@ const V2: Readonly<Record<string, { kpi: string; target: number; max: number; co
   'run-doctor': { kpi: 're_success_ratio', target: 0.5, max: 4, cool: 30, esc: 120, l0: 'TC', body: { window_h: 24, settle_min: 60, retry_max_age_h: 6, loop_exception_min: 5, rail_window_min: 20, loop_normalize_attempts: 2, loop_case_sla_min: 60 } },
   'train-manager': { kpi: 'hot_file_churn_refusals', target: 0, max: 3, cool: 30, esc: 90, l0: 'TC', body: { churn_window_min: 60 } },
   'release-rocket': { kpi: 'late_milestones', target: 0, max: 2, cool: 60, esc: 30, l0: 'OP', body: { grace_min: 15, waiver_window_min: 120 } },
-  'hand-steward': { kpi: 'idle_hands_with_ready_cells', target: 0, max: 7, cool: 45, esc: 60, l0: 'OP', body: {} }, // max 7 = ASSIGN-ACTIVE (11-30)
+  'dsp': { kpi: 'idle_hands_with_ready_cells', target: 0, max: 7, cool: 45, esc: 60, l0: 'OP', body: {} }, // max 7 = ASSIGN-ACTIVE (11-30)
 };
 
 function ports(stateRoot: string, id: string, supervisor: string) {
@@ -69,7 +69,9 @@ function editedPackage(base: string, id: string, edit: (yaml: string) => string)
 // ── deeper verification (CEO 11-27 «v3 YAML 이 시뮬 월드에서 충분히 검증됐나») ─────────────────────────────────────────────
 // LOOP-AGENT-DEMOTE (대표 11-29): autopsy · macrophage · run-supervisor · silence-watch · watchers-check are demoted graph bodies
 // (graphs/triggers/<id>-agent.yaml body: · no agent package) — the packages left are the v2-shell loop agents below.
-const ALL10 = ['hand-steward', 'land-steward', 'release-rocket', 'run-doctor', 'train-manager'];
+// TRAIN-MANAGER-ABSORBS-LAND-STEWARD (12-01): land-steward is no package any more — its land card (train-manager/land-graph) is
+// the land-graph body's, covered by graph/LA3-* (src/ux-sim/sim-world/graph/loop-agent-v3.ts).
+const ALL10 = ['dsp', 'release-rocket', 'run-doctor', 'train-manager'];
 /** A fresh universe: only the agent packages and the trigger declarations, copied out of the repo. */
 function freshUniverse(base: string): string {
   const root = mkdtempSync(join(base, 'fresh-'));
@@ -100,14 +102,13 @@ function soakBody(ev: () => Ev, fixes: Map<string, number[]>, now: () => number)
 const deeper: readonly SimWorldScenario[] = [
   {
     id: 'SUP-V3-PORTABLE',
-    title: 'all 5 v2-shell agent packages copied into a fresh universe (packages + trigger declarations only) lint clean and tick once from the copy',
+    title: 'all 4 v2-shell agent packages copied into a fresh universe (packages + trigger declarations only) lint clean and tick once from the copy',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
         const fresh = freshUniverse(ctx.universeRoot);
         for (const id of ALL10) {
           const r = lintSupervisor(id, fresh);
           if (!r.ok || !r.compiled) return fail('fresh-lint', `seed ${seed} ${id}: ${r.errors.join(' · ')}`);
-          if (id === 'land-steward') continue; // its tick is the land-graph body (graph/LA3-PORTABLE · #40441)
           const card = loadCard(id); const def = supervisorDef(card, fresh);
           if (!def.graph || def.refused) return fail('fresh-def', `seed ${seed} ${id}`);
           const root = join(ctx.universeRoot, `port-${id}-${seed}`); const { p } = ports(root, id, def.card.supervisor);
@@ -161,7 +162,7 @@ const deeper: readonly SimWorldScenario[] = [
   },
   {
     id: 'SUP-V3-POLICY-FAULT',
-    title: 'per agent: one policy key deleted and one garbled → loud refusal ⊕ one L0 card ⊕ the v2 card keeps ticking (land-steward: refused, its plain body keeps landing)',
+    title: 'per agent: one policy key deleted and one garbled → loud refusal ⊕ one L0 card ⊕ the v2 card keeps ticking',
     async run(ctx) {
       for (const seed of seedsOf(ctx)) {
         for (const id of ALL10) {
@@ -175,7 +176,6 @@ const deeper: readonly SimWorldScenario[] = [
             const root = editedPackage(ctx.universeRoot, id, edit);
             const r = lintSupervisor(id, root);
             if (r.ok) return fail(`silent-${tag}`, `${id} seed ${seed}: ${key} ${tag} but lint ok`);
-            if (id === 'land-steward') continue; // its own loader refuses and runs the plain body (graph/LA3-REFUSE · #40441)
             // the REAL tick entry (`eln loop agent <id> tick` → supervisorTick): refusal → one L0 card through ports.post → v2 card ticks
             const card = loadCard(id);
             const pr = join(ctx.universeRoot, `pf-${id}-${tag}-${seed}`); const { p, posts } = ports(pr, id, card.supervisor);
@@ -261,7 +261,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       for (const seed of seedsOf(ctx)) {
         const cases: Array<[string, string, (y: string) => string, RegExp]> = [
           ['missing-policy', 'run-doctor', y => y.replace(/^  settle_min: 60.*\n/mu, ''), /needs policy settle_min/u],
-          ['unknown-kind', 'hand-steward', y => y.replace('kind: loop-agent.learn', 'kind: loop-agent.dream'), /unknown node kind loop-agent\.dream/u],
+          ['unknown-kind', 'dsp', y => y.replace('kind: loop-agent.learn', 'kind: loop-agent.dream'), /unknown node kind loop-agent\.dream/u],
           ['non-portable', 'release-rocket', y => y.replace(/^goal: .*$/mu, 'goal: "/Users/someone/orphans"'), /not portable/u],
           // YAML-SUPERVISORS-RUNTIME: the trigger shim has no wake of its own (no drift possible) — a wake with two kinds is refused
           ['two-wakes', 'run-doctor', y => y.replace(/^    condition:$/mu, "    cron: '*/5 * * * *'\n    condition:"), /exactly one of cron/u],

@@ -202,6 +202,21 @@ export function createFederation(deps: FederationDeps) {
       }
     },
 
+    /** STUCK-HAND-DETECTION ③ — `els status <address>` on any host: local → the owner's status; a remote pane → its screen
+     *  read through the host's read window and judged here with the same rules (no live PTY clock → lastOutputAgoSec null).
+     *  An unreadable remote pane = state unknown with reason «unknown-remote: …» (the caller counts it as unobserved). */
+    async status(ref: string): Promise<ElsResult> {
+      const address = parseAddress(ref);
+      if (!address) return deps.askLocal({ op: 'status', pane: ref });
+      if (address.host === '' || address.host === deps.localHost) return deps.askLocal({ op: 'status', pane: address.pane });
+      const read = await this.read(ref);
+      const { paneStatus } = await import('./pane-status.js');
+      if (read.exitCode !== 0) {
+        return { exitCode: 0, message: JSON.stringify({ pane: ref, state: 'unknown', reason: `unknown-remote: ${read.message.slice(0, 160)}`, inputEmpty: 'unknown', lastOutputAgoSec: null, tool: null, remote: address.host }) };
+      }
+      return { exitCode: 0, message: JSON.stringify({ ...paneStatus({ pane: ref, alive: true, exited: false, screen: read.message, lastOutputAt: undefined, now: Date.now() }), remote: address.host }) };
+    },
+
     async read(ref: string): Promise<ElsResult> {
       const address = parseAddress(ref);
       // A bare pane ref (id, title, pty id) is the stage-1 local read.
@@ -219,6 +234,35 @@ export function createFederation(deps: FederationDeps) {
         return { exitCode: 1, message: `els read: ${address.host} ? ${typeof body.error === 'string' ? body.error : `http ${answer.status}`}` };
       } catch (error) {
         return { exitCode: 1, message: `els read: ${address.host} ? ${reason(error)}` };
+      }
+    },
+
+    /** ELS-DUMP — the pane's screen as written (ANSI colours kept) plus the plain text, on any host. A host that answers
+     *  without a frame (an older build) gives the plain screen as the frame (`ansi: false`). */
+    async frame(ref: string): Promise<{ ok: true; plain: string; ansi: string; coloured: boolean } | { ok: false; error: string }> {
+      const address = parseAddress(ref);
+      const local = !address || address.host === '' || address.host === deps.localHost;
+      if (local) {
+        const at = address ? { at: { ws: address.ws, tab: address.tab } } : {};
+        const pane = address ? address.pane : ref;
+        const [plain, ansi] = await Promise.all([deps.askLocal({ op: 'read', pane, ...at }), deps.askLocal({ op: 'read', pane, ...at, ansi: true })]);
+        if (plain.exitCode !== 0) return { ok: false, error: plain.message };
+        const coloured = ansi.exitCode === 0 && ansi.message !== plain.message;
+        return { ok: true, plain: plain.message, ansi: coloured ? ansi.message : plain.message, coloured };
+      }
+      const host = hosts.find((row) => row.name === address.host);
+      if (!host) return { ok: false, error: `host ${address.host} is not registered in els/hosts.json` };
+      try {
+        const answer = await deps.fetchJson(host, `/els/read?ansi=1&address=${encodeURIComponent(`${address.ws}/${address.tab}/${address.pane}`)}`);
+        const body = answer.body && typeof answer.body === 'object' ? answer.body as { screen?: unknown; frame?: unknown; error?: unknown } : {};
+        if (answer.status === 200 && typeof body.screen === 'string') {
+          const coloured = typeof body.frame === 'string';
+          return { ok: true, plain: body.screen, ansi: coloured ? body.frame as string : body.screen, coloured };
+        }
+        if (answer.status === 404) return { ok: false, error: `unknown pane ${ref} (gone)` };
+        return { ok: false, error: `${address.host} ? ${typeof body.error === 'string' ? body.error : `http ${answer.status}`}` };
+      } catch (error) {
+        return { ok: false, error: `${address.host} ? ${reason(error)}` };
       }
     },
 

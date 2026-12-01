@@ -48,6 +48,7 @@ heartbeat_every_min: 5
 voice:
   per_hour_max: 6
   role: coordinator
+  model: luna-openrouter
 escalate_after_min: 30
 policies:
   op_queue_depth_max: 10

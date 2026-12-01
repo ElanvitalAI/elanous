@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { caseFor, isCase, type SmartMergeResult } from '../smart-merge/api.js';
 
 export type CardRole = 'author' | 'landing-owner';
 export interface PrAgingPolicy {
@@ -359,6 +360,12 @@ function triageCloseComment(r: TriageRow): string {
 }
 
 export interface TriageJob { readonly pr: number; readonly head: string; readonly at: string; readonly pid?: number; readonly log?: string }
+export interface TriageDeletionLinesResult {
+  readonly ok: boolean;
+  readonly appended: readonly string[];
+  readonly genuine: number;
+  readonly why?: string;
+}
 export interface TriageEffects {
   ready(pr: number): { ok: boolean; why?: string };
   close(pr: number, comment: string): { ok: boolean; why?: string };
@@ -366,9 +373,24 @@ export interface TriageEffects {
   alive(pid: number): boolean;
   /** Open / keep / resolve the cases of this run's incident rows (kit/incident · domain pr-triage) · null = no incident policy. */
   incidents(rows: readonly TriageRow[]): { opened: readonly string[]; open: number } | null;
+  /** SMART-MERGE-TRIAGE-C-WIRE: run kit/smart-merge refresh ladder on class-c rows (`merge-conflict` | `stale-base-revert`) before raising author incidents. */
+  smartMergeRefresh?(row: TriageRow): Promise<SmartMergeResult> | SmartMergeResult;
+  /** SMART-MERGE-TRIAGE-C-WIRE: run `deletionLines` and auto-append intentional deletion lines to the PR body for `stale-base-revert` rows. */
+  appendDeletionLines?(row: TriageRow): Promise<TriageDeletionLinesResult> | TriageDeletionLinesResult;
 }
-export type TriageActState = 'readied' | 'closed' | 'launched' | 'running' | 'launched-before' | 'case' | 'deferred' | 'failed';
+export type TriageActState = 'readied' | 'closed' | 'launched' | 'running' | 'launched-before' | 'refreshed' | 'case' | 'deferred' | 'failed';
 export interface TriageAct { readonly pr: number; readonly head: string; readonly cls: TriageClass; readonly state: TriageActState; readonly why: string }
+
+/** Class-c incident signals handled first by the kit/smart-merge refresh ladder before author escalation. */
+export const TRIAGE_CLASS_C_INCIDENTS: readonly string[] = ['merge-conflict', 'stale-base-revert'];
+
+export interface TriageSmartMergeSummary {
+  readonly attempted: number;
+  readonly resolved: number;
+  readonly deletionLinesAppended: number;
+  readonly escalated: number;
+  readonly deferred: number;
+}
 
 /**
  * Act on the rows: ready / close / pregate (capped per run by per_run) · incident rows go to the case ledger in one batch.
@@ -411,4 +433,182 @@ export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx:
   try { incidents = fx.incidents(inc); } catch (e) { for (const r of inc) acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: 'failed', why: `${r.why} · case ledger: ${String(e).slice(0, 120)}` }); return { acts, jobs: book, incidents: null }; }
   for (const r of inc) acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: incidents ? 'case' : 'failed', why: incidents ? `${r.why} · case pr-${r.pr}-${r.incident}` : `${r.why} · no incident policy` });
   return { acts, jobs: book, incidents };
+}
+
+/**
+ * SMART-MERGE-TRIAGE-C-WIRE (0.4.2 P0 · OP):
+ * Runs the `kit/smart-merge` refresh ladder (and `deletionLines` PR-body auto-declaration for
+ * intentional deletions) on class-c incident rows (`merge-conflict` · `stale-base-revert`) BEFORE
+ * escalating to author incidents via `kit/incident`:
+ *   - `stale-base-revert` with all deletions judged intentional → append declaration lines → queue pregate (0 incidents)
+ *   - `merged` / `rebuilt` → queue `pregate --light` on the new head (0 incidents)
+ *   - `already-on-main` → ready/refreshed (0 incidents)
+ *   - failure (`isCase(res)` = conflict · guard · needs-force · needs-llm · error) → `caseFor` → 1 `kit/incident`
+ *   - transient (`busy` · `head-moved` · `skipped`) → `deferred` for next tick (0 false incidents)
+ */
+export async function applyTriageWithSmartMerge(
+  rows: readonly TriageRow[],
+  pol: PrTriagePolicy,
+  fx: TriageEffects,
+  jobs: Readonly<Record<string, TriageJob>>,
+  now: Date,
+): Promise<{
+  acts: TriageAct[];
+  jobs: Record<string, TriageJob>;
+  incidents: { opened: readonly string[]; open: number } | null;
+  smartMerge: TriageSmartMergeSummary;
+}> {
+  const acts: TriageAct[] = [];
+  const key = (pr: number, head: string) => `${pr}@${head}`;
+  const book: Record<string, TriageJob> = {};
+  const openHeads = new Set(rows.map(r => key(r.pr, r.head)));
+  for (const [k, j] of Object.entries(jobs)) if (openHeads.has(k)) book[k] = j;
+  const tryFx = <T extends { ok: boolean; why?: string }>(f: () => T): T | { ok: false; why: string } => {
+    try { return f(); } catch (e) { return { ok: false, why: String(e).slice(0, 160) }; }
+  };
+  const done = { ready: 0, close: 0, pregate: 0 };
+  const running = () => Object.values(book).filter(j => j.pid !== undefined && fx.alive(j.pid) && now.getTime() - Date.parse(j.at) < pol.pregateJobMaxMin * 60_000).length;
+
+  const queuePregate = (prNum: number, headSha: string, cls: TriageClass, whyPrefix: string): void => {
+    const prev = book[key(prNum, headSha)];
+    if (prev) {
+      acts.push({ pr: prNum, head: headSha, cls, state: prev.pid !== undefined && fx.alive(prev.pid) ? 'running' : 'launched-before', why: `${whyPrefix} · pregate launched ${prev.at}${prev.log ? ` · ${prev.log}` : ''}` });
+      return;
+    }
+    if (done.pregate >= pol.perRun.pregate || running() >= pol.perRun.pregate) {
+      acts.push({ pr: prNum, head: headSha, cls, state: 'deferred', why: `${whyPrefix} · pregate cap ${pol.perRun.pregate}` });
+      return;
+    }
+    const res = tryFx(() => fx.launchPregate(prNum));
+    if (!res.ok) {
+      acts.push({ pr: prNum, head: headSha, cls, state: 'failed', why: `${whyPrefix} · ${res.why ?? 'launch failed'}` });
+      return;
+    }
+    const l = res as { pid?: number; log?: string };
+    book[key(prNum, headSha)] = { pr: prNum, head: headSha, at: now.toISOString(), ...(l.pid !== undefined ? { pid: l.pid } : {}), ...(l.log ? { log: l.log } : {}) };
+    done.pregate += 1;
+    acts.push({ pr: prNum, head: headSha, cls, state: 'launched', why: whyPrefix });
+  };
+
+  for (const r of rows) {
+    const act = (state: TriageActState, why: string) => acts.push({ pr: r.pr, head: r.head, cls: r.cls, state, why });
+    if (r.cls === 'ready' || r.cls === 'close') {
+      if (done[r.cls] >= pol.perRun[r.cls]) { act('deferred', `${r.why} · per-run cap ${pol.perRun[r.cls]}`); continue; }
+      const res = r.cls === 'ready' ? tryFx(() => fx.ready(r.pr)) : tryFx(() => fx.close(r.pr, triageCloseComment(r)));
+      if (!res.ok) { act('failed', `${r.why} · ${res.why ?? 'gh failed'}`); continue; }
+      done[r.cls] += 1;
+      act(r.cls === 'ready' ? 'readied' : 'closed', r.why);
+      continue;
+    }
+    if (r.cls === 'pregate') {
+      queuePregate(r.pr, r.head, r.cls, r.why);
+    }
+  }
+
+  let attempted = 0;
+  let resolved = 0;
+  let deletionLinesAppended = 0;
+  let escalated = 0;
+  let deferred = 0;
+
+  const inc = rows.filter(r => r.cls === 'incident');
+  const remainingIncidents: TriageRow[] = [];
+
+  for (const r of inc) {
+    const isClassC = r.incident !== undefined && TRIAGE_CLASS_C_INCIDENTS.includes(r.incident);
+    if (!isClassC) {
+      remainingIncidents.push(r);
+      continue;
+    }
+
+    // 1. For stale-base-revert, check intentional deletions first and auto-append declaration lines to the PR body.
+    if (r.incident === 'stale-base-revert' && fx.appendDeletionLines) {
+      try {
+        const del = await fx.appendDeletionLines(r);
+        if (del.ok && del.appended.length > 0 && del.genuine === 0) {
+          deletionLinesAppended += del.appended.length;
+          resolved += 1;
+          queuePregate(r.pr, r.head, r.cls, `${r.why} · deletionLines appended (${del.appended.length}) → pregate`);
+          continue;
+        }
+      } catch {
+        // Fall through to smart-merge refresh ladder or incident escalation.
+      }
+    }
+
+    if (!fx.smartMergeRefresh) {
+      remainingIncidents.push(r);
+      continue;
+    }
+
+    attempted += 1;
+    let res: SmartMergeResult;
+    try {
+      res = await fx.smartMergeRefresh(r);
+    } catch (e) {
+      res = { result: 'error', why: String(e).slice(0, 200) };
+    }
+
+    if (res.result === 'merged' || res.result === 'rebuilt') {
+      resolved += 1;
+      const nextHead = 'newHead' in res && typeof res.newHead === 'string' && res.newHead ? res.newHead : r.head;
+      queuePregate(r.pr, nextHead, r.cls, `smart-merge ${res.result} → pregate`);
+      continue;
+    }
+    if (res.result === 'up-to-date') {
+      resolved += 1;
+      if (done.ready < pol.perRun.ready) {
+        const readyRes = tryFx(() => fx.ready(r.pr));
+        if (readyRes.ok) {
+          done.ready += 1;
+          acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: 'readied', why: 'smart-merge up-to-date → ready' });
+          continue;
+        }
+      }
+      acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: 'refreshed', why: 'smart-merge up-to-date' });
+      continue;
+    }
+    if (isCase(res)) {
+      escalated += 1;
+      const c = caseFor(r.pr, null, res);
+      remainingIncidents.push({
+        ...r,
+        why: `${r.why} · ${c.why} (${c.detail.slice(0, 120)})`,
+      });
+      continue;
+    }
+    // Transient (busy · head-moved · skipped): defer without raising a false author incident.
+    deferred += 1;
+    acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: 'deferred', why: `${r.why} · smart-merge ${res.result}` });
+  }
+
+  let incidents: { opened: readonly string[]; open: number } | null = null;
+  try {
+    incidents = fx.incidents(remainingIncidents);
+  } catch (e) {
+    for (const r of remainingIncidents) {
+      acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: 'failed', why: `${r.why} · case ledger: ${String(e).slice(0, 120)}` });
+    }
+    return {
+      acts,
+      jobs: book,
+      incidents: null,
+      smartMerge: { attempted, resolved, deletionLinesAppended, escalated, deferred },
+    };
+  }
+  for (const r of remainingIncidents) {
+    acts.push({
+      pr: r.pr,
+      head: r.head,
+      cls: r.cls,
+      state: incidents ? 'case' : 'failed',
+      why: incidents ? `${r.why} · case pr-${r.pr}-${r.incident}` : `${r.why} · no incident policy`,
+    });
+  }
+  return {
+    acts,
+    jobs: book,
+    incidents,
+    smartMerge: { attempted, resolved, deletionLinesAppended, escalated, deferred },
+  };
 }

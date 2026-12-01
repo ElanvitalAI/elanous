@@ -94,7 +94,8 @@ export function registerMemoryCommands(program: Command): void {
   .description('Create a memory (type: user|feedback|project|reference). Body piped via stdin if available.')
   .option('--seat <SEAT>', 'write this seat store (<memoryRoot>/seats/<SEAT>) — your own seat, or OP when you are CLAUDE-OP')
   .option('--from <SEAT>', 'the calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
-  .action(async (type: string, name: string, descParts: string[], opts: { seat?: string; from?: string }) => {
+  .option('--source <eventId>', 'source event id (e.g. decision:<id>; required for crown-* directive cards)')
+  .action(async (type: string, name: string, descParts: string[], opts: { seat?: string; from?: string; source?: string }) => {
     if (!['user', 'feedback', 'project', 'reference'].includes(type)) {
       ui.error(`invalid type "${type}". Use: user | feedback | project | reference`);
       process.exit(1);
@@ -104,25 +105,28 @@ export function registerMemoryCommands(program: Command): void {
     let body = description;
     const pipedBody = await readPipedStdin();   // ★ OBS-T3 — 비-TTY 는 파이프를 뜻하지 않는다(소켓이면 EOF 가 안 온다)
     if (pipedBody) body = pipedBody;
+    const sourceEventId = opts?.source?.trim() || undefined;
+    const cliMeta = (scope: 'seat' | 'project' | 'global') =>
+      sourceEventId ? { meta: { kind: '교정' as const, scope, sourceEventId, reason: description || name } } : {};
     // SEAT-MEMORY-SYNC — an explicit seat store through the store's own writer (MEMORY.md index upserted once).
     if (opts?.seat !== undefined) {
       const auth = seatWriteAuthority({ target: opts.seat, caller: cliCallerSeat(opts.from) });
       if (!auth.ok) { ui.error(auth.line); process.exit(1); }
       const dir = seatMemoryDir(auth.seat);
       const r = saveSeatMemory({ name, description: description || name, type, body: body || name, ...(auth.via === 'proxy' ? { source: PROXY_SEAT } : {}) },
-        dir, auth.seat, { origin: 'memory-cli.add-seat' });
+        dir, auth.seat, { origin: 'memory-cli.add-seat', ...cliMeta('seat') });
       if (!r.ok) { ui.error(r.error); process.exit(1); }
       ui.info(`saved [${type}] "${r.name}" (${r.action}) → seat ${auth.seat}${auth.via === 'proxy' ? ' (via CLAUDE-OP)' : ''} ${dir}/${r.file}`);
       return;
     }
     const fileStore = cliFileStore();
     if (fileStore) {
-      const r = saveSeatMemory({ name, description: description || name, type, body: body || name }, fileStore.dir, fileStore.label, { origin: 'memory-cli.add' });
+      const r = saveSeatMemory({ name, description: description || name, type, body: body || name }, fileStore.dir, fileStore.label, { origin: 'memory-cli.add', ...cliMeta(fileStore.kind) });
       if (!r.ok) { ui.error(r.error); process.exit(1); }
       ui.info(`saved [${type}] "${r.name}" (${r.action}) → ${storeTag(fileStore)} ${fileStore.dir}/${r.file}`);
       return;
     }
-    const e = saveMemory({ type: type as MemoryType, name, description, body }, undefined, { origin: 'memory-cli.add' });
+    const e = saveMemory({ type: type as MemoryType, name, description, body }, undefined, { origin: 'memory-cli.add', ...cliMeta('global') });
     ui.info(`saved ${e.id.slice(0, 8)} [${e.type}] "${e.name}"`);
   });
 
@@ -168,18 +172,33 @@ export function registerMemoryCommands(program: Command): void {
   });
 
   // 통합 관리 뷰(2026-07-19) — 2 시스템(큐레이션 파일메모리 + 에피소드 self-log)을 한 화면에.
+  // MEMORY-STORE-ONE-PER-SCOPE (E-1 · §6a⑤): status 도 resolveMemoryStore 단일 해석기를 통해
+  // TUI/세션과 동일한 정본 저장소 경로를 보고한다.
   memCmd
   .command('status')
   .description('Unified memory overview — ① curated file-memory + ② self-log (surface_events)')
   .action(async () => {
-    const { memoryRoot } = await import('../memory.js');
-    const mems = listMemories();
+    const store = resolveMemoryStore(process.cwd());
     const byType: Record<string, number> = {};
+    let count = 0;
     let pinned = 0;
-    for (const e of mems) { byType[e.type] = (byType[e.type] ?? 0) + 1; if (e.pinned) pinned += 1; }
+    if (store.kind !== 'user') {
+      const rows = listSeatMemories(store.dir);
+      count = rows.length;
+      for (const e of rows) { byType[e.type] = (byType[e.type] ?? 0) + 1; }
+    } else {
+      const mems = listMemories({}, store.dir);
+      count = mems.length;
+      for (const e of mems) { byType[e.type] = (byType[e.type] ?? 0) + 1; if (e.pinned) pinned += 1; }
+    }
     ui.header('memory (unified)');
-    console.log(`① 큐레이션 파일메모리: ${mems.length}건  [${Object.entries(byType).map(([k, v]) => `${k}:${v}`).join(' ') || '-'}]  📌pinned ${pinned}`);
-    console.log(`   ${memoryRoot()}  (LLM-judge/luna recall · MEMORY.md 항상주입)`);
+    if (store.kind !== 'user') {
+      console.log(`① 큐레이션 파일메모리 (${storeTag(store)}): ${count}건  [${Object.entries(byType).map(([k, v]) => `${k}:${v}`).join(' ') || '-'}]`);
+      console.log(`   ${store.dir}  (${store.why} · MEMORY.md 항상주입)`);
+    } else {
+      console.log(`① 큐레이션 파일메모리: ${count}건  [${Object.entries(byType).map(([k, v]) => `${k}:${v}`).join(' ') || '-'}]  📌pinned ${pinned}`);
+      console.log(`   ${store.dir}  (LLM-judge/luna recall · MEMORY.md 항상주입)`);
+    }
     try {
       const { surfaceEventsDbPath, openSurfaceEventsDb } = await import('../domains/surface-events.js');
       const path = surfaceEventsDbPath();

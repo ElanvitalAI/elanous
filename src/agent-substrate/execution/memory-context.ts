@@ -7,18 +7,25 @@
 //
 // 재사용: recallSelfEvents(self-awareness) + openSurfaceEventsDb. fail-soft(''=기억 없음/실패).
 
+import { resolveTaskMemoryMode, type TaskMemoryMode } from '../../seat-memory/seat-memory-layers.js';
+
 export interface MemoryContextOpts {
   /** recall 상한(기본 5). */
   limit?: number;
   /** 조회 기간 시간(기본 720=30일). */
   sinceHours?: number;
+  /** MEMORY-NO-USE-WIRING: structured per-task opt-out (`'off'` / `false` → recall 0). */
+  memory?: TaskMemoryMode | boolean;
+  /** Optional env seam (default `process.env`) for `ELANOUS_TASK_MEMORY=off` propagation in harness children. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
  * ★ 기억 recall → 가산 컨텍스트 블록. query(보통 목표 앞부분)로 self-awareness 회상.
- *   결과 없음/실패 시 '' (호출자는 비면 안 붙임). 프롬프트 무접촉 — 별도 블록으로만.
+ *   결과 없음/실패/memory=off 시 '' (호출자는 비면 안 붙임). 프롬프트 무접촉 — 별도 블록으로만.
  */
 export async function recallMemoryContext(query: string, opts: MemoryContextOpts = {}): Promise<string> {
+  if (resolveTaskMemoryMode(opts.memory, opts.env) === 'off') return '';
   try {
     const { recallSelfEvents } = await import('../../domains/self-awareness.js');
     const { openSurfaceEventsDb } = await import('../../domains/surface-events.js');

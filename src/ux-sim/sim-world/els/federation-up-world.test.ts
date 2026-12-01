@@ -14,7 +14,7 @@ hosts: { m5: { ssh: m5 }, sb1: { ssh: sb1 } }
 services: { els: { launchd: dev.elanous.els }, postoffice: { launchd: com.elanous.postoffice } }
 loops:
   steward-mail: { space: OP }
-  hand-steward: { space: OP }
+  dsp: { space: OP }
   guardian: { space: SUP }
   land-steward: { space: SUP }
 seats:
@@ -42,8 +42,8 @@ const LAYOUT: Record<string, string> = {
   JUD: 'mac:JUD', 'JUD-B': 'mac:JUD', 'REVIEW-1': 'mac:JUD',
   'HAND-01': 'mac:HND', 'HAND-02': 'mac:HND', 'HAND-17': 'm5:HND', 'HAND-25': 'sb1:HND',
 };
-const VIEWS: Record<string, string> = { 'steward-mail': 'OP', 'hand-steward': 'OP', guardian: 'SUP', 'land-steward': 'SUP' };
-const LOOP_NAMES: Record<string, string[]> = { 'steward-mail': ['COS', 'STEWARD-MAIL'], 'hand-steward': ['HAND-STEWARD', 'DSP'], guardian: ['GUARDIAN'], 'land-steward': ['LAND-STEWARD'] };
+const VIEWS: Record<string, string> = { 'steward-mail': 'OP', 'dsp': 'OP', guardian: 'SUP', 'land-steward': 'SUP' };
+const LOOP_NAMES: Record<string, string[]> = { 'steward-mail': ['COS', 'STEWARD-MAIL'], 'dsp': ['HAND-STEWARD', 'DSP'], guardian: ['GUARDIAN'], 'land-steward': ['LAND-STEWARD'] };
 
 type Pane = { host: string; workspace: string; tab: string; pane: string; seat: string | null; state: string; command: string[] | null };
 class World {

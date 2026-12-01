@@ -21,7 +21,7 @@
 //     token budget.
 //
 // Storage layout:
-//   ~/.local/share/elanous/memory/
+//   <elanousStateRoot()>/elanous/memory/
 //     MEMORY.md                         # index, <=200 lines
 //     <uuid>-<slug>.md                  # one file per memory
 
@@ -32,6 +32,7 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
+import { elanousStateRoot } from './autopilot/state-paths.js';
 import { debug } from './debug/log.js';
 import { estimateTokens } from './tokens.js';
 import { budgetModel } from './llm/model-defaults.js';
@@ -41,7 +42,7 @@ import {
   type MemoryGateOutcome, type MemoryGateRow, type MemoryTriageRecord, type MemoryWriteGateMode, type MemoryWriteMeta,
 } from './memory-triage/write-gate.js';
 import { recordMemoryUsage } from './memory-triage/usage-ledger.js';
-import { traceMemoryWrite } from './seat-memory/memory-trace.js';
+import { memoryRecallQuality, traceMemoryRecallQuality, traceMemoryWrite } from './seat-memory/memory-trace.js';
 
 /**
  * 임시 파일 → fsync → rename → 폴더 fsync. rename 만으로는 «원자적»이지만 «내구적»이 아니다.
@@ -115,11 +116,9 @@ export interface MemoryEntry {
 export function memoryRoot(): string {
   // --test-state-dir is inherited by child TUI/daemon processes through
   // ELANOUS_STATE_DIR; the in-process flag marker is not inherited.
-  const base = getAppliedGlobalTestRoot() ?? (process.env.ELANOUS_STATE_DIR && process.env.ELANOUS_STATE_DIR.trim()
-    ? process.env.ELANOUS_STATE_DIR
-    : process.env.XDG_DATA_HOME && process.env.XDG_DATA_HOME.trim()
-    ? process.env.XDG_DATA_HOME
-    : join(homedir(), '.local', 'share'));
+  // MEMORY-STORE-ONE-PER-SCOPE (E-1 · §6a⑤): unstamped shell and stamped seat
+  // session (ELANOUS_STATE_DIR = elanousStateRoot()) share ONE canonical user store.
+  const base = getAppliedGlobalTestRoot() ?? elanousStateRoot();
   return join(base, 'elanous', 'memory');
 }
 
@@ -249,7 +248,7 @@ export function saveMemory(opts: SaveMemoryOpts, root: string = memoryRoot(), ga
   let outcome: MemoryGateOutcome;
   try {
     outcome = applyMemoryWriteGate({
-      store: 'global', origin: gate.origin ?? 'unlabelled', text: opts.body,
+      store: 'global', origin: gate.origin ?? 'unlabelled', text: opts.body, candidateName: opts.name,
       ...(gate.meta ? { meta: gate.meta } : {}), seat: gate.seat ?? null,
       updateTargetId: sameIdFile ? id : null,
       ...(gate.mode ? { mode: gate.mode } : {}), ...(gate.now ? { now: gate.now } : {}),
@@ -639,6 +638,12 @@ export interface InjectOpts {
   alwaysInject?: (entry: MemoryEntry) => boolean;
 }
 
+/**
+ * RECALL-QUALITY-LIVE — a card the write gate demoted (`triage.supersededBy` · a newer instruction or correction replaced
+ * it, see demoteMemory) is not recalled for a turn. It stays in the store and the index; only turn retrieval skips it.
+ */
+const isSupersededMemory = (m: MemoryEntry): boolean => Boolean(m.triage?.supersededBy);
+
 /** Build the memory-injection block for a user turn. Always prepends
  *  MEMORY.md (cheap, orienting) then appends the top-K keyword-matched
  *  memories until the token budget is hit.
@@ -696,7 +701,7 @@ export function buildMemoryInjection(
   const hits = lowContext
     ? []
     : searchMemories(userText, { limit: maxHits + pinnedParts.length }, root)
-        .filter(h => h.score >= minScore && !injected.includes(h.entry.id) && (!filter || filter(h.entry)))
+        .filter(h => h.score >= minScore && !injected.includes(h.entry.id) && !isSupersededMemory(h.entry) && (!filter || filter(h.entry)))
         .slice(0, maxHits);
   const bodyParts: string[] = [];
   for (const hit of hits) {
@@ -865,11 +870,11 @@ export async function buildMemoryInjectionLLM(
   let judged: MemoryEntry[] = [];
   if (!lowContext) {
     const candidates = listMemories({}, root)
-      .filter((m) => !m.pinned && m.contextCard?.status !== 'retired' && !injected.includes(m.id))
+      .filter((m) => !m.pinned && m.contextCard?.status !== 'retired' && !isSupersededMemory(m) && !injected.includes(m.id))
       .slice(0, opts.maxCandidates ?? 60);
     if (candidates.length > 0) {
       const keywordFallback = (): MemoryEntry[] => searchMemories(userText, { limit: maxSelect }, root)
-        .map((h) => h.entry).filter((e) => !injected.includes(e.id));
+        .map((h) => h.entry).filter((e) => !injected.includes(e.id) && !isSupersededMemory(e));
       // JEV-MEMORY-RECALL — jev-sites.yaml `memory-recall.params.mode`: jev(기본 — Jev 가 정한다 · 답이 없으면 luna → 키워드) · luna.
       // CEO 11-29 21:0x 그림자 단계 없음 — 시뮬 세계 장면(src/ux-sim/sim-world/memory/recall-jev-live.ts)이 증명이다.
       let rj: typeof import('./memory-triage/recall-jev.js') | null = null;
@@ -928,10 +933,19 @@ const MEMORY_USE_MIN_SCORE = 2;
  * id 해시·자리만 남긴다(본문·이름 0). 실패는 원장 쪽이 사건 ⊕ 구멍 표식으로 남기고 턴은 막지 않는다.
  */
 export function recordMemoryTurnUsage(userText: string, inj: InjectionResult, root: string = memoryRoot()): void {
-  const pinned = new Set(inj.pinnedIds ?? []);
+  const injected = new Set(inj.injectedIds);
+  const pinned = new Set((inj.pinnedIds ?? []).filter(id => injected.has(id)));
   const used = inj.injectedIds.filter(id => !pinned.has(id));
   if (pinned.size > 0 && extractKeywords(userText).length >= 2) {
     for (const hit of searchMemories(userText, {}, root)) if (hit.score >= MEMORY_USE_MIN_SCORE && pinned.has(hit.entry.id)) used.push(hit.entry.id);
   }
   recordMemoryUsage({ store: 'global', via: 'turn', injectedIds: [...pinned], usedIds: used }, root);
+  // Measure the exact retrieved cards that entered the prompt, including misses.
+  // Pinned cards are tracked separately by the usage ledger, not as retrieval hits.
+  try {
+    const retrieved = inj.injectedIds.filter(id => !pinned.has(id));
+    const selected = new Set(retrieved);
+    const stale = listMemories({}, root).filter(e => selected.has(e.id) && isSupersededMemory(e)).length;
+    traceMemoryRecallQuality(memoryRecallQuality({ store: 'global', via: 'turn', turns: [{ ids: retrieved, stale }] }));
+  } catch { /* observability must not interrupt a conversation */ }
 }

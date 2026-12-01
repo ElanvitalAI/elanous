@@ -10,7 +10,7 @@ import { afterAll, afterEach, describe, expect, setSystemTime, test } from 'bun:
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HAND_ESCALATION_MAIL_CAP, MsgStore } from './msg-store.js';
+import { MsgStore } from './msg-store.js';
 import { buildFederationLadder, type CeoCard } from './hand-raise-ladder.js';
 import { broadcastHolds, escalationStep, unackedBySeat, unackedLine } from './hand-escalation-step.js';
 import { executeNextActions, planNextActions, renderNextActionBlock } from '../loops/op-next-action.js';
@@ -52,10 +52,9 @@ describe('SIM ✋ escalation · broadcast hold · unacked — seeds 1–5', () =
       const fresh1 = first.filter(e => e.fresh);
       expect(fresh1.every(e => e.hop === 'coordinator→OP')).toBe(true);
       const toOp = store.listCreatedBetween(new Date(now1 - 1000).toISOString(), new Date(now1 + 1000).toISOString()).filter(m => m.to === 'OP');
-      // One mail per cause at OP, up to the store's escalation-flood cap per window; past it the mails fold into the newest
-      // (a counted repeat — not lost). Every frozen hand is still named in OP's (z) action below.
+      // MAIL-CAPS-IMPORTANCE: one mail per cause at OP — every ✋ climb reaches OP, never folded by a count (was 3 / 10 min).
       expect(toOp.length).toBe(new Set(fresh1.map(e => e.mailId)).size);
-      expect(toOp.length).toBe(Math.min(causes.size, HAND_ESCALATION_MAIL_CAP));
+      expect(toOp.length).toBe(causes.size);
       // Every raised ✋ is covered: a group lead or one of its members.
       expect(fresh1.reduce((a, e) => a + e.members, 0)).toBe(raised);
       expect(toOp.every(m => m.intent === 'alert' && (m.refs ?? []).includes('coordinator-silent') && m.body.includes('coordinator silent · ✋ #'))).toBe(true);
@@ -80,7 +79,9 @@ describe('SIM ✋ escalation · broadcast hold · unacked — seeds 1–5', () =
       expect(plan.actions[0]).toMatchObject({ rule: 'z', actor: 'op', key: `z:${hold[0]!.id}` });
       const block = renderNextActionBlock(await executeNextActions(plan, {}, 'live'), plan.goals, plan.mail);
       expect(block).toContain(`NEXT ACTION (do it) — (z) ${causes.size} hands frozen by TC hold #${hold[0]!.id} for 13h — decide: narrow it to named cells ⊕ an expiry, or lift it`);
-      expect(block.split('\n')[1]).toBe(`mail: TC ${raised} unacked · oldest 13h${unacked.length > 1 ? block.split('\n')[1]!.slice(`mail: TC ${raised} unacked · oldest 13h`.length) : ''}`);
+      // MAIL-CAPS-IMPORTANCE: every cause now climbs (no 3-row cap), so the CEO-proxy copy may outrank TC in the line order
+      expect(block.split('\n')[1]!.startsWith('mail: ')).toBe(true);
+      expect(block.split('\n')[1]).toContain(`TC ${raised} unacked · oldest 13h`);
       store.close();
     });
   }

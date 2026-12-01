@@ -1,0 +1,17 @@
+schema: 1
+policyId: chat-dual-channel-receipts
+cellId: CHAT-DUAL-CHANNEL-RECEIPTS
+channels:
+  - telegram
+  - discord
+seenSlaMs: 30000
+answerSlaMs: 300000
+maxAttemptsPerChannel: 1
+delegateSeatOnTimeout: RES
+reactions:
+  received: "👀"
+  processing: "⚙️"
+  replied: "✅"
+  timeout_failover: "⏰"
+requireThreadPerMessage: true
+failOpenOnUnknownChannel: false

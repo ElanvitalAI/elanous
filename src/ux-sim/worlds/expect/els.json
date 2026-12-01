@@ -39,12 +39,32 @@
     "els/E-REMOTE-FAIL-INCIDENT": {
       "expect": "green",
       "greenSince": "REMOTE-UPDATE-TRANSPORT 0.4.1",
-      "reason": "A remote host whose update fails 1-3 times (seeded) is one kit/incident case owned by GUARDIAN (same key merged on re-run, real policy.yaml and ledger in the universe root); the run that updates the host resolves the key once."
+      "reason": "A remote host whose update fails 1-3 times (seeded) is one kit/incident case owned by RELEASE-ROCKET — the liaison-map update-all owner (same key merged on re-run, real policy.yaml and ledger in the universe root); the run that updates the host resolves the key once."
     },
     "els/E-REMOTE-CATCHUP-ACTOR": {
       "expect": "green",
       "greenSince": "UPDATE-ALL-REMOTE-ACTOR 0.4.1",
       "reason": "The parent's real remoteUpdateCommand puts the caller actor (ELANOUS_ACTOR → ELANOUS_TRACK → els-update-all:<seat>, seeded) on the remote catch-up line; the real rail ledger door (shipped rail.yaml, universe ledger) fed exactly that line's env records a catch-up request with that actor and outcome ok, while the old actor-less env is refused with one rail-actor-missing incident and the work never runs."
+    },
+    "els/E-TUI-ELSCONTROL-TOOL": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (ELN-TUI-ELSCONTROL-TOOL)",
+      "reason": "Next TUI advertises ElsControl via tool-runtime/registry (DISPATCH-REGISTRY-ONE); OP seat executes owned-tab send (1) and read (1) successfully, foreign-tab send is refused (1) with 0 foreign deliveries, and RunShell bypass count is 0 across seeds 1-5 on both legacy and graph engines."
+    },
+    "els/E-TILE-FPS-SOAK": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (ELS-TILE-FPS-SOAK)",
+      "reason": "12-pane tile grid with 1 MB/s/pane burst output over 10 min records tile fps (adaptive tuner), server RSS delta <= 50 MB, CPU avg < 5%, and keystroke RTT p99 < 50 ms across seeds 1-5 on both legacy and graph engines."
+    },
+    "els/ELS-POD-TAB-S4-SH": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "ELS-POD-TAB S4 (WORKER-UNIFY §6-8): fake kubectl Pod tab stream, [pod] badge vs SSH separation, UnifiedWorkerRegistry + WorkerRegistryStore registration (place.runtime=pod), 1 control-inbox soft memo, 1 harness-stop label-only Job delete, and kubectl read / inbox write failure paths (seeds 1..5, --engine both)"
+    },
+    "els/E-SEAT-MIGRATE-ONE-COMMAND": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (ELS-SEAT-MIGRATE-ONE-COMMAND)",
+      "reason": "Authenticated seat migration succeeds for codex and eln test-universe seats plus a non-core hand hybrid run (identity-bound stop + OS absence, runtime/model pin ignoring global llm.model, footer model check, priority-1 HANDOFF ahead of 16 queued items, LIVE 1-turn + mail roundtrip receipt, zero leaked secret values) and fails closed on PID reuse, footer mismatch, and missing pin across seeds 1-5 on both legacy and graph engines."
     }
   }
 }

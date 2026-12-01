@@ -1,0 +1,11 @@
+# PREGATE-HOST-SPREAD (0.4.3 P0 · 12-01): capacity + load + in-flight host spread policy.
+# Prevents concurrent pregate bursts from piling onto a single host (especially review/hand-first hosts).
+schema: 1
+
+spread:
+  job_cpu_weight: 2.0
+  local_headroom_max: 0.75
+  hard_load_max: 1.0
+  review_hand_gate_penalty: 0.35
+  dispatch_window_sec: 120
+  cores_per_slot: 4

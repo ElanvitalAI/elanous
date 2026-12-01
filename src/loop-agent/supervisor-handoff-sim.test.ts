@@ -6,18 +6,18 @@ import { join } from 'node:path';
 import { loadCard } from './card.js';
 import { fileAgentMemory } from './memory.js';
 import { tickAgent } from './runtime.js';
-import { createBody, type HandStewardDeps, type Hint } from './bodies/hand-steward.js';
+import { createBody, type DspDeps, type Hint } from './bodies/hand-steward.js';
 
 test('synthetic supervisor run detects breach, respects policy and records timed pull handoff', async () => {
   const runId = `supervisor-handoff-${process.env.SIM_RUN_ID ?? 'local'}`;
   const root = mkdtempSync(join(tmpdir(), `${runId}-`));
   const now = new Date('2026-11-27T06:00:00.000Z');
-  const card = loadCard('hand-steward', process.env.SIM_CARD_ROOT);
+  const card = loadCard('dsp', process.env.SIM_CARD_ROOT);
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   memory.setLevel('live', 'SIM', 'isolated simulation', now);
   const hints: Record<string, Hint> = {};
   const mail: Array<{ key: string; to: string; body: string }> = [];
-  const deps: HandStewardDeps = {
+  const deps: DspDeps = {
     readHands: () => [{ seat: 'SIM-HAND', state: 'idle', since: now.getTime() - 60_000 }],
     readCells: () => ({ version: 'sim', cells: [{ id: 'SIM-P0', title: 'synthetic task', status: 'yellow', priority: 'P0', paths: [] }] }),
     readHints: () => hints,

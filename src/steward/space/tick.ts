@@ -271,7 +271,7 @@ export function runStewardSpaceNode(node: StewardSpaceNode, input: TickInput, de
         }
         if (row.action !== 'assign') return row;
         if (deps.effects.claimFor) {
-          // STEWARDS-LIVE — ONE door for every steward pair (push · lend · pull-for-idle): the claim-for door hand-steward
+          // STEWARDS-LIVE — ONE door for every steward pair (push · lend · pull-for-idle): the claim-for door dsp
           // calls (shared wake ledger → `eln work next`). The planned cell is the plan; the door applies its rules (own open
           // PR = WIP · block clock · writer · area · board walk) and picks — `eln seat assign` alone missed the own-PR rule
           // (sim SUP-STEWARDS-LIVE W4).
@@ -307,7 +307,7 @@ export function runStewardSpaceNode(node: StewardSpaceNode, input: TickInput, de
         return { ...row, action: 'reject' as const, reason: `assign-failed:${result.error}`.slice(0, 160), done: false };
       });
       // STEWARDS-LIVE (§5a · 대표 11-29 21:0x) — steward:hq pairs the free hands the scope R1 did not use with the backlog of
-      // any scope, through the ONE claim-for door hand-steward calls (kit/work-pull/claim-for: shared wake ledger → `eln work
+      // any scope, through the ONE claim-for door dsp calls (kit/work-pull/claim-for: shared wake ledger → `eln work
       // next`). The door picks the cell and applies every door rule; a refusal is capacity (defer), a throw an exception.
       if (scope.scope === snap.hq) rows = [...rows, ...hqPairRows(run, rows, { at, deps })];
     } else if (node === 'r2') {

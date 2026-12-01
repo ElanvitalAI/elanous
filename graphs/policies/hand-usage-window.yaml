@@ -1,0 +1,15 @@
+# HAND-USAGE-WINDOW (내부 문서 `HAND-CONTRACT` §5 · §13) — per-instance usage windows
+# and automatic usage_limit recovery policy. Owned by GUARDIAN (allocation · budget · metering);
+# zero new supervisors. All values are updated exclusively from structured hand signals.
+version: 1
+windows:
+  - five_hour
+  - weekly
+# Any structured window at or above this utilization (0..1) marks the instance exhausted until resetAt.
+exhausted_utilization: 1.0
+# Overage entry sets new dispatch allocation for that instance to 0.
+never_overage: true
+# Among eligible instances, pick the account whose upcoming window resets soonest first.
+prefer_earliest_reset: true
+# If a usage_limit resetAt is farther away than this horizon, reassign instead of waiting to resume.
+max_resume_wait_hours: 24

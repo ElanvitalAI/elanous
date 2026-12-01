@@ -748,8 +748,14 @@ export async function dispatchGraphCapability(
   context: InProcessHandlerContext,
   providers: GraphCapabilityProviders | undefined,
 ): Promise<InProcessHandlerResult> {
-  if (!providers || 'contracts' in providers) return { ok: false, outcome: 'failed', error: 'unprovided' };
-  const provider = providers[name];
-  if (!provider) return { ok: false, outcome: 'failed', error: 'unprovided' };
-  return provider(context);
+  const provider = providers && !('contracts' in providers) ? providers[name] : undefined;
+  if (provider) return provider(context);
+  // Explicit provider selection opts this legacy node in; existing injected providers win.
+  // Solar still requires the host-owned transport and verified wire contract.
+  const input = (context.nodeInput ?? context.input) as { provider?: unknown } | null;
+  if (name === 'llm-judge' && (!providers || !('contracts' in providers)) && input?.provider !== undefined) {
+    const { createLlmJudgeProvider } = await import('./capability-providers/llm-judge.js');
+    return createLlmJudgeProvider({ jevSite: 'llm-judge' })(context);
+  }
+  return { ok: false, outcome: 'failed', error: 'unprovided' };
 }

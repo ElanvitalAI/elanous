@@ -9,7 +9,7 @@
 import { hostname } from 'node:os';
 import type { BodyEnv } from '../registry.js';
 import type { AgentBody, Observation } from '../runtime.js';
-import type { Proc, ReapCandidate, Registration } from '../../guardian-agent/reaper.js';
+import type { Proc, ReapCandidate, Registration } from '../../kit/reap/index.js';
 import { liveScrapDeps, scrapFacts, type ScrapDeps } from './macrophage-scrap.js';
 import { pn } from '../policy-context.js';
 
@@ -81,7 +81,7 @@ export function createBody(env: BodyEnv, deps: MacrophageDeps = liveDeps(env.sta
 }
 
 export function liveDeps(stateRoot: string): MacrophageDeps {
-  const reaper = (): typeof import('../../guardian-agent/reaper.js') => require('../../guardian-agent/reaper.js') as typeof import('../../guardian-agent/reaper.js');
+  const reaper = (): typeof import('../../kit/reap/index.js') => require('../../kit/reap/index.js') as typeof import('../../kit/reap/index.js');
   const local = hostname().split('.')[0]!.toLowerCase();
   return {
     hosts: () => [local],

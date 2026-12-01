@@ -82,6 +82,17 @@ export interface Signal {
   outcomeReturn?: number;
   /** 방향 정확(1=맞음·0=틀림). */
   outcomeCorrect?: number;
+  // ── 시장 사건 봉투 event@1 (MKT-EVENT-ENVELOPE · MARKET-EVENT-GRAPH §4 · 새 원장 0) ──
+  /** 봉투 스키마 식별자 (예: 'event@1'). */
+  envelopeSchema?: string;
+  /** 사건 분류 (geopolitical·policy·macro-print·filing·price-move·flow·supply-chain·social). */
+  eventClass?: string;
+  /** 결정론 링킹된 온톨로지 엔티티 id 목록 (JSON 직렬화 보관). */
+  entities?: string[];
+  /** 새로움 점수 (0~1 · 중복 군집 접힘이면 낮고 처음 보는 사건이면 높음). */
+  novelty?: number;
+  /** 정규화된 event@1 봉투 전체 JSON. */
+  envelopeJson?: string;
 }
 
 /** 해상도 성과 원측(A6·rate 파생은 signal-metrics). */
@@ -136,6 +147,7 @@ export class SignalPool {
         'exec_at TEXT', 'exec_mode TEXT', 'exec_status TEXT', 'exec_detail TEXT',
         'dug_at TEXT', 'dig_verdict TEXT', 'dig_confidence TEXT',
         'outcome_at TEXT', 'outcome_return REAL', 'outcome_correct INTEGER',
+        'envelope_schema TEXT', 'event_class TEXT', 'entities_json TEXT', 'novelty REAL', 'envelope_json TEXT',
       ]) {
         try {
           this.db.run(`ALTER TABLE signals ADD COLUMN ${col}`);
@@ -146,6 +158,7 @@ export class SignalPool {
       this.db.run(`CREATE INDEX IF NOT EXISTS idx_signals_route ON signals(route, routed_at)`);
       this.db.run(`CREATE INDEX IF NOT EXISTS idx_signals_exec ON signals(exec_at)`);
       this.db.run(`CREATE INDEX IF NOT EXISTS idx_signals_dug ON signals(dug_at)`);
+      this.db.run(`CREATE INDEX IF NOT EXISTS idx_signals_envelope_schema ON signals(envelope_schema, event_class)`);
     } catch (error) {
       this.db.close();
       if (error instanceof Error && /database is locked/i.test(error.message)) {
@@ -159,13 +172,31 @@ export class SignalPool {
   ingest(s: Signal): { inserted: boolean } {
     const r = this.db.prepare(`INSERT OR IGNORE INTO signals (
       event_id, source, asset, observed_at, collected_at, origin, evidence_url,
-      trust, severity, severity_reason, ttl_ms, dedup_group, proposed_action, raw
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      trust, severity, severity_reason, ttl_ms, dedup_group, proposed_action, raw,
+      envelope_schema, event_class, entities_json, novelty, envelope_json
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       s.eventId, s.source, s.asset ?? null, s.observedAt, s.collectedAt, s.origin,
       s.evidenceUrl ?? null, s.trust, s.severity ?? null, s.severityReason ?? null,
       s.ttlMs ?? null, s.dedupGroup ?? null, s.proposedAction ?? null, s.raw,
+      s.envelopeSchema ?? null, s.eventClass ?? null,
+      s.entities !== undefined ? JSON.stringify(s.entities) : null,
+      s.novelty ?? null, s.envelopeJson ?? null,
     );
     return { inserted: r.changes > 0 };
+  }
+
+  /** 단건 신호 조회 (event_id). */
+  getSignal(eventId: string): Signal | null {
+    const row = this.db.prepare(`SELECT * FROM signals WHERE event_id = ?`).get(eventId) as SignalRow | null;
+    return row ? rowToSignal(row) : null;
+  }
+
+  /** event@1 등 지정 스키마 봉투가 실린 신호 행 조회 (오래된 수집순 — 결정론 군집 기준). */
+  listByEnvelopeSchema(schema: string, limit = 500): Signal[] {
+    const rows = this.db.prepare(
+      `SELECT * FROM signals WHERE envelope_schema = ? ORDER BY collected_at ASC, event_id ASC LIMIT ?`,
+    ).all(schema, limit) as SignalRow[];
+    return rows.map(rowToSignal);
   }
 
   /** 미분류(severity NULL) 신호 — 1차 게이트가 소비. 오래된 순(FIFO). */
@@ -389,9 +420,22 @@ interface SignalRow {
   exec_at?: string | null; exec_mode?: string | null; exec_status?: string | null; exec_detail?: string | null;
   dug_at?: string | null; dig_verdict?: string | null; dig_confidence?: string | null;
   outcome_at?: string | null; outcome_return?: number | null; outcome_correct?: number | null;
+  envelope_schema?: string | null; event_class?: string | null; entities_json?: string | null;
+  novelty?: number | null; envelope_json?: string | null;
+}
+
+function parseEntitiesJson(raw: string | null | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function rowToSignal(r: SignalRow): Signal {
+  const entities = parseEntitiesJson(r.entities_json);
   return {
     eventId: r.event_id, source: r.source as SignalSource, ...(r.asset ? { asset: r.asset } : {}),
     observedAt: r.observed_at, collectedAt: r.collected_at, origin: r.origin,
@@ -418,5 +462,10 @@ function rowToSignal(r: SignalRow): Signal {
     ...(r.outcome_at ? { outcomeAt: r.outcome_at } : {}),
     ...(r.outcome_return != null ? { outcomeReturn: r.outcome_return } : {}),
     ...(r.outcome_correct != null ? { outcomeCorrect: r.outcome_correct } : {}),
+    ...(r.envelope_schema ? { envelopeSchema: r.envelope_schema } : {}),
+    ...(r.event_class ? { eventClass: r.event_class } : {}),
+    ...(entities !== undefined ? { entities } : {}),
+    ...(r.novelty != null ? { novelty: r.novelty } : {}),
+    ...(r.envelope_json ? { envelopeJson: r.envelope_json } : {}),
   };
 }

@@ -78,10 +78,10 @@ describe('ack · catch-up · digest', () => {
     const text = busDigest(r, { forSeat: 'OP' });
     const lines = text.split('\n');
     expect(lines[0]).toBe('<op_context_bus space="OP" new="5">');
-    expect(lines.slice(1, 6).map((l) => l.split(' ').slice(2, 4).join(' '))).toEqual(['ceo-request CEO@telegram:', 'commitment OP:', 'decision CLAUDE-OP', 'decision OP:', 'status OP:']);
-    expect(lines[3]).toContain('⚠ conflicts');
-    expect(lines.slice(1, 6).map((l) => l[0])).toEqual(['·', '·', '·', '✓', '✓']);
-    expect(lines[2]).toContain('(owner REL · due 22:00 · done when hard rehearsal green)');
+    expect(lines.slice(1, 6).map((l) => l.split(' ').slice(2, 4).join(' '))).toEqual(['ceo-request CEO@telegram:', 'decision CLAUDE-OP', 'decision OP:', 'commitment OP:', 'status OP:']);
+    expect(lines[2]).toContain('⚠ conflicts');
+    expect(lines.slice(1, 6).map((l) => l[0])).toEqual(['·', '·', '✓', '·', '✓']);
+    expect(lines[4]).toContain('(owner REL · due 22:00 · done when hard rehearsal green)');
     expect(lines.at(-1)).toBe('</op_context_bus>');
     for (let i = 0; i < 60; i++) busPost(r, { type: 'opinion', from: 'CLAUDE-OP', body: `long opinion ${i} `.repeat(8) }, { now: T0 + (10 + i) * MIN });
     const bounded = busDigest(r, { forSeat: 'OP', maxChars: 1200 });
@@ -97,6 +97,8 @@ describe('ack · catch-up · digest', () => {
     const arrived = new Promise<void>((resolve) => {
       const stop = watchBus(r, (items) => { got.push(...items.map((i) => i.body)); stop(); resolve(); });
     });
+    // Give macOS kqueue/fs.watch a tick to register before simulating an external writer.
+    await new Promise((resolve) => setTimeout(resolve, 50));
     busPost(r, { type: 'handoff', from: 'CLAUDE-OP', body: 'after' }, { now: T0 + MIN });
     // fs.watch delivery can lag under a loaded test host: wait up to 10 s (the test itself allows 15 s).
     await Promise.race([arrived, new Promise((res) => setTimeout(res, 10_000))]);

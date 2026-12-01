@@ -1,10 +1,10 @@
 // kit/work-pull/claim-for — STEWARDS-LIVE (대표 11-29 21:0x «행정관 셋 빠르게 정착 · 쉐도우 없이 시뮬 월드 통과 뒤 바로 실전»).
 //
-// S: three pairers put idle hands on cells — hand-steward (hint → claim-for through `eln work next`), the space steward's
+// S: three pairers put idle hands on cells — dsp (hint → claim-for through `eln work next`), the space steward's
 //    R1 (`eln seat assign`) and steward:hq (a shadow ledger that only wrote «would pair» rows, 11-29 agreement 29 %).
 // C: steward:hq live must not be a fourth path that re-judges what the doors already judge (#40806 board walk · #40807–17
 //    hand contract scope · #40858 block clock · #40874 own open PR = WIP · per-hand block cap), and two supervisors must
-//    never pair the same hand at once (OP 11-29 21:2x «hand-steward 와 hq 가 같은 손 동시 배정 0»).
+//    never pair the same hand at once (OP 11-29 21:2x «dsp 와 hq 가 같은 손 동시 배정 0»).
 // A: ONE claim-for door both supervisors call:
 //      1. the shared wake ledger claim (seat/wake-ledger · sqlite immediate transaction · 20-min window, any waker) — the
 //         first supervisor to touch a hand owns it for the window; the second gets `refused: woken` and moves on

@@ -31,7 +31,12 @@ const ASK = 'mk docs rule 대로 배정해';
 describe('E-9 «do not use memory» is a structured per-task input', () => {
   test('memory: off → no recall, no crown tail · traced reason=off · the store is untouched', () => {
     saveSeatMemory({ name: 'mk-docs-rule', description: 'mk docs rule', type: 'feedback', body: 'MK 는 문서만' }, dir(), 'OP');
-    saveSeatMemory({ name: 'crown-1128-mk-docs-only', description: '지시 · 대상 MK · 만료 2099-01-01T00:00:00.000Z', type: 'feedback', body: 'crown body' }, dir(), 'OP');
+    saveSeatMemory(
+      { name: 'crown-1128-mk-docs-only', description: '지시 · 대상 MK · 만료 2099-01-01T00:00:00.000Z', type: 'feedback', body: 'crown body' },
+      dir(),
+      'OP',
+      { origin: 'test.no-use-flag', meta: { kind: '교정', scope: 'seat', sourceEventId: 'decision:crown-1128-mk-docs-only', reason: 'test directive' } },
+    );
     events = [];
     expect(seatMemoryRecallText({ cwd: root, userText: ASK, sessionId: 'a', memory: 'off' }, deps())).toBeNull();
     expect(events.filter(e => e.category === 'memory.recall').map(e => [e.event, e.data.reason, e.data.seat, e.data.hit, e.data.session])).toEqual([['turn', 'off', 'OP', false, 'a']]);

@@ -1,0 +1,127 @@
+# UX 조율자 슈퍼 에이전트 (ux-super-agent · 주소 UX-SUPER-AGENT) — LOOP-AGENT v3 YAML plugin definition
+# COORD-TEMPLATE-MK-UX (0.4.7 P2 · OP): same coordinator template as tc-super-agent parameterized for space UX.
+# Pure YAML plugin using ONLY shared executor node kinds (에이전트별 TS 0):
+#   - Shadow mode (`levels.start: shadow`) comparing UX decisions against historical UX decisions (>=30, >=90%).
+#   - Scope isolation: out-of-scope cells (non-UX owners / DSP assignments) are excluded and never assigned (0).
+apiVersion: elanous/loop-agent@3
+manifest:
+  name: ux-super-agent
+  version: 1.0.0
+  description: "UX 조율자 슈퍼 에이전트 그림자 판정 루프(TC 슈퍼 에이전트 동일 템플릿 ⊕ UX 범위 파라미터 · 범위 밖 배정 0 · 일치율 ≥90%)"
+  requires:
+    executor: loop-agent@3.2
+    kits: [kpi, loop-scale-out]
+    node_kinds: [loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    facts: []
+  provides:
+    agent: ux-super-agent
+    kpis: [shadow_agreement_pct, capsule_reassignments, out_of_scope_assignments]
+    nodes: []
+identity:
+  id: ux-super-agent
+  address: UX-SUPER-AGENT
+  rank: sub-coordinator
+  soul: soul.md
+supervisor:
+  duty: escalation-parent
+space: UX
+goal: "UX 영역(인터페이스·흐름·접근성·시뮬) 판단 그림자 일치율 ≥90%(30건 이상 대조)를 측정하고, 범위 밖 칸 배정 0 및 공용 스케일아웃 캡슐 재배정을 보장한다"
+policies:
+  shadow_agreement_min_pct: 90
+  shadow_min_samples: 30
+  capsule_reassignments_max: 5
+  out_of_scope_assignments_max: 0
+  cost_act: 1
+  max_per_tick: 5
+  cooldown_min: 5
+  escalate_after_min: 60
+  heartbeat_every_min: 10
+  # v3 smartness hooks
+  act_grace_min: 15
+  lesson_repeat_min: 2
+  reflect_window_min: 60
+  lesson_cap: 12
+  knowhow_promote_min: 2
+  knowhow_cap: 5
+  plan_ambiguity_margin: 0.05
+  unacted_penalty: 0.25
+  plan_llm_per_hour: 4
+  retro_every_h: 6
+  # LOOP-AGENT-SCALE-OUT parameters
+  scale_queue_age_target_min: 10
+  scale_max_parallel: 5
+  scale_per_host: 3
+  scale_lease_ttl_min: 2
+scale:
+  queue_age_target_min: $policies.scale_queue_age_target_min
+  max_parallel: $policies.scale_max_parallel
+  per_host: $policies.scale_per_host
+  shard_by: cell+head
+  lease_ttl_min: $policies.scale_lease_ttl_min
+kpis:
+  - { name: shadow_agreement_pct, at_least: $policies.shadow_agreement_min_pct, unit: "%" }
+  - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건" }
+  - { name: out_of_scope_assignments, at_most: $policies.out_of_scope_assignments_max, unit: "건" }
+never_auto: &never
+  - "UX 범위 밖 칸(TC·MK·OP·DSP 소유 칸) 배정·간섭"
+  - "그림자 단계에서의 직접 PR 머지 또는 체크리스트 초록 서명"
+  - "프로덕션 디자인 시스템 토큰 무단 파괴 변경"
+soul:
+  purpose: "TC 슈퍼 에이전트와 동일한 조율자 템플릿을 UX 영역 파라미터로 인스턴스화해 그림자 일치율 ≥90% 와 범위 밖 배정 0 을 유지한다"
+  values:
+    - "에이전트별 TS 0 — 공용 kind 와 YAML 선언만으로 동작한다"
+    - "UX 범위 안의 칸·버스 공간(UX)·자체 행정관 경계만 다룬다"
+    - "실가동 승격은 30건 이상 그림자 일치율 ≥90% 확인 뒤에만 연다"
+  do_not: *never
+  voice: "짧고 사실 중심 한국어 · UX 표본 수 · 일치율 · 범위 밖 배정 0 · 캡슐 상태만 보고한다"
+  serves:
+    - "UX (인터페이스·흐름·접근성 판단 그림자 대조)"
+    - "OP (조율자 템플릿 공용화 검증 근거)"
+wake:
+  registered_as: ux-super-agent
+  owner: UX
+  trigger:
+    condition:
+      predicate:
+        kind: state-changed
+        parts:
+          - { file: '{stateRoot}/release/features.sqlite' }
+      cooldown_min: 2
+      max_wait_min: 10
+      on_max_wait: fire
+  failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }
+body:
+  entry_node: dispatch
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: dispatch, kind: loop-scale-out.dispatch, max_visits: 1 }
+    - { node_id: act, kind: loop-agent.act, max_visits: 1 }
+    - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
+    - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: reflect, kind: reflect, optional: true }
+    - { node_id: plan, kind: plan, optional: true }
+    - { node_id: learn_kh, kind: learn-knowhow, optional: true }
+    - { node_id: retro, kind: retro, optional: true }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: dispatch, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
+    - { from: act, on: outcome, map: { ok: learn } }
+    - { from: learn, on: outcome, map: { ok: judge } }
+    - { from: judge, on: outcome, map: { ok: finish } }
+    - { from: finish, on: outcome, map: { ok: done } }
+actions:
+  - { id: record-shadow, channel: self, target: self, serves: [shadow_agreement_pct, out_of_scope_assignments], cost: $policies.cost_act, default: true }
+  - { id: scale-dispatch, channel: self, target: self, serves: [capsule_reassignments], cost: $policies.cost_act }
+voice:
+  channel: loop:ux-super-agent
+  speak_on: [kpi-breach]
+  mail: l0-only
+  per_hour_max: 4
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 8
+levels:
+  start: shadow
+  values: [shadow, L1, live, off]

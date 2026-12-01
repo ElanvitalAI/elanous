@@ -33,6 +33,7 @@ export async function workspaceUp(config: WorkspaceConfig, deps: Deps): Promise<
         const seat = config.seats[id]!;
         const matches = current.panes.filter(p => p.seat === id);
         if (matches.length) continue; // no rename, adoption or moving existing panes
+        if (seat.tab === false) continue; // FEDERATION-DYNAMIC-HANDS: a role declaration (duty seat) has no tab
         if (seat.host !== 'local' || (seat.runtime !== 'eln' && (seat.model || seat.provider)) || seat.profile || seat.title !== id) return { exitCode: 1, message: `els up: ${id}: remote host, non-eln model, profile and custom title are not supported by els seat; stopped` };
         const opened = await deps.open(id, space);
         if (opened.exitCode) return { exitCode: opened.exitCode, message: `els up: ${id}: ${opened.message}; stopped (earlier changes remain)` };
@@ -50,7 +51,7 @@ export async function workspaceUp(config: WorkspaceConfig, deps: Deps): Promise<
         deps.print(`${result.message}\n`);
       }
     }
-    if (config.hq && current.hqCoordinatorSeat !== config.hq.coordinator) {
+    if (config.hq?.coordinator && current.hqCoordinatorSeat !== config.hq.coordinator) {
       // The server serializes this separate HQ door with other journal mutations.
       const request: ElsRequest = { op: 'hq-coordinator', seat: config.hq.coordinator };
       const result = await deps.request(request);

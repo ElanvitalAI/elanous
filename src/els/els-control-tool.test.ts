@@ -10,10 +10,13 @@ import {
   ELS_CONTROL_ACTIONS,
   ELS_CONTROL_TOOL_NAME,
   buildElsControlTool,
+  dispatchElsControl,
   elsControlSocketPath,
   runElsControl,
   elsControlSeat,
 } from './els-control-tool.js';
+import type { ConfirmChannel } from '../hitl/confirm.js';
+import { elsControlRuntime } from '../tool-runtime/els-control-runtime.js';
 
 function rules(actions: readonly ControlAction[]): AllowRule[] {
   return [{ principal: '*', workspace: 'w1', pane: '*', actions }];
@@ -87,12 +90,14 @@ describe('ELN-ELS-NATIVE-TOOL · 게이트 · 명세', () => {
     expect(elsControlSocketPath({ ELANOUS_ELS_SOCKET: '/tmp/els.sock' })).toBe('/tmp/els.sock');
   });
 
-  test('명세: 이름 ElsControl · 동작 10개 · action 필수', () => {
+  test('명세: 이름 ElsControl · 동작 10개 · action 필수 · confirm boolean 포함 (capability/runtime 동일 스키마)', () => {
     const spec = buildElsControlTool();
     expect(spec.name).toBe(ELS_CONTROL_TOOL_NAME);
-    const parameters = spec.parameters as { properties?: Record<string, { enum?: string[] }>; required?: string[] };
+    const parameters = spec.parameters as { properties?: Record<string, { type?: string; enum?: string[] }>; required?: string[] };
     expect(parameters.properties?.action?.enum).toEqual([...ELS_CONTROL_ACTIONS]);
+    expect(parameters.properties?.confirm?.type).toBe('boolean');
     expect(parameters.required).toEqual(['action']);
+    expect(elsControlRuntime.spec).toEqual(spec);
   });
 
   test('모르는 동작은 구조 JSON 로 거부된다', async () => {
@@ -229,6 +234,88 @@ describe('ELN-ELS-NATIVE-TOOL · 가짜 els 소켓 왕복', () => {
     const audit = readFileSync(join(dir, 'control-audit.jsonl'), 'utf8');
     expect(audit).toContain('close');
     await fake.close();
+  });
+
+  test('close: 모델 인자 confirm:true 만으로는 확인 문을 우회할 수 없다(사람 확인 채널 부재 시 거부·감사)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'elsctl-close-nobypass-'));
+    allow(dir, ['close']);
+    const fake = await fakeEls(join(dir, 's.sock'), journal());
+    try {
+      const outcome = await runElsControl({ action: 'close', pane: 'p1', confirm: true }, { socketPath: join(dir, 's.sock'), stateDir: dir });
+      expect(outcome.allowed).toBe(false);
+      expect(outcome.reason).toBe('close needs confirm:true (human confirmation)');
+      expect(sentWithoutLookup(fake)).toEqual([]);
+      const rows = readFileSync(join(dir, 'control-audit.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(rows.at(-1)).toMatchObject({ action: 'close', pane: 'p1', tab: 't1', confirmed: false, result: 'denied' });
+    } finally {
+      await fake.close();
+    }
+  });
+
+  test('close: confirm:false 는 사람 확인 채널이 있어도 묻지 않고 거부된다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'elsctl-close-false-'));
+    allow(dir, ['close']);
+    const fake = await fakeEls(join(dir, 's.sock'), journal());
+    let asked = 0;
+    try {
+      const outcome = await runElsControl(
+        { action: 'close', pane: 'p1', confirm: false },
+        { socketPath: join(dir, 's.sock'), stateDir: dir, ask: async () => { asked += 1; return true; } },
+      );
+      expect(asked).toBe(0);
+      expect(outcome.allowed).toBe(false);
+      expect(outcome.reason).toBe('close needs confirm:true (human confirmation)');
+      expect(sentWithoutLookup(fake)).toEqual([]);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  test('dispatchElsControl + runtime: 미확인 close 거부 · HITL 거절 시 거부 · HITL 승인 시 정확 대상만 종료 + 감사', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'elsctl-dispatch-confirm-'));
+    const socketPath = join(dir, 's.sock');
+    const prevSocket = process.env.ELANOUS_ELS_SOCKET;
+    const prevTrack = process.env.ELANOUS_TRACK;
+    const prevSeat = process.env.ELANOUS_SEAT;
+    process.env.ELANOUS_ELS_SOCKET = socketPath;
+    delete process.env.ELANOUS_TRACK;
+    delete process.env.ELANOUS_SEAT;
+    allow(dir, ['close']);
+    const fake = await fakeEls(socketPath, journal((req) => ({ exitCode: 0, message: `closed ${String(req.tab ?? req.pane)}` })));
+    const prompts: string[] = [];
+    const makeChannel = (answer: boolean): ConfirmChannel => ({
+      name: 'terminal',
+      request: async (req) => { prompts.push(req.prompt); return answer; },
+      cancel: () => {},
+    });
+    try {
+      const unconfirmed = JSON.parse(await dispatchElsControl({ action: 'close', pane: 'p1', kind: 'tab' }, { confirmChannels: [makeChannel(true)] })) as { allowed: boolean; reason?: string };
+      expect(unconfirmed.allowed).toBe(false);
+      expect(unconfirmed.reason).toBe('close needs confirm:true (human confirmation)');
+      expect(prompts).toEqual([]);
+      expect(sentWithoutLookup(fake)).toEqual([]);
+
+      const declined = JSON.parse((await elsControlRuntime.run({ action: 'close', pane: 'p1', kind: 'tab', confirm: true }, { surface: 'dashboard', confirmChannels: [makeChannel(false)] })).output) as { allowed: boolean; reason?: string };
+      expect(declined.allowed).toBe(false);
+      expect(declined.reason).toBe('close needs confirm:true (human confirmation)');
+      expect(prompts).toHaveLength(1);
+      expect(sentWithoutLookup(fake)).toEqual([]);
+
+      const approved = JSON.parse((await elsControlRuntime.run({ action: 'close', pane: 'p1', kind: 'tab', confirm: true }, { surface: 'dashboard', confirmChannels: [makeChannel(true)] })).output) as { allowed: boolean; ok: boolean; request?: Record<string, unknown> };
+      expect(approved.allowed).toBe(true);
+      expect(approved.ok).toBe(true);
+      expect(prompts).toHaveLength(2);
+      expect(sentWithoutLookup(fake)).toEqual([{ op: 'close-tab', tab: 't1', confirmed: true }]);
+
+      const rows = readFileSync(join(dir, 'control-audit.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(rows.some((r) => r.action === 'close' && r.tab === 't1' && r.confirmed === false && r.result === 'denied')).toBe(true);
+      expect(rows.some((r) => r.action === 'close' && r.tab === 't1' && r.confirmed === true && r.result === 'executed')).toBe(true);
+    } finally {
+      if (prevSocket === undefined) delete process.env.ELANOUS_ELS_SOCKET; else process.env.ELANOUS_ELS_SOCKET = prevSocket;
+      if (prevTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prevTrack;
+      if (prevSeat === undefined) delete process.env.ELANOUS_SEAT; else process.env.ELANOUS_SEAT = prevSeat;
+      await fake.close();
+    }
   });
 
   test('close: 사람 확인 승인 → 문 통과 → op close 왕복', async () => {

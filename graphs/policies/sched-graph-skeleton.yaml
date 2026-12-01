@@ -1,0 +1,19 @@
+# SCHED-GRAPH-SKELETON (0.4.7 P2 · TC):
+# Standard scheduled graph skeleton policy:
+# phase-guard -> preconditions -> run -> verify-effect -> record -> next
+version: 1
+
+skeleton_nodes:
+  - phase-guard
+  - preconditions
+  - run
+  - verify-effect
+  - record
+  - next
+
+default_deny_phases:
+  - hard-rehearsal
+  - gate-window
+
+zero_effect_retry_max: 1
+effect_anomaly_card_days: 3

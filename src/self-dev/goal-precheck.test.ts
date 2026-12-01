@@ -37,7 +37,7 @@ test('too many target paths asks for a CORE-first split', () => {
   const many = Array.from({ length: 9 }, (_, i) => `src/x/f${i}.ts`).join(' · ');
   const result = precheckGoalDocument(GOOD.replace('src/loops/a.ts · src/loops/a.test.ts', many));
   expect(result.verdict).toBe('needs-rewrite');
-  expect(result.reasons[0]).toBe('대상 경로 9개 > 8 — CORE 먼저 한 골로 쪼개고 나머지는 FU 칸으로');
+  expect(result.reasons[0]).toBe('대상 경로 9개 > 8 — CORE 먼저 한 골로 쪼개고 엣지는 근거 줄로 남긴다(FU 칸 생성 금지)');
 });
 
 test('trivial issues are fixed: catalog-registration duty · E4 cell kind', () => {

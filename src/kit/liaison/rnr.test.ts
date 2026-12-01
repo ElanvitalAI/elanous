@@ -30,3 +30,24 @@ test('irreversible decisions route to OP / CROWN only', () => {
   expect(decisionRoute(map.rnr, '착지', '직권 착지')).toEqual({ by: ['OP', 'CROWN'], irreversible: true });
   expect(decisionRoute(map.rnr, '착지', '없는 결정')).toBeNull();
 });
+
+test('every R&R domain declares A action_rights (commands·ledgers·policies or explicit non_executing + reason)', () => {
+  for (const d of map.rnr.domains.values()) {
+    expect(d.actionRights.declared).toBe(true);
+    if (d.actionRights.nonExecuting) expect(Boolean(d.actionRights.nonExecutingReason)).toBe(true);
+    else expect([...d.actionRights.commands, ...d.actionRights.ledgers, ...d.actionRights.policies].length).not.toBe(0);
+  }
+});
+
+test('손 정지 domain assigns A=RUN-DOCTOR, consults GUARDIAN, and binds both hand-stall KPIs', () => {
+  const stall = map.rnr.domains.get('손 정지')!;
+  expect(stall.A).toEqual(['RUN-DOCTOR']);
+  expect(stall.C).toContain('GUARDIAN');
+  expect(stall.actionRights.policies).toContain('graphs/policies/hand-stall.yaml');
+  expect(map.actors.get('RUN-DOCTOR')?.kpis).toEqual({
+    re_success_ratio: 'at_least',
+    hand_stall_p50_min: 'at_most',
+    stalled_hands_over_10m: 'at_most',
+  });
+  expect(map.kpiTree.stages.some(s => s.stage === '손 정지' && s.owner === 'RUN-DOCTOR' && s.kpi === 'stalled_hands_over_10m')).toBe(true);
+});

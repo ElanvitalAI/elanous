@@ -1,7 +1,7 @@
 // WORK-NEXT-AFTER-CUT (0.3.40 · 대표 11-29 05:1x «지금 버전 발행과 상관없이 3.40 계속 진행하고 있어야 합니다»).
 //
 // S: the 0.3.39 cut ran 04:02 KST (release/0.3.39 = e46431d). `eln work next` and every steward that pairs hands with cells
-//    (hand-steward claim-for · resource steward · OP planner · pulse throughput supply · SeatAssign) read «the current
+//    (dsp claim-for · resource steward · OP planner · pulse throughput supply · SeatAssign) read «the current
 //    board» = 0.3.39, whose READY cells were 0 → «work next rc 3 — 일감 0» for ~4 h while the 0.3.40 board held 326 🟡 cells.
 // C: the board pointer (current-board.json) flips only at publish (the release graph's board-flip step) and the dev-bump
 //    comes after it — so between cut and publish (2 h+ every night) nothing a hand lands can reach the board it reads.

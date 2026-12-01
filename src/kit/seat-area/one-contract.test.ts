@@ -136,7 +136,7 @@ describe('Terra r1 (#40809) fixes', () => {
     expect(rows.map((x) => `${String(x.outcome)} ${String(x.cell ?? '-')} ${String(x.why ?? '-')}`)).toEqual(['lost ONLY writer-raced', 'empty - -']);
   });
 
-  test('the shared pull row (every door: CLI · knock · hand steward) writes claimed, and pr-opened for waiting cells', () => {
+  test('the shared pull row (every door: CLI · knock · DSP) writes claimed, and pr-opened for waiting cells', () => {
     const d = tmp();
     const ledger = join(d, 'facts.jsonl');
     const marks = join(d, 'seen.json');

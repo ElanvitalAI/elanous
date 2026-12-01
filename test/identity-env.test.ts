@@ -137,16 +137,16 @@ describe('identityEnv — 전파 allowlist (순수)', () => {
     });
   });
 
-  test('shadow-root env 는 차단된다 (뿌리 우회 확산 방지)', () => {
+  test('shadow-root env 는 차단된다 (ELANOUS_HOME 은 표준 설치 뿌리로 전파)', () => {
     const out = identityEnv({
+      ELANOUS_HOME: '/install-root',
       ELANOUS_STATE_DIR: '/repo/.elanous-test',
-      ELANOUS_HOME: '/elsewhere',
       ELANOUS_DIR: '/elsewhere',
       ELANOUS_NEXUS_DIR: '/elsewhere',
       ELANOUS_TASKS_DIR: '/elsewhere',
       ELANOUS_TASKS_DB: '/elsewhere/tasks.db',
     });
-    expect(Object.keys(out)).toEqual(['ELANOUS_STATE_DIR']);
+    expect(Object.keys(out)).toEqual(['ELANOUS_HOME', 'ELANOUS_STATE_DIR']);
   });
 
   test('자격증명은 차단된다 (config 경유가 정본)', () => {
@@ -179,8 +179,8 @@ describe('identityEnv — 전파 allowlist (순수)', () => {
   });
 
   test('blockedIdentityEnvCount 는 shadow-root 만 센다', () => {
-    expect(blockedIdentityEnvCount({ ELANOUS_HOME: '/a', ELANOUS_TASKS_DB: '/b' })).toBe(2);
-    expect(blockedIdentityEnvCount({ ELANOUS_STATE_DIR: '/a' })).toBe(0);
+    expect(blockedIdentityEnvCount({ ELANOUS_DIR: '/a', ELANOUS_TASKS_DB: '/b' })).toBe(2);
+    expect(blockedIdentityEnvCount({ ELANOUS_HOME: '/install', ELANOUS_STATE_DIR: '/a' })).toBe(0);
   });
 });
 

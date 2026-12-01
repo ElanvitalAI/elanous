@@ -31,8 +31,14 @@ export interface GraphTriggerDispatchLease extends GraphTriggerDispatchLeaseInpu
 }
 
 export type GraphTriggerDispatchLeaseClaim =
-  | { lease: GraphTriggerDispatchLease; claimed: true; reclaimedOwner?: string }
+  | { lease: GraphTriggerDispatchLease; claimed: true; existingBinding?: boolean; reclaimedOwner?: string }
   | { lease: Omit<GraphTriggerDispatchLease, 'owner'>; claimed: false };
+
+export interface GraphTriggerDispatchBindingRecord extends GraphTriggerDispatchLeaseInput {
+  stateRoot: string;
+  owner: string | null;
+  expiresAt: number | null;
+}
 
 export const GRAPH_TRIGGER_DISPATCH_LEASE_MS = 30_000; // Source: lease recovery window for a single graph dispatch owner.
 export const GRAPH_TRIGGER_DISPATCH_RENEWAL_DIVISOR = 3; // Source: renew before one full lease window can elapse.
@@ -88,6 +94,23 @@ export function getGraphTriggerDispatchBinding(input: Pick<GraphTriggerDispatchL
     if (!row) return null;
     if (row.graphId !== input.graphId) throw new Error(`graph trigger dispatch binding conflict: ${input.triggerId}/${input.dedupeKey}`);
     return { ...input, runId: row.runId, stateRoot: resolve(row.stateRoot) };
+  } finally { db.close(); }
+}
+
+/** List every trigger binding registered for a single graph in the shared trigger SSOT registry. */
+export function listGraphTriggerDispatchBindings(graphId: string, options: {
+  registryRoot?: string;
+} = {}): GraphTriggerDispatchBindingRecord[] {
+  if (typeof graphId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graphId))
+    throw new Error('graph trigger graphId must be a safe identifier');
+  const registryRoot = resolve(options.registryRoot ?? effectiveInstanceRoot());
+  const db = openGraphTriggerDispatchLeaseDb(registryRoot);
+  try {
+    const rows = db.query(`SELECT trigger_id AS triggerId, dedupe_key AS dedupeKey, graph_id AS graphId,
+        run_id AS runId, state_root AS stateRoot, dispatch_owner AS owner, dispatch_lease_expires_at AS expiresAt
+      FROM graph_trigger_dispatch_leases WHERE graph_id = ? ORDER BY trigger_id, dedupe_key`)
+      .all(graphId) as GraphTriggerDispatchBindingRecord[];
+    return rows.map((row) => ({ ...row, stateRoot: resolve(row.stateRoot) }));
   } finally { db.close(); }
 }
 
@@ -168,7 +191,12 @@ export function claimGraphTriggerDispatchLease(input: GraphTriggerDispatchLeaseI
         VALUES (?, ?, ?, ?, ?, ?, ?)`).run(input.triggerId, input.dedupeKey, input.graphId, input.runId, stateRoot, owner, expiresAt);
     }
     db.exec('COMMIT');
-    return { lease: { ...stableBinding, registryRoot, stateRoot, owner, expiresAt }, claimed: true, ...(reclaimedOwner ? { reclaimedOwner } : {}) };
+    return {
+      lease: { ...stableBinding, registryRoot, stateRoot, owner, expiresAt },
+      claimed: true,
+      existingBinding: existing !== null,
+      ...(reclaimedOwner ? { reclaimedOwner } : {}),
+    };
   } catch (error) {
     if (db.inTransaction) db.exec('ROLLBACK');
     throw error;

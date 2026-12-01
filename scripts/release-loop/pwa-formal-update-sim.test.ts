@@ -31,11 +31,15 @@ async function fixture() {
   const publishRoot = path.join(root, 'publish');
   const old = path.join(publishRoot, '.pwa-generations', 'old');
   await mkdir(path.join(source, '_next'), { recursive: true });
+  await mkdir(path.join(source, 'term'), { recursive: true });
   await mkdir(path.join(old, '_next'), { recursive: true });
+  await mkdir(path.join(old, 'term'), { recursive: true });
   await mkdir(publishRoot, { recursive: true });
   await writeFile(path.join(source, 'index.html'), '<main>new release</main>');
+  await writeFile(path.join(source, 'term', 'index.html'), '<main>new term</main>');
   await writeFile(path.join(source, '_next', 'app.js'), 'new build');
   await writeFile(path.join(old, 'index.html'), '<main>previous release</main>');
+  await writeFile(path.join(old, 'term', 'index.html'), '<main>previous term</main>');
   await writeFile(path.join(old, '_next', 'app.js'), 'previous build');
   const out = path.join(publishRoot, 'out');
   await symlink(path.relative(publishRoot, old), out, 'dir');

@@ -19,3 +19,6 @@ scenarios:
   - { id: CTX-BUS-LOOP-STATUS, module: src/ux-sim/sim-world/fed-org/context-bus.ts }
   - { id: CTX-BUS-FALLBACK, module: src/ux-sim/sim-world/fed-org/context-bus.ts }
   - { id: RELAY-ORIGIN-ID-TAG, module: src/ux-sim/sim-world/fed-org/relay-origin-id.ts }
+  - { id: FED-DECISION-FENCE-AT-CUT, module: src/ux-sim/sim-world/fed-org/decision-fence-at-cut.ts }
+  - { id: FED-EVAL-SCORE, module: src/ux-sim/sim-world/fed-org/fed-eval.ts }
+  - { id: FED-EVAL-MISSING, module: src/ux-sim/sim-world/fed-org/fed-eval.ts }

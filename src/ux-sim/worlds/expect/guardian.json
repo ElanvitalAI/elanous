@@ -165,6 +165,51 @@
       "expect": "green",
       "greenSince": "2026-12-01 RES-LOOP-STABLE (this PR)",
       "reason": "empty input produces clean no-op and large input (12 hosts, 40 tasks, 6 VMs) caps active VMs at max_concurrent_vms, enrolls only passing hosts, and routes within capacity with 0 policy violations"
+    },
+    "guardian/VM-ROSTER-OWNERLESS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CLOUD-VM-ROSTER (this PR)",
+      "reason": "running VM with no lease and no work waits until ownerless_min, then is stopped through the fake actuator with one GUARDIAN incident; the protected VM is never probed or stopped"
+    },
+    "guardian/VM-ROSTER-LEASE-EXPIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CLOUD-VM-ROSTER (this PR)",
+      "reason": "a lease whose endsAt passed stops the VM on the first tick; the protected VM is never probed or stopped"
+    },
+    "guardian/VM-ROSTER-IDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CLOUD-VM-ROSTER (this PR)",
+      "reason": "leased VM with 0 work signal waits until idle_min, then is stopped; a keep: lease with a future endsAt is never stopped"
+    },
+    "guardian/VM-ROSTER-OWNERLESS-BUSY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CLOUD-VM-ROSTER (this PR)",
+      "reason": "no lease but a work signal = one warn incident and 0 stops; «클라우드 오늘 $N (VM별)» line written"
+    },
+    "guardian/GRD-TRAFFIC-HOST-LIVENESS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RELEASE-TRAFFIC-HOST-LIVENESS (this PR)",
+      "reason": "release-traffic reserve reads guardian host liveness facts: offline paid absorb host gets 0 slots, local fallback absorbs first in retryHosts order, recovery restores candidate and fallback baseline (5 seeds · legacy+graph)"
+    },
+    "guardian/GUARDIAN-STABLE-24H": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GUARDIAN-STABLE (this PR)",
+      "reason": "24h virtual clock real guardian pulse measures all 7 KPI rows with 0 unknown, audits 7/7 CODE-BODY-TO-KIND shared sub kinds, and enforces execution permission verdicts"
+    },
+    "guardian/GUARDIAN-STABLE-6FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GUARDIAN-STABLE (this PR)",
+      "reason": "all 6 resource faults (host, disk, network, credential-expiry, quota, cost) each produce 1 repair or hand-raise escalation with 0 auto paid-VM launches"
+    },
+    "guardian/GUARDIAN-STABLE-FAILURE-PATHS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GUARDIAN-STABLE (this PR)",
+      "reason": "all 4 mandatory failure paths (read-fail, write-fail, concurrent faults, mid-run restart) plus empty/large edge inputs record deterministic fail-closed outcomes"
+    },
+    "guardian/GRD-HAND-SLA-ENV": {
+      "expect": "green",
+      "greenSince": "2026-12-01 GUARDIAN-HAND-SLA-ENV (this PR)",
+      "reason": "synthetic 3 env reasons (TOOL_DENIED, PROVIDER_ERROR, APPROVAL_PENDING) and #199671/#199748 shapes close directly from guardian facts or hand off to TC via hand-routes.yaml loopHands within 10 min with 0 OP beacon cards on both legacy and graph engines"
     }
   }
 }

@@ -16,7 +16,7 @@
 //          mid-review crash/restart reclaims stale holder and converges all readers to one state.
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { acceptReviewModel } from '../resource-facts/index.js';
+import { acceptReviewRecord } from '../resource-facts/index.js';
 import { appendStage, loadStagePolicy, parseStagePolicy, pathOf, requestId, stageLedgerPath, type StageOutcome, type StagePolicyBase, type StageRow } from './index.js';
 
 export const REVIEW_STAGE = 'review';
@@ -257,6 +257,11 @@ export interface ReviewStageEntry {
   readonly failureReason: string | null;
   readonly consumedBy: readonly ReviewConsumer[];
   readonly consumedAt: Readonly<Partial<Record<ReviewConsumer, string>>>;
+  /** JUD-KINGDOM-LOOP-TAKEOVER: what the request asked for (`security-4` = a security-only judgment the judge butler requested for a
+   *  landed head) · who asked · the cell it judges — kept across the later transitions. null = an ordinary review. */
+  readonly scope?: string | null;
+  readonly requestedBy?: string | null;
+  readonly cell?: string | null;
 }
 
 export interface ReviewLedgerProjection {
@@ -328,6 +333,9 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
       failureReason: state === 'result' ? strOrNull(meta.failureReason) : prev?.failureReason ?? null,
       consumedBy: [...prevConsumed].sort(),
       consumedAt,
+      scope: strOrNull(meta.scope) ?? prev?.scope ?? null,
+      requestedBy: state === 'requested' && strOrNull(meta.scope) ? strOrNull(row.actor) : prev?.requestedBy ?? (state === 'requested' ? strOrNull(row.actor) : null),
+      cell: strOrNull(meta.cell) ?? prev?.cell ?? null,
     };
     entries.set(subject, next);
   }
@@ -396,7 +404,11 @@ function appendTransition(
         if (isEntryActive(cur, now.getTime(), io.policy.slot.staleMin, io.pidAlive)) {
           return { ok: true, id: cur.ledgerId, entry: cur, deduped: true };
         }
-      } else {
+      } else if (!(input.meta.scope && cur.scope !== input.meta.scope && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))) {
+        // JUD-KINGDOM-LOOP-TAKEOVER: a scoped (security-4) request on a head that is still only requested, or whose last result reviewed
+        // nothing (failed · overload), and carries no scope records the scope — the review loop's judge waits then pick it up even after
+        // the land graph stopped listing it (landed). Everything else stays idempotent (an active run keeps running · a reviewed result
+        // is read by the judge as is).
         return { ok: true, id: cur.ledgerId, entry: cur, deduped: true };
       }
     }
@@ -429,7 +441,9 @@ function appendTransition(
 
 export function requestReview(
   io: ReviewIo,
-  input: { pr: number; head: string; actor: string; via: ReviewVia; reason?: string },
+  input: { pr: number; head: string; actor: string; via: ReviewVia; reason?: string;
+    /** JUD-KINGDOM-LOOP-TAKEOVER: `security-4` = a security-only judgment (the judge butler · a landed head) · `cell` = the cell it judges. */
+    scope?: string; cell?: string },
   now: Date = new Date(),
 ): ReviewTransitionResult {
   return appendTransition(io, {
@@ -440,7 +454,7 @@ export function requestReview(
     via: input.via,
     reason: input.reason ?? 'review-required',
     phase: 'request',
-    meta: {},
+    meta: { ...(input.scope ? { scope: input.scope } : {}), ...(input.cell ? { cell: input.cell } : {}) },
   }, now);
 }
 
@@ -688,8 +702,7 @@ export function readLandReview(proj: ReviewLedgerProjection, pr: number, head: s
   const entry = proj.entries.get(reviewSubject(pr, head));
   if (!entry || !entry.reviewed || !entry.verdict) return null;
   if (entry.state !== 'result' && entry.state !== 'consumed') return null;
-  const model = entry.model ?? entry.reviewer ?? '';
-  if (!acceptReviewModel(model).ok) return null;
+  if (!acceptReviewRecord({ respondedModel: entry.model, model: entry.reviewer }).ok) return null;
   if (entry.securityFindings.length === 0 && entry.disposition === 'clear' && !['pass', 'warn'].includes(entry.verdict.toLowerCase())) {
     return { verdict: 'warn', securityFindings: [] };
   }

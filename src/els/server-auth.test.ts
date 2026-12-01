@@ -45,7 +45,8 @@ describe('PaneRegistry.registerOwner + classify — owner 등록 절차', () => 
     const owner = registry.registerOwner();
     const env = registry.registerSpawn({ ELANOUS_ELS_PANE: 'p-op', ELANOUS_ELS_WS: 'w' }, '/tmp', OP_PARENT);
     registry.registerSeat('OP');
-    expect(authorizeRequest(registry.classify({ token: env[PANE_ENV] }), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(false);
+    // TRUST-RELAX (대표 12-01 11:2x): the server-minted OP pane registers the OP seat without a runtime claim.
+    expect(authorizeRequest(registry.classify({ token: env[PANE_ENV] }), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(true);
     expect(authorizeRequest(registry.classify({ token: owner.token }), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(true);
   });
 
@@ -54,16 +55,18 @@ describe('PaneRegistry.registerOwner + classify — owner 등록 절차', () => 
     const owner = registry.registerOwner();
     const env = registry.registerSpawn({ ELANOUS_ELS_PANE: 'server-owner', ELANOUS_ELS_WS: 'w' }, '/tmp', OP_PARENT);
     registry.registerSeat('OP');
-    expect(authorizeRequest(registry.classify({ token: env[PANE_ENV] }), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(false);
+    // TRUST-RELAX (대표 12-01 11:2x): the server-minted OP pane registers the OP seat without a runtime claim.
+    expect(authorizeRequest(registry.classify({ token: env[PANE_ENV] }), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(true);
     expect(authorizeRequest(registry.classify({ token: owner.token }), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(true);
   });
-  test('seat-set 은 hand·outsider 에게 거부', () => {
+  test('seat-set 은 hand 에게 거부 · 같은 uid 로컬 운영자(outsider)는 OP 등록 허용(TRUST-RELAX 12-01)', () => {
     const registry = new PaneRegistry();
     const handEnv = registry.registerSpawn({ ELANOUS_ELS_PANE: 'p-hand', ELANOUS_ELS_WS: 'w-hand' }, '/Users/x/elanous-hq/seats/HAND-MCP', HAND_PARENT);
     const hand = registry.classify({ token: handEnv[PANE_ENV] });
     expect(hand.kind).toBe('hand');
     expect(authorizeRequest(hand, { op: 'seat-set', seat: 'OP' }, 'w-hand', undefined).allow).toBe(false);
-    expect(authorizeRequest(registry.classify(undefined), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(false);
+    expect(authorizeRequest(registry.classify(undefined), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(true);
+    expect(authorizeRequest(registry.classify(undefined), { op: 'seat-set', seat: 'TC' }, undefined, undefined).allow).toBe(false);
     expect(isMutating({ op: 'seat-set', seat: 'OP' })).toBe(true);
   });
 });

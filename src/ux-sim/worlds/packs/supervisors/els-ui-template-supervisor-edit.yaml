@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELS-UI-TEMPLATE-SUPERVISOR-EDIT, module: src/ux-sim/sim-world/supervisors/els-ui-template-supervisor-edit.ts }

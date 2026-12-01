@@ -12,8 +12,8 @@ import { routeResearchOutput } from '../research/output-router.js';
 import { GROUNDING_UNAVAILABLE, needsGroundingFirst } from './grounding-first.js';
 import { researchTurnForGrounding } from '../auto-research/research-turn.js';
 import {
-  decideResearchRoute, extractStreamedRouteFields, obviousLocalCommand, parseResearchRouteFields,
-  RESEARCH_ROUTE_EVENTS, type ResearchRouteFields,
+  decideResearchRoute, extractStreamedRouteFields, isUncertainRouteSkip, obviousLocalCommand, parseResearchRouteFields,
+  RESEARCH_ROUTE_EVENTS, ROUTE_DECIDED_CATEGORY, ROUTE_DECIDED_EVENT, UNCERTAIN_ROUTE_CITATION_HINT, type ResearchRouteFields,
 } from './research-route.js';
 
 const webSearch: LLMToolSpec = { name: 'WebSearch', description: 'Search the web', parameters: { type: 'object', properties: {} } };
@@ -53,7 +53,9 @@ beforeEach(() => {
       warmPreloaded: [], injected: false, deferredNames: [], unhydratableNames: [], unhydratableCount: 0 },
   } as unknown as ReturnType<typeof deferred.applyDeferredTools>));
   spyOn(debug, 'log').mockImplementation(((category: string, event: string, data?: unknown) => {
-    if (category === 'research' || (category === 'research.turn'
+    if (category === 'research'
+      || (category === ROUTE_DECIDED_CATEGORY && event === ROUTE_DECIDED_EVENT)
+      || (category === 'research.turn'
       && (event === 'original-question-search-started' || event === 'external-search-gated'))) {
       events.push({ category, event, data: (data ?? {}) as Record<string, unknown> });
     }
@@ -676,4 +678,83 @@ test.todo('CROWN demo questions × duplicate route on the core turn (fast path):
     expect(turn.queries).toEqual([]);
     expect(routeEvents()).not.toContainEqual(expect.objectContaining({ route: 'entered', by: 'structured' }));
   }
+});
+
+// ── RESEARCH-ROUTE-STABLE-FACT: structured verdict for stable facts vs timely facts, route.decided logs, uncertain hint ──
+const routeDecidedEvents = () => events.filter(entry => entry.category === ROUTE_DECIDED_CATEGORY && entry.event === ROUTE_DECIDED_EVENT).map(entry => entry.data);
+
+test('RESEARCH-ROUTE-STABLE-FACT: «조선의 왕 리스트 알려줘» skips to ordinary turn with route.decided fields; «오늘 삼성전자 주가» enters research', async () => {
+  const STABLE_FACT: ResearchRouteFields = {
+    needsFreshFacts: false,
+    needsCitations: false,
+    localOnly: false,
+    answerableWithoutWeb: true,
+    reason: 'stable historical list',
+  };
+  const TIMELY_STOCK: ResearchRouteFields = {
+    needsFreshFacts: true,
+    needsCitations: true,
+    localOnly: false,
+    answerableWithoutWeb: false,
+    reason: 'today stock price',
+  };
+
+  let ordinaryMessages: Array<{ role: string; content: unknown }> = [];
+  spyOn(llm, 'streamLLMWithTools').mockImplementation(async (messages) => {
+    ordinaryMessages = messages as typeof ordinaryMessages;
+    return '태조·정종·태종…순종까지 27대입니다.';
+  });
+
+  // 1) Stable historical fact → ordinary turn, 0 external searches, no uncertain-route hint, route.decided logged with fields
+  events = [];
+  const stableTurn = realLadderTurn('조선의 왕 리스트 알려줘', async () => validPlan(STABLE_FACT));
+  const stableRes = await stableTurn.run;
+  expect(stableRes.finalText).toBe('태조·정종·태종…순종까지 27대입니다.');
+  expect(stableTurn.queries).toEqual([]);
+  expect(ordinaryMessages.some(m => m.role === 'system' && m.content === UNCERTAIN_ROUTE_CITATION_HINT)).toBe(false);
+  expect(routeDecidedEvents()).toEqual([expect.objectContaining({
+    decision: 'skipped',
+    by: 'structured',
+    reason: 'answerable-without-web',
+    fields: { needsFreshFacts: false, needsCitations: false, localOnly: false, answerableWithoutWeb: true },
+  })]);
+
+  // 2) Timely stock price → research entered with route.decided fields
+  events = [];
+  spyOn(llm, 'streamLLMWithTools').mockResolvedValue(`오늘 삼성전자 주가 근거 ${evidence.sourceUrls[0]}`);
+  const stockTurn = routedTurn('오늘 삼성전자 주가', TIMELY_STOCK);
+  const stockRes = await stockTurn.run;
+  expect(stockTurn.researchCalls()).toBe(1);
+  expect(stockRes.finalText).toContain(evidence.sourceUrls[0]);
+  expect(routeDecidedEvents()).toEqual([expect.objectContaining({
+    decision: 'entered',
+    by: 'structured',
+    reason: 'fresh-facts',
+    fields: { needsFreshFacts: true, needsCitations: true, localOnly: false, answerableWithoutWeb: false },
+  })]);
+});
+
+test('RESEARCH-ROUTE-STABLE-FACT: uncertain fallback skip re-enters ordinary turn with «출처 붙여 확인» suggestion hint and 0 external search', async () => {
+  expect(isUncertainRouteSkip({ decision: 'skipped', by: 'fallback', reason: 'plan-failed' })).toBe(true);
+  expect(isUncertainRouteSkip({ decision: 'skipped', by: 'structured', reason: 'not-local' })).toBe(true);
+  expect(isUncertainRouteSkip({ decision: 'skipped', by: 'structured', reason: 'answerable-without-web' })).toBe(false);
+  expect(isUncertainRouteSkip({ decision: 'skipped', by: 'structured', reason: 'local-only' })).toBe(false);
+  expect(isUncertainRouteSkip({ decision: 'entered', by: 'structured', reason: 'fresh-facts' })).toBe(false);
+
+  let seenMessages: Array<{ role: string; content: unknown }> = [];
+  spyOn(llm, 'streamLLMWithTools').mockImplementation(async (messages) => {
+    seenMessages = messages as typeof seenMessages;
+    return '일반 답변입니다. 필요하시면 출처 붙여 확인해 드릴까요?';
+  });
+  events = [];
+  const turn = realLadderTurn('조선의 왕 리스트 알려줘', async () => 'not json');
+  const result = await turn.run;
+  expect(turn.queries).toEqual([]);
+  expect(result.finalText).toContain('출처 붙여 확인');
+  expect(seenMessages.some(m => m.role === 'system' && m.content === UNCERTAIN_ROUTE_CITATION_HINT)).toBe(true);
+  expect(routeDecidedEvents()).toEqual([expect.objectContaining({
+    decision: 'skipped',
+    by: 'fallback',
+    reason: 'plan-failed',
+  })]);
 });

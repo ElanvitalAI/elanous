@@ -11,6 +11,12 @@
 //                    the same slot writes nothing.
 //   QA-RETRO-QUIET — 2 questions, both answered by the table → a page with 0 proposals · the card still goes (one per window) ·
 //                    no BRD mail · no KPI breach line.
+//   QA-RETRO-APPLY (E4 · QA-RETRO-APPLY) — 처방 → 규칙 적용 → 다음 창 꼴 감소: 05–09 four `block:decision:-` blocks on OP answered by OP
+//                    with table rule A-release → the 09 tick promotes it (ledger row ⊕ the steward override file) → the REAL steward
+//                    policy reader (readStewardMailPolicy on that override) ⊕ decideBlockAnswer now answers 09–13's four blocks (built-in
+//                    alone waits) → the 13 page «승격 효과» = 사람 답 4 → 사람 앞 0 · `eln qa revoke` empties the override → the table waits again.
+//   QA-RETRO-OP-DUE — the daily delivers 2 agenda items to OP as kind decision · OP records one (qa-agenda ref) · 8h later ONE OP KPI
+//                    signal to CLAUDE-OP for the other · the next retro sends nothing more.
 //   QA-RETRO-DAILY — the 21:00 tick: the day's six 4h pages ⊕ the stacked agenda → ONE daily page 20261130-daily.md with the
 //                    same agenda item counted once (×2) ⊕ ONE daily card → OP ⊕ that window's 4h page.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -21,6 +27,11 @@ import { GRAPH_BODY_TICK, readGraphBody } from '../../../loop-agent/v3/graph-bod
 import { createQaRetroBody, type QaRetroDeps } from '../../../loop-agent/v3/qa-retro-kind.js';
 import { blockRows, buildLedger, handRows, judgeRows, type BlockInput, type HandInput, type JudgeCaseInput, type QaLedger, type SubjectRules } from '../../../kit/qa-ledger/ledger.js';
 import { readQaRetroPolicy } from '../../../kit/qa-ledger/policy.js';
+import type { TableRule } from '../../../kit/qa-ledger/apply.js';
+import { runQaRevokeCli } from '../../../kit/qa-ledger/qa-cli.js';
+import { PROMOTED_RULES_KEY, readStewardMailPolicy } from '../../../kit/mail-route/steward-mail.js';
+import { decideBlockAnswer } from '../../../kit/mail-route/block-answer.js';
+import { stringify as toYaml } from 'yaml';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 const MIN = 60_000; // not-policy: unit conversion (the scenario clock unit)
@@ -36,7 +47,7 @@ function seeded(seed: number): () => number {
 const local = (h: number, m = 0, day = 30) => new Date(2026, 10, day, h, m, 0, 0).getTime();
 
 interface SimSources { hands: HandInput[]; blocks: BlockInput[]; answers: Array<{ at: string; version: string; cell: string; blockAt: string; by: string; pattern: string; action: string; auto: boolean; source: string }>; judge: JudgeCaseInput[] }
-interface World { src: SimSources; lands: number; posts: Array<{ key: string; to: string; body: string }>; lint: string[] }
+interface World { src: SimSources; lands: number; posts: Array<{ key: string; to: string; body: string; kind?: string }>; lint: string[]; cells?: string[]; overlay?: string; decided?: Set<string> }
 
 const RULES: SubjectRules = { cos: ['COS', 'STEWARD-MAIL'], docPrefixes: ['DOC'], machines: new Set(['JUDGE-BUTLER', 'LAND-GRAPH']) };
 
@@ -58,13 +69,34 @@ function body(state: string, seatState: string, w: World) {
     seatState: () => seatState,
     ledger: (s, u) => ledgerOf(w.src, s, u),
     lands: () => w.lands,
-    post: (key, to, b) => { if (w.posts.some(p => p.key === key)) return null; w.posts.push({ key, to, body: b }); return w.posts.length; },
+    post: (key, to, b, kind) => { if (w.posts.some(p => p.key === key)) return null; w.posts.push({ key, to, body: b, kind }); return w.posts.length; },
     lintCell: c => { w.lint.push(`${c.id}:${c.owner}:${c.doneProof.universe}`); return []; },
     prose: async () => null,
+    blockTable: () => { const b = readStewardMailPolicy({ override: w.overlay ?? join(state, 'no-override.yaml') }).blockAnswer; return { rules: b.rules.map(x => ({ pattern: x.pattern, when: { ...x.when } as Record<string, string | boolean>, action: x.action })), answers: Object.keys(b.answers) }; },
+    writePromoted: rules => writeOverlay(w, state, rules),
+    cellExists: id => (w.cells ?? []).includes(id),
+    addCell: c => { (w.cells ??= []).push(c.id); return '0.4.2'; },
+    opDecided: () => w.decided ?? new Set(),
   };
   const b = createQaRetroBody({ stateRoot: state, card: gb.card }, deps);
   const p: AgentPorts = { memory: fileAgentMemory(state, gb.card.id, gb.card.supervisor), post: () => null, beat: () => {} };
   return { gb, tick: (at: number): Promise<TickReport> => tickAgent(gb.card, b, p, new Date(at), { graph: GRAPH_BODY_TICK, ...(gb.card.policies ? { policies: gb.card.policies } : {}) }) };
+}
+
+/** The sim's steward override file (the live door writes <state>/msg/steward-mail.yaml the same way). */
+function writeOverlay(w: World, state: string, rules: readonly TableRule[]): string | null {
+  w.overlay = join(state, 'msg-steward-mail.yaml');
+  writeFileSync(w.overlay, rules.length ? toYaml({ [PROMOTED_RULES_KEY]: { rules } }) : '{}\n');
+  return null;
+}
+
+/** n `block:decision:-` blocks on OP in [h:10, h:50) — answered by OP with the table rule A-release, or open (the steward answers). */
+function decisionBlocks(src: SimSources, h: number, n: number, seed: number, answeredBy: 'OP' | null): void {
+  for (let i = 0; i < n; i++) {
+    const t = local(h, 10 + i * 10); const cell = `DEC-${seed}-${h}-${i}`;
+    src.blocks.push({ op: 'block', at: iso(t), version: '0.4.2', cell, by: `HAND-${1 + ((seed + i) % 9)}`, on: 'OP', kind: 'decision', reason: 'which way?' });
+    if (answeredBy) src.answers.push({ at: iso(t + 5 * MIN), version: '0.4.2', cell, blockAt: iso(t), by: answeredBy, pattern: 'A', action: 'release', auto: false, source: 'work-answer' });
+  }
 }
 
 /** 60 questions in [05:00, 09:00) local: three answered-the-same shapes ⊕ one owner-less shape — sizes vary by seed, total 60. */
@@ -125,6 +157,77 @@ export const simWorldScenarios: SimWorldScenario[] = [
         if (r1.kpi !== 15) return fail('kpi', `seed ${seed}: ${r1.kpi}`);
         if (agenda.length !== 5 || agenda.filter(a => a.kind === 'org').length !== 4) return fail('agenda', `seed ${seed}: ${JSON.stringify(agenda)}`);
         if (r2.acted.length !== 0 || w.posts.length !== 2) return fail('idempotent', `seed ${seed}: ${JSON.stringify(r2.acted)} ${w.posts.length}`);
+        // QA-RETRO-APPLY: ✋ «same answer» = a seat resolved (free answer) → never a table rule; the upstream cell is registered
+        if (!text.includes('**자동 승격 0**') || !text.includes('- 자동 승격 안 함 `hand:DEPENDENCY_WAIT` — 답이 표 규칙이 아니다')) return fail('apply-skip-hand', `seed ${seed}: ${text.split('### 적용')[1]?.slice(0, 500)}`);
+        if ((w.cells ?? []).length !== 1 || !brd[0]!.body.startsWith('[COS · 상류 칸 등록 · 판 0.4.2 · qa-retro 20261130-09]')) return fail('cell-added', `seed ${seed}: ${JSON.stringify(w.cells)} ${brd[0]?.body.split('\n')[0]}`);
+      }
+      return { ok: true };
+    },
+  },
+  {
+    id: 'QA-RETRO-APPLY',
+    title: 'E4 처방 → 규칙 적용 → 다음 창 꼴 감소: 4 block:decision:- answered A-release by OP → the 09 tick promotes it (ledger ⊕ override) → the real steward table answers 09–13 (built-in alone waits) → 13 page «승격 효과» 사람 답 4 → 사람 앞 0 · revoke → waits again',
+    async run(ctx) {
+      for (const seed of seeds(ctx.seed)) {
+        const state = join(ctx.universeRoot, `apply-${seed}`); const seatState = join(state, 'seat-state'); mkdirSync(seatState, { recursive: true });
+        const src: SimSources = { hands: [], blocks: [], answers: [], judge: [] };
+        decisionBlocks(src, 5 + (seed % 3), 4, seed, 'OP');
+        const w: World = { src, lands: 4, posts: [], lint: [] };
+        const b = body(state, seatState, w);
+        await b.tick(local(9, 7));
+        const p9 = readFileSync(join(retroDir(seatState), '20261130-09.md'), 'utf8');
+        const ledger = readFileSync(join(retroDir(seatState), 'applied.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as { op: string; cause: string; rule?: TableRule });
+        if (!p9.includes('**자동 승격 1**') || !p9.includes('- `block:decision:-` → 표 규칙 A-release when {"kind":"decision"} · 같은 규칙 100% · 4회')) return fail('promoted', `seed ${seed}: ${p9.split('### 적용')[1]?.slice(0, 500)}`);
+        if (JSON.stringify(ledger.map(r => [r.op, r.cause])) !== JSON.stringify([['promote', 'block:decision:-']])) return fail('ledger', `seed ${seed}: ${JSON.stringify(ledger)}`);
+        if (!p9.includes('승격된 규칙 1')) return fail('kpi-promoted', `seed ${seed}`);
+        // the steward reads the override through its own reader → the next window's blocks get the table answer
+        const facts = { kind: 'decision', about: '', otherWip: false, ownPr: false, otherWriter: 'none' as const, cellPr: false };
+        const builtinOnly = readStewardMailPolicy({ override: join(state, 'none.yaml') }).blockAnswer;
+        const withOverlay = readStewardMailPolicy({ override: w.overlay! }).blockAnswer;
+        const probe = { version: '0.4.2', cell: 'PROBE', by: 'HAND-1', on: 'OP', at: iso(local(9, 30)), kind: 'decision' };
+        if (decideBlockAnswer(probe, facts, builtinOnly).verdict !== 'wait') return fail('builtin-waits', `seed ${seed}`);
+        decisionBlocks(src, 10, 4, seed, null);
+        for (const blk of src.blocks.filter(x => x.at >= iso(local(9, 0)))) {
+          const d = decideBlockAnswer({ version: blk.version, cell: blk.cell, by: blk.by, on: blk.on, at: blk.at, kind: blk.kind }, facts, withOverlay);
+          if (d.verdict !== 'answer' || d.pattern !== 'A' || d.action !== 'release') return fail('table-answers', `seed ${seed}: ${JSON.stringify(d)}`);
+          src.answers.push({ at: iso(Date.parse(blk.at) + MIN), version: blk.version, cell: blk.cell, blockAt: blk.at, by: 'COS', pattern: d.pattern, action: d.action, auto: true, source: 'steward:mail' });
+        }
+        await b.tick(local(13, 7));
+        const p13 = readFileSync(join(retroDir(seatState), '20261130-13.md'), 'utf8');
+        ctx.recorder.event('sup:qa-retro-apply', { seed, overlay: readFileSync(w.overlay!, 'utf8'), effect: p13.split('**승격 효과**')[1]?.split('\n')[1] });
+        if (!p13.includes('- `block:decision:-` (규칙 A-release · 적용 20261130-09) — 적용 전 창 4건(사람 답 4) → 이번 창 4건(표 답 4 · 사람 앞 0)')) return fail('effect', `seed ${seed}: ${p13.split('### 적용')[1]?.slice(0, 400)}`);
+        if (!p13.includes('**자동 승격 0**')) return fail('no-repromote', `seed ${seed}`);
+        const out: string[] = [];
+        const rc = await runQaRevokeCli('block:decision:-', 'sim: 해제 확인', { log: (l: string) => out.push(l), error: (l: string) => out.push(l) }, { seatState, by: 'OP', writePromoted: rules => writeOverlay(w, state, rules) });
+        if (rc !== 0 || decideBlockAnswer(probe, facts, readStewardMailPolicy({ override: w.overlay! }).blockAnswer).verdict !== 'wait') return fail('revoke', `seed ${seed}: ${rc} ${out.join(' | ')}`);
+      }
+      return { ok: true };
+    },
+  },
+  {
+    id: 'QA-RETRO-OP-DUE',
+    title: 'the daily delivers 2 agenda items to OP (kind decision) · OP records one · 8h later one OP KPI signal to CLAUDE-OP for the other · then nothing more',
+    async run(ctx) {
+      for (const seed of seeds(ctx.seed)) {
+        const state = join(ctx.universeRoot, `due-${seed}`); const seatState = join(state, 'seat-state'); const dir = retroDir(seatState); mkdirSync(dir, { recursive: true });
+        const stack = (h: number, text: string, kind: string, refs: string[]) => JSON.stringify({ at: iso(local(h, 8)), retro: `20261130-${String(h).padStart(2, '0')}`, kind, text, refs });
+        writeFileSync(join(dir, 'agenda.jsonl'), [stack(13, `KPI 기준 밖 — 질문/착지 ${30 + seed} > 15 (목표값 조정 또는 상류 수리)`, 'kpi', []), stack(17, `KPI 기준 밖 — 질문/착지 ${31 + seed} > 15 (목표값 조정 또는 상류 수리)`, 'kpi', []),
+          stack(17, 'hand:DEPENDENCY_WAIT 1차 답 주인 이관(TC 9 → COS 표)', 'org', ['hand:DEPENDENCY_WAIT'])].join('\n') + '\n');
+        const w: World = { src: { hands: [], blocks: [], answers: [], judge: [] }, lands: 3, posts: [], lint: [] };
+        const b = body(state, seatState, w);
+        await b.tick(local(21, 7));
+        const dec = w.posts.find(p => p.key === 'qa-retro:daily:20261130');
+        const refs = [...(dec?.body ?? '').matchAll(/qa-agenda:20261130:[0-9a-f]{8}/gu)].map(m => m[0]);
+        if (!dec || dec.kind !== 'decision' || !dec.body.includes('[COS · OP 결정 대기 · 조직·KPI 하루 회고 20261130] 안건 2') || new Set(refs).size !== 2) return fail('deliver', `seed ${seed}: ${dec?.kind} ${dec?.body}`);
+        w.decided = new Set([refs[0]!]);
+        await b.tick(local(1, 7, 31));                                    // 4h after delivery — not yet past 2 windows
+        if (w.posts.some(p => p.to === 'CLAUDE-OP')) return fail('too-early', `seed ${seed}`);
+        await b.tick(local(5, 7, 31));                                    // 8h after delivery
+        const sig = w.posts.filter(p => p.to === 'CLAUDE-OP');
+        if (sig.length !== 1 || sig[0]!.key !== 'qa-retro:op-overdue:20261201-05' || !sig[0]!.body.includes(`안건 1건이 배달 뒤 8시간 넘게 결정 기록 없음 — ${refs[1]}`)) return fail('signal', `seed ${seed}: ${JSON.stringify(sig)}`);
+        await b.tick(local(9, 7, 31));
+        ctx.recorder.event('sup:qa-retro-op-due', { seed, posts: w.posts.map(p => `${p.to}:${p.key}:${p.kind}`) });
+        if (w.posts.filter(p => p.to === 'CLAUDE-OP').length !== 1) return fail('dedupe', `seed ${seed}: ${JSON.stringify(w.posts.map(p => p.key))}`);
       }
       return { ok: true };
     },

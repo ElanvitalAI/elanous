@@ -23,6 +23,7 @@ export interface GraphMemoryItem {
   memberId: string; universe: GraphMemoryIdentity['universe']; graphId: string; runId: string; nodeId: string;
   sourceRunId: string; sourceNodeId: string; reason: string; provenance: GraphMemoryIdentity['provenance'];
   createdAt: string; expiresAt: string;
+  seatKey?: string;
 }
 const SCOPES = ['instance', 'template', 'global'] as const;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -124,6 +125,30 @@ export class GraphMemoryStore {
       .sort((a, b) => SCOPES.indexOf(a.item.scope) - SCOPES.indexOf(b.item.scope) || b.rank - a.rank)
       .slice(0, 10).map(row => row.item);
   }
+  listVisible(input: {
+    identity: GraphMemoryIdentity;
+    graphId: string;
+    runId: string;
+    scopes: readonly GraphMemoryScope[];
+    seatKey?: string;
+    templateGraphId?: string;
+    now?: Date;
+  }): GraphMemoryItem[] {
+    assertGraphMemoryIdentity(input.identity);
+    const templateGraphId = input.templateGraphId ?? input.graphId;
+    if (!ID.test(input.graphId) || !ID.test(templateGraphId) || !ID.test(input.runId) || !input.scopes.length ||
+      input.scopes.some(scope => !SCOPES.includes(scope))) throw new Error('invalid graph memory read');
+    const now = (input.now ?? new Date()).toISOString();
+    const rows = (this.db.query(`SELECT payload FROM items WHERE member_id = ? AND universe = ? AND expires_at > ?
+      AND (scope = 'global'
+        OR (scope = 'template' AND graph_id = ?)
+        OR (scope = 'instance' AND graph_id = ? AND run_id = ?))`)
+      .all(input.identity.memberId, input.identity.universe, now, templateGraphId, input.graphId, input.runId) as { payload: string }[])
+      .map(row => JSON.parse(row.payload) as GraphMemoryItem)
+      .filter(item => item.provenance === input.identity.provenance && input.scopes.includes(item.scope))
+      .filter(item => item.scope !== 'instance' || (item.seatKey ?? undefined) === (input.seatKey ?? undefined));
+    return rows.sort((a, b) => SCOPES.indexOf(a.scope) - SCOPES.indexOf(b.scope) || a.createdAt.localeCompare(b.createdAt));
+  }
   getInstance(input: { identity: GraphMemoryIdentity; graphId: string; runId: string; id: string; now?: Date }): GraphMemoryItem | undefined {
     assertGraphMemoryIdentity(input.identity);
     if (![input.graphId, input.runId, input.id].every(value => ID.test(value))) throw new Error('invalid graph memory item lookup');
@@ -131,30 +156,41 @@ export class GraphMemoryStore {
       .find(item => item.scope === 'instance' && item.runId === input.runId && item.id === input.id);
   }
   write(input: { identity: GraphMemoryIdentity; graphId: string; runId: string; nodeId: string;
-    key: string; text: string; tags?: string[]; now?: Date }): GraphMemoryItem {
+    key: string; text: string; tags?: string[]; ttlMs?: number; seatKey?: string; now?: Date }): GraphMemoryItem {
     assertGraphMemoryIdentity(input.identity);
     const scope = 'instance';
     if (![input.graphId, input.runId, input.nodeId, input.key].every(value => ID.test(value)) ||
+      (input.seatKey !== undefined && !ID.test(input.seatKey)) ||
+      (input.ttlMs !== undefined && (!Number.isFinite(input.ttlMs) || input.ttlMs <= 0)) ||
       !input.text.trim() || SENSITIVE.test(input.text) || SENSITIVE.test(input.key) ||
       input.tags?.some(tag => typeof tag !== 'string' || !ID.test(tag) || SENSITIVE.test(tag))) throw new Error('invalid or sensitive graph memory value');
+    if (Buffer.byteLength(input.text, 'utf8') > MAX_BYTES) throw new Error('graph memory capacity exceeded');
     const now = input.now ?? new Date();
-    const item: GraphMemoryItem = { id: itemId([input.identity.memberId, input.identity.universe, input.identity.provenance, input.graphId,
-      input.runId, input.nodeId, input.key, input.text]), scope, key: input.key, text: input.text,
+    const ttlMs = input.ttlMs ?? TTL_MS[scope];
+    const idParts = [input.identity.memberId, input.identity.universe, input.identity.provenance, input.graphId,
+      input.runId, input.nodeId, input.key, input.text, ...(input.seatKey ? [input.seatKey] : [])];
+    const item: GraphMemoryItem = { id: itemId(idParts), scope, key: input.key, text: input.text,
       tags: input.tags ?? [], memberId: input.identity.memberId, universe: input.identity.universe,
       graphId: input.graphId, runId: input.runId, nodeId: input.nodeId,
       sourceRunId: input.runId, sourceNodeId: input.nodeId, reason: 'original', provenance: input.identity.provenance,
-      createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + TTL_MS[scope]).toISOString() };
+      createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
+      ...(input.seatKey ? { seatKey: input.seatKey } : {}) };
     return this.insert(item);
   }
   promote(input: { identity: GraphMemoryIdentity; graphId: string; runId: string; nodeId: string; sourceId: string;
-    to: 'template' | 'global'; reason: string; validated: boolean; approved?: boolean; now?: Date }): GraphMemoryItem {
+    to: 'template' | 'global'; reason: string; validated: boolean; approved?: boolean; targetGraphId?: string; seatKey?: string; now?: Date }): GraphMemoryItem {
     assertGraphMemoryIdentity(input.identity);
+    if (input.targetGraphId !== undefined && !ID.test(input.targetGraphId)) throw new Error('graph memory promotion denied');
     if (!input.validated || !input.reason.trim() || SENSITIVE.test(input.reason) || (input.to === 'global' && !input.approved) ||
       (input.identity.provenance !== 'real' && input.identity.universe === 'prod')) throw new Error('graph memory promotion denied');
     const now = input.now ?? new Date();
-    const source = this.visible(input.identity, input.graphId, input.runId, now.toISOString()).find(item => item.id === input.sourceId);
+    const source = this.visible(input.identity, input.graphId, input.runId, now.toISOString())
+      .find(item => item.id === input.sourceId && (item.seatKey ?? undefined) === (input.seatKey ?? undefined));
     if (!source || source.scope !== 'instance' || source.runId !== input.runId) throw new Error('graph memory source not visible');
-    const item: GraphMemoryItem = { ...source, id: itemId([source.id, input.to, input.nodeId, input.reason]), scope: input.to, nodeId: input.nodeId,
+    const targetGraphId = input.to === 'template' ? (input.targetGraphId ?? source.graphId) : source.graphId;
+    const item: GraphMemoryItem = { ...source,
+      id: itemId([source.id, input.to, targetGraphId, input.nodeId, input.reason]),
+      scope: input.to, graphId: targetGraphId, nodeId: input.nodeId,
       reason: input.reason, createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + TTL_MS[input.to]).toISOString() };
     return this.insert(item);
   }

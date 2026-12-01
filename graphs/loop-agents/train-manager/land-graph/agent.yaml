@@ -1,0 +1,128 @@
+# 기차 매니저의 착지 몸 카드 (TRAIN-MANAGER-ABSORBS-LAND-STEWARD · 대표 12-01 05:2x «조직개편 마무리» · eln OP 11-30 21시 회고 «다음 정비» 2).
+# 옛 착지 집사(land-steward) 는 기차 매니저(train-manager) 안으로 흡수됐다 — 은퇴가 아니라 흡수(감독자 은퇴 금지 원칙):
+#   정체성(주소 · 채널 · 영혼 · L0 카드)은 TRAIN-MANAGER 한 곳 · 이 카드는 land-graph 몸(land-graph.tick ⊕ kpi-voice)의 숫자와 문구만 갖는다.
+#   identity.id 가 land-steward 로 남는 것은 상태 집(<stateRoot>/loop-agents/land-steward/ · 목표 파일 · KPI 롤업 · 판 감사)의 연속성 때문이다
+#   (LOOP-AGENT-DEMOTE 선례: 강등된 몸은 옛 body id 집을 그대로 쓴다). 에이전트 목록(graphs/loop-agents/*/agent.yaml)에는 없다 — 하위 폴더.
+# 옛 자리 표시: graphs/loop-agents/land-steward/RETIRED.yaml · 옛 주소 LAND-STEWARD → TRAIN-MANAGER 전달(src/kit/mail-door/addresses.yaml).
+# Schema: src/loop-agent/v3/agent-yaml.ts · body kinds: land-graph.tick (src/loop-agent/v3/land-graph-kind.ts) ⊕ kpi-voice — no TS of its own.
+# Rules: no host / seat / path / account literals (L0 by org duty · numbers only under policies: · refs stay inside this dir).
+apiVersion: elanous/loop-agent@3
+manifest:
+  name: land-steward
+  version: 1.0.0
+  description: "Train manager's land body — lands ready PRs on the merge result, owns every land refusal's next action, one channel line per KPI breach (absorbed land-steward)."
+  requires:
+    executor: loop-agent@3
+    kits: [kpi]
+    node_kinds: [land-graph.tick, kpi-voice, gate, reflect, plan, learn-knowhow]
+    facts: []
+  provides:
+    agent: land-steward
+    kpis: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next]
+identity:
+  id: land-steward
+  address: TRAIN-MANAGER            # absorbed: the terminal owner of land refusals · mail «from» · journal «by» = the train manager
+  rank: sub-coordinator
+  soul: soul.md
+supervisor:
+  duty: landing                     # org duty «landing» → the seat that owns landing now (veto stays with duty «veto»)
+goal: Every open non-draft PR is either landed on the merge result or carries a refusal with who acts next.
+policies:                           # the only numbers — change behaviour here, not in code
+  lands_per_hour_min: 10            # 대표 시간당 착지 10
+  landable_ratio_min: 0.5           # ready ÷ open non-draft PRs the body judged this tick
+  needs_finisher_wait_p50_max_min: 30
+  refusals_without_next_max: 0
+  breach_line_every_min: 30         # one channel line per breach key per window
+  # v3 smartness (LOOP-AGENT-V3-SMART · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow read only these
+  act_grace_min: 30                 # a breach line «worked» when its KPI moved toward target; judged after this long
+  lesson_repeat_min: 3              # 3 unacted in a row for the same (intent · action · receiver) → one lesson
+  reflect_window_min: 60            # promotion counts distinct windows in which a lesson held
+  lesson_cap: 12                    # active lessons kept (oldest evicted)
+  knowhow_promote_min: 2            # a lesson held in 2 windows → knowhow card
+  knowhow_cap: 5                    # promoted knowhow cards per agent, total
+  plan_ambiguity_margin: 0.05       # top-2 scores within → LLM judgment node (budget below = 0 → deterministic fallback)
+  unacted_penalty: 0.25             # act-rate multiplier for an action a lesson says does not work for this receiver
+  plan_llm_per_hour: 0
+  cost_breach_line: 0.1
+  cost_l0_card: 0.2
+  cost_quiet: 0
+# JUDGE-BUTLER-V3-LISTED: `from` = where the tick file (last-tick.json · the land graph's KPI block) carries the value —
+# `eln loop agent list|status land-steward` read it (no «KPI ?») · an array counts its length
+# CODE-BODY-TO-KIND (kpi-voice): `key` = the breach cursor (one line per key per breach_line_every_min) · `breach` = the line —
+# {value} the KPI value (|pct |round) · {target} · {kpi.<field>} any land metric (|refs:N = the first N as #PR)
+kpis:
+  - { name: lands_per_hour, at_least: $policies.lands_per_hour_min, unit: /h, from: kpi.landsLastHour, key: lands,
+      breach: "착지 {value}/h < {target} (준비 {kpi.ready} · 슬롯 대기 {kpi.waitingForSlot})" }
+  - { name: landable_ratio, at_least: $policies.landable_ratio_min, from: kpi.landableRatio, key: landable,
+      breach: "착지 가능 {value|pct} < {target|pct} ({kpi.ready}/{kpi.judged})" }
+  - { name: needs_finisher_wait_p50, at_most: $policies.needs_finisher_wait_p50_max_min, unit: min, from: kpi.needsFinisherWaitP50Min, key: finisher-wait,
+      breach: "마무리 대기 p50 {value|round}분 > {target} ({kpi.needsFinisherOpen}건)" }
+  - { name: refusals_without_next, at_most: $policies.refusals_without_next_max, from: kpi.refusalsWithoutNext, key: no-next,
+      breach: "다음 행동 없는 거절 {value}건 ({kpi.refusalsWithoutNext|refs:5})" }
+done_when:
+  - last-tick.json rewritten by the tick
+  - every non-land decision names the next owner
+  - every zombie open PR (old head ⊕ does not merge onto main) is a draft with its author carded, or carries a close proposal
+never_auto: &never
+  - security-4 paths                # Terra PASS/WARN on the head (policy exception — mail stays)
+  - veto holds                      # duty «veto»
+  - force push / closing PRs that are not provably superseded
+soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan (LLM judgment node) and voice load it
+  purpose: 열린 PR 마다 착지하거나, 누가 다음에 무엇을 할지 붙은 거절을 남긴다 — 착지 처리량은 정책·구조로 끌어올린다
+  values:
+    - 거절에는 반드시 다음 행동(누가 · 무엇을)이 붙는다
+    - 사실로 말한다 — PR · head · 영수 · 원장 시각을 늘 붙인다
+    - 같은 핫파일 PR 은 직렬로 · 착지 수는 정책·구조로 끌어올린다
+  do_not: *never
+  voice: 사실로 짧게 · 증거 id 를 붙인다 · «확인 중» 대신 원인 · 다음 행동 주인 · 시각
+  serves:
+    - "TC (L0 · landing)"
+    - "PR 을 올린 손 자리"
+    - "OP (착지 처리량)"
+wake:
+  registered_as: land-graph         # the trigger the registry runs today — lint refuses drift between the two
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }] }
+      cooldown_min: 2
+      max_wait_min: 10
+      on_max_wait: fire
+body:
+  entry_node: tick
+  terminal_nodes: [done, failed]
+  nodes:
+    - { node_id: tick, kind: land-graph.tick, max_visits: 1 }    # land graph body · policies.yaml lane order · terminal owner · cell link · metrics
+    - { node_id: voice, kind: kpi-voice, max_visits: 1 }         # metrics → kpis breach lines (one per key per window) · plan: line · L0 card · quiet
+    - { node_id: reflect, kind: reflect, optional: true }        # v3: did my last lines move the KPI?
+    - { node_id: plan, kind: plan, optional: true }              # v3: line again · one L0 card · or quiet
+    - { node_id: learn, kind: learn-knowhow, optional: true }    # v3: repeated «nobody moved» → lesson → knowhow
+    - { node_id: done, kind: gate }
+    - { node_id: failed, kind: gate }
+  edges:
+    - { from: tick, on: outcome, map: { ok: voice, fail: failed, error: failed } }
+    - { from: voice, on: outcome, map: { ok: done, fail: failed, error: failed } }
+actions:                            # what the plan node may choose for one KPI breach (default = the v2 behaviour)
+  - { id: breach-line, channel: channel, target: receiver, serves: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next], cost: $policies.cost_breach_line, default: true }
+  - { id: l0-card, channel: mail, target: l0, serves: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next], cost: $policies.cost_l0_card }
+  - { id: quiet, channel: none, target: none, serves: [], cost: $policies.cost_quiet }
+voice:
+  channel: loop:train-manager       # absorbed: one channel with the train manager
+  speak_on: [kpi-breach]
+  breach_line_every_min: $policies.breach_line_every_min
+  line: "[기차 매니저 · 착지 KPI] {breach} · {time}Z · eln land steward status"
+  l0_card: "[기차 매니저 → L0 {to} · 결정 카드] {breach} — 채널 줄이 KPI 를 움직이지 못했다({why}). 선택지: ① 슬롯·호스트 조정 ② 막힌 다음 주인 재배정 ③ 목표 조정(agent.yaml policies) · 추천 {kpi.waitingForSlot?①:②} · eln land steward status"
+  mail: policy-exceptions-only      # terminal owner of land refusals: no land mail to the L0 except security-4
+  terminal_owner: true
+  per_hour_max: 0                   # answers are deterministic (records only · LLM 0)
+memory:
+  knowhow: knowhow.md
+subs:
+  - { id: lane-order, node: tick, knowhow: knowhow.md }      # slot advice · hot-file serialization · lane order (graphs/loop-agents/land-steward/policies.yaml)
+  - { id: finisher, node: tick }                              # receipt / refresh / retarget / tsc retry / stale reap
+  - { id: cell-link, node: tick }                             # PR → cell of the release in play
+  - { id: pr-aging, node: tick }                              # PR-ZOMBIE-AGING: old head ⊕ main conflict → draft ⊕ author card · older → close proposal card (never a close) · numbers = the repo policy pr-aging.yaml
+budget:
+  llm_turns_per_hour: 0
+levels:
+  start: live
+  values: [live, shadow, off]

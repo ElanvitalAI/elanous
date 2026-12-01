@@ -346,9 +346,15 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
   const proofLine = (id: string, c: HumanProofCheck | null): string => !c ? `human 결정 ${id}: 증명 대상 아님`
     : c.ok ? `human 결정 ${id}: 증명 확인(${c.keyId})` : `human 결정 ${id}: 증명 미확인(reason=${c.reason}${c.keyId ? ` · ${c.keyId}` : ''})`;
   root.command('verify [id]').description('결정 원장 사슬 검증 · 대역 밖 사람 증명 재확인 (id 를 주면 그 결정만 · 사슬 파손·미확인 증명 시 exit 1)')
+    .option('--repair-legacy', '사슬 사이에 끼어든 옛 무사슬(TG 러너) 행을 백업 후 사슬 재연결')
     .option('--json')
-    .action((id: string | undefined, o: { json?: boolean }) => fail(() => {
+    .action((id: string | undefined, o: { repairLegacy?: boolean; json?: boolean }) => fail(() => {
       const led = new DecisionLedger(config);
+      const repair = o.repairLegacy ? led.repairLegacyChain() : undefined;
+      if (repair && !repair.ok) {
+        process.exitCode = 1;
+        return emit({ repair }, o.json, `사슬 복구 거부: ${repair.reason ?? 'unknown'}`);
+      }
       const chain = led.verifyChain();
       const roots = readDecisionTrustRoots(config.stateDir ?? elanousStateRoot());
       const all = led.list({ status: 'all' });
@@ -361,7 +367,8 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
       });
       const unverified = proofs.filter(p => p.proof !== null && !p.proof.ok);
       if (!chain.ok || unverified.length) process.exitCode = 1; // a broken chain fails a single-id check too (Terra r1)
-      return emit({ chain, trustRoots: roots.length, proofs }, o.json,
+      return emit({ ...(repair ? { repair } : {}), chain, trustRoots: roots.length, proofs }, o.json,
+        `${repair ? `사슬 복구(repaired=${repair.repaired} relinked=${repair.relinked}${repair.backupPath ? ` backup=${repair.backupPath}` : ''})\n` : ''}` +
         `사슬 ${chain.ok ? '양호' : '파손'}${chain.problems.length ? ` · ${chain.problems.join(' · ')}` : ''} · 과거(무사슬) 행 ${chain.legacy} · 신뢰 뿌리 ${roots.length}개\n` +
         (proofs.length ? proofs.map(p => proofLine(p.id, p.proof)).join('\n') : 'human 결정 0건'));
     }));

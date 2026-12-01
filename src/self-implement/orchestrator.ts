@@ -123,6 +123,7 @@ import { enqueueControlMemo, readSoftStopRequestStatus, type SoftStopRequestRead
 import { debug, redactSecretText } from '../debug/log.js';
 import { enterJourneyNode, exitJourneyNode, journeyJoinFields, withJourneyNode } from '../self-dev/graph-journey-nodes.js';
 import { classifyGateEnvDeficit, DEFAULT_GATE_ENV_RETRY, GATE_ENV_DEFICIT_HARVESTABLE_MARK, type GateEnvDeficitKind } from './gate-env-retry.js';
+import { driveSiPipeline, resolveSelfImplementEngine, type SelfImplementEngine } from './stages/si-engine.js';
 import { recordFailureEvent } from './heal-intake.js';
 import { classifyReworkCapExhaustion, type ReworkCapHealDecision } from './heal-triage.js';
 import { releasePathHold, releasePathHoldComment, RELEASE_PATH_LABEL } from '../self-dev/release-path-guard.js';
@@ -228,7 +229,7 @@ import type { SupervisionReworkSource } from './supervision-vocabulary.js';
 import { classifyReworkBudgetShadow } from './classify-shadow.js';
 import { createReworkBudgetJudgment, REWORK_BUDGET_JUDGMENT, reworkBudgetEvidenceForObservation, reworkBudgetWorkflow } from './rework-budget-judgment.js';
 import { formatGateFailedId, type PremiseReviewCard, type PremiseReviewInput } from './premise-review.js';
-import { runWorkflowToCompletion } from '../workflow-runtime/executor.js';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../graph-unify/wf-graph-native.js';
 import { mapReworkVerdict, supervisionObservationFields } from './supervision-vocabulary.js';
 import { resolveRunOutcome } from './run-outcome.js';
 import { authorLimitationCountFromGoal, authoredSignalExecution, harvestEvidenceLines, harvestedEvidenceObservation, MAX_HARVESTED_EVIDENCE_CHARS, parseOffDiffEvidence, judgeTddEvidence, receiveObservedTddRed, receiveObservedTddGreen, runTddBaseHeadTest, runTddBaseHeadTestWithMainBase, requiredEvidenceFromGoal, createRequiredEvidenceBudget, coverRequiredEvidence, settleUncoveredEvidence, formatUncoveredEvidenceFeedback, type OffDiffEvidenceParse } from './off-diff-evidence.js';
@@ -2239,6 +2240,8 @@ export interface SelfImplementOptions {
   graphOverlays?: readonly GraphOverlaySpec[];
   /** Validated, run-local graph variant injected at launch; rejected plans never start the pipeline. */
   graphVariantPlan?: import('./graph-variant.js').GraphVariantPlan;
+  /** TA-GRAPH-1124 PR-3: pipeline driver (`'legacy'` default; `'graph'` drives `graphs/self-implement/si-pipeline.yaml`). */
+  engine?: SelfImplementEngine;
   /** Door this run was launched through. Absent means the ledger stamp reads `unknown`. */
   launch?: LaunchStamp;
   /** ★ K run-identity — 이 self-implement 호출의 per-run join anchor. 미지정 시 상속(env)→canonical mint.
@@ -2409,6 +2412,10 @@ export interface SelfImplementResult {
   walk?: readonly { node: string; round: number }[];
   /** Canonical run-identity join key; always present because resolveRunIdentity always mints or inherits one. */
   runId: string;
+  /** TA-GRAPH-1124 PR-3: pipeline driver that executed this run (`'legacy'` | `'graph'`). */
+  engine?: SelfImplementEngine;
+  /** TA-GRAPH-1124 PR-3: `runGraph` run identifier for `si-pipeline` when `engine === 'graph'`. */
+  graphRunId?: string;
   /** Parent-observed goal-plan revision attempt evidence; omitted when no ledger evidence was read. */
   goalPlanRevision?: SelfDevJobResult['goalPlanRevision'];
   ok: boolean;
@@ -4484,6 +4491,8 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
       });
     }
   };
+  const selectedEngine = resolveSelfImplementEngine(opts.engine, getUserConfig().tools.selfImplement.engine);
+  let capturedGraphRunId: string | undefined;
   try {
     let evidenceCoverageSummary: { required: number; covered: number; uncovered: number } | undefined;
     /** ⭐ 「달성 근사값」을 결과에 «한 자리»에서 붙인다 — terminalResult 가 두 자리에서 서므로 각각에 붙이면 누락난다. */
@@ -4544,11 +4553,13 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
       onPrAttributionMismatch: () => { prAttributionMismatch = true; },
     },
       startedAtMs,
+      (id) => { capturedGraphRunId = id; },
     );
     terminalNode = result.node;
     await mergeChildProviderErrors();
+    const resolvedGraphRunId = result.graphRunId ?? capturedGraphRunId;
     const addressedResult = attachAbandonedClassification(
-      attachReviewReflectionOutcome({ ...result, ...providerErrorsForResult(), runId, ...(lastParsedSupervisorReason ? { supervisorReason: lastParsedSupervisorReason } : {}), ...(mergeApprovalReceived ? { mergeApprovalReceived: true } : {}) }),
+      attachReviewReflectionOutcome({ ...result, ...providerErrorsForResult(), runId, engine: result.engine ?? selectedEngine, ...(resolvedGraphRunId ? { graphRunId: resolvedGraphRunId } : {}), ...(lastParsedSupervisorReason ? { supervisorReason: lastParsedSupervisorReason } : {}), ...(mergeApprovalReceived ? { mergeApprovalReceived: true } : {}) }),
       opts.goalFile,
       hasCurrentProviderError(),
       hasCurrentCredentialFailure(),
@@ -4655,6 +4666,8 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
       const harvestable = e.step === 'merge' && await preserveMergeHarvest('step-timeout');
       const result: SelfImplementResult = {
         runId,
+        engine: selectedEngine,
+        ...(capturedGraphRunId ? { graphRunId: capturedGraphRunId } : {}),
         ok: false,
         ...(harvestable ? { harvestable: true } : {}),
         stage: 'timed-out',
@@ -5264,6 +5277,7 @@ async function runSelfImplementInner(
   shardIdentity: RunShardIdentity = { pieceTotal: 1 },
   sink: RunSink, // ⭐ 0b — 옛 위치 인자를 «같은 이름·같은 기본값(undefined 일 때만)·같은 순서»로 푼다 · 맨 이름 호출이라 this 도 옛과 같다
   startedAtMs = Date.now(),
+  onGraphRunId?: (graphRunId: string) => void,
 ): Promise<Omit<SelfImplementResult, 'runId'>> {
   const {
     onNodeEntry = () => {},
@@ -9352,19 +9366,7 @@ async function runSelfImplementInner(
     return 'land';
   };
 
-  iteration: for (let outcome: IterationOutcome = 'rework'; ;) {
-    switch (outcome) {
-      case 'rework': outcome = await reworkStep(); break;
-      case 'implement': outcome = await implementStep(); break;
-      case 'gate': outcome = await gateStep(); break;
-      case 'review': outcome = await reviewStep(); break;
-      case 'land': break iteration;
-      default:
-        if (iterationResult === undefined) throw new Error(`self-implement iteration ended at '${outcome}' without a result`);
-        return iterationResult;
-    }
-  }
-
+  const enterLandPhase = () => {
   if (review && reflectRejectedAudit.length) review.shouldFix = [...review.shouldFix, ...reflectRejectedAudit];
 
   const { decisionSignalPress, decisionSignalPressReason } = resolveDecisionSignalPress(opts.goalFile, wt.path, opts.decisionSignalPressSources);
@@ -10072,17 +10074,29 @@ async function runSelfImplementInner(
     const mergeAttemptSkipReason = mergeSkipReason ?? 'merge-attempt-failed';
     return land('pr-opened', { ok: true, stage: 'pr-opened', node: 'merge', ...resolveRunOutcome({ termination: 'completed' }), ...decisionSignalResult, ...scopeExpansionResult, ...preservedCompletionResult, ...(completionStatus ? { completionStatus } : {}), sessionId, worktreePath: wt.path, branch: wt.branch, gate, ...(review ? { review } : {}), ...reviewedHeadResult, mergeReason: mergeAttemptSkipReason, merged: false, prUrl: pr.url, prNumber: pr.number, ...(m.detail ? { detail: m.detail } : {}) });
   };
-  // ⭐ PR-1 legacy 드라이버 — 옛 직선 흐름과 같은 순서로 Step 을 부른다(main-sync → regate? → open-pr → merge?). 종단 outcome 이면 그 결과를 돌려준다.
-  for (let landOutcome = await mainSyncStep(); ;) {
-    switch (landOutcome) {
-      case 'regate': landOutcome = await regateStep(); break;
-      case 'open-pr': landOutcome = await openPrStep(); break;
-      case 'merge': landOutcome = await mergeStep(); break;
-      default:
-        if (landResult === undefined) throw new Error(`self-implement land step ended at '${landOutcome}' without a result`);
-        return landResult;
-    }
-  }
+  return {
+    mainSyncStep,
+    regateStep,
+    openPrStep,
+    mergeStep,
+    getLandResult: () => landResult,
+  };
+  };
+
+  // ⭐ PR-3 (TA-GRAPH-1124) — `selfImplement.engine` 선택에 따라 legacy 드라이버 또는 `runGraph(si-pipeline)` 드라이버로 8노드를 걷는다.
+  const selectedEngine = resolveSelfImplementEngine(opts.engine, selfImplementConfig.engine);
+  return driveSiPipeline({
+    engine: selectedEngine,
+    runId,
+    hasMainSync: () => Boolean(s.mergeMain && s.commitWork),
+    reworkStep,
+    implementStep,
+    gateStep,
+    reviewStep,
+    enterLandPhase,
+    getIterationResult: () => iterationResult,
+    ...(onGraphRunId ? { onGraphRunId } : {}),
+  });
 }
 
 /** PR-1 (TA-GRAPH-1124) — 착지 Step 의 outcome = 다음 Step 이름 ⊕ 종단 stage(`pipeline-shape.ts` TERMINAL_STAGES_BY_NODE 의 값). */

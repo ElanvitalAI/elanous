@@ -24,10 +24,10 @@ import {
   discoverWorkflows,
   findWorkflow,
   parseWorkflowYaml,
-  runWorkflow,
   type WorkflowDeps,
   type ValidationWarning,
 } from '../workflow-runtime/index.js';
+import { runWorkflowViaGraph as runWorkflow } from '../graph-unify/wf-graph-native.js';
 import { buildRunCft, buildRunSkill } from '../workflow-runtime/deps-bridge.js';
 import * as ui from '../ui.js';
 

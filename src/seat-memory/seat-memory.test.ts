@@ -35,7 +35,12 @@ const fakeKey = (): string => ['sk', '-', 'Z'.repeat(8), '9'.repeat(12)].join(''
 describe('crown turn recall validity', () => {
   test('expiry is exclusive; supersession is independent of query and retains old files', () => {
     const dir = temp('validity');
-    const card = (name: string, expiry: string, body: string) => saveSeatMemory({ name, description: `MK 만료 ${expiry}`, type: 'feedback', body }, dir, 'OP');
+    const card = (name: string, expiry: string, body: string) => saveSeatMemory(
+      { name, description: `MK 만료 ${expiry}`, type: 'feedback', body },
+      dir,
+      'OP',
+      { origin: 'test.crown-validity', meta: { kind: '교정', scope: 'seat', sourceEventId: `decision:${name}`, reason: 'test directive' } },
+    );
     const past = new Date(Date.now() - 60_000).toISOString();
     const future = new Date(Date.now() + 60_000).toISOString();
     card('crown-old', future, 'MK docs old');

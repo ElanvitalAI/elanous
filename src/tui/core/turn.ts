@@ -3,6 +3,7 @@ import type { AgentDisplayEvent } from './agents.js';
 import type { MessageBlock } from '../../conv-substrate/message-block.js';
 import { NextTuiAuthError, type NextTuiAuthFailureKind } from '../../tui-client/next-auth-preflight.js';
 import type { PlanWire } from '../../code-edit/plan-wire.js';
+import type { ProcessWaitState } from '../input/process-wait-wire.js';
 export interface NextTuiTurnInput {
   readonly sessionId: string;
   readonly text: string;
@@ -14,6 +15,8 @@ export interface NextTuiTurnResult {
   readonly goalStopReason?: string;
   /** The plan state at turn end — the structured outcome the end-of-turn gate reads. */
   readonly planOutcome?: PlanWire;
+  /** Structured external runtime process-wait state (AUTO-CONTINUE-SKIP-PROCESS-WAIT). */
+  readonly processWait?: ProcessWaitState;
 }
 
 export interface NextTuiTurnOutcome {
@@ -21,6 +24,7 @@ export interface NextTuiTurnOutcome {
   readonly goalComplete: boolean;
   readonly goalStopReason?: string;
   readonly planOutcome?: PlanWire;
+  readonly processWait?: ProcessWaitState;
   readonly compacted: boolean;
   readonly compactNote?: string;
   readonly error?: string;
@@ -165,11 +169,13 @@ export function startNextTuiTurn(input: Omit<NextTuiTurnInput, 'signal'>, deps: 
     }
     settled = true;
     clearRenderTimer();
+    const outcomeKind = controller.signal.aborted ? 'cancelled' : error ? 'failed' : 'completed';
     const outcome: NextTuiTurnOutcome = {
-      kind: controller.signal.aborted ? 'cancelled' : error ? 'failed' : 'completed',
+      kind: outcomeKind,
       goalComplete: result?.goalComplete === true,
       ...(result?.goalStopReason ? { goalStopReason: result.goalStopReason } : {}),
       ...(result?.planOutcome ? { planOutcome: result.planOutcome } : {}),
+      ...(outcomeKind === 'completed' && result?.processWait ? { processWait: result.processWait } : {}),
       compacted,
       ...(compactNote ? { compactNote } : {}),
       ...(error ? { error } : {}),

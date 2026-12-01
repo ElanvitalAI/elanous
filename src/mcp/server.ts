@@ -32,6 +32,13 @@ import { normalizeRunId } from '../harness/harness-space.js';
 
 import type { JsonRpcRequest, JsonRpcResponse } from './protocol.js';
 import { negotiateMcpProtocolVersion } from './protocol.js';
+import {
+  invokeInboundMcpGraphTrigger,
+  isMcpTriggerToolName,
+  mcpTriggerToolDescriptors,
+  resolveVerifiedMcpPat,
+  type McpServerTriggerContext,
+} from './mcp-trigger.js';
 
 export {
   MCP_PROTOCOL_VERSION_LATEST,
@@ -67,6 +74,8 @@ export interface McpServerContext {
   tokenScope?: TokenScope;
   /** Seat bound by the trusted host/transport; never read from a tool call. */
   authenticatedSeat?: string;
+  /** Inbound MCP graph trigger context (`graph.event` / `graph.run` · PAT gateway auth · risk class · first-firing gate). */
+  mcpTrigger?: McpServerTriggerContext;
 }
 
 /** Accept only an already-safe run identifier from standard MCP params._meta. */
@@ -160,13 +169,46 @@ export async function handleMcpRequest(
         );
         logMcpToolsList(runtimes, surface, ctx.origin);
         const tools = runtimes.map(rt => runtimeToMcpTool(rt, surface));
-        return { ...base, result: { tools: ctx.tokenScope ? filterToolsForScope(tools, ctx.tokenScope) : tools } };
+        const scopedTools = ctx.tokenScope ? filterToolsForScope(tools, ctx.tokenScope) : tools;
+        const triggerTools = ctx.mcpTrigger && resolveVerifiedMcpPat(ctx.mcpTrigger)
+          ? mcpTriggerToolDescriptors()
+          : [];
+        return { ...base, result: { tools: triggerTools.length ? [...scopedTools, ...triggerTools] : scopedTools } };
       }
 
       case 'tools/call': {
         await preloadCoreTools();
         await ensureDefaultMcpToolRuntimes();
         const name = typeof req.params?.name === 'string' ? req.params.name : '';
+        if (isMcpTriggerToolName(name)) {
+          const triggerArgs = (req.params?.arguments as Record<string, unknown>) ?? {};
+          if (!ctx.mcpTrigger) {
+            emitProxyCallIntent(name, ctx.origin, false, 'unauthorized');
+            return {
+              ...base,
+              error: { code: -32001, message: 'unauthorized: MCP graph trigger requires PAT gateway authentication' },
+            };
+          }
+          const triggerResult = await invokeInboundMcpGraphTrigger(name, triggerArgs, ctx.mcpTrigger);
+          if (!triggerResult.ok && triggerResult.code === 'unauthorized') {
+            emitProxyCallIntent(name, ctx.origin, false, 'unauthorized');
+            return {
+              ...base,
+              error: { code: -32001, message: 'unauthorized: PAT gateway authentication required' },
+            };
+          }
+          emitProxyCallIntent(name, ctx.origin, triggerResult.ok, triggerResult.ok ? undefined : triggerResult.reason);
+          const output = triggerResult.ok
+            ? `${name}: ${triggerResult.disposition} ${triggerResult.graphId} (${triggerResult.runId})`
+            : `${name}: ${triggerResult.disposition} (${triggerResult.reason})`;
+          return {
+            ...base,
+            result: {
+              ...toMcpToolCallResult({ ...triggerResult, output }),
+              ...(triggerResult.ok ? {} : { isError: true }),
+            },
+          };
+        }
         if ((name === 'MsgInbox' || name === 'msg_inbox' || name === 'MsgAck' || name === 'msg_ack') && !ctx.authenticatedSeat) {
           return { ...base, error: { code: -32601, message: `unknown tool: ${name}` } };
         }

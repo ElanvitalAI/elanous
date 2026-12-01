@@ -13,3 +13,13 @@ clock:
   card_every_h: 6
   # Every loop agent (guardian · supervisors) runs on this tick — the federation coordinator owns it.
   owner: OP
+# HOST-SCHEDULE-INTERNAL (내부 문서 `HOST-SCHEDULE-INTERNAL`): the registry tick's BEAT is the nexus daemon (launchd
+# KeepAlive), not cron. The crontab line stays as the safety net and only ticks when the beat went quiet. src/loops/trigger-pulse.ts.
+pulse:
+  # The daemon runs the tick schedule entry this often (condition edge latency ≈ one beat).
+  every_sec: 60
+  # …but not when a full pass beat less than this ago (a crontab safety-net tick or an event tick just ran).
+  min_gap_sec: 50
+  # The crontab line (*/2) carries `--if-stale <this>`: it ticks only when no full pass beat for this long — the daemon beats
+  # every 60 s, so 100 skips while it lives and lets every */2 crontab tick through once it is down.
+  crontab_if_stale_sec: 100

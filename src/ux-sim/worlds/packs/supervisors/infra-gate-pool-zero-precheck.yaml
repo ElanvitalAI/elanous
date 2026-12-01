@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-INFRA-GATE-POOL-ZERO-PRECHECK
+    module: src/ux-sim/sim-world/supervisors/infra-gate-pool-zero-precheck.ts

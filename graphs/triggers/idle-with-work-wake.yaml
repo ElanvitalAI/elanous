@@ -9,7 +9,7 @@ version: 1
 # KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — 일 있는 유휴 자리 깨움 (idle_hands_with_ready_cells).
 # Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
 supervisors:
-  - { ref: 'loop:hand-steward@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: idle with work — an idle seat holding an open cell or with READY work gets one OP request wake per idle episode
   root: 조율자
@@ -65,7 +65,7 @@ nodes:
         claim_after_defers: 2
         far_wake_min: 120
         steward_answer_min: 15
-        stewards: [DSP, HAND-STEWARD, COS, STEWARD-MAIL]   # DSP = the dispatcher (HAND-STEWARD = its old address) · COS = the OP chief of staff (STEWARD-MAIL = its old address) — asks sent before 11-30
+        stewards: [DSP, COS]   # DSP = the dispatcher · COS = the OP chief of staff — their old addresses (asks sent before the rename) are added by the reader from kit/mail-door addresses.yaml
         claim_by: DSP
         park_on: OP
         max_parked: 2

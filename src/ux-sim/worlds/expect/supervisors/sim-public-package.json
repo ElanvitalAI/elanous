@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-SIM-PUBLIC-PACKAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SIM-PUBLIC-PACKAGE",
+      "reason": "Public @elanous/sim package installs in empty machine with 0 internal refs and runs init/run/watch/approve across 5 seeds"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCHED-GRAPH-SKELETON": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SCHED-GRAPH-SKELETON (this PR)",
+      "reason": "Standard 6-stage scheduled graph skeleton (phase-guard -> preconditions -> run -> verify-effect -> record -> next) produces durable receipts for skipped, hold, and 3-day consecutive effect-anomaly branches across 5 seeds on legacy+graph engines"
+    }
+  }
+}

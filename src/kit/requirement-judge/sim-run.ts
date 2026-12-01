@@ -69,6 +69,10 @@ export function runNamedScene(deps: SimSceneRunDeps, world: string, scene: strin
   if (!/(^|\/)\.elanous-test$/u.test(deps.runRoot)) return { rc: -1, out: `sim_evidence.roots[0] ${deps.runRoot} is not a --test universe root (…/.elanous-test)` };
   const outs: string[] = [];
   const build12 = deps.buildSha.slice(0, 12);
+  const safeRead = (path: string): string | null => {
+    if (!deps.read) return null;
+    try { return deps.read(path); } catch { return null; }
+  };
   for (const [n, argv] of runs.entries()) {
     const runId = argv.includes('--run-id') ? argv[argv.indexOf('--run-id') + 1] : undefined;
     const runDir = runId ? join(deps.runRoot, 'sim-world', runId) : null;
@@ -77,15 +81,37 @@ export function runNamedScene(deps: SimSceneRunDeps, world: string, scene: strin
       // a failed seed from an older build is no verdict on this one — set it aside (sim-world-superseded/, out of every reader's
       // sight) and run it again; a passed seed, or one already run on this build, is kept.
       const rerun = deps.read && deps.moveAside && deps.write &&
-        !summaryPassed(deps.read(join(runDir, 'summary.json')), scene, deps.policy.passVerdicts) && deps.read(join(runDir, RUN_BUILD_FILE))?.trim() !== build12;
+        !summaryPassed(safeRead(join(runDir, 'summary.json')), scene, deps.policy.passVerdicts) && safeRead(join(runDir, RUN_BUILD_FILE))?.trim() !== build12;
       if (!rerun) { outs.push(`s${n + 1} kept`); continue; }
-      deps.moveAside!(runDir, join(deps.runRoot, 'sim-world-superseded', `${runId}@${(deps.read!(join(runDir, RUN_BUILD_FILE)) ?? '').trim() || 'unknown'}`));
+      try {
+        deps.moveAside!(runDir, join(deps.runRoot, 'sim-world-superseded', `${runId}@${(safeRead(join(runDir, RUN_BUILD_FILE)) ?? '').trim() || 'unknown'}`));
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        outs.push(`s${n + 1} stale-move failed`);
+        return { rc: 1, out: `${outs.join(' · ')} — ${msg.slice(0, 200)}` };
+      }
       outs.push(`s${n + 1} stale→`);
     }
     const r = deps.run(explicitTestRootArgv(argv, deps.runRoot).slice(1));
-    if (runDir && deps.write && deps.exists(join(runDir, 'summary.json'))) { try { deps.write(join(runDir, RUN_BUILD_FILE), build12); } catch { /* sidecar only */ } }
+    if (r.rc !== 0) {
+      outs.push(`s${n + 1} rc ${r.rc}`);
+      return { rc: r.rc, out: `${outs.join(' · ')} — ${r.out.trim().slice(-200)}` };
+    }
+    // JUDGE-SCENE-FAIL-CLOSED-FU: fail closed when a real run root lacks summary.json or fails to write its build sidecar.
+    if (runDir && deps.write && !deps.exists(join(runDir, 'summary.json'))) {
+      outs.push(`s${n + 1} receipt missing`);
+      return { rc: 1, out: `${outs.join(' · ')} — summary.json not written at ${join(runDir, 'summary.json')}` };
+    }
+    if (runDir && deps.write && deps.exists(join(runDir, 'summary.json'))) {
+      try {
+        deps.write(join(runDir, RUN_BUILD_FILE), build12);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        outs.push(`s${n + 1} receipt write failed`);
+        return { rc: 1, out: `${outs.join(' · ')} — ${RUN_BUILD_FILE}: ${msg.slice(0, 200)}` };
+      }
+    }
     outs.push(`s${n + 1} rc ${r.rc}`);
-    if (r.rc !== 0) return { rc: r.rc, out: `${outs.join(' · ')} — ${r.out.trim().slice(-200)}` };
   }
   return { rc: 0, out: `${outs.join(' · ')} (build ${deps.buildSha.slice(0, 12)} carries #${pr} via ${carried.via})` };
 }

@@ -1,0 +1,174 @@
+# LLM-ROUTING-POLICY-PACK · uses (대표 12-01 08:0x «구독, 구현, 저작 간 유로 정책, 구독 소진 정책, fallback, 구성 비율»). One table:
+# each use says the same six things —
+#   primary       what runs first
+#   fallback      the chain after it, in order (each step a name the reader knows — see each use)
+#   mix           구성 비율 — weights (non-negative integers that sum to 100 · 0 = off) when the primary is a mix, else absent
+#   pays          subscription  = subscription windows only (no paid credits ever)
+#                 credits       = prepaid credits only
+#                 credits_first = subscription first; once it is out, paid credits (bounded by accounts.yaml daily budget and
+#                                 floor) BEFORE the next external fallback step
+#                 credits_only  = the primary runs on paid credits only (never a subscription window), then the fallback steps
+#   on_exhausted  what happens when every step is out (never a silent stall)
+# ONE reader: src/kit/resource-facts/llm-pack.ts. Accounts (who pays, budgets, floors, levels) = accounts.yaml · the hand runtime
+# allocation (difficulty → worker kind → model) = hands.yaml.
+# Lint (`eln llm policy lint`): every chain resolves to known steps and ends in on_exhausted · every mix sums to 100 · no GLM in
+# review / author · a use that pays credits names only payers whose credit accounts have a daily budget and a floor.
+#
+# Moved here unchanged (12-01): graphs/policies/review-mix.yaml (→ review) ⊕ graphs/policies/authoring-llm.yaml (→ author) ⊕
+# llm-accounts.yaml hand_models.fallback (→ implement.fallback). The old paths are thin aliases for one release.
+version: 1
+
+uses:
+  # Hands (code cells). primary = hands.yaml: the cell's difficulty → worker kind (runtime) → the tier's model list; the list is
+  # walked once per fallback step (FALLBACK-SUBSCRIPTION-FIRST 대표 11-28 «구독 여유 → 유료 크레딧»):
+  #   subscription-headroom  a model paid by a subscription window still under its cap
+  #   credits-by-balance     a model whose provider may spend credits now (accounts.yaml credits · budget · floor)
+  # LLM-POLICY-PHASE-HAND-ORDER: walk order follows the live codex subscription phase (roles.yaml):
+  #   subscription     [subscription-headroom, credits-by-balance] (FALLBACK-SUBSCRIPTION-FIRST · subscriptions before paid credits)
+  #   no-subscription  [credits-by-balance, subscription-headroom] (OR-HANDS-FIRST-CLASS · 대표 12-01 17:0x · OpenRouter before grok)
+  implement:
+    primary: hands
+    fallback_by_phase:
+      subscription: [subscription-headroom, credits-by-balance]
+      no-subscription: [credits-by-balance, subscription-headroom]
+    pays: credits_first
+    on_exhausted: no-directive   # the hand keeps its seat default model · one fuel case (fuel-no-model) · never a paid bypass
+
+  # Reviews (REVIEW-MIX · 대표 12-01 06:0x 리뷰 = 전부 ACP (Terra 0) · 06:1x Claude ACP 50 : Gemini ACP(agy) 50). The PR number mod the
+  # reduced weights picks the PR's reviewer (sticky: every re-review of the same PR keeps it). A blocked reviewer → the other half ·
+  # every weighted reviewer blocked → fallback in order (CEO 11-11: grok only under accounts.yaml grok.weekly_cap_percent · then
+  # terra unless codex is at blocked.terra) · all out → no reviewer (judge waiver path). Never GLM (CEO 11-01).
+  # ONE reader of this row: src/kit/review-mix (pure decision ⊕ live signals).
+  review:
+    primary: mix
+    # TERRA-OP-ONLY (대표 12-01 11:3x): terra is in no review slot — not the mix, not the fallback (terra = eln OP only).
+    # ROLE-MODEL-TIERS-MIX (대표 12-01 18:0x): mix ⊕ fallback are derived from roles.yaml (review tier) for the live codex phase —
+    # no subscription = claude-acp 50 : gemini-acp 50 ⇢ grok · subscription = terra 50 : claude-acp 50 ⇢ grok. Never GLM (lint).
+    pays: subscription
+    on_exhausted: waiver
+    sticky: pr
+    # How each reviewer runs under `eln self review`: model = the resource-facts LLM route of `engine` · acp_backend = run it over ACP.
+    reviewers:
+      terra: { engine: terra }
+      claude-acp: { engine: claude-acp, acp_backend: claude }
+      gemini-acp: { engine: gemini-acp, acp_backend: agy }
+      grok: { engine: grok }
+    # terra blocked = every openai-codex account at/above this level · claude-acp blocked = every review account of accounts.yaml
+    # claude is not logged in / rejected / overage / seven_day ≥ hands.yaml claude_code.fuel.stop_at · gemini-acp blocked = agy
+    # missing or its gemini group out (accounts.yaml agy · block_min when the error states no reset).
+    blocked:
+      terra: { codex_level_at_or_above: L3 }
+    # Claude account pool (accounts from accounts.yaml claude · no second list): reset-nearest first · a sample older than
+    # probe_max_age_min is re-read with one cheap CLI call per logged-in account before deciding.
+    claude_pool:
+      order: reset-nearest
+      probe_max_age_min: 15
+      probe_model: haiku
+    # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x «JUD 탭 0 · 판정국 루프 전환 12-02») — 판정의 독립성 = «구현 손과 다른 모델이 판정».
+    # 작성 손의 모델 계열을 PR 신호(head 가지 이름 · 커밋 트레일러)로 읽고, 같은 계열 리뷰어는 «막힘(independence)» → 혼합의 다른 반쪽 →
+    # fallback. 모든 리뷰어가 같은 계열이면 리뷰어 없음(판정국 델타 waiver 카드 → L0). 관측 = 결정 줄·fingerprint 의 `author=<계열|unknown>`.
+    independence:
+      rule: author-runtime-differs
+      reviewer_family: { terra: codex, claude-acp: claude, gemini-acp: gemini, grok: grok }
+      # 정규식(대소문자 무시) · in: branch = head 가지 이름에만 · in: commits = 커밋 메시지(트레일러)에만 · PR 본문은 보지 않는다.
+      author_signals:
+        - { family: claude, in: commits, re: '^co-authored-by:\s*claude\b|generated with \[claude code\]' }
+        - { family: claude, in: branch, re: '(^|[/_-])(claude|cc)([/_-]|$)' }
+        - { family: gemini, in: commits, re: '^co-authored-by:\s*gemini\b' }
+        - { family: gemini, in: branch, re: '(^|[/_-])(agy|gemini)([/_-]|$)' }
+        - { family: codex, in: commits, re: '^co-authored-by:\s*(codex|openai)\b' }
+        - { family: codex, in: branch, re: '(^|[/_-])codex([/_-]|$)' }
+        - { family: grok, in: branch, re: '(^|[/_-])grok([/_-]|$)' }
+      # 신호가 없으면(eln 손 등) 혼합 결정 그대로 (author=unknown) · 작성자 조회 실패 = 이번 틱 리뷰 안 함(fail closed).
+      unknown_author: mix
+
+  # The goal author's LLM calls (AUTHORING-LLM-ACP · 대표 12-01 06:0x «저작 시 codex» ⊕ 06:1x «저작 경로도 ACP»). primary codex = the
+  # role path. pays credits_only (AUTHORING-PAYS-CREDITS · 대표 12-01 07:5x «저작에 쓰이는 codex 는 credit 을 쓰는 것으로»): authoring
+  # runs codex ONLY on paid credits — an account whose window is already full, the expiring credits first (accounts.yaml
+  # providers.openai-codex accounts uses.authoring credits_first · daily_credit_budget · credit_floor) — never a subscription window
+  # the hands need; no account can pay → the ACP fallbacks below. Each fallback is a text-only ACP turn (read-only approval · a
+  # temporary empty cwd) with an explicit model. ONE reader: src/kit/authoring-llm.
+  # TERRA-OP-ONLY (대표 12-01 11:3x «eln OP 빼고는 terra 사용을 안 하도록» ⊕ «손 = Claude Code·agy 만»): primary acp = no codex
+  # role-path call at all — the ACP fallbacks below in order, Claude first, then agy.
+  author:
+    primary: acp
+    fallback:
+      # claude ACP sessions name their models by alias (opus · sonnet · haiku); the alias is the explicit model here.
+      - { acp_backend: claude, model: opus }   # 대표 12-01 authoring fallback = opus (#41191)
+      - { acp_backend: agy, model: gemini-4-carbon-high }
+    pays: credits_only
+    on_exhausted: author-fails   # the caller sees the last error, unchanged
+    acp_timeout_sec: 600
+    # a guardian level sample older than this (minutes) is not trusted to say «window full» — the call goes to the ACP fallbacks.
+    pay_sample_max_age_min: 30
+
+  # Judging turns (role judge) ride the role path: openai-codex accounts in accounts.yaml order, then accounts.yaml `fallback`
+  # (codex-credits → openrouter). Declared here so the one table shows it; the chain itself is accounts.yaml's.
+  judge:
+    primary: codex
+    fallback: [accounts]
+    pays: credits_first
+    on_exhausted: park           # the judge parks the cell and says why (no verdict without a model)
+
+  # A loop agent's voice turn (agent.yaml voice · «one LLM turn only when spoken to»): the resource-facts route use `voice`, in
+  # this order (kit/resource-facts LLM routes · the route ids name the model and the payer). Over budget → facts-only fold.
+  # LOOP-VOICE-MODEL (대표 12-01 11:4x «루프 에이전트들의 지능은 지정 가능한가» ⊕ 11:5x «오히려 높은 지능이어야 · terra 이상으로 유료
+  # 크레딧 진행»): terra first (a full codex window → paid credits, accounts.yaml credits · the same pays as authoring once was) →
+  # Claude ACP opus → grok → OpenRouter GLM. The ONE exception to «terra = eln OP only» (a loop agent's voice is judgement).
+  # ONE reader: src/loop-agent/role-llm.ts agentVoiceLlm; agent.yaml `voice.model: <route id>` overrides it for that agent only
+  # (this chain follows as its fallback).
+  loop-voice:
+    primary: route:terra-default
+    fallback: [route:terra-team, route:terra-third, route:claude-acp, route:grok, route:glm-openrouter]
+    # LOOP-VOICE-GRADES (대표 12-01 11:5x «슈퍼 에이전트에 해당하는 수호자·판정국·BRD 등은 지능이 높아야 · 선별»): three grades, one
+    # place. agents.<loop agent id> = its grade · agent.yaml `voice.model` may name a grade or a route id (that agent only) · an
+    # agent in neither = primary ⊕ fallback above. Lint: every grade step resolves · the top grade never starts with grok / glm.
+    # 대표 12-01 12:0x «codex 구독이 없을 때에만 그렇게 · 다 정책으로 YAML 로»: a step may carry `pay` —
+    #   subscription_only  only while one of the route's codex accounts is under subscription_full_at on a guardian sample no older
+    #                      than pay_sample_max_age_min (else skipped this turn · no sample / stale = skipped, never a silent spend)
+    #   credits            the same route on paid credits (accounts.yaml openai-codex credits · budget · floor)
+    # super = terra (subscription) → OpenRouter Gemini neon → Claude ACP opus → terra credits (last) · high = terra (subscription) →
+    # grok → terra credits · base = grok → OpenRouter GLM.
+    grades:
+      # 대표 12-01 22:5x «OR 과소비 · neon 줄이고 glm · 구현 luna·glm flash · 루프도 luna» → 23:1x «glm 구독과 grok 구독 그리고 luna
+      # openrouter 로 분산» · «상을 grok 구독, 중을 glm 구독, 하를 luna 로» — each grade starts on a different payer (load spread).
+      super:  [route:grok, route:glm-plan, route:luna-openrouter]
+      high:   [route:glm-plan, route:grok, route:luna-openrouter]
+      base:   [route:luna-openrouter, route:glm-plan]
+    subscription_full_at: L3        # guardian level at/above which a codex window counts as full (the review blocked.terra level)
+    pay_sample_max_age_min: 30      # the same freshness rule authoring used (a stale L3 may hide a reset)
+    # Watch (대표 12:0x): the OpenRouter balance under this many US dollars → one guardian incident (the voice keeps running).
+    alerts:
+      - { provider: openrouter, balance_below: 300, raise: guardian-incident }
+    # agents: derived from roles.yaml (ROLE-MODEL-TIERS-MIX · a loop tier names its voice_grade · keys = the address and the
+    # agent.yaml id) — guardian · judge-butler · review-loop · brd · cos (steward-mail) · dsp · run-doctor = super (tc-super-agent = TC's seat tier, not a voice grade) ·
+    # train-manager · release-rocket = high · rail-canary · admin · memory-steward = base.
+    # the top grade may run up to this many times its agent.yaml voice.per_hour_max (judgement frequency = quality · 대표 11:5x).
+    super_turns_factor: 1   # 대표 12-01 22:5x OR 과소비 — the top grade no longer gets extra turns
+    pays: credits_first
+    on_exhausted: facts-only
+
+  # TERRA-OP-ONLY (대표 12-01 11:3x · superseded 18:0x/18:1x): while codex is out no use but op-seat / loop-voice names terra (lint on
+  # the no-subscription view) · with the subscription the roles.yaml table puts terra on coordinator seats, hands and review.
+  # The eln OP seat's model — declared here so the one table shows it; the seat sets its model with /model.
+  # ROLE-MODEL-TIERS-MIX (대표 12-01 18:1x «최상이면 codex sol 로 하시죠»): primary roles = the eln OP's roles.yaml tier (top) —
+  # sol on the codex subscription, then sol on codex credits (the one actor allowed codex credits when codex is out · lint: eln OP
+  # is fixed to sol).
+  op-seat:
+    primary: roles
+    fallback: []
+    pays: credits_first
+    on_exhausted: seat-default   # the seat keeps its current model and says so
+
+# Never a reviewer or an author, in any slot or fallback (CEO 11-01 22:4x).
+forbid: [glm, zai, z-ai, zhipu]
+
+# OR-BALANCE-ALERT (0.4.3 P1) — OpenRouter balance alert policy read by guardian 연료관 (kit/or-balance · guardian-agent/pulse.ts).
+alerts:
+  openrouter_balance:
+    incident_key: hq-or-balance-low
+    owner: GUARDIAN
+    subscribers: [OP]
+    low_usd: 10
+    resolve_usd: 20
+    severity: P1

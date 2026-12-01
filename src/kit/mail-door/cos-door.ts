@@ -19,11 +19,33 @@ export const DOOR_TIER_REF = 'door-tier:';
 /** kit/mail-route/upward-mail.ts (b): parked for the HQ's 30-min digest card by op-machine-digest.ts — the COS door passes it. */
 export const UPWARD_CARD_REF = 'upward:fold';
 
+export interface SignalOwnerBatchPolicy {
+  readonly ownerA: string;
+  readonly subscriptionHandAssign: string;
+  readonly opResponsibilities: readonly string[];
+  readonly primaryQuestionOwners: readonly string[];
+  readonly fallbackOwner: string;
+  readonly decisionEscalateAfterMin: number;
+  readonly batchWindowMin: number;
+  readonly loopBusKinds: readonly string[];
+  readonly immediateWakeReasons: readonly string[];
+  readonly kpiTargets: {
+    readonly opInboundPerHourMax: number;
+    readonly mailTriggerTurnRatioMax: number;
+  };
+  readonly ceoBaselines: {
+    readonly opInboundPerHour: number;
+    readonly mailTriggerTurnRatio: number;
+  };
+}
+
 export interface CosDoorPolicy {
   readonly seat: string; readonly steward: string; readonly stewardAgent: string; readonly staleAfterMs: number; readonly passSenders: ReadonlySet<string>; readonly urgentReasons: ReadonlySet<string>; readonly importantReasons: ReadonlySet<string>;
   /** AUD-SUP-REPRESENTATIVE: a space representative's non-urgent mail = the door seat's 체계 회의 agenda — never the steward's box
    *  (empty = no agenda lane). `keepRefPrefixes`: its mail carrying one of these refs takes the normal tiers (the SUP card → ② ). */
   readonly agenda: { readonly senders: ReadonlySet<string>; readonly keepRefPrefixes: readonly string[] };
+  /** OP-SIGNAL-OWNER-BATCH: unified liaison/routing/wake batching contract (optional for legacy minimal fixtures). */
+  readonly signalOwnerBatch?: SignalOwnerBatchPolicy;
 }
 
 const up = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');
@@ -43,8 +65,53 @@ export function cosDoorPolicyFrom(raw: unknown): CosDoorPolicy | null {
   const ag = o.agenda && typeof o.agenda === 'object' && !Array.isArray(o.agenda) ? o.agenda as Record<string, unknown> : {};
   const agendaSenders = Array.isArray(ag.senders) ? ag.senders.map(up).filter((s) => SEAT.test(s) && s !== seat && s !== steward) : [];
   const keep = Array.isArray(ag.keep_ref_prefixes) ? ag.keep_ref_prefixes.filter((x): x is string => typeof x === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(x)) : [];
+  const signalOwnerBatch = parseSignalOwnerBatch(o.signal_owner_batch);
   return { seat, steward, stewardAgent: agent, staleAfterMs: stale * 60_000, passSenders: new Set([seat, steward, ...pass]), urgentReasons: new Set(urgent), importantReasons: new Set(important),
-    agenda: { senders: new Set(agendaSenders), keepRefPrefixes: keep } };
+    agenda: { senders: new Set(agendaSenders), keepRefPrefixes: keep },
+    ...(signalOwnerBatch ? { signalOwnerBatch } : {}) };
+}
+
+function parseSignalOwnerBatch(raw: unknown): SignalOwnerBatchPolicy | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const s = raw as Record<string, unknown>;
+  const ownerA = up(s.owner_a);
+  const subscriptionHandAssign = up(s.subscription_hand_assign);
+  const fallbackOwner = up(s.fallback_owner);
+  const seats = (v: unknown): string[] => (Array.isArray(v) ? v.map(up).filter((x) => SEAT.test(x)) : []);
+  const words = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim().toLowerCase()) : []);
+  const posNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v !== 0 ? v : null);
+  const primaryQuestionOwners = seats(s.primary_question_owners);
+  const opResponsibilities = words(s.op_responsibilities);
+  const loopBusKinds = words(s.loop_bus_kinds);
+  const immediateWakeReasons = words(s.immediate_wake_reasons);
+  const escalateMin = posNum(s.decision_escalate_after_min);
+  const batchMin = posNum(s.batch_window_min);
+  const targets = s.kpi_targets && typeof s.kpi_targets === 'object' && !Array.isArray(s.kpi_targets) ? s.kpi_targets as Record<string, unknown> : {};
+  const baselines = s.ceo_baselines && typeof s.ceo_baselines === 'object' && !Array.isArray(s.ceo_baselines) ? s.ceo_baselines as Record<string, unknown> : {};
+  const opMax = posNum(targets.op_inbound_per_hour_max);
+  const ratioMax = posNum(targets.mail_trigger_turn_ratio_max);
+  const baseIn = posNum(baselines.op_inbound_per_hour);
+  const baseRatio = posNum(baselines.mail_trigger_turn_ratio);
+  if (
+    !SEAT.test(ownerA) || !SEAT.test(subscriptionHandAssign) || !SEAT.test(fallbackOwner)
+    || primaryQuestionOwners.length === 0 || opResponsibilities.length === 0
+    || loopBusKinds.length === 0 || immediateWakeReasons.length === 0
+    || escalateMin === null || batchMin === null
+    || opMax === null || ratioMax === null || baseIn === null || baseRatio === null
+  ) return undefined;
+  return {
+    ownerA,
+    subscriptionHandAssign,
+    opResponsibilities,
+    primaryQuestionOwners,
+    fallbackOwner,
+    decisionEscalateAfterMin: escalateMin,
+    batchWindowMin: batchMin,
+    loopBusKinds,
+    immediateWakeReasons,
+    kpiTargets: { opInboundPerHourMax: opMax, mailTriggerTurnRatioMax: ratioMax },
+    ceoBaselines: { opInboundPerHour: baseIn, mailTriggerTurnRatio: baseRatio },
+  };
 }
 
 let cache: { key: string; policy: CosDoorPolicy | null } | null = null;

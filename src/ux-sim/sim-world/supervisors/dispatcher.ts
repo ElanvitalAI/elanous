@@ -9,7 +9,7 @@
 //                          the local tab · easy (docs) → the remote hand (the tab is taken) · a decision cell → never (BRD) ·
 //                          a second hard cell with no idle worker → GUARDIAN (grow the pool)
 //                      T — TC assigns 0: DSP is the only assigner · TC is not a pool seat · no hand row has scope TC · the
-//                          three policies are one table (lint 0) · DSP = address of hand-steward, space OP · TC's space OP
+//                          three policies are one table (lint 0) · DSP = address of dsp, space OP · TC's space OP
 //                      H — the ✋ ladder: a pool hand's technical ✋ → TC · an assignment ✋ → DSP · plan-limit → DSP · an
 //                          unowned cell's scope → DSP · a coordinator's own design ✋ keeps OP · old HAND-STEWARD mail → DSP
 // Literal expectations (OPS-RULES 11) · placeholder seats only · LLM 0 · no ssh · no mail store on disk past the scene.
@@ -17,7 +17,6 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadClaudeHandsPolicy } from '../../../kit/claude-hands/index.js';
 import {
   buildHandDifficultyTable, collectGitAttribution, computeMixWeights, formatHandDifficultyMarkdown, renderUpdatedDispatchYaml,
@@ -32,6 +31,7 @@ import { readAgents } from '../../../kit/supervisor-index/owners.js';
 import { MsgStore } from '../../../msg/msg-store.js';
 import { DEFAULT_ORG, orgParentOf, orgSpaceOfSeat } from '../../../org/org-map.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { llmPackView } from '../../../kit/resource-facts/llm-pack.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
@@ -43,21 +43,26 @@ function shuffled<T>(xs: readonly T[], random: () => number): T[] {
   return out;
 }
 
+/** Before the codex default window reset (llm/hands.yaml runtimes.pause codex-hand until 2026-12-02T16:00+09:00). */
+const BEFORE_CODEX_RESET = Date.parse('2026-12-01T09:00:00+09:00');
+
 async function oneAssigner(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const { policy, errors } = loadDispatchPolicy();
   if (!policy) return fail('policy', errors);
   const claude = loadClaudeHandsPolicy();
-  const pack = lintPack(parse(readFileSync(join(repo, 'graphs/policies/llm-accounts.yaml'), 'utf8'))).pack;
+  const pack = lintPack(llmPackView('llm-accounts')).pack;
 
-  // W — the worker pool: registry rows of four kinds (seed order).
+  // W — the worker pool: registry rows of six kinds (seed order). 대표 12-01 (llm/hands.yaml runtimes): agy hands · codex hands paused.
   const rows = shuffled([
     { seat: 'SIM-HAND-01', runtime: 'eln', host: null, idleMin: 40 },
-    { seat: 'SIM-HAND-02', runtime: 'codex', host: 'sim-remote', idleMin: 30 },
+    { seat: 'SIM-HAND-02', runtime: 'eln', host: 'sim-remote', idleMin: 30 },
     { seat: 'SIM-HAND-03', runtime: 'claude-code', host: LOCAL, idleMin: 20 },
+    { seat: 'SIM-HAND-04', runtime: 'agy', host: LOCAL, idleMin: 15 },
+    { seat: 'SIM-HAND-05', runtime: 'codex', host: LOCAL, idleMin: 10 },
     { seat: 'SIM-TA-RUN-1', runtime: 'ta-run', host: LOCAL, idleMin: 50 },
   ], ctx.random);
   const kinds = Object.fromEntries(rows.map(r => [r.seat, workerKindOf(r, policy, LOCAL)]));
-  const wantKinds = { 'SIM-HAND-01': 'hand-tab', 'SIM-HAND-02': 'remote-hand', 'SIM-HAND-03': 'claude-hand', 'SIM-TA-RUN-1': null };
+  const wantKinds = { 'SIM-HAND-01': 'hand-tab', 'SIM-HAND-02': 'remote-hand', 'SIM-HAND-03': 'claude-hand', 'SIM-HAND-04': 'agy-hand', 'SIM-HAND-05': 'codex-hand', 'SIM-TA-RUN-1': null };
   if (JSON.stringify(Object.keys(wantKinds).map(s => kinds[s] ?? null)) !== JSON.stringify(Object.values(wantKinds))) return fail('W-kinds', kinds);
   if (policy.kinds.find(k => k.id === 'ta-run')?.status !== 'reserved') return fail('W-ta-run', policy.kinds);
 
@@ -72,19 +77,19 @@ async function oneAssigner(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
   let idle = [...rows].sort((a, b) => b.idleMin - a.idleMin).map(r => ({ seat: r.seat, kind: kinds[r.seat] ?? null }));
   const lines: string[] = [];
   for (const c of cells) {
-    const p = pickWorker(c, idle, policy, claude.route.dispatchKinds);
+    const p = pickWorker(c, idle, policy, claude.route.dispatchKinds, BEFORE_CODEX_RESET);
     if ('kind' in p) { idle = idle.filter(w => w.seat !== p.seat); lines.push(`${c.id}→${p.seat}(${p.kind}·${p.tier})`); }
     else lines.push(`${c.id}→${p.to}(${p.tier})`);
   }
   const want = [
     'SIM-ELS-SERVER-HANG→SIM-HAND-03(claude-hand·hard)',
     'SIM-PICK-LAYOUT→BRD(easy)',
-    'SIM-DOCS-GUIDE→SIM-HAND-01(hand-tab·easy)',
-    'SIM-ROUTER-RED-FIX→SIM-HAND-02(remote-hand·medium)',
-    'SIM-ATTACH-APP-SPLIT→GUARDIAN(hard)',
+    'SIM-DOCS-GUIDE→SIM-HAND-04(agy-hand·easy)',
+    'SIM-ROUTER-RED-FIX→SIM-HAND-01(hand-tab·medium)',
+    'SIM-ATTACH-APP-SPLIT→SIM-HAND-02(remote-hand·hard)',
   ];
   if (JSON.stringify(lines) !== JSON.stringify(want)) return fail('A-pairs', { got: lines, want });
-  if (idle.map(w => w.seat).join(',') !== 'SIM-TA-RUN-1') return fail('A-ta-run-left', idle);
+  if (idle.map(w => w.seat).join(',') !== 'SIM-TA-RUN-1,SIM-HAND-05') return fail('A-ta-run-left', idle);
 
   // T — TC assigns 0 · DSP is the one assigner, OP's direct loop agent in the OP space · TC's tab in the OP space.
   const roles = loadSeatRoles();
@@ -95,7 +100,7 @@ async function oneAssigner(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
   if (roles.seats.find(s => s.key === 'TC')?.rule.homeWorkspace !== 'OP') return fail('T-tc-workspace', roles.seats.find(s => s.key === 'TC'));
   const lint = lintDispatch(policy, { llmTiers: pack?.handModels?.tiers ?? null, claudeTiers: claude.route.tiers });
   if (lint.length) return fail('T-one-table', lint);
-  const dsp = readAgents(repo).find(a => a.id === 'hand-steward');
+  const dsp = readAgents(repo).find(a => a.id === 'dsp');
   if (dsp?.address !== 'DSP' || dsp.space !== 'OP') return fail('T-agent', dsp);
   const org = [orgParentOf(DEFAULT_ORG, 'DSP'), orgSpaceOfSeat(DEFAULT_ORG, 'DSP'), orgSpaceOfSeat(DEFAULT_ORG, 'TC')].join(',');
   if (org !== 'OP,OP,OP') return fail('T-org', org);
@@ -132,7 +137,7 @@ async function handMixFromAttribution(ctx: SimWorldScenarioContext): Promise<Sim
   const { policy, errors } = loadDispatchPolicy();
   if (!policy || !policy.mix) return fail('policy', errors);
   const claude = loadClaudeHandsPolicy();
-  const pack = lintPack(parse(readFileSync(join(repo, 'graphs/policies/llm-accounts.yaml'), 'utf8'))).pack;
+  const pack = lintPack(llmPackView('llm-accounts')).pack;
   const dir = mkdtempSync(join(tmpdir(), 'sim-hand-mix-'));
   try {
     const g = (args: string[]) => {

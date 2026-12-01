@@ -1,0 +1,50 @@
+# PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — replaces the legacy `feed-sync` cron (RES-FEED-SYNC · feed-sync-1112.py).
+# Condition `absent`: no fresh feed-sync heartbeat/output within 15 min -> wakes RES/OP once per absence episode.
+graph_id: feed-sync-absent
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: feed sync freshness — no feed-sync update in 15 min (absent · replaces feed-sync cron)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `absent`: `{stateRoot}/loops/feed-sync-heartbeat.json` has not updated within 15 min. Replaces the legacy
+    `RES-FEED-SYNC` 10-minute crontab entry with a declarative trigger and cutover marker.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: absent
+        name: feed-sync-fresh
+        source: { file: '{stateRoot}/loops/feed-sync-heartbeat.json' }
+        within_min: 15
+      cooldown_min: 15
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/feed-sync-absent'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-absent
+      to: RES
+      kind: alert
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '[부재 · feed-sync 15분 미갱신] 피드 동기화가 멎었다 — eln loop trigger list 의 feed-sync-absent 줄과 동기화 원장 확인.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

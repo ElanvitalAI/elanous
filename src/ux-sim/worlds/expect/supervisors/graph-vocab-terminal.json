@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-VOCAB-TERMINAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Declarative terminal alias vocabulary resolves default and graph-declared aliases without runner hardcoding and rejects unknown or colliding aliases fail-closed"
+    }
+  }
+}

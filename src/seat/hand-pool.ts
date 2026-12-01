@@ -14,6 +14,8 @@
 // since · 수복과 인계 = `eln seat assign POOL <cell>` borrows the longest-idle hand (home scope first, then any scope).
 
 import type { ChecklistHistory, ChecklistItem } from '../release-loop/checklist.js';
+import { deadlineRule, judgePinWith } from '../kit/pin-liveness/index.js';
+import { registryRowSpec } from '../kit/pin-liveness/kinds.js';
 
 export const HAND_POOL_IDLE_CLOSE_HOURS = 6;
 /** OWNER-IDLE-WAKE (대표 11-25 16:1x) — a hand whose live pane sat IDLE this long while it owns an open cell needs a wake, not a reassignment. */
@@ -111,6 +113,11 @@ export function poolHands(seats: ReadonlySet<string>, ladder: PoolLadder): strin
 
 export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
   const closeAfter = (input.idleCloseHours ?? HAND_POOL_IDLE_CLOSE_HOURS) * 3_600_000;
+  // PIN-LIVENESS-ONE — a pool row is a pin of the shared kit (kit/pin-liveness/kinds registryRowSpec): suspect strictly after the
+  // close window = a close CANDIDATE (closing stays the owner's door · no evidence = never a candidate).
+  const closeRule = deadlineRule(closeAfter / 60_000, { strict: true });
+  const closeCandidate = (seat: string, since: number | undefined): boolean =>
+    since !== undefined && judgePinWith({ seat, lastSeenMs: since, retired: false }, registryRowSpec, closeRule, input.now).state === 'suspect';
   const scopeOf = (actor: string, home: string): string => { const a = up(actor); return a && input.ladder.depthOf(a) <= 2 && a !== 'CEO' ? a : home; };
   // Idle since the latest thing a ledger saw it do: a cell of its changing, a claim row, the pane turning idle.
   const lastSeen = (seat: string, owned: readonly { id: string; updatedAt?: string }[], pane: PoolPane | undefined): number | undefined => {
@@ -136,7 +143,7 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
     if (input.panes && (!pane || pane.state === 'EXITED')) {
       const since = lastSeen(seat, owned, pane);
       out.push({ seat, home, state: 'no-pane', ...(cell ? { cell: cell.id } : {}), ...(since !== undefined ? { since } : {}), lent: false,
-        closeCandidate: since !== undefined && input.now - since > closeAfter, ...(pane ? { pane: pane.state } : {}) });
+        closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}) });
       continue;
     }
     if (cell) {
@@ -154,7 +161,7 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
     }
     const since = lastSeen(seat, owned, pane);
     out.push({ seat, home, state: 'idle', ...(since !== undefined ? { since } : {}), lent: false,
-      closeCandidate: since !== undefined && input.now - since > closeAfter, ...(pane ? { pane: pane.state } : {}) });
+      closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}) });
   }
   return out;
 }

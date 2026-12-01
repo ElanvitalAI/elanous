@@ -19,7 +19,7 @@ import {
 } from '../../msg/hand-raise-ladder.js';
 
 export const RESOLVER_DEADLINE_MS = 30 * 60_000;
-export const RECENT_COMMIT_MS = 2 * 60 * 60_000;
+export const RECENT_COMMIT_MS = 2 * 60_000;
 export const RESOLVER_SENDER = 'ORCHESTRATOR';
 /** plan-limit (live 11-27 23:0x): the TUI's auto-continue cap — not an LLM quota, nothing for GUARDIAN to fix. Resume. */
 export const PLAN_LIMIT_AUTO_ANSWER = '재개 — plan-limit is the TUI auto-continue cap (not an LLM quota). Continue the open steps; if a step waits on your own background process, wait for it and update the plan instead of asking again';

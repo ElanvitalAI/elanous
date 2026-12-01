@@ -9,7 +9,7 @@
 // Five seeds per run (inside each scenario) · literal expectations (rule 11) · no network · no real process.
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { planReap, type Proc, type ReapCandidate } from '../../../guardian-agent/reaper.js';
+import { planReap, type Proc, type ReapCandidate } from '../../../kit/reap/index.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, runGuardian, type GuardianPorts } from '../../../guardian-agent/body.js';
 import { fileMemory as butlerFileMemory } from '../../../judge-butler/memory.js';
 import { tickLand, type LandDeps, type LedgerRow, type PrInfo, type Receipt } from '../../../land-graph/land-graph.js';

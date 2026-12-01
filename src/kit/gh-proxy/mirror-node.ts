@@ -5,10 +5,20 @@
  *   bun src/kit/gh-proxy/mirror-node.ts refresh                                   # one tick (the trigger)
  *   bun src/kit/gh-proxy/mirror-node.ts setup --mirror <abs.git> --upstream <https …git> --consumer <git dir> [--consumer …]
  *   bun src/kit/gh-proxy/mirror-node.ts status
+ *   bun src/kit/gh-proxy/mirror-node.ts audit [--crontab <file>] [--units-json <file>]
+ *   bun src/kit/gh-proxy/mirror-node.ts retire-legacy [--crontab <file>] [--units-json <file>] [--dry-run]
  *   bun src/kit/gh-proxy/mirror-node.ts teardown                                  # consumers back to GitHub (mirror kept)
  */
+import { readFileSync } from 'node:fs';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { isFresh, mirrorTick, readMirrorState, realGit, setupMirror, teardownMirror, consumerUsesMirror, type MirrorDeps } from './mirror.js';
+import {
+  auditMirrorOwnership,
+  liveMirrorOwnerPolicy,
+  parseCrontabUnits,
+  retireLegacyMirrorWriters,
+  type ScheduledMirrorUnit,
+} from './mirror-owner.js';
 import { liveGhProxyPolicy } from './policy.js';
 
 function deps(): MirrorDeps | null {
@@ -58,7 +68,34 @@ export function runMirrorNode(argv: readonly string[]): number {
     });
     return 0;
   }
-  say({ outcome: 'fail', error: `unknown command ${cmd} (refresh · setup · status · teardown)` });
+  if (cmd === 'audit' || cmd === 'retire-legacy') {
+    const ownerPolicy = liveMirrorOwnerPolicy();
+    if (!ownerPolicy) { say({ outcome: 'fail', error: 'mirror-owner policy unreadable (graphs/policies/mirror-owner.yaml)' }); return 1; }
+    const units: ScheduledMirrorUnit[] = [];
+    for (const cronFile of values(argv, '--crontab')) {
+      units.push(...parseCrontabUnits(readFileSync(cronFile, 'utf8')));
+    }
+    for (const jsonFile of values(argv, '--units-json')) {
+      const parsed = JSON.parse(readFileSync(jsonFile, 'utf8')) as ScheduledMirrorUnit[];
+      if (Array.isArray(parsed)) units.push(...parsed);
+    }
+    if (cmd === 'audit') {
+      const report = auditMirrorOwnership({ stateRoot: d.stateRoot, git: d.git, policy: ownerPolicy, units });
+      say({ outcome: report.singleOwner ? 'ok' : 'fail', ...report });
+      return report.singleOwner ? 0 : 1;
+    }
+    const dryRun = argv.includes('--dry-run');
+    const receipt = retireLegacyMirrorWriters({
+      stateRoot: d.stateRoot,
+      git: d.git,
+      policy: ownerPolicy,
+      units,
+      dryRun,
+    });
+    say({ outcome: receipt.ok ? 'ok' : 'fail', ...receipt });
+    return receipt.ok ? 0 : 1;
+  }
+  say({ outcome: 'fail', error: `unknown command ${cmd} (refresh · setup · status · audit · retire-legacy · teardown)` });
   return 2;
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VM-BUDGET-MONTHLY-CAP-JUDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 VM-BUDGET-MONTHLY-CAP",
+      "reason": "Guardian VM monthly budget policy YAML (3,000,000 KRW) and budget judge: 200만+5만 allowed with 0 cards, >80% allowed with OP warn card, 290만+20만 denied with OP/CEO crown card across seeds 1-5 on both engines"
+    }
+  }
+}

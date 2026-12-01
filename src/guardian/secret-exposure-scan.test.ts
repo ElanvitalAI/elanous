@@ -15,7 +15,7 @@ const version = { released: '0.1.0', dev: '0.1.1', codename: 'test' };
 // (graphs/loop-agents/guardian/agent.yaml absorbs: secret-exposure). The scan command stays runnable by its recipe.
 test('the scan recipe stays one shadow command (the daily graph was absorbed by guardian/keys)', () => {
   const recipes = parse(readFileSync('graphs/ops/recipes.yaml', 'utf8'));
-  expect(recipes['secret-exposure-scan'].command).toContain('src/guardian/secret-exposure-scan.ts');
+  expect(recipes['secret-exposure-scan'].command).toContain('src/kit/guard/secret-exposure-scan.ts');
   expect(recipes['secret-exposure-scan'].command).not.toContain('--publish');
   expect(listLoops({ root: process.cwd(), stateRoot: process.cwd() + '/.elanous-test', schedules: [] }).find(e => e.id === 'secret-exposure')).toBeUndefined();
 });

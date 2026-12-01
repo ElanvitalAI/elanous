@@ -25,6 +25,8 @@ import { dirname, join } from 'node:path';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { evaluatePredicate, type ConditionProbes, type Predicate } from '../loops/trigger-conditions.js';
+import { isAutoSurgeryDue, loadReleaseCadencePolicy, type ReleaseCadencePolicy } from '../kit/release-cadence/index.js';
+import type { CutFenceVerdict } from '../kit/decision-fence/index.js';
 
 const defaultRepoRoot = () => join(homedir(), 'elanous-hq', 'repo.git');
 
@@ -33,7 +35,7 @@ export type Phase = 'L-0' | 'L-1' | 'L-2' | 'L-3' | 'L-4' | 'L-5' | 'L-6' | 'L-7
 export type Host = 'mshq' | 'minim5' | 'remote' | 'none';
 /** Capped hosts from the golden ledger (QUICKPASS-GOLDEN «host caps»); `none` = uncapped. */
 export type GoldenHost = Exclude<Host, 'remote'> | 'node-b' | 'publish';
-export type Anchor = 'rehearsal' | 'cut' | 'publish' | 'demo';
+export type Anchor = 'rehearsal' | 'hard-rehearsal' | 'cut' | 'publish' | 'demo';
 export type StepStatus = 'pending' | 'would-run' | 'running' | 'done' | 'failed' | 'skipped';
 
 export interface Check {
@@ -74,7 +76,7 @@ export const BOARD_FLIP_STEP = 'board-flip';
 /** What the board-flip step reports back (the writer is injected: the CLI wires `flipBoardAfterPublish` + the announce). */
 export interface BoardFlipResult { kind: 'flipped' | 'already' | 'refused'; current: string; previous: string | null; reason?: string; announced?: Record<string, string> }
 
-export interface ReleaseClock { rehearsalAt: string; cutAt: string; publishAt: string; demoAt?: string }
+export interface ReleaseClock { rehearsalAt: string; hardRehearsalAt?: string; cutAt: string; publishAt: string; demoAt?: string }
 
 export interface StepState {
   status: StepStatus;
@@ -97,6 +99,8 @@ export interface StepState {
   stallWoken?: boolean;
   /** RELEASE-CUT-TRIGGER-OWNER: the cut waits on a half-made hand cut — carded once. */
   handWaitCarded?: boolean;
+  /** DECISION-FENCE-AT-CUT: the decision epoch already warned at cut so re-ticks emit at most one card per epoch. */
+  fenceWarnedEpoch?: number;
 }
 
 export interface RunState {
@@ -126,8 +130,8 @@ export interface RunState {
 }
 
 export type Profile = 'normal' | 'quick-surgery';
-/** CEO 11-25 23:4x: at T−60m a normal run blocked by non-critical refusals falls into the quick-surgery publish. */
-export const AUTO_SURGERY_MIN = 60;
+/** At publish − autoSurgeryBeforePublishMin (graphs/policies/release-cadence.yaml), a normal run blocked by non-critical refusals switches to quick-surgery. */
+export const AUTO_SURGERY_MIN = loadReleaseCadencePolicy().waiver.autoSurgeryBeforePublishMin;
 
 export interface LedgerRow { at: string; kind: string; step?: string; [k: string]: unknown }
 
@@ -147,7 +151,7 @@ export const SECURITY4_ENV = 'ELANOUS_RELEASE_GRAPH_SECURITY4';
 
 function q(s: string): string { return /^[\w./@:+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`; }
 
-export interface PlanOptions { cli?: string; seatState?: string; uid?: number; pagesHost?: string; publicRepo?: string }
+export interface PlanOptions { cli?: string; seatState?: string; uid?: number; pagesHost?: string; publicRepo?: string; cadence?: ReleaseCadencePolicy }
 /** Where the golden commands run: the repo checkout (worktree parent) and the instance root (`--config-dir`). */
 export interface PlanPaths { repo?: string; instanceRoot?: string }
 
@@ -157,6 +161,7 @@ export interface PlanPaths { repo?: string; instanceRoot?: string }
  * Every other non-zero exit is a warning + card and the run continues.
  */
 export function releaseSteps(version: string, clock: ReleaseClock, files: { notesFile: string; prepDir: string }, opts: PlanOptions = {}): StepDef[] {
+  const cadence = opts.cadence ?? loadReleaseCadencePolicy();
   const paths = opts as PlanOptions & PlanPaths & { worktree?: string };
   const v = version;
   const seat = opts.seatState ?? join(homedir(), 'elanous-hq', 'seat-state');
@@ -185,22 +190,23 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'schedule', phase: 'L-0', label: 'schedule row', needs: [], clock: at('rehearsal'), expectMin: 0.5,
       cmd: `${opts.cli ?? 'elanous'} release schedule show --version ${v}` }),
     s({ id: 'rehearsal-hard', phase: 'L-0', label: 'hard rehearsal on the real path (prebuild→push→gate Pod) — full path only', needs: [], quick: false,
-      clock: at('rehearsal'), maxWaitMin: 180, host: 'node-b', expectMin: 90, cmd: `${opts.cli ?? 'elanous'} release rehearsal tick --apply --json` }),
+      clock: clock.hardRehearsalAt ? at('hard-rehearsal') : at('publish', -cadence.hardRehearsal.beforePublishMin),
+      maxWaitMin: cadence.hardRehearsal.maxWaitMin, host: 'node-b', expectMin: cadence.hardRehearsal.expectMin, cmd: `${opts.cli ?? 'elanous'} release rehearsal tick --apply --json` }),
     s({ id: 'cut', phase: 'L-1', label: `cut: worktree from origin/main · version bump in 3 files · commit`, needs: [], clock: at('cut'), host: 'mshq', hard: true, expectMin: 2,
       checks: [{ id: 'rehearsal-receipt', predicate: { kind: 'json-field', path: join(home, 'rehearsal-receipt.json'), field: 'ok', equals: true },
         waive: 'rehearsal missing / partial → advisory input only (CEO 11-25 19:5x: never a stop)' }],
       cmd: `cd ${q(repo)} && git fetch -q origin main && git worktree add --detach ${W} origin/main && cd ${W} && perl -pi -e 's/${v.replace(/\./g, '\\.')}-dev\\.0/${v}/g' package.json server.json integrations/acp-registry/elanous/agent.json && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))} && bun install --frozen-lockfile` }),
     s({ id: 'cut-push', phase: 'L-1', label: `push release/${v} (rejected → adopt or keep local SHA)`, needs: ['cut'], expectMin: 0.5,
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
-    s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut'], host: 'minim5', expectMin: 20,
-      cmd: `${q(join(seat, 'RES', 'tools', 'pregate'))} --host minim5 --light --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
+    s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: 'minim5', expectMin: 20,
+      cmd: `python3 ${W}/seat-state/RES/tools/pregate.py --host minim5 --light --focused test/rules-contract.test.ts --release-ref ${q(`refs/heads/release/${v}`)} --release-repo ${W} --base $(git -C ${W} rev-parse HEAD~1) $(cat ${SHA})` }),
     s({ id: 'prebuild', phase: 'L-2', label: 'gate image prebuild (host pre-warm, advisory side branch)', needs: ['cut'], host: 'node-b', maxWaitMin: 180, expectMin: 10,
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts gate-image-prebuild --version ${v} --cut $(cat ${SHA}) --json` }),
     s({ id: 'prepare', phase: 'L-4', label: 'prepare: critpath --dry-run (export · PWA · bundle · checksum · A158)', needs: ['cut', 'notes'], host: 'mshq', hard: true, expectMin: 3,
       cmd: `${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
     s({ id: 'rehearsal', phase: 'L-4', label: 'rehearsal: the same dry-run (publish · npm dry-run) — partial is a warning', needs: ['prepare'], host: 'mshq', expectMin: 1,
       cmd: `${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
-    s({ id: 'go', phase: 'L-3', label: 'OP GO bound to cut — only an explicit NO-GO stops; missing proof is a card', needs: ['prepare', 'roster'], clock: at('publish', -30), expectMin: 0, cmd: null,
+    s({ id: 'go', phase: 'L-3', label: 'OP GO bound to cut — only an explicit NO-GO stops; missing proof is a card', needs: ['prepare', 'roster'], clock: at('publish', -cadence.primary.goBeforePublishMin), expectMin: 0, cmd: null,
       checks: [{ id: 'op-go', predicate: { kind: 'poll-go', ledger: pollLedger, poll: `${v}:L-3`, voters: ['OP'], sha: { path: join(home, 'cut.json'), field: 'sha' } },
         waive: 'approval none / human proof unverified → card; the per-version live config is the OP delegation (0.3.35 06:02)' }] }),
     s({ id: 'notes-public', phase: 'L-4', label: 'public notes (no PR refs)', needs: ['notes'], expectMin: 0.5,
@@ -227,11 +233,11 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     // cut is pushed — the release branch is already its own (cut.sha), publish ships the prepared cut, never main's dev string;
     // a failed publish leaves main on the next version.
     s({ id: 'dev-bump', phase: 'L-1', label: 'main → next -dev.0 right after the cut push (not after publish)', needs: ['cut-push'], expectMin: 15,
-      cmd: `cd ${W} && bun scripts/release-loop/version-node.ts dev-bump --version ${v} --json` }),
+      cmd: `cd ${W} && bun scripts/release-loop/version-node.ts dev-bump --version ${v} --cut $(cat ${SHA}) --json` }),
     s({ id: 'traffic-restore', phase: 'L-8', label: 'traffic back to the pre-cut value (also after a stop)', needs: ['publish'], always: true, expectMin: 0.5,
       cmd: `zsh ${q(join(seat, 'OP', 'tools', 'traffic-knob.sh'))} restore` }),
     s({ id: 'telemetry', phase: 'L-9', label: 'published-build check before demo — full path only', needs: ['verify', 'update-all'], quick: false,
-      clock: clock.demoAt ? at('demo', -60) : undefined, expectMin: 1,
+      clock: clock.demoAt ? at('demo', -cadence.primary.demoCheckBeforeDemoMin) : undefined, expectMin: 1,
       cmd: `npm view elanous@${v} version dist.integrity --json && gh release view v${v} --repo ${pub} --json tagName,isDraft,assets` }),
   ];
 }
@@ -262,7 +268,7 @@ export function rehearsalSteps(version: string, clock: ReleaseClock, files: { no
     const r: StepDef = { ...s, hard: false, always: false, clock: { anchor: 'rehearsal', offsetMin: 0 }, checks: [] };
     if (s.id === 'cut') r.cmd = `(git -C ${q(repo)} worktree remove --force ${q(W)} 2>/dev/null; true) && ${s.cmd}`;
     if (s.id === 'cut-push') r.cmd = `cd ${q(W)} && git push -q origin HEAD:refs/heads/rehearsal/${version}-$(cut -c1-12 ${SHA})`;
-    if (s.id === 'pregate') r.needs = ['cut-push'];
+    if (s.id === 'pregate') r.cmd = s.cmd!.replace(q(`refs/heads/release/${version}`), `refs/heads/rehearsal/${version}-$(cut -c1-12 ${SHA})`);
     return r;
   });
 }
@@ -311,7 +317,15 @@ export function criticalPath(steps: StepDef[]): { path: string[]; minutes: numbe
 }
 
 function anchorAt(clock: ReleaseClock, a: Anchor): string | undefined {
-  return a === 'rehearsal' ? clock.rehearsalAt : a === 'cut' ? clock.cutAt : a === 'publish' ? clock.publishAt : clock.demoAt;
+  if (a === 'rehearsal') return clock.rehearsalAt;
+  if (a === 'hard-rehearsal') {
+    if (clock.hardRehearsalAt) return clock.hardRehearsalAt;
+    const pubMs = Date.parse(clock.publishAt);
+    return Number.isFinite(pubMs)
+      ? new Date(pubMs - loadReleaseCadencePolicy().hardRehearsal.beforePublishMin * 60_000).toISOString() // 출처: 내부 문서 `YAML-SYSTEM` §3 #12
+      : undefined;
+  }
+  return a === 'cut' ? clock.cutAt : a === 'publish' ? clock.publishAt : clock.demoAt;
 }
 export function earliestStart(step: StepDef, clock: ReleaseClock): number | null {
   if (!step.clock) return null;
@@ -354,6 +368,9 @@ export interface ExecDeps {
   /** RELEASE-PRESIGNED-AUTO: at `go`, a CEO pre-signed card whose conditions hold on this cut stands in for the missing OP GO
    *  vote (normal profile = auto cards only · quick-surgery = auto or surgery). `record` = live (writes the single use). */
   preAuthGo?(version: string, profile: Profile, opts: { record: boolean }): Promise<{ ok: true; id: string; mode: string; line: string } | { ok: false; reason: string }>;
+  /** DECISION-FENCE-AT-CUT: memory-barrier check before `cut` starts; when any required seat has not confirmed the
+   *  current decision epoch, emits 1 warning card per epoch and holds `cut` pending until all seats confirm. */
+  checkDecisionFence?(version: string, state: RunState): CutFenceVerdict | null;
 }
 
 /** The per-version release home the hand quick pass uses (<instance root>/release/<v> — same root as `release critpath`). */
@@ -439,9 +456,19 @@ export function createRun(stateRoot: string, input: { version: string; quick: bo
     const val = input.clock?.[k];
     if (typeof val !== 'string' || Number.isNaN(Date.parse(val))) throw new Error(`release graph: ${k} must be an ISO time: ${val}`);
   }
+  if (input.clock.hardRehearsalAt !== undefined && Number.isNaN(Date.parse(input.clock.hardRehearsalAt))) {
+    throw new Error(`release graph: hardRehearsalAt must be an ISO time: ${input.clock.hardRehearsalAt}`);
+  }
   if (input.clock.demoAt !== undefined && Number.isNaN(Date.parse(input.clock.demoAt))) throw new Error(`release graph: demoAt must be an ISO time: ${input.clock.demoAt}`);
   if (Date.parse(input.clock.rehearsalAt) >= Date.parse(input.clock.cutAt) || Date.parse(input.clock.cutAt) >= Date.parse(input.clock.publishAt)) {
     throw new Error('release graph: expected rehearsalAt < cutAt < publishAt');
+  }
+  if (
+    input.clock.hardRehearsalAt !== undefined
+    && (Date.parse(input.clock.hardRehearsalAt) < Date.parse(input.clock.rehearsalAt)
+      || Date.parse(input.clock.hardRehearsalAt) >= Date.parse(input.clock.cutAt))
+  ) {
+    throw new Error('release graph: expected rehearsalAt <= hardRehearsalAt < cutAt');
   }
   const existing = loadRun(stateRoot, input.version);
   if (existing) return existing;
@@ -651,8 +678,9 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     card(step, `hard:${step}`, `[release graph NO-GO · ${version}] ${step}: ${reason}; REL woken. Resume: eln release graph run ${version} --resume ${step}`);
   };
 
-  // 0a. Auto-switch: a normal run blocked only by a non-critical refusal becomes the quick-surgery publish at T−60m.
-  if (state.profile === 'normal' && state.hardStop?.noncritical && nowMs >= Date.parse(state.clock.publishAt) - AUTO_SURGERY_MIN * 60_000) {
+  // 0a. Auto-switch: a normal run blocked only by a non-critical refusal becomes the quick-surgery publish at publish − auto_surgery_before_publish_minutes.
+  const cadence = deps.planOptions?.cadence ?? loadReleaseCadencePolicy();
+  if (state.profile === 'normal' && state.hardStop?.noncritical && isAutoSurgeryDue(cadence, state.clock.publishAt, now)) {
     const was = state.hardStop;
     state.profile = 'quick-surgery'; state.hardStop = null; state.done = false;
     const st = was.step ? state.steps[was.step] : undefined;
@@ -660,7 +688,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     for (const s of steps) if (state.steps[s.id]?.status === 'failed' && !s.hard) state.steps[s.id] = { status: 'pending' };
     progress();
     log({ kind: 'auto-quick-surgery', step: was.step, was: was.reason, publishAt: state.clock.publishAt });
-    card(was.step ?? 'go', 'auto-surgery', `[release graph · ${version}] normal run blocked by a non-critical refusal (${was.reason}) at T−${AUTO_SURGERY_MIN}m → switched to the quick-surgery publish (official path). Receipts continue in the same ledger.`);
+    card(was.step ?? 'go', 'auto-surgery', `[release graph · ${version}] normal run blocked by a non-critical refusal (${was.reason}) at T−${cadence.waiver.autoSurgeryBeforePublishMin}m → switched to the quick-surgery publish (official path). Receipts continue in the same ledger.`);
   }
   const strict = state.profile === 'normal';
 
@@ -832,6 +860,32 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       if (!state.hardStop && strict && warnings.length) { stop(step.id, 'guard', `refused: ${warnings.join(' | ')}`, true); continue; }
       if (state.hardStop && !step.always) { continue; }
       if (step.id === 'cut' && state.kind !== 'rehearsal') {
+        // DECISION-FENCE-AT-CUT: memory barrier before cut — every required seat must confirm decision epoch N.
+        if (deps.checkDecisionFence) {
+          let fence: CutFenceVerdict | null = null;
+          try { fence = deps.checkDecisionFence(version, state); }
+          catch (e) { log({ kind: 'decision-fence-error', step: step.id, error: String(e) }); }
+          if (fence) {
+            log({
+              kind: 'decision-fence',
+              step: step.id,
+              ok: fence.ok,
+              targetEpoch: fence.targetEpoch,
+              currentEpoch: fence.currentEpoch,
+              confirmed: fence.confirmed.map((c) => c.seat),
+              unconfirmed: fence.unconfirmed.map((u) => u.seat),
+            });
+            if (!fence.ok && fence.warningCard) {
+              if (st.fenceWarnedEpoch !== fence.targetEpoch) {
+                st.fenceWarnedEpoch = fence.targetEpoch;
+                st.warnings = [...(st.warnings ?? []), fence.warningCard.body];
+                card(step.id, fence.warningCard.key, fence.warningCard.body);
+              }
+              continue;
+            }
+            log({ kind: 'decision-fence-pass', step: step.id, targetEpoch: fence.targetEpoch, confirmedCount: fence.confirmed.length });
+          }
+        }
         const repo = deps.planOptions?.repo ?? defaultRepoRoot();
         const show = deps.readNextNotes ? null : spawnSync('git', ['-C', repo, 'show', 'origin/main:release/next.md'], { encoding: 'utf8' });
         const notes = deps.readNextNotes ? deps.readNextNotes() : show?.status === 0 ? show.stdout : null;

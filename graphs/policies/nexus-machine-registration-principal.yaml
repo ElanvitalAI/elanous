@@ -1,0 +1,14 @@
+# NEXUS-MACHINE-REGISTRATION-PRINCIPAL declarative policy (0.4.12)
+# Immutable Nexus-verified machine registration IDs binding machine token to (machineId, host, generation).
+schema: 1
+principalIdPrefix: "mch_"
+tokenPrefix: "eln_mch_"
+tokenRandomBytes: 24
+idRandomBytes: 12
+maxHostNameLength: 64
+requireHostMatchOnVerify: true
+allowImmutableIdRename: false
+allowedFleetTiers:
+  - core
+  - external
+  - ephemeral

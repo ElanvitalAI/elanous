@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-PROVIDER-GDELT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-PROVIDER-GDELT",
+      "reason": "GDELT free event/tone provider bundle (0 secrets, 0 code files), 2022 fixture -> event@1 with sourceId, and strict gdeltproject.org egress denial"
+    }
+  }
+}

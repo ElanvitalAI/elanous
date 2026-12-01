@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PLUGIN-FIRST-RUN-GUARDIAN-TRY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 PLUGIN-FIRST-RUN",
+      "reason": "Runs `eln plugin try guardian` (simulate -> install -> live) in an isolated test sandbox with plain-English jargon-free output and fixed-width snapshot across 5 seeds x legacy+graph"
+    }
+  }
+}

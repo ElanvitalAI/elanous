@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIL-CLAUDE-OP-NOT-COACH": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MAIL-CLAUDE-OP-NOT-COACH (this PR)",
+      "reason": "CLAUDE-OP -> OP coord and assign work mail without --crown-directive land verbatim in OP mailbox via immediate proxy lane, while only kind=coach diverts to coach-note with sender receipt 'coach-note 로 전달됨' (5 seeds · legacy+graph)"
+    }
+  }
+}

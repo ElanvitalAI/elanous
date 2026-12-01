@@ -15,7 +15,7 @@ import { renderGraphDataParts, resolveGraphDataItems } from '../graph-v2/data-ob
 import { lowerGraphV2 } from '../graph-v2/lower.js';
 import { parseWorkflowFilterWhere, type GraphV2MapWhere } from '../graph-v2/map-where.js';
 import type { GraphTemplateSpec } from '../self-implement/graph-yaml.js';
-import { runWorkflowToCompletion } from '../workflow-runtime/executor.js';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from './wf-graph-native.js';
 import { topoSort } from '../workflow-runtime/schema.js';
 import type {
   DagNode,

@@ -1,8 +1,66 @@
 /** Gracefully move ELS seat tabs on this host and explicitly pinned remote hosts. */
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { authorizeSeatControl } from '../seat/seat-control.js';
 import type { SeatControlExpected } from '../cli/seat-control-cli.js';
 import { seatOfFolder } from '../seat/seat-identity.js';
 import { HERDR_HOST_NAME } from './herdr-host.js';
+
+export interface UpdateAllPolicy {
+  readonly nonElnRuntimes: readonly string[];
+  readonly remoteRetry: {
+    readonly maxAttempts: number;
+    readonly backoffMs: readonly number[];
+  };
+  readonly buildLag: {
+    readonly incidentThresholdMin: number;
+  };
+}
+
+const DEFAULT_UPDATE_ALL_POLICY_PATH = join(import.meta.dir, '../../graphs/policies/update-all.yaml');
+
+const isPositiveInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value === Math.abs(value) && value !== 0;
+
+let cachedUpdateAllPolicy: { readonly path: string; readonly value: UpdateAllPolicy } | undefined;
+
+export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLICY_PATH): UpdateAllPolicy {
+  if (cachedUpdateAllPolicy && cachedUpdateAllPolicy.path === policyPath) return cachedUpdateAllPolicy.value;
+  const fallback: UpdateAllPolicy = {
+    nonElnRuntimes: ['codex', 'claude', 'grok', 'agy', 'shell'],
+    remoteRetry: { maxAttempts: 3, backoffMs: [1000, 2000, 4000] },
+    buildLag: { incidentThresholdMin: 60 },
+  };
+  try {
+    if (!existsSync(policyPath)) return fallback;
+    const raw = parseYaml(readFileSync(policyPath, 'utf8')) as {
+      non_eln_runtimes?: unknown;
+      remote_retry?: { max_attempts?: unknown; backoff_ms?: unknown };
+      build_lag?: { incident_threshold_min?: unknown };
+    } | null;
+    if (!raw || typeof raw !== 'object') return fallback;
+    const nonElnRuntimes = Array.isArray(raw.non_eln_runtimes)
+      ? raw.non_eln_runtimes.filter((item): item is string => typeof item === 'string' && item.trim().length !== 0).map(item => item.trim().toLowerCase())
+      : fallback.nonElnRuntimes;
+    const maxAttempts = isPositiveInt(raw.remote_retry?.max_attempts) ? raw.remote_retry.max_attempts : fallback.remoteRetry.maxAttempts;
+    const backoffMs = Array.isArray(raw.remote_retry?.backoff_ms)
+      ? raw.remote_retry.backoff_ms.filter(isPositiveInt)
+      : fallback.remoteRetry.backoffMs;
+    const incidentThresholdMin = isPositiveInt(raw.build_lag?.incident_threshold_min)
+      ? raw.build_lag.incident_threshold_min
+      : fallback.buildLag.incidentThresholdMin;
+    const value: UpdateAllPolicy = {
+      nonElnRuntimes: nonElnRuntimes.length !== 0 ? nonElnRuntimes : fallback.nonElnRuntimes,
+      remoteRetry: { maxAttempts, backoffMs: backoffMs.length !== 0 ? backoffMs : fallback.remoteRetry.backoffMs },
+      buildLag: { incidentThresholdMin },
+    };
+    cachedUpdateAllPolicy = { path: policyPath, value };
+    return value;
+  } catch {
+    return fallback;
+  }
+}
 
 export interface UpdatePane {
   readonly address: string;
@@ -27,6 +85,10 @@ export interface UpdateSeatRow {
   /** Registration time. An in-place execve restart keeps the pid but re-registers with a newer startedAt. */
   readonly startedAt?: number;
   readonly build?: { readonly sha: string; readonly source: string };
+  /** Optional busy indicator for idle in-place replacement vs busy turn-boundary deferral. */
+  readonly busy?: boolean;
+  /** Optional preserved runtime state digest verified across in-place replacement. */
+  readonly stateHash?: string;
 }
 
 export interface UpdateResultRow {
@@ -35,6 +97,38 @@ export interface UpdateResultRow {
   readonly result: 'updated' | 'waiting' | 'failed' | 'skipped';
   readonly detail: string;
   readonly runtime?: string;
+  /** Verified executed installed SHA for this row. */
+  readonly executedSha?: string;
+  /** Verified preserved session ID for this row. */
+  readonly verifiedSessionId?: string;
+  /** Explicit failure/wait/skip cause. */
+  readonly cause?: string;
+  /** Verified replacement path for eln tabs. */
+  readonly replaceMode?: 'in-place-idle' | 'turn-boundary' | 'already-current';
+}
+
+export interface FollowUpCatchUpRequest {
+  readonly fromSha: string;
+  readonly toDesired?: string;
+  readonly toInstalled?: string;
+  readonly reason: 'target-changed-during-migration';
+}
+
+export interface FollowUpCatchUpRecord {
+  readonly fromSha: string;
+  readonly toDesired?: string;
+  readonly toInstalled?: string;
+  readonly requested: boolean;
+  readonly coalescedCount: number;
+  readonly detail?: string;
+}
+
+export interface RemoteRetryTrace {
+  readonly host: string;
+  readonly attempts: number;
+  readonly states: readonly ('waiting' | 'updated' | 'failed')[];
+  readonly finalState: 'updated' | 'waiting' | 'failed';
+  readonly cause?: string;
 }
 
 export interface UpdateAllDeps {
@@ -46,6 +140,8 @@ export interface UpdateAllDeps {
   readonly list: () => Promise<{ panes: readonly UpdatePane[]; hosts: readonly { name: string; reach: string }[];
     hostsProblem?: string; rejectedHosts?: readonly string[] }>;
   readonly seats: () => readonly UpdateSeatRow[];
+  /** Federation-declared runtime for a seat (e.g. agy · claude · codex · eln · unknown). */
+  readonly seatRuntime?: (seat: string) => string | undefined;
   /** pid → ppid snapshot of this host's process table. After a turn-boundary migration the live TUI
    * is a descendant of the pane pid, so exact ownerPid === pane.pid misses it (OP #134152). */
   readonly processTree?: () => ReadonlyMap<number, number> | undefined;
@@ -58,17 +154,43 @@ export interface UpdateAllDeps {
   readonly remoteUpdate?: (host: { readonly name: string; readonly reach: string }, panes: readonly UpdatePane[], desired: string) => Promise<{
     readonly result: UpdateResultRow['result']; readonly detail: string; readonly panes: readonly UpdateResultRow[]; readonly requested?: number;
   }>;
+  /** Readiness probe for a remote host restarting ELS before bounded retry. */
+  readonly remoteReady?: (host: { readonly name: string; readonly reach: string }) => Promise<boolean>;
+  /** Bounded backoff retry config for transient remote readiness failures. */
+  readonly remoteRetry?: { readonly maxAttempts?: number; readonly backoffMs?: readonly number[] };
+  /** Coalesced follow-up catch-up hook invoked at most once when a newer SHA B appears while pinned to A. */
+  readonly requestFollowUpCatchUp?: (req: FollowUpCatchUpRequest) => Promise<{ ok: boolean; detail?: string }> | { ok: boolean; detail?: string };
   readonly progress?: (message: string) => void;
   /** Injectable interval for deterministic remote-wait simulations. */
   readonly every?: (callback: () => void, ms: number) => () => void;
   readonly sleep: (ms: number) => Promise<void>;
   readonly now: () => number;
-  /** ELS-BATON-AUTO-ON-RESTART (대표 11-24): OP never goes down with its acting seat. With this port, OP migrates
+  /** ELS-BATON-AUTO-ON-RESTART: OP never goes down with its acting seat. With this port, OP migrates
    * only after the acting seat is migrated and alive, and only after the OP lease was handed to it. */
   readonly baton?: UpdateBatonPort;
   readonly timeoutMs?: number;
   /** Remote child only: the SSH parent owns federation; this invocation may see this host alone. */
   readonly localOnly?: boolean;
+  /** UPDATE-ALL-GRAPH: the graph's `remote` node already caught up the remote hosts (in parallel) — use its rows, never re-run them. */
+  readonly remoteRows?: { readonly rows: readonly UpdateResultRow[]; readonly requested?: number };
+  /** UPDATE-ALL-GRAPH: seats whose migration an earlier tick already requested (wave ledger) — matched by the same TUI row,
+   *  they are waited on again instead of sent a second migrate. */
+  readonly carried?: Readonly<Record<string, CarriedWait>>;
+  /** UPDATE-ALL-GRAPH: every change of the waiting set, so a run killed mid-wait (rail rc 124) leaves them in the wave ledger. */
+  readonly onWaits?: (waits: Record<string, CarriedWait>) => void;
+  /** UPDATE-ALL-GRAPH: at the slice deadline a deferred OP is carried to the next tick (a waiting row) — no baton skip alert. */
+  readonly carryDeferredOp?: boolean;
+}
+
+/** A seat whose turn-boundary migration was requested and not yet verified — the wave ledger's carried state. */
+export interface CarriedWait {
+  readonly tab: string;
+  readonly rowId: string;
+  readonly ownerPid: number;
+  readonly startedAt?: number;
+  readonly oldBuild: string;
+  readonly sessionId: string;
+  readonly cwd: string;
 }
 
 export interface UpdateBatonPort {
@@ -108,10 +230,19 @@ export function updateResultsTable(rows: readonly UpdateResultRow[]): string {
     ...rows.map(row => `| ${safe(row.tab)} | ${safe(row.seat)} | ${safe(row.runtime ?? 'unknown')} | ${row.result} | ${safe(row.detail)} |`)].join('\n');
 }
 
+function isNonElnPreviewPane(pane: UpdatePane, nonEln: readonly string[]): boolean {
+  const kind = (pane.kind ?? '').trim().toLowerCase();
+  if (kind && (nonEln.includes(kind) || (kind !== 'eln' && kind !== 'pty'))) return true;
+  // Seatless plain utility shells (e.g. watch · board · loops) without eln kind are not eln TUI build targets.
+  if (pane.seat === null && kind !== 'eln') return true;
+  return false;
+}
+
 /** Preview uses self-reported build metadata; missing information is never counted as zero. */
 export function updatePreview(listing: { panes: readonly UpdatePane[]; hosts: readonly { name: string; reach: string }[] }, version: string, installed: string, desired: string): string {
+  const nonEln = loadUpdateAllPolicy().nonElnRuntimes;
   const counts = listing.hosts.map(host => {
-    const panes = listing.panes.filter(p => p.host === host.name && p.state !== 'exited' && !['codex', 'claude', 'grok', 'shell'].includes(p.kind ?? ''));
+    const panes = listing.panes.filter(p => p.host === host.name && p.state !== 'exited' && !isNonElnPreviewPane(p, nonEln));
     const age = (p: UpdatePane) => p.build?.desired?.toLowerCase() === desired.toLowerCase() ? p.build.age : 'unknown';
     const names = new Set(panes.filter(p => p.seat && age(p) === 'older').map(p => p.seat!));
     const unknown = host.reach === 'down' || panes.some(p => p.seat === undefined || (p.seat && age(p) !== 'older' && age(p) !== 'current'));
@@ -130,8 +261,9 @@ export function updateInstallProgress(status: string, requested: number | undefi
 }
 
 export function updateSummary(rows: readonly UpdateResultRow[]): string {
+  const nonEln = loadUpdateAllPolicy().nonElnRuntimes;
   const seats = new Map<string, UpdateResultRow>();
-  for (const row of rows) if (row.seat && !row.tab.endsWith(':*') && !['codex', 'claude', 'grok', 'shell'].includes(row.runtime ?? '')) {
+  for (const row of rows) if (row.seat && !row.tab.endsWith(':*') && !nonEln.includes(row.runtime ?? '')) {
     const key = `${row.tab.split(':')[0]}:${row.seat}`;
     const prior = seats.get(key);
     const rank = { skipped: 0, updated: 1, waiting: 2, failed: 3 } as const;
@@ -142,14 +274,14 @@ export function updateSummary(rows: readonly UpdateResultRow[]): string {
   const waiting = values.filter(([, row]) => row.result === 'waiting');
   const failed = values.filter(([, row]) => row.result === 'failed');
   const failedHosts = rows.filter(row => row.tab.endsWith(':*') && row.result === 'failed').map(row => safe(row.tab));
-  const others = rows.filter(row => ['codex', 'claude', 'grok', 'shell'].includes(row.runtime ?? '') && !row.tab.endsWith(':*')).length;
-  const eln = rows.filter(row => !row.tab.endsWith(':*') && row.seat && !['codex', 'claude', 'grok', 'shell'].includes(row.runtime ?? ''));
+  const others = rows.filter(row => nonEln.includes(row.runtime ?? '') && !row.tab.endsWith(':*')).length;
+  const eln = rows.filter(row => !row.tab.endsWith(':*') && row.seat && !nonEln.includes(row.runtime ?? ''));
   const tabCount = (result: UpdateResultRow['result']) => eln.filter(row => row.result === result).length;
   const unidentified = rows.filter(row => !row.tab.endsWith(':*') && !row.seat && row.detail.startsWith('unidentified tab')).map(row => safe(row.tab));
   return `Done: migrated ${migrated} · waiting ${waiting.length}${waiting.length ? ` (${waiting.map(([name, row]) => `${safe(name)}: ${safe(row.detail)}`).join(', ')})` : ''} · unreachable ${failed.length}${failed.length ? ` (${failed.map(([name]) => safe(name)).join(', ')})` : ''}${failedHosts.length ? ` · unreachable hosts ${failedHosts.length} (${failedHosts.join(', ')})` : ''}\neln tabs: migrated ${tabCount('updated')} / waiting ${tabCount('waiting')} / unreachable ${tabCount('failed')} · other runtimes: ${others} (no migration needed)${unidentified.length ? `\nunidentified eln tabs: ${unidentified.length} (${unidentified.join(', ')}) — no seat identity, not migrated` : ''}`;
 }
 
-/** REMOTE-UPDATE-TRANSPORT ④ (11-30): a remote host whose update failed is an incident owned by the guardian (kit/incident ·
+/** REMOTE-UPDATE-TRANSPORT ④ (11-30): a remote host whose update failed is an incident owned by the update-all repair owner (kit/incident ·
  *  one key per host · idempotent) — not only an rc 1 line in a rail log. A host that updated this run resolves its key. */
 export const remoteUpdateIncidentKey = (host: string): string => `els-update-all-remote:${host}`;
 export function remoteUpdateIncidents(rows: readonly UpdateResultRow[]): { raise: { host: string; detail: string }[]; resolve: string[] } {
@@ -166,8 +298,356 @@ export function remoteUpdateIncidents(rows: readonly UpdateResultRow[]): { raise
   return { raise, resolve };
 }
 
+/** UNIDENTIFIED-TABS-OWNER: a seatless stale eln tab cannot be migrated automatically; it becomes one
+ *  `unidentified-tab-stale:<tab>` incident owned by the update-all repair owner (UPDATE-ALL-GRAPH · 대표 12-01 «REL 이 하게»:
+ *  read from graphs/policies/liaison-map.yaml events — never a constant here) with target, reason, and a restart-or-cleanup
+ *  action (update-all itself never deletes or restarts unidentified tabs). */
+export const UNIDENTIFIED_TAB_INCIDENT_KIND = 'unidentified-tab-stale';
+export const unidentifiedTabIncidentKey = (tab: string): string => `${UNIDENTIFIED_TAB_INCIDENT_KIND}:${tab}`;
+
+export interface UnidentifiedTabAction {
+  readonly kind: 'restart-or-cleanup';
+  readonly owner: string;
+  readonly target: string;
+  readonly restartCommand: string;
+  readonly cleanupCommand: string;
+}
+
+export interface UnidentifiedTabIncidentPlan {
+  readonly kind: typeof UNIDENTIFIED_TAB_INCIDENT_KIND;
+  readonly key: string;
+  readonly tab: string;
+  readonly reason: string;
+  readonly owner: string;
+  readonly action: UnidentifiedTabAction;
+  readonly detail: string;
+}
+
+export function unidentifiedTabIncidents(rows: readonly UpdateResultRow[], owner: string): {
+  raise: UnidentifiedTabIncidentPlan[];
+  resolve: string[];
+} {
+  const raise: UnidentifiedTabIncidentPlan[] = [];
+  const resolve: string[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row.tab || row.tab.endsWith(':*')) continue;
+    const isNonEln = !!row.runtime && !['eln', 'unknown'].includes(row.runtime);
+    if (isNonEln) continue;
+    if (!row.seat && row.result === 'skipped' && row.detail.startsWith('unidentified tab')) {
+      if (seen.has(row.tab)) continue;
+      seen.add(row.tab);
+      const target = safe(row.tab);
+      const reason = safe(row.detail);
+      const action: UnidentifiedTabAction = {
+        kind: 'restart-or-cleanup',
+        owner,
+        target: row.tab,
+        restartCommand: `els seat <seat> (restart ${target} on desired build with seat identity)`,
+        cleanupCommand: `els pane close ${target}`,
+      };
+      raise.push({
+        kind: UNIDENTIFIED_TAB_INCIDENT_KIND,
+        key: unidentifiedTabIncidentKey(row.tab),
+        tab: row.tab,
+        reason: row.detail,
+        owner,
+        action,
+        detail: `${UNIDENTIFIED_TAB_INCIDENT_KIND}: target=${target} · reason=${reason} · owner-action=${action.kind} (${action.restartCommand} | ${action.cleanupCommand})`,
+      });
+    } else if (!seen.has(row.tab)) {
+      resolve.push(row.tab);
+    }
+  }
+  return { raise, resolve };
+}
+
+/** One registered non-local host: herdr pseudo-host = skipped rows · down / unconfigured = failed rows · up (or not yet
+ *  ready with a readiness probe) = its own SSH catch-up ⊕ local update path with UPDATEALL-PIN-TARGET bounded readiness
+ *  retry, checked against exactly the listed panes. `requested` undefined = the count is unknown. Shared by the in-process
+ *  engine and the graph's remote node (UPDATE-ALL-GRAPH). */
+export async function updateRemoteHost(deps: Pick<UpdateAllDeps, 'remoteUpdate' | 'remoteReady' | 'remoteRetry' | 'progress' | 'every' | 'now' | 'sleep'>,
+  host: { readonly name: string; readonly reach: string }, remotePanes: readonly UpdatePane[], desired: string,
+): Promise<{ rows: UpdateResultRow[]; requested?: number; retry?: RemoteRetryTrace }> {
+  const rows: UpdateResultRow[] = [];
+  const policy = loadUpdateAllPolicy();
+  const pinnedSha = desired.toLowerCase();
+  const maxRemoteAttempts = isPositiveInt(deps.remoteRetry?.maxAttempts) ? deps.remoteRetry.maxAttempts : policy.remoteRetry.maxAttempts;
+  const remoteBackoffMs = deps.remoteRetry?.backoffMs && deps.remoteRetry.backoffMs.length !== 0
+    ? deps.remoteRetry.backoffMs
+    : policy.remoteRetry.backoffMs;
+  // REMOTE-UPDATE-TRANSPORT (11-30): `herdr` is this Mac's herdr panes shown as one more host, not a registered SSH host —
+  // its panes are not ELS tabs and nothing here can migrate them. Listed as skipped, never a failed remote update.
+  if (host.name === HERDR_HOST_NAME) {
+    for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'skipped', detail: 'herdr pane on this Mac — not an ELS tab' });
+    return { rows, requested: 0 };
+  }
+  if (host.reach !== 'up' && (!deps.remoteReady || !deps.remoteUpdate)) {
+    rows.push({ tab: `${host.name}:*`, seat: '', result: 'failed', detail: 'remote host unavailable', cause: 'remote-unreachable' });
+    for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'failed', detail: 'remote result unavailable', cause: 'remote-unreachable' });
+    return { rows, requested: 0 };
+  }
+  if (!deps.remoteUpdate) {
+    rows.push({ tab: `${host.name}:*`, seat: '', result: 'failed', detail: 'remote update not configured', cause: 'config-error' });
+    for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'failed', detail: 'remote result unavailable', cause: 'config-error' });
+    return { rows, requested: 0 };
+  }
+  let requested = 0; let requestedKnown = true;
+  let retry: RemoteRetryTrace | undefined;
+  const remoteDeadline = deps.now() + 31 * 60 * 1000;
+  const remoteSeats = new Set(remotePanes.filter(pane => pane.seat && pane.state !== 'exited').map(pane => pane.seat));
+  deps.progress?.(`Remote update requested: ${safe(host.name)} · ${remoteSeats.size} seats awaiting confirmation`);
+  const stop = deps.progress ? (deps.every ?? ((callback, ms) => {
+    const timer = setInterval(callback, ms); return () => clearInterval(timer);
+  }))(() => deps.progress?.(`Remote ${safe(host.name)} · ${remoteSeats.size} seats awaiting confirmation · ${Math.ceil(Math.max(0, remoteDeadline - deps.now()) / 1000)}s remaining`), 30_000) : () => {};
+  const retryStates: ('waiting' | 'updated' | 'failed')[] = [];
+  let attempt = 0;
+  try {
+    while (attempt < maxRemoteAttempts) {
+      attempt++;
+      const needsProbe = !!deps.remoteReady && (host.reach !== 'up' || attempt !== 1);
+      if (needsProbe) {
+        let ready = false;
+        try { ready = await deps.remoteReady!(host); } catch { ready = false; }
+        if (!ready) {
+          retryStates.push('waiting');
+          deps.progress?.(`Remote ${safe(host.name)} waiting: ELS restarting / not ready (attempt ${attempt}/${maxRemoteAttempts})`);
+          if (attempt < maxRemoteAttempts) {
+            const delay = remoteBackoffMs[Math.min(attempt - 1, remoteBackoffMs.length - 1)] ?? remoteBackoffMs[0]!;
+            await deps.sleep(delay);
+            continue;
+          }
+          requestedKnown = false;
+          retryStates.push('failed');
+          const detail = `remote update retry limit exceeded: ${safe(host.name)} not ready after ${attempt} attempts`;
+          rows.push({ tab: `${host.name}:*`, seat: '', result: 'failed', detail, cause: 'retry-limit-exceeded' });
+          for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'failed', detail: 'remote result unavailable', cause: 'retry-limit-exceeded' });
+          retry = { host: host.name, attempts: attempt, states: retryStates, finalState: 'failed', cause: 'retry-limit-exceeded' };
+          break;
+        }
+      }
+      try {
+        const outcome = await deps.remoteUpdate(host, remotePanes, desired);
+        const expected = new Set(remotePanes.map(pane => pane.address));
+        if (outcome.panes.length !== expected.size || outcome.panes.some(row => !expected.delete(row.tab)) || expected.size !== 0) {
+          throw new Error('remote result does not match listed panes');
+        }
+        if (outcome.result === 'failed' && classifyRemoteError(outcome.detail) === 'transient-readiness') {
+          throw new Error(outcome.detail);
+        }
+        const reqVal = outcome.requested;
+        if (typeof reqVal === 'number' && Number.isSafeInteger(reqVal) && reqVal === Math.abs(reqVal)) requested += reqVal;
+        else requestedKnown = false;
+        const hostCause = outcome.result === 'failed' ? classifyRemoteError(outcome.detail) : undefined;
+        rows.push(
+          {
+            tab: `${host.name}:*`,
+            seat: '',
+            result: outcome.result,
+            detail: outcome.detail,
+            ...(outcome.result === 'updated' ? { executedSha: pinnedSha } : {}),
+            ...(hostCause ? { cause: hostCause } : {}),
+          },
+          ...outcome.panes,
+        );
+        const finalState = outcome.result === 'updated' ? 'updated' : outcome.result === 'waiting' ? 'waiting' : 'failed';
+        retryStates.push(finalState);
+        retry = { host: host.name, attempts: attempt, states: retryStates, finalState, ...(hostCause ? { cause: hostCause } : {}) };
+        break;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        const cause = classifyRemoteError(msg);
+        if (cause === 'transient-readiness') {
+          retryStates.push('waiting');
+          if (attempt < maxRemoteAttempts) {
+            deps.progress?.(`Remote ${safe(host.name)} waiting: ${safe(msg)} (retry ${attempt}/${maxRemoteAttempts})`);
+            const delay = remoteBackoffMs[Math.min(attempt - 1, remoteBackoffMs.length - 1)] ?? remoteBackoffMs[0]!;
+            await deps.sleep(delay);
+            continue;
+          }
+          requestedKnown = false;
+          retryStates.push('failed');
+          const detail = `remote update retry limit exceeded (${attempt}/${maxRemoteAttempts}): ${msg}`;
+          rows.push({ tab: `${host.name}:*`, seat: '', result: 'failed', detail, cause: 'retry-limit-exceeded' });
+          for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'failed', detail: 'remote result unavailable', cause: 'retry-limit-exceeded' });
+          retry = { host: host.name, attempts: attempt, states: retryStates, finalState: 'failed', cause: 'retry-limit-exceeded' };
+          break;
+        }
+        requestedKnown = false;
+        retryStates.push('failed');
+        rows.push({ tab: `${host.name}:*`, seat: '', result: 'failed', detail: `remote update failed: ${msg}`, cause });
+        for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'failed', detail: 'remote result unavailable', cause });
+        retry = { host: host.name, attempts: attempt, states: retryStates, finalState: 'failed', cause };
+        break;
+      }
+    }
+  } finally { stop(); }
+  return { rows, ...(requestedKnown ? { requested } : {}), ...(retry ? { retry } : {}) };
+}
+
+/** UPDATEALL-PIN-TARGET: situation-board view of remote host / per-tab installed SHA, running build, and build lag (N min). */
+export const BUILD_LAG_INCIDENT_KIND = 'remote-build-lag';
+export const buildLagIncidentKey = (tab: string): string => `${BUILD_LAG_INCIDENT_KIND}:${tab}`;
+
+export interface RemoteTabLagInput {
+  readonly host: string;
+  readonly tab: string;
+  readonly seat?: string;
+  readonly runtime?: string;
+  readonly reach: string;
+  readonly installedSha?: string | null;
+  readonly runningSha?: string | null;
+  /** Epoch ms when the host's installed build became newer than this tab's running build. */
+  readonly installedAtMs?: number;
+  readonly state?: string;
+}
+
+export interface RemoteBuildLagRow {
+  readonly host: string;
+  readonly tab: string;
+  readonly seat: string;
+  readonly installedSha: string;
+  readonly runningSha: string;
+  readonly status: 'current' | 'lagging' | 'unknown' | 'unreachable';
+  readonly lagMinutes: number | null;
+  readonly exceedsThreshold: boolean;
+}
+
+export interface RemoteBuildLagIncidentPlan {
+  readonly key: string;
+  readonly host: string;
+  readonly tab: string;
+  readonly seat: string;
+  readonly lagMinutes: number;
+  readonly installedSha: string;
+  readonly runningSha: string;
+  readonly detail: string;
+}
+
+export function computeRemoteBuildLagBoard(
+  tabs: readonly RemoteTabLagInput[],
+  nowMs: number,
+  thresholdMin: number = loadUpdateAllPolicy().buildLag.incidentThresholdMin,
+): RemoteBuildLagRow[] {
+  const msPerMinute = 60_000; // not-policy: milliseconds per minute
+  const nonEln = loadUpdateAllPolicy().nonElnRuntimes;
+  const board: RemoteBuildLagRow[] = [];
+  for (const tab of tabs) {
+    const rt = (tab.runtime ?? '').trim().toLowerCase();
+    // Only judge eln TUI tabs (and declared unknown seat tabs); skip all non-eln runtimes/utility shells (watch·board·loops·shell·other).
+    if (rt && (nonEln.includes(rt) || (rt !== 'eln' && rt !== 'unknown'))) continue;
+    if (!tab.seat && rt !== 'eln') continue;
+    const seat = tab.seat ?? '';
+    const installedSha = tab.installedSha && SHA.test(tab.installedSha) ? tab.installedSha.toLowerCase() : 'unknown';
+    const runningSha = tab.runningSha && SHA.test(tab.runningSha) ? tab.runningSha.toLowerCase() : 'unknown';
+    if (tab.reach !== 'up' && tab.reach !== 'local') {
+      board.push({ host: tab.host, tab: tab.tab, seat, installedSha, runningSha, status: 'unreachable', lagMinutes: null, exceedsThreshold: false });
+      continue;
+    }
+    if (installedSha === 'unknown' || runningSha === 'unknown' || tab.state === 'unknown') {
+      board.push({ host: tab.host, tab: tab.tab, seat, installedSha, runningSha, status: 'unknown', lagMinutes: null, exceedsThreshold: false });
+      continue;
+    }
+    if (installedSha === runningSha) {
+      board.push({ host: tab.host, tab: tab.tab, seat, installedSha, runningSha, status: 'current', lagMinutes: 0, exceedsThreshold: false });
+      continue;
+    }
+    if (tab.installedAtMs === undefined || !Number.isFinite(tab.installedAtMs) || nowMs < tab.installedAtMs) {
+      board.push({ host: tab.host, tab: tab.tab, seat, installedSha, runningSha, status: 'unknown', lagMinutes: null, exceedsThreshold: false });
+      continue;
+    }
+    const lagMinutes = Math.floor((nowMs - tab.installedAtMs) / msPerMinute);
+    board.push({
+      host: tab.host,
+      tab: tab.tab,
+      seat,
+      installedSha,
+      runningSha,
+      status: 'lagging',
+      lagMinutes,
+      exceedsThreshold: lagMinutes > thresholdMin,
+    });
+  }
+  return board;
+}
+
+export function formatRemoteBuildLagBoard(rows: readonly RemoteBuildLagRow[]): string {
+  const shortSha = (sha: string): string => (sha === 'unknown' ? 'unknown' : sha.slice(0, 12));
+  const lagText = (row: RemoteBuildLagRow): string => (row.lagMinutes === null ? 'unknown' : `${row.lagMinutes}분`);
+  const statusText = (row: RemoteBuildLagRow): string => (row.exceedsThreshold ? 'lagging (guardian-incident)' : row.status);
+  return [
+    '| Host | Tab | Seat | Installed SHA | Running Build | Lag | Status |',
+    '|---|---|---|---|---|---|---|',
+    ...rows.map(row => `| ${safe(row.host)} | ${safe(row.tab)} | ${safe(row.seat || '-')} | ${shortSha(row.installedSha)} | ${shortSha(row.runningSha)} | ${lagText(row)} | ${statusText(row)} |`),
+  ].join('\n');
+}
+
+export function remoteBuildLagIncidents(
+  rows: readonly RemoteBuildLagRow[],
+  thresholdMin: number = loadUpdateAllPolicy().buildLag.incidentThresholdMin,
+): { raise: RemoteBuildLagIncidentPlan[]; resolve: string[] } {
+  const raise: RemoteBuildLagIncidentPlan[] = [];
+  const resolve: string[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row.tab || seen.has(row.tab)) continue;
+    seen.add(row.tab);
+    if (row.status === 'lagging' && row.lagMinutes !== null && row.lagMinutes > thresholdMin) {
+      raise.push({
+        key: buildLagIncidentKey(row.tab),
+        host: row.host,
+        tab: row.tab,
+        seat: row.seat,
+        lagMinutes: row.lagMinutes,
+        installedSha: row.installedSha,
+        runningSha: row.runningSha,
+        detail: `${BUILD_LAG_INCIDENT_KIND}: host=${safe(row.host)} · tab=${safe(row.tab)} · seat=${safe(row.seat || '-')} · installed=${row.installedSha.slice(0, 12)} · running=${row.runningSha.slice(0, 12)} · lag=${row.lagMinutes}분 (>${thresholdMin}분)`,
+      });
+    } else if (row.status === 'current') {
+      resolve.push(row.tab);
+    }
+  }
+  return { raise, resolve };
+}
+
+type RemoteErrorClass = 'config-error' | 'incomplete-receipt' | 'transient-readiness' | 'remote-failed';
+
+function classifyRemoteError(message: string): RemoteErrorClass {
+  if (/not configured|SSH HostName differs|known_hosts|invalid rail actor|remote OP seat|remote path must be absolute/i.test(message)) {
+    return 'config-error';
+  }
+  if (/does not match listed panes|pane receipt incomplete|invalid remote pane receipt|unexpected remote pane|desired\/install\/result mismatch|invalid remote installed-build/i.test(message)) {
+    return 'incomplete-receipt';
+  }
+  if (/result unavailable|receipt absent|not ready|restarting|temporarily unavailable/i.test(message)) {
+    return 'transient-readiness';
+  }
+  return 'remote-failed';
+}
+
+export interface UpdateAllResult {
+  readonly ok: boolean;
+  readonly rows: UpdateResultRow[];
+  readonly reason?: string;
+  readonly requested?: number;
+  /** The approved SHA A pinned at run start (never mutated mid-run). */
+  readonly pinnedSha?: string;
+  /** Coalesced single follow-up catch-up request when a newer SHA B appeared during the A run. */
+  readonly followUpCatchUp?: FollowUpCatchUpRecord;
+  /** Remote bounded retry traces for readiness/backoff observation. */
+  readonly remoteRetries?: RemoteRetryTrace[];
+  /** UPDATE-ALL-GRAPH: seats still at their turn boundary at the deadline — the graph's trigger resumes them. */
+  readonly waits?: Record<string, CarriedWait>;
+}
+
 /** A request returning "waiting" only means the running TUI accepted the turn-boundary wait. */
-export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boolean; rows: UpdateResultRow[]; reason?: string; requested?: number }> {
+export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllResult> {
+  const policy = loadUpdateAllPolicy();
+  const nonElnRuntimes = policy.nonElnRuntimes;
+  const declaredRuntimeOf = (seat: string): string | undefined => {
+    const raw = deps.seatRuntime?.(seat)?.trim().toLowerCase();
+    return raw && raw.length !== 0 ? raw : undefined;
+  };
   const sender = deps.sender();
   if (sender !== 'OP' && sender !== 'RES-INFRA') return { ok: false, rows: [], reason: 'operator-seat-required' };
   const approved = deps.expectedDesired;
@@ -179,6 +659,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
     return { ok: false, rows: [], reason: 'approved-desired-changed' };
   if (!desired || !installed || !SHA.test(desired) || !SHA.test(installed) || desired.toLowerCase() !== installed.toLowerCase())
     return { ok: false, rows: [], reason: 'desired-build-not-installed' };
+  const pinnedSha = desired.toLowerCase();
   const listing = await deps.list();
   if (!Array.isArray(listing.panes) || !Array.isArray(listing.hosts)) return { ok: false, rows: [], reason: 'invalid-els-list' };
   if (!deps.localOnly && (listing.hostsProblem || listing.rejectedHosts?.length)) return { ok: false, rows: [], reason: 'els-host-registry-invalid' };
@@ -186,8 +667,29 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
   const seats = deps.seats(); // A failed ledger read must throw; an empty result is only a confirmed empty ledger.
   const rows: UpdateResultRow[] = [];
   const verifiedElnRows = new Set<number>();
+  const remoteRetries: RemoteRetryTrace[] = [];
+  let observedNextTarget: { readonly desired?: string; readonly installed?: string } | undefined;
+  const observeTargetDrift = (current: { readonly desired: string | undefined; readonly installed: string | undefined }): boolean => {
+    const drifted = current.desired?.toLowerCase() !== pinnedSha || current.installed?.toLowerCase() !== pinnedSha;
+    if (drifted) observedNextTarget = { desired: current.desired, installed: current.installed };
+    return drifted;
+  };
   let requested = 0; let requestedKnown = true;
-  const pending = new Map<string, { oldPid: number; oldStartedAt?: number; oldBuild: string; sessionId: string; cwd: string; rowIndexes: number[] }>();
+  const pending = new Map<string, {
+    rowId: string;
+    tab: string;
+    oldPid: number;
+    oldStartedAt?: number;
+    oldBuild: string;
+    sessionId: string;
+    stateHash?: string;
+    wasIdle: boolean;
+    cwd: string;
+    rowIndexes: number[];
+  }>();
+  const waitsOf = (): Record<string, CarriedWait> => Object.fromEntries([...pending].map(([seat, w]) => [seat, { tab: w.tab, rowId: w.rowId,
+    ownerPid: w.oldPid, ...(w.oldStartedAt !== undefined ? { startedAt: w.oldStartedAt } : {}), oldBuild: w.oldBuild, sessionId: w.sessionId, cwd: w.cwd }]));
+  const noteWaits = (): void => { try { deps.onWaits?.(waitsOf()); } catch { /* the returned waits are the record */ } };
   const seen = new Map<string, { expected: SeatControlExpected; request: { status: string; reason?: string } }>();
   for (const pane of listing.panes) {
     if (!pane || typeof pane.address !== 'string' || typeof pane.host !== 'string' || typeof pane.reach !== 'string' || typeof pane.state !== 'string' || typeof pane.cwd !== 'string')
@@ -196,37 +698,16 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
   }
   for (const host of listing.hosts) {
     if (!host || typeof host.name !== 'string' || typeof host.reach !== 'string') return { ok: false, rows: [], reason: 'invalid-els-host' };
+  }
+  if (deps.remoteRows && !deps.localOnly) {
+    rows.push(...deps.remoteRows.rows);
+    if (deps.remoteRows.requested === undefined) requestedKnown = false; else requested += deps.remoteRows.requested;
+  } else for (const host of listing.hosts) {
     if (host.reach === 'local' || deps.localOnly) continue;
-    const remotePanes = listing.panes.filter(pane => pane.host === host.name);
-    // REMOTE-UPDATE-TRANSPORT (11-30): `herdr` is this Mac's herdr panes shown as one more host, not a registered SSH host —
-    // its panes are not ELS tabs and nothing here can migrate them. Listed as skipped, never a failed remote update.
-    if (host.name === HERDR_HOST_NAME) {
-      for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'skipped', detail: 'herdr pane on this Mac — not an ELS tab' });
-      continue;
-    }
-    if (host.reach !== 'up' || !deps.remoteUpdate) {
-      rows.push({ tab: `${host.name}:*`, seat: '', result: 'failed', detail: host.reach !== 'up' ? 'remote host unavailable' : 'remote update not configured' });
-      for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'failed', detail: 'remote result unavailable' });
-      continue;
-    }
-    const remoteDeadline = deps.now() + 31 * 60 * 1000;
-    const remoteSeats = new Set(remotePanes.filter(pane => pane.seat && pane.state !== 'exited').map(pane => pane.seat));
-    deps.progress?.(`Remote update requested: ${safe(host.name)} · ${remoteSeats.size} seats awaiting confirmation`);
-    const stop = deps.progress ? (deps.every ?? ((callback, ms) => {
-      const timer = setInterval(callback, ms); return () => clearInterval(timer);
-    }))(() => deps.progress?.(`Remote ${safe(host.name)} · ${remoteSeats.size} seats awaiting confirmation · ${Math.ceil(Math.max(0, remoteDeadline - deps.now()) / 1000)}s remaining`), 30_000) : () => {};
-    try {
-      const outcome = await deps.remoteUpdate(host, remotePanes, desired);
-      if (Number.isSafeInteger(outcome.requested) && outcome.requested! >= 0) requested += outcome.requested!;
-      else requestedKnown = false;
-      const expected = new Set(remotePanes.map(pane => pane.address));
-      if (outcome.panes.length !== expected.size || outcome.panes.some(row => !expected.delete(row.tab)) || expected.size) throw new Error('remote result does not match listed panes');
-      rows.push({ tab: `${host.name}:*`, seat: '', result: outcome.result, detail: outcome.detail }, ...outcome.panes);
-    } catch (error) {
-      requestedKnown = false;
-      rows.push({ tab: `${host.name}:*`, seat: '', result: 'failed', detail: `remote update failed: ${error instanceof Error ? error.message : String(error)}` });
-      for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'failed', detail: 'remote result unavailable' });
-    } finally { stop(); }
+    const outcome = await updateRemoteHost(deps, host, listing.panes.filter(pane => pane.host === host.name), desired);
+    rows.push(...outcome.rows);
+    if (outcome.requested === undefined) requestedKnown = false; else requested += outcome.requested;
+    if (outcome.retry) remoteRetries.push(outcome.retry);
   }
   // OP P1 #134152 (ELS-UPDATE-ALL-SECOND-RUN-OWNERPID): a second update-all run after a migration
   // finds the seat TUI relaunched as a child under the pane, so the pane covers the seat row when
@@ -238,7 +719,8 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
     if (!tree) return false;
     const seen = new Set<number>([ownerPid]);
     let parent = tree.get(ownerPid);
-    while (parent !== undefined && parent > 1 && !seen.has(parent)) {
+    const initPid = 1;
+    while (parent !== undefined && parent > initPid && !seen.has(parent)) {
       if (parent === panePid) return true;
       seen.add(parent);
       parent = tree.get(parent);
@@ -247,18 +729,29 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
   };
   // SEAT-IDENTITY-WITHOUT-SEAT-STATE ⓒ (11-30 HAND-03·04·11·13·16): a live TUI in this pane whose row carries no seat (it booted
   // when identity still needed the seat-state folder) is named by its own folder (identity door · env-free).
-  const liveRowsOf = (pane: UpdatePane) => Number.isSafeInteger(pane.pid) && pane.pid! > 0
+  const liveRowsOf = (pane: UpdatePane) => isPositiveInt(pane.pid)
     ? seats.filter(row => row.kind === 'tui' && row.alive && row.workdir === pane.cwd && paneCoversOwner(row.ownerPid, pane.pid!)) : [];
   const requestPane = async (pane: UpdatePane): Promise<void> => {
     let seat = pane.seat ?? '';
     const index = rows.length;
     if (pane.reach !== 'local') return;
     if (pane.state === 'exited') { rows.push({ tab: pane.address, seat, result: 'skipped', detail: 'exited' }); return; }
-    if (['codex', 'claude', 'grok', 'shell'].includes(pane.kind ?? '')) { rows.push({ tab: pane.address, seat, runtime: pane.kind, result: 'skipped', detail: `${pane.kind} tab, uses new install on next command` }); return; }
+    if (nonElnRuntimes.includes(pane.kind ?? '')) {
+      rows.push({ tab: pane.address, seat, runtime: pane.kind, result: 'skipped', detail: `${pane.kind} tab, uses new install on next command` });
+      return;
+    }
+    const declaredRt = seat ? declaredRuntimeOf(seat) : undefined;
+    const hasLiveElnForPane = liveRowsOf(pane).length !== 0
+      || seats.some(row => row.kind === 'tui' && row.alive && !!seat && row.seat === seat && row.workdir === pane.cwd);
+    // Federation-declared non-eln runtimes (agy · claude · codex · grok · shell) are skipped cleanly when no live eln TUI runs;
+    // eln and unknown are NEVER misclassified as non-eln skipped.
+    if (declaredRt && nonElnRuntimes.includes(declaredRt) && !hasLiveElnForPane) {
+      rows.push({ tab: pane.address, seat, runtime: declaredRt, result: 'skipped', detail: `federation runtime ${safe(declaredRt)} — non-eln skipped` });
+      return;
+    }
     // UPDATE-ALL-NON-ELN-RUNTIME (12-01 01:49 · HAND-AGY-1·2·3): a tab running another runtime (agy · kind other) with no live eln
-    // TUI behind it has nothing to migrate — skipped, never «live TUI missing».
-    if (pane.kind && !['eln', 'pty'].includes(pane.kind) && liveRowsOf(pane).length === 0
-      && !seats.some(row => row.kind === 'tui' && row.alive && !!seat && row.seat === seat && row.workdir === pane.cwd)) {
+    // TUI behind it has nothing to migrate — skipped, never «live TUI missing», unless federation declares eln or unknown.
+    if (pane.kind && !['eln', 'pty'].includes(pane.kind) && declaredRt !== 'eln' && declaredRt !== 'unknown' && !hasLiveElnForPane) {
       rows.push({ tab: pane.address, seat, runtime: pane.kind, result: 'skipped', detail: `runtime ${safe(pane.kind)} — not an eln TUI` }); return;
     }
     if (!seat) {
@@ -266,14 +759,18 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
       const named = [...new Set(live.map(row => row.seat || seatOfFolder(row.workdir ?? '') || ''))];
       seat = named.length === 1 ? named[0]! : '';
       // An eln TUI not on the desired build that no fact names is listed (row + summary line), never skipped silently — but it is
-      // not a failed update (12-01 01:49: 14 such tabs turned a good rail into rc 1). It needs a restart by hand; the rc stays 0.
-      if (!seat && (live.length > 0 || pane.kind === 'eln') && pane.build?.age !== 'current') {
-        rows.push({ tab: pane.address, seat: '', result: 'skipped', detail: `unidentified tab — eln TUI with no seat identity on build ${(pane.build?.sha ?? 'unknown').slice(0, 12)} (desired ${desired.slice(0, 12)})` }); return;
+      // not a failed update (12-01 01:49: 14 such tabs turned a good rail into rc 1). It is escalated as `unidentified-tab-stale`
+      // to GUARDIAN for restart or cleanup; update-all itself never deletes or restarts it, and the rc stays 0.
+      const liveIsCurrent = pane.build?.age === undefined && live.length !== 0
+        && live.every(row => row.build?.source === 'installed' && row.build.sha.toLowerCase() === pinnedSha);
+      if (!seat && (live.length !== 0 || pane.kind === 'eln') && pane.build?.age !== 'current' && !liveIsCurrent) {
+        const buildSha = pane.build?.sha ?? live[0]?.build?.sha ?? 'unknown';
+        rows.push({ tab: pane.address, seat: '', runtime: 'eln', result: 'skipped', detail: `unidentified tab — eln TUI with no seat identity on build ${buildSha.slice(0, 12)} (desired ${pinnedSha.slice(0, 12)})` }); return;
       }
       if (!seat) { rows.push({ tab: pane.address, seat, result: 'skipped', detail: 'not a seat tab' }); return; }
     }
     if (!SEAT.test(seat)) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'invalid seat identity' }); return; }
-    if (!Number.isSafeInteger(pane.pid) || pane.pid! <= 0) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'pane process identity unavailable' }); return; }
+    if (!isPositiveInt(pane.pid)) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'pane process identity unavailable' }); return; }
     if (!authorizeSeatControl({ sender, target: seat, sameHost: true })) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'seat control denied' }); return; }
     let matches = seats.filter(row => row.kind === 'tui' && row.alive && row.seat === seat && row.workdir === pane.cwd && paneCoversOwner(row.ownerPid, pane.pid!));
     if (matches.length === 0) {
@@ -284,16 +781,33 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
         matches = [{ ...seatless[0]!, seat }];
       }
     }
-    if (matches.length !== 1) { rows.push({ tab: pane.address, seat, result: 'failed', detail: matches.length ? 'ambiguous seat' : 'live TUI missing' }); return; }
+    if (matches.length !== 1) {
+      rows.push({
+        tab: pane.address,
+        seat,
+        ...(declaredRt === 'eln' || declaredRt === 'unknown' ? { runtime: declaredRt } : {}),
+        result: 'failed',
+        detail: matches.length !== 0 ? 'ambiguous seat' : 'live TUI missing',
+        cause: matches.length !== 0 ? 'ambiguous-seat' : 'live-tui-missing',
+      });
+      return;
+    }
     verifiedElnRows.add(index);
     const old = matches[0]!;
     if (!old.sessionId) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'session identity unavailable' }); return; }
     // UPDATE-ALL-SKIP-CURRENT (11-26 · hands rebooted twice per rail): a TUI that already runs the desired install is not
-    // migrated again. A second update-all wave (2–3 min after the first) re-sent migrate to panes that had just relaunched
-    // on the new build, so each hand rebooted a second time (`tui.self-restart relaunch staleReason: same-as-installed`,
-    // 14 of 34 relaunches on 11-26 21:30–23:58) and lost its turn context and queue for nothing.
-    if (old.build?.source === 'installed' && old.build.sha.toLowerCase() === desired.toLowerCase()) {
-      rows.push({ tab: pane.address, seat, result: 'updated', detail: desired.slice(0, 12) }); return;
+    // migrated again.
+    if (old.build?.source === 'installed' && old.build.sha.toLowerCase() === pinnedSha) {
+      rows.push({
+        tab: pane.address,
+        seat,
+        result: 'updated',
+        detail: pinnedSha.slice(0, 12),
+        executedSha: pinnedSha,
+        verifiedSessionId: old.sessionId,
+        replaceMode: 'already-current',
+      });
+      return;
     }
     const expected = { id: old.id, ownerPid: old.ownerPid, sessionId: old.sessionId, workdir: pane.cwd };
     const prior = seen.get(seat);
@@ -301,13 +815,21 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
       || prior.expected.sessionId !== expected.sessionId || prior.expected.workdir !== expected.workdir)) {
       rows.push({ tab: pane.address, seat, result: 'failed', detail: 'ambiguous seat target' }); return;
     }
-    deps.progress?.(`Migration requested: ${safe(pane.address)} · ${safe(seat)}`);
     let request = prior?.request;
+    // UPDATE-ALL-GRAPH: an earlier tick already asked this exact TUI (same row · pid · session · folder) — wait on, never ask twice.
+    const carried = deps.carried?.[seat];
+    if (!request && carried && carried.rowId === expected.id && carried.ownerPid === expected.ownerPid
+      && carried.sessionId === expected.sessionId && carried.cwd === expected.workdir) {
+      request = { status: 'success', reason: 'waiting' };
+      seen.set(seat, { expected, request });
+      deps.progress?.(`Migration carried from an earlier tick: ${safe(pane.address)} · ${safe(seat)}`);
+    } else if (!request) deps.progress?.(`Migration requested: ${safe(pane.address)} · ${safe(seat)}`);
     if (!request) {
-      // OP P0 #133752 ② — desired 는 실행 중 고정: 새 이전 발행 시점에 desired/설치본이 바뀌어 있으면 낡은 빌드로 더 이상 이전하지 않는다.
-      const current = deps.target();
-      if (current.desired?.toLowerCase() !== desired.toLowerCase() || current.installed?.toLowerCase() !== installed.toLowerCase()) {
-        rows.push({ tab: pane.address, seat, result: 'failed', detail: 'desired-build-changed' });
+      // OP P0 #133752 ② + UPDATEALL-PIN-TARGET: if a newer SHA B appears before starting another seat's migration,
+      // do not start migrating it onto stale A — leave it waiting for the coalesced follow-up catch-up to B,
+      // while never revoking already-verified A rows.
+      if (observeTargetDrift(deps.target())) {
+        rows.push({ tab: pane.address, seat, result: 'waiting', detail: 'desired-build-changed', cause: 'follow-up-catch-up-pending' });
         return;
       }
       requested++;
@@ -316,18 +838,38 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
       seen.set(seat, { expected, request });
     }
     if (request.status !== 'success' || (request.reason !== 'waiting' && request.reason !== 'accepted')) {
-      rows.push({ tab: pane.address, seat, result: 'failed', detail: request.reason ?? request.status }); return;
+      rows.push({ tab: pane.address, seat, result: 'failed', detail: request.reason ?? request.status, cause: 'migrate-refused' }); return;
     }
-    rows.push({ tab: pane.address, seat, result: 'waiting', detail: 'turn boundary or restart pending' });
+    const wasIdle = pane.state === 'idle' && old.busy !== true && request.reason === 'accepted';
+    rows.push({
+      tab: pane.address,
+      seat,
+      result: 'waiting',
+      detail: wasIdle ? 'in-place idle replacement pending' : 'turn boundary or restart pending',
+    });
     const item = pending.get(seat);
     if (item) item.rowIndexes.push(index);
-    else pending.set(seat, { oldPid: old.ownerPid, oldStartedAt: old.startedAt, oldBuild: old.build?.sha ?? 'unknown', sessionId: old.sessionId, cwd: pane.cwd, rowIndexes: [index] });
+    else {
+      pending.set(seat, {
+        rowId: old.id,
+        tab: pane.address,
+        oldPid: old.ownerPid,
+        oldStartedAt: old.startedAt,
+        oldBuild: old.build?.sha ?? 'unknown',
+        sessionId: old.sessionId,
+        stateHash: old.stateHash,
+        wasIdle,
+        cwd: pane.cwd,
+        rowIndexes: [index],
+      });
+      noteWaits();
+    }
   };
   // OP and its acting seat are never down together: OP waits until the acting seat's own migration is verified.
   const deferredOp: UpdatePane[] = [];
   for (const pane of listing.panes) {
     if (deps.baton && pane.seat === 'OP' && pane.reach === 'local' && pane.state !== 'exited'
-      && !['codex', 'claude', 'grok', 'shell'].includes(pane.kind ?? '')) { deferredOp.push(pane); continue; }
+      && !nonElnRuntimes.includes(pane.kind ?? '')) { deferredOp.push(pane); continue; }
     const before = rows.length;
     await requestPane(pane);
     for (const row of rows.slice(before)) if (row.result === 'failed' || row.result === 'skipped')
@@ -357,7 +899,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
     }
     const oldPids = current.filter(row => row.kind === 'tui' && row.seat === 'OP').map(row => row.ownerPid);
     let handed: { ok: boolean; reason?: string };
-    try { handed = await baton.hand(`update-all migration to ${desired.slice(0, 12)}`, oldPids, chosen); }
+    try { handed = await baton.hand(`update-all migration to ${pinnedSha.slice(0, 12)}`, oldPids, chosen); }
     catch (error) { handed = { ok: false, reason: error instanceof Error ? error.message : String(error) }; }
     if (!handed.ok) { await skipOp(`acting-unhealthy (hand refused: ${safe(handed.reason ?? 'unknown')})`); return; }
     deps.progress?.(`OP lease handed to ${safe(chosen)}${chosen === baton.acting ? '' : ` (fallback: ${safe(baton.acting)} ${pending.has(baton.acting) ? 'still restarting' : 'unhealthy'})`} · migrating OP`);
@@ -367,10 +909,10 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
   const deadline = deps.now() + timeoutMs;
   // OP alone may run past the deadline (bounded) while its baton or its own restart is unresolved.
   const opDeadline = deadline + Math.min(BATON_EXTRA_MS, Math.floor(timeoutMs * 2 / 3));
-  const opUnresolved = (): boolean => !!deps.baton && (deferredOp.length > 0 || pending.has('OP'));
+  const opUnresolved = (): boolean => !!deps.baton && (deferredOp.length !== 0 || pending.has('OP'));
   let extendedNoted = false;
   let nextProgress = deps.now() + 30_000;
-  while ((pending.size || deferredOp.length) && (deps.now() < deadline || (opUnresolved() && deps.now() < opDeadline))) {
+  while ((pending.size !== 0 || deferredOp.length !== 0) && (deps.now() < deadline || (opUnresolved() && deps.now() < opDeadline))) {
     if (!extendedNoted && deps.now() >= deadline) {
       extendedNoted = true;
       deps.progress?.(`Deadline reached; OP keeps waiting up to ${Math.ceil((opDeadline - deps.now()) / 1000)}s more for its baton`);
@@ -380,8 +922,9 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
     catch (error) {
       const detail = `verification failed: ${error instanceof Error ? error.message : String(error)}`;
       for (const wait of pending.values()) for (const index of wait.rowIndexes)
-        rows[index] = { ...rows[index]!, result: 'failed', detail };
+        rows[index] = { ...rows[index]!, result: 'failed', detail, cause: 'verification-failed' };
       pending.clear();
+      noteWaits();
       break;
     }
     for (const [seat, wait] of pending) {
@@ -392,42 +935,104 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<{ ok: boole
       // same-pid row counts as restarted when it re-registered later than the row the request was made against.
       const restarted = next.ownerPid !== wait.oldPid
         || (wait.oldStartedAt !== undefined && next.startedAt !== undefined && next.startedAt > wait.oldStartedAt);
-      if (!restarted || next.sessionId !== wait.sessionId || next.build?.source !== 'installed'
-        || next.build.sha.toLowerCase() !== desired.toLowerCase()) continue;
-      let detail = desired.slice(0, 12);
+      const statePreserved = wait.stateHash === undefined || next.stateHash === wait.stateHash;
+      if (!restarted || next.sessionId !== wait.sessionId || !statePreserved || next.build?.source !== 'installed'
+        || next.build.sha.toLowerCase() !== pinnedSha) continue;
+      let detail = pinnedSha.slice(0, 12);
       if (seat === 'OP' && deps.baton) {
         let back = false;
-        try { back = await deps.baton.giveBack(`update-all: new OP ${next.ownerPid} on ${desired.slice(0, 12)}`); } catch { back = false; }
+        try { back = await deps.baton.giveBack(`update-all: new OP ${next.ownerPid} on ${pinnedSha.slice(0, 12)}`); } catch { back = false; }
         detail += back ? ' · baton returned' : ' · baton return pending';
       }
-      for (const index of wait.rowIndexes) rows[index] = { ...rows[index]!, result: 'updated', detail };
-      deps.progress?.(`Seat done: ${safe(seat)} · ${safe(wait.oldBuild.slice(0, 12))}→${desired.slice(0, 12)}`);
+      const replaceMode = wait.wasIdle ? 'in-place-idle' : 'turn-boundary';
+      for (const index of wait.rowIndexes) {
+        rows[index] = {
+          ...rows[index]!,
+          result: 'updated',
+          detail,
+          executedSha: pinnedSha,
+          verifiedSessionId: next.sessionId,
+          replaceMode,
+        };
+      }
+      deps.progress?.(`Seat done: ${safe(seat)} · ${safe(wait.oldBuild.slice(0, 12))}→${pinnedSha.slice(0, 12)}`);
       pending.delete(seat);
+      noteWaits();
     }
-    if (deferredOp.length) await startOp(current);
+    if (deferredOp.length !== 0) await startOp(current);
     const now = deps.now();
-    if (pending.size && now >= nextProgress) {
+    if (pending.size !== 0 && now >= nextProgress) {
       deps.progress?.(`Remaining seats: ${pending.size} · ${Math.ceil(Math.max(0, deadline - now) / 1000)}s remaining`);
       nextProgress = now + 30_000;
     }
   }
-  if (pending.size) deps.progress?.(`Stragglers at deadline: ${[...pending].map(([seat, wait]) => `${safe(seat)} (still ${safe(wait.oldBuild.slice(0, 12))})`).join(', ')}`);
+  if (pending.size !== 0) deps.progress?.(`Stragglers at deadline: ${[...pending].map(([seat, wait]) => `${safe(seat)} (still ${safe(wait.oldBuild.slice(0, 12))})`).join(', ')}`);
   for (const wait of pending.values()) for (const index of wait.rowIndexes)
-    rows[index] = { ...rows[index]!, result: 'waiting', detail: 'deadline; turn or restart unverified' };
-  if (deferredOp.length) await skipOp('acting-unhealthy (deadline before the acting seat was verified)');
+    rows[index] = { ...rows[index]!, result: 'waiting', detail: 'deadline; turn or restart unverified', cause: 'unverified-timeout' };
+  if (deferredOp.length && deps.carryDeferredOp) {
+    for (const pane of deferredOp.splice(0)) rows.push({ tab: pane.address, seat: 'OP', result: 'waiting', detail: 'OP waits for its acting seat — next update-all tick' });
+  } else if (deferredOp.length !== 0) await skipOp('acting-unhealthy (deadline before the acting seat was verified)');
   for (let index = 0; index < rows.length; index++) {
     const pane = listing.panes.find(p => p.address === rows[index]!.tab);
-    if (pane && !rows[index]!.runtime) rows[index] = { ...rows[index]!, runtime: verifiedElnRows.has(index) ? 'eln' : pane.kind === 'pty' ? 'unknown' : pane.kind };
+    if (pane && !rows[index]!.runtime) {
+      const declaredRt = rows[index]!.seat ? declaredRuntimeOf(rows[index]!.seat) : undefined;
+      rows[index] = {
+        ...rows[index]!,
+        runtime: verifiedElnRows.has(index)
+          ? 'eln'
+          : declaredRt === 'eln'
+            ? 'eln'
+            : declaredRt === 'unknown'
+              ? 'unknown'
+              : pane.kind === 'pty'
+                ? 'unknown'
+                : pane.kind,
+      };
+    }
   }
-  const finalTarget = deps.target();
-  const targetChanged = finalTarget.desired?.toLowerCase() !== desired.toLowerCase() || finalTarget.installed?.toLowerCase() !== installed.toLowerCase();
-  if (targetChanged) {
-    for (let index = 0; index < rows.length; index++) if (rows[index]!.result === 'updated')
-      rows[index] = { ...rows[index]!, result: 'failed', detail: 'desired or installed build changed during migration' };
+  // UPDATEALL-PIN-TARGET: check final target after verifying A. If a newer SHA B appeared during migration,
+  // NEVER overwrite already-verified A rows with failed; instead bind ONE coalesced follow-up catch-up request for B.
+  observeTargetDrift(deps.target());
+  let followUpCatchUp: FollowUpCatchUpRecord | undefined;
+  if (observedNextTarget) {
+    const req: FollowUpCatchUpRequest = {
+      fromSha: pinnedSha,
+      toDesired: observedNextTarget.desired,
+      toInstalled: observedNextTarget.installed,
+      reason: 'target-changed-during-migration',
+    };
+    let cbDetail: string | undefined;
+    if (deps.requestFollowUpCatchUp) {
+      try {
+        const res = await deps.requestFollowUpCatchUp(req);
+        cbDetail = res?.detail;
+      } catch (error) {
+        cbDetail = `follow-up request failed: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    followUpCatchUp = {
+      fromSha: pinnedSha,
+      toDesired: observedNextTarget.desired,
+      toInstalled: observedNextTarget.installed,
+      requested: true,
+      coalescedCount: 1,
+      ...(cbDetail ? { detail: cbDetail } : {}),
+    };
+    const nextLabel = (observedNextTarget.desired ?? observedNextTarget.installed ?? 'unknown').slice(0, 12);
+    deps.progress?.(`Follow-up catch-up coalesced once: ${pinnedSha.slice(0, 12)}→${nextLabel}`);
   }
-  return { ok: !targetChanged && (rows.some(row => row.result === 'updated') || (!!deps.localOnly && rows.every(row => row.result === 'skipped')))
-    // A straggler still waiting at the deadline is listed, not a failure; only a failed seat makes the run fail.
-    && rows.every(row => row.result !== 'failed')
-    && rows.every(row => !row.tab.endsWith(':*') || row.result === 'updated'), rows, ...(requestedKnown ? { requested } : {}),
-    ...(targetChanged ? { reason: 'desired-build-changed' } : rows.length === 0 ? { reason: 'no-tabs' } : {}) };
+  const hasVerifiedUpdate = rows.some(row => row.result === 'updated');
+  const allSkippedOnly = rows.length !== 0 && rows.every(row => row.result === 'skipped');
+  const noFailedRows = rows.every(row => row.result !== 'failed');
+  const allRemoteHostsUpdated = rows.every(row => !row.tab.endsWith(':*') || row.result === 'updated' || row.result === 'skipped');
+  return {
+    ok: (hasVerifiedUpdate || allSkippedOnly) && noFailedRows && allRemoteHostsUpdated,
+    rows,
+    pinnedSha,
+    ...(requestedKnown ? { requested } : {}),
+    ...(followUpCatchUp ? { followUpCatchUp } : {}),
+    ...(remoteRetries.length !== 0 ? { remoteRetries } : {}),
+    ...(pending.size ? { waits: waitsOf() } : {}),
+    ...(rows.length === 0 ? { reason: 'no-tabs' } : {}),
+  };
 }

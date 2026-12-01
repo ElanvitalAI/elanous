@@ -478,14 +478,15 @@ export function createControl(deps: ControlDeps) {
       const coordinatorClose = input.principal.seat === 'OP' || deps.isActingOperator?.(input.principal) === true;
       if (input.action === 'close' && input.confirm !== true && !coordinatorClose) {
         const reason = 'close needs confirm:true (human confirmation)';
-        audit({ ...socketAuditFields(input.socketAudit), principal: input.principal.id, kind: input.principal.kind, workspace: input.target.workspace, tab: input.target.tab, pane: input.target.pane, action: input.action, result: 'denied', danger: 'n/a', reason, chars: 0, sha256: sha256(''), at: now() });
+        audit({ ...socketAuditFields(input.socketAudit), principal: input.principal.id, kind: input.principal.kind, workspace: input.target.workspace, tab: input.target.tab, pane: input.target.pane, action: input.action, confirmed: false, result: 'denied', danger: 'n/a', reason, chars: 0, sha256: sha256(''), at: now() });
         return { ok: false, code: 'denied', reason, message: `els close: denied for ${input.principal.id} (${reason})` };
       }
       const base = {
         ...socketAuditFields(input.socketAudit),
         ...(input.action === 'input' ? { requestId: randomUUID() } : {}),
         principal: input.principal.id, kind: input.principal.kind, callerPane: input.principal.callerPane, seat: input.principal.callerSeat, fromChars: from.length, fromSha256: sha256(from),
-        workspace: input.target.workspace, pane: input.target.pane, action: input.action,
+        workspace: input.target.workspace, ...(input.target.tab ? { tab: input.target.tab } : {}), pane: input.target.pane, action: input.action,
+        ...(input.action === 'close' ? { confirmed: input.confirm === true } : {}),
         chars: auditedText.length, sha256: sha256(auditedText), at: now(),
       };
       let rules: readonly AllowRule[];

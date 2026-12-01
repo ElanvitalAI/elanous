@@ -13,7 +13,7 @@ import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 
 /** The roots a ✋ can have. `ambiguous` = nothing decided it (the old rung). */
-export const HAND_ROOTS = ['wip-handoff', 'jud-verdict', 'hold', 'env', 'cell-scope', 'dispatch', 'auto-continue', 'design-decision', 'ambiguous'] as const;
+export const HAND_ROOTS = ['wip-handoff', 'jud-verdict', 'hold', 'env', 'cell-scope', 'dispatch', 'auto-continue', 'fixed-answer', 'design-decision', 'ambiguous'] as const;
 export type HandRoot = typeof HAND_ROOTS[number];
 const isRoot = (v: unknown): v is HandRoot => typeof v === 'string' && (HAND_ROOTS as readonly string[]).includes(v);
 
@@ -31,6 +31,8 @@ export interface HandRoutesTable {
   readonly classifier: Readonly<Record<string, { readonly root: HandRoot; readonly means: string }>>;
   /** Reason codes whose root is only a default the classifier may refine. */
   readonly refineReasons: ReadonlySet<string>;
+  /** A refinable reason → the classifier roots that do NOT override it (the reason's own fixed answer covers them) — AUTHOR-RESOLVE. */
+  readonly refineKeep: Readonly<Record<string, ReadonlySet<HandRoot>>>;
   readonly classifierTimeoutMs: number;
   /** Top Jev probability needed for a classifier word to route. */
   readonly classifierMinProbability: number;
@@ -108,7 +110,7 @@ const addresses = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x 
 
 /** The empty table: nothing is moved, nothing is folded (the old behaviour of every entrance). */
 export const EMPTY_HAND_ROUTES: HandRoutesTable = {
-  relievedRungs: new Set(), roots: {}, causes: {}, reasons: {}, classifier: {}, refineReasons: new Set(), classifierTimeoutMs: 8_000, classifierMinProbability: 0.5, rootMinProbability: {}, defaultOwner: 'keep', ladderCacheMs: 5 * 60_000, autoContinueCardAfterHitsPerHour: 3, autoContinueProgressWindowMs: 60 * 60_000, autoContinueCardTo: 'DSP', poolHandKeepTo: null, dedupeWindowMs: 0,
+  relievedRungs: new Set(), roots: {}, causes: {}, reasons: {}, classifier: {}, refineReasons: new Set(), refineKeep: {}, classifierTimeoutMs: 8_000, classifierMinProbability: 0.5, rootMinProbability: {}, defaultOwner: 'keep', ladderCacheMs: 5 * 60_000, autoContinueCardAfterHitsPerHour: 3, autoContinueProgressWindowMs: 60 * 60_000, autoContinueCardTo: 'DSP', poolHandKeepTo: null, dedupeWindowMs: 0,
   dormant: { routes: {}, alternates: {}, resourceAddresses: new Set(), unansweredMs: 10 * 60_000, cardTo: 'OP', sweepWindowMs: 2 * 60 * 60_000 },
   loopHands: { receivers: new Set(), slaMs: 10 * 60_000, byReason: {}, otherwise: 'OP' },
   hqNext: null,
@@ -177,6 +179,16 @@ export function handRoutesFrom(raw: unknown, source: readonly string[] = []): Ha
     relievedRungs: new Set(addresses(doc.relievedRungs)),
     roots, causes: rootMap('causes', false), reasons: rootMap('reasons', true), classifier,
     refineReasons: new Set(addresses(doc.refineReasons)),
+    refineKeep: (() => {
+      const out: Record<string, ReadonlySet<HandRoot>> = {};
+      for (const [k, v] of Object.entries(obj(doc.refineKeep))) {
+        const roots = Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+        const bad = roots.filter((r) => !isRoot(r));
+        if (bad.length || !roots.length) { problems.push(`refineKeep.${k}: ${bad.length ? `unknown root ${bad.join(',')}` : 'empty'}`); continue; }
+        out[up(k)] = new Set(roots as HandRoot[]);
+      }
+      return out;
+    })(),
     classifierTimeoutMs: typeof doc.classifierTimeoutSeconds === 'number' && doc.classifierTimeoutSeconds > 0 && doc.classifierTimeoutSeconds <= 120
       ? doc.classifierTimeoutSeconds * 1000 : EMPTY_HAND_ROUTES.classifierTimeoutMs,
     classifierMinProbability: typeof doc.classifierMinProbability === 'number' && doc.classifierMinProbability > 0 && doc.classifierMinProbability <= 1

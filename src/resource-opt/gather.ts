@@ -48,7 +48,7 @@ export async function gatherMatchingTable(opts: { seat: string; hqRoot?: string;
     items = listChecklist(version, releaseLedgerRoot()).items;
     cells = items.map((item) => ({ id: item.id, title: item.title, status: item.status, updatedAt: item.updatedAt,
       ...(item.owner ? { owner: item.owner } : {}), ...(item.priority ? { priority: item.priority } : {}),
-      ...(item.evidence ? { evidence: item.evidence } : {}), ...(item.updatedBy ? { updatedBy: item.updatedBy } : {}),
+      ...(item.evidence ? { evidence: item.evidence } : {}), ...(item.reserve === true ? { reserve: true as const } : {}), ...(item.updatedBy ? { updatedBy: item.updatedBy } : {}),
       ...(item.writer ? { writer: { seat: item.writer.seat, at: item.writer.at } } : {}) }));
   } catch (error) { unmeasured.push(`checklist(${short(error)})`); }
 

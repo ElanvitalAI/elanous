@@ -1,0 +1,8 @@
+schema: 1
+composites:
+  - { id: graph-view, els_widget: els.graph-canvas, pwa_component: MarketGraphView, bind_prefix: "run:" }
+  - { id: price-tiles, els_widget: els.spark-tiles, pwa_component: MarketPriceTiles, bind_prefix: "market.quote@" }
+  - { id: event-ribbon, els_widget: els.stage-feed, pwa_component: MarketEventRibbon, bind_prefix: "ledger:" }
+  - { id: approve-card, els_widget: els.hitl-overlay, pwa_component: MarketApproveCard, bind_prefix: "hitl:" }
+  - { id: screen-results-table, els_widget: els.data-table, pwa_component: MarketScreenTable, bind_prefix: "ledger:" }
+  - { id: attractiveness-gauge, els_widget: els.tier-gauge, pwa_component: MarketAttractivenessGauge, bind_prefix: "market.attractiveness@" }

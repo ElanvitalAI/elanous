@@ -41,6 +41,7 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import { spawn } from 'node:child_process';
 
 import { debug } from '../../debug/log.js';
+import { registerOwnedChildPid } from '../../tui/defunct-reaper.js';
 import { harnessCommandWriteReject, notifyHarnessCommandStart } from '../../harness/harness-write-boundary.js';
 import {
   SHELL_DEFAULT_TIMEOUT_MS, SHELL_KILL_GRACE_MS, SHELL_MAX_TIMEOUT_MS, SHELL_MIN_TIMEOUT_MS,
@@ -378,6 +379,7 @@ export async function dispatchBash(
         CLAUDECODE: '1',
       },
     });
+    const releaseOwnedPid = registerOwnedChildPid(child.pid);
     try { opts.onSpawn?.(); } catch { /* the capsule clock is advisory */ }
 
     // Stop the exact child's own process group via the shared terminateTree (KILL-TREE-ONE):
@@ -463,6 +465,7 @@ export async function dispatchBash(
     const finish = (exitCode: number | null) => {
       if (settled) return;
       settled = true;
+      releaseOwnedPid();
       watchdog.stop();
       const fired = watchdog.fired;
       if (opts.signal) opts.signal.removeEventListener('abort', onAbort);

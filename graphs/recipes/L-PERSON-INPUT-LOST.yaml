@@ -14,7 +14,7 @@ device:
   name: "사람 입력 먼저 — 자동 턴 steer · 묶음 · 재기동 생존 · Ctrl+Enter · 대기 줄 밝게 · steer 에코 (HUMAN-INPUT-FIRST)"
   evidence: "src/tui/human-input-first.yaml"
 manual:
-  - "Ctrl+Enter 로 지금 턴에 끼워 넣는다 · 설치본에 #40976·#40977·#40992 가 들어갔는지(eln --version) 먼저"
+  - "Ctrl+Enter 로 지금 턴에 끼워 넣는다"
 owner: "OPC"
 lesson: "사람 > 기계 — 사람 줄은 자동 턴을 멈추게 하고 다음 턴을 연다"
 source:

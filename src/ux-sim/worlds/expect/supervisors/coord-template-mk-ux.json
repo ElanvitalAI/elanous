@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COORD-TEMPLATE-MK-UX": {
+      "expect": "green",
+      "greenSince": "2026-12-01 COORD-TEMPLATE-MK-UX (this PR)",
+      "reason": "MK and UX super-agent YAML instances reuse the exact TC coordinator template with isolated space/owner/KPIs, 0 out-of-scope cell assignments, and >=90% shadow decision agreement across 5 seeds on legacy+graph engines"
+    }
+  }
+}

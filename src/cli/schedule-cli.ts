@@ -7,7 +7,7 @@ import { writeStdoutJson } from './stdout-json.js';
 // ── cron (스케줄/크론 CRUD — claude code/codex 외부 접근용) ──
 // dispatchScheduleManage(전 표면 공유 구현) 재사용 → schedule_registry·crontab·surface_events
 // 메모리 루프까지 텔레그램/PWA와 동일 정합. schedules.db 직접 조작 금지(정합 깨짐).
-interface ScheduleOpts { id?: string; category?: string; cron?: string; command?: string; apm?: string; json?: boolean; dryRun?: boolean; from?: string; to?: string; yes?: boolean; only?: string }
+interface ScheduleOpts { id?: string; category?: string; cron?: string; command?: string; apm?: string; json?: boolean; dryRun?: boolean; from?: string; to?: string; yes?: boolean; only?: string; repo?: string }
 interface ScheduleRunsOpts { limit?: string; before?: string; json?: boolean }
 interface ScheduleRunRow {
   run_id: string | null;
@@ -79,6 +79,9 @@ export async function runSchedule(action: string, opts: ScheduleOpts, dispatch?:
   } else if (action === 'retarget') {
     const { retargetScheduleFolders } = await import('../domains/schedule-retarget-action.js');
     result = retargetScheduleFolders({ from: opts.from, to: opts.to, yes: opts.yes === true, ...(opts.only ? { only: opts.only } : {}) });
+  } else if (action === 'repair') {
+    const { repairSchedules } = await import('../domains/schedule-repair.js');
+    result = await repairSchedules({ yes: opts.yes === true, ...(opts.repo ? { repoRoot: opts.repo } : {}) });
   } else if (action === 'create' && opts.dryRun) {
     result = await scheduleCreatePlan(opts);
   } else if (action === 'create' && opts.from) {
@@ -192,6 +195,40 @@ export async function runScheduleRuns(
   }
 }
 
+/** HOST-SCHEDULE-INTERNAL: `schedule migrate --to-triggers` — classify a crontab into trigger candidates (dry-run only). */
+async function runMigrateToTriggers(o: { crontabFile?: string; out?: string; apply?: boolean; json?: boolean }): Promise<void> {
+  const { migrateCrontabToTriggers, loadHostSchedulePolicy } = await import('../loops/host-schedule-migrate.js');
+  // HOST-SCHEDULE-APPLY: --apply writes every trigger YAML (repo ⊕ ops share) where the policy folders say — the ops trigger
+  // folder {seatState}/OPS/triggers, never this checkout (they copy a real crontab). Host-neutral ({home} · {runtimeRoot}).
+  // Still no registration, crontab untouched.
+  let dirs: { repo: string; ops: string } | undefined;
+  if (o.apply) {
+    const { isAbsolute, join, resolve } = await import('node:path');
+    const { seatStateRoot } = await import('../loops/trigger-cli.js');
+    const root = resolve(import.meta.dir, '../..');
+    const folders = loadHostSchedulePolicy(root).folders;
+    const at = (folder: string): string => { const p = folder.replaceAll('{seatState}', seatStateRoot()); return isAbsolute(p) ? p : join(root, p); };
+    dirs = { repo: at(folders.repo), ops: at(folders.ops) };
+  }
+  const crontab = o.crontabFile ? await readFile(o.crontabFile, 'utf8') : (await import('../domains/schedule-registry.js')).readCrontab();
+  let registeredIds: Set<string> | undefined;
+  try {
+    const { openTriggerRegistry, listLiveTriggers } = await import('../loops/trigger-registry.js');
+    const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+    const db = openTriggerRegistry(effectiveInstanceRoot());
+    try { registeredIds = new Set(listLiveTriggers(db).map(r => r.graphId)); } finally { db.close(); }
+  } catch { /* the registry is advisory here: without it nothing is marked «registered» */ }
+  const { homedir } = await import('node:os');
+  const report = migrateCrontabToTriggers({ crontab, ...(registeredIds ? { registeredIds } : {}), ...(o.out ? { out: o.out } : {}),
+    // ids and payloads are always host-neutral ({home} · {runtimeRoot}) so the table, --out and --apply name the same graph ids
+    home: homedir(), ...(dirs ? { dirs } : {}) });
+  if (o.json) { await writeStdoutJson(JSON.stringify(report) + '\n'); return; }
+  console.log('line\tbucket\trule\tfolder\tcron\tgraph\tpayload');
+  for (const r of report.rows) console.log(`${r.line}\t${r.bucket}\t${r.rule}\t${r.folder ?? '-'}\t${r.cron}${r.timeZone ? ` (${r.timeZone})` : ''}\t${r.graphId ?? '-'}\t${r.payload.slice(0, 100)}`);
+  const s = report.summary;
+  console.log(`\n${s.lines} lines → hq ${s.hq} · host ${s.host} · outside ${s.outside} · retire ${s.retire} (repo ${s.repo} · ops ${s.ops}) — crontab untouched · nothing registered${report.written.length ? ` · ${report.written.length} trigger YAML written under ${dirs ? (dirs.repo === dirs.ops ? dirs.ops : `${dirs.repo} ⊕ ${dirs.ops}`) : o.out}` : ''}`);
+}
+
 export function registerScheduleCommands(program: Command): void {
   const scheduleCmd = program.command('schedule')
     .description('스케줄/크론 CRUD (registry·crontab·기억 정합). --json 으로 프로그래매틱 소비.');
@@ -230,8 +267,17 @@ scheduleCmd.command('wrap [id]').description('★관측성 래핑 — bun .ts �
   .action((id: string | undefined, o: ScheduleOpts) => runSchedule('wrap', { ...o, ...(id ? { id } : {}) }));
 scheduleCmd.command('unwrap [id]').description('관측성 래퍼 제거(가역) — id 생략=전 래핑 크론. 기본 dry-run·--yes 적용').option('--yes', '적용(기본 dry-run)').option('--json')
   .action((id: string | undefined, o: ScheduleOpts) => runSchedule('unwrap', { ...o, ...(id ? { id } : {}) }));
-scheduleCmd.command('migrate <id>').description('fabric Schedule Trigger 로 이관(elanous 데몬 발화·Mission Fabric B안). 기본 dry-run·--yes 적용').option('--yes', '적용(기본 dry-run)').option('--json')
-  .action((id: string, o: ScheduleOpts) => runSchedule('migrate', { ...o, id }));
+scheduleCmd.command('migrate [id]').description('fabric Schedule Trigger 로 이관(elanous 데몬 발화·Mission Fabric B안). 기본 dry-run·--yes 적용 · --to-triggers = 호스트 crontab 전체를 트리거 후보(hq/host/폐기)로 분류(dry-run 전용)')
+  .option('--yes', '적용(기본 dry-run)').option('--json')
+  .option('--to-triggers', 'HOST-SCHEDULE-INTERNAL: crontab 줄마다 트리거 후보 표(읽기 전용 · crontab 은 건드리지 않는다)')
+  .option('--crontab-file <path>', '--to-triggers: 이 파일을 crontab 대신 읽는다(픽스처·다른 호스트 사본)')
+  .option('--out <dir>', '--to-triggers: 후보 트리거 YAML 을 이 폴더에 쓴다(graphs/ 아님 · 등록 안 함)')
+  .option('--apply', '--to-triggers: 트리거 YAML 전부(저장소 몫 ⊕ 운영 몫)를 {seatState}/OPS/triggers 에 쓴다(저장소에 커밋하지 않음 · 등록·crontab 변경 없음)')
+  .action(async (id: string | undefined, o: ScheduleOpts & { toTriggers?: boolean; crontabFile?: string; out?: string; apply?: boolean }) => {
+    if (o.toTriggers) { await runMigrateToTriggers(o); return; }
+    if (!id) throw new Error('migrate 에는 <id> 가 필요하다(또는 --to-triggers).');
+    return runSchedule('migrate', { ...o, id });
+  });
 scheduleCmd.command('adopt <id>').description('=migrate 별칭(schedule-runner 은퇴로 통합). 기본 dry-run·--yes 적용').option('--yes', '적용(기본 dry-run)').option('--json')
   .action((id: string, o: ScheduleOpts) => runSchedule('adopt', { ...o, id }));
 scheduleCmd.command('release <id>').description('crontab 실행으로 복원. 기본 dry-run·--yes 적용').option('--yes', '적용(기본 dry-run)').option('--json')
@@ -243,4 +289,9 @@ scheduleCmd.command('retarget').description('크론 cd <folder> 일괄 교체 �
   .option('--yes', '적용(기본 dry-run)')
   .option('--json')
   .action((o: ScheduleOpts) => runSchedule('retarget', o));
+scheduleCmd.command('repair').description('실패(rc≠0) 잡 수리/✋ 격리 및 같은 분 충돌 분산(graphs/policies/schedule-repair.yaml). 기본 dry-run·--yes 적용.')
+  .option('--repo <dir>', 'repo-audit-weekly 가 실행할 git 체크아웃 경로')
+  .option('--yes', '적용(기본 dry-run)')
+  .option('--json')
+  .action((o: ScheduleOpts) => runSchedule('repair', o));
 }

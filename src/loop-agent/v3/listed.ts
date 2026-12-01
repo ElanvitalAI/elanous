@@ -77,7 +77,9 @@ export function listedRow(c: CompiledAgent, stateRoot: string, fallbackSeat = 'O
   const readings = kpiReadings(c, file);
   const sum = kpiSummary(readings);
   const entry = c.body.nodes.find(n => n.node_id === c.body.entry);
-  return { id: c.id, name: c.name, address: c.address, supervisor, level: fileAgentMemory(stateRoot, c.id, supervisor).level().level,
+  // TC-SUPER-AGENT-TICK: no level set yet → agent.yaml levels.start (a shadow agent read «live» · the same rule as loop-view)
+  const lv = fileAgentMemory(stateRoot, c.id, supervisor).level();
+  return { id: c.id, name: c.name, address: c.address, supervisor, level: lv.by === 'default' ? c.levels.start : lv.level,
     lastTickAt: at, kpis: readings, kpi: sum.line, kpiOk: sum.ok, body: entry?.kind ?? '?', runtime: 'v3' };
 }
 

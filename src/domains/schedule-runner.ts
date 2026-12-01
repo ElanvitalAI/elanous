@@ -28,6 +28,36 @@ import { prevScheduledFire } from './cron-match.js';
 import { resolveTimeZone } from '../time/time-zone.js';
 import '../user-config.js'; // Register the saved timezone before selecting the firing and catch-up clock.
 import { debug } from '../debug/log.js';
+import { registerTrigger, setTriggerStage, type TriggerDecl } from '../loops/trigger-registry.js';
+
+/** SESSION-OWNED-TRIGGERS (RFC-ONE-RUNTIME §4c): standalone schedule-runner execution engine is retired.
+ *  `schedules.db` serves as a read view; cron execution registers into the single `graph_trigger_registry`. */
+export const SCHEDULE_RUNNER_RETIRED = true;
+
+/** Project a legacy `schedules.db` cron entry into `graph_trigger_registry` without spinning up a standalone node-cron runner. */
+export function registerLegacyScheduleAsTrigger(
+  db: Database,
+  row: Pick<ScheduleRow, 'id' | 'cron' | 'name'>,
+  opts: { readonly owner?: string; readonly now?: Date } = {},
+): TriggerDecl {
+  const safeId = row.id.trim().replace(/[^A-Za-z0-9._-]+/gu, '-');
+  const graphId = `legacy-schedule.${safeId}`;
+  const decl: TriggerDecl = {
+    graphId,
+    file: `schedules://${safeId}`,
+    owner: opts.owner ?? 'OP',
+    cron: (row.cron ?? '* * * * *').trim(),
+    goal: { kind: 'ledger-line', path: 'schedules-read-view', contains: safeId },
+    goalDeadlineMin: 15,
+    maxAttempts: 1,
+    backoffSec: [0],
+    cutoverAfter: 0,
+    staleAfterMin: 60,
+  };
+  registerTrigger(db, decl, { ...(opts.now ? { now: opts.now } : {}), update: true });
+  setTriggerStage(db, graphId, 'live', opts.now ?? new Date());
+  return decl;
+}
 
 interface CronTaskLike { stop(): void }
 type ScheduleFn = (expr: string, cb: () => void) => CronTaskLike;

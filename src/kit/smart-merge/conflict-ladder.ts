@@ -18,10 +18,13 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { parseDocument, stringify as stringifyYaml } from 'yaml';
 import type { GitRun } from '../../git-fs/smart-run.js';
 import { mergeAppendOnly } from './append-merge.js';
 import { blockAppendUnion, unionModeFor } from './block-union.js';
 import { hasLadderConflictMarkers } from './conflict-markers.js';
+import { isRegistryFile, mergeRegistry } from './registry-merge.js';
 import { mergeJson, structuredPath, validStructured } from './structured-merge.js';
 import { validSyntax } from './syntax-check.js';
 
@@ -39,8 +42,62 @@ export const NO_RERERE_ARGS = ['-c', 'rerere.enabled=false'] as const;
 export const forgetOwnResolutions = (git: GitRun): void => { git(['-c', 'rerere.enabled=true', 'rerere', 'clear']); };
 
 export interface Hunk { start: number; end: number; ours: string[]; base: string[]; theirs: string[] }
-export interface FileConflict { path: string; text: string; hunks: Hunk[] }
-export type HunkRule = 'append-union' | 'inline-insert' | 'import-union' | 'json-structural';
+/** `clash` = a registry file whose SAME key changed differently on both sides (registry-merge.ts) — the author's rework case. */
+export interface FileConflict { path: string; text: string; hunks: Hunk[]; clash?: { keys: string[]; lines: string[] } }
+export type HunkRule = 'append-union' | 'inline-insert' | 'import-union' | 'json-structural' | 'yaml-flow-map' | 'registry-structural'
+  // REPAIR-LANE (landing-heal · policy.yaml repair_lane): generated file from main · main-deleted retired path · main-wins version key
+  | 'repair-take-main' | 'repair-main-deleted' | 'repair-main-wins-key';
+
+const YAML_FLOW_MAP_LINE = /^(\s*-\s*)\{(.+)\}(\s*(?:#.*)?)$/;
+const YAML_MISSING = Symbol('yaml-missing');
+
+function parseYamlFlowMap(inner: string): Record<string, unknown> | null {
+  try {
+    const doc = parseDocument(`{${inner}}`, { uniqueKeys: true });
+    if (doc.errors.length) return null;
+    const val: unknown = doc.toJS();
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
+    return val as Record<string, unknown>;
+  } catch { return null; }
+}
+
+/**
+ * Comment-preserving 3-way key merge for single-line YAML flow-mapping list items
+ * (e.g. `graphs/policies/liaison-map.yaml`: `- { stage: ..., owner: ..., kpi: ... } # note`).
+ * Fail-closed: returns null if any key is edited differently by both sides or either side fails YAML parse.
+ */
+export function mergeYamlFlowMapLine(base: string, ours: string, theirs: string): string | null {
+  const bm = YAML_FLOW_MAP_LINE.exec(base);
+  const om = YAML_FLOW_MAP_LINE.exec(ours);
+  const tm = YAML_FLOW_MAP_LINE.exec(theirs);
+  if (!bm || !om || !tm || bm[1] !== om[1] || bm[1] !== tm[1]) return null;
+  const bObj = parseYamlFlowMap(bm[2]!);
+  const oObj = parseYamlFlowMap(om[2]!);
+  const tObj = parseYamlFlowMap(tm[2]!);
+  if (!bObj || !oObj || !tObj) return null;
+  const bTail = bm[3] ?? ''; const oTail = om[3] ?? ''; const tTail = tm[3] ?? '';
+  let tail: string;
+  if (oTail === tTail) tail = oTail;
+  else if (oTail === bTail) tail = tTail;
+  else if (tTail === bTail) tail = oTail;
+  else return null;
+  const keys = [...new Set([...Object.keys(oObj), ...Object.keys(tObj), ...Object.keys(bObj)])];
+  const merged: Record<string, unknown> = Object.create(null);
+  for (const k of keys) {
+    const bv: unknown = Object.hasOwn(bObj, k) ? bObj[k] : YAML_MISSING;
+    const ov: unknown = Object.hasOwn(oObj, k) ? oObj[k] : YAML_MISSING;
+    const tv: unknown = Object.hasOwn(tObj, k) ? tObj[k] : YAML_MISSING;
+    let chosen: unknown;
+    if (isDeepStrictEqual(ov, tv)) chosen = ov;
+    else if (isDeepStrictEqual(bv, ov)) chosen = tv;
+    else if (isDeepStrictEqual(bv, tv)) chosen = ov;
+    else return null;
+    if (chosen !== YAML_MISSING) Object.defineProperty(merged, k, { value: chosen, enumerable: true, writable: true, configurable: true });
+  }
+  const rendered = stringifyYaml(merged, { collectionStyle: 'flow', lineWidth: 0, singleQuote: true }).trim();
+  if (!rendered.startsWith('{') || !rendered.endsWith('}') || rendered.includes('\n')) return null;
+  return `${bm[1]}${rendered}${tail}`;
+}
 export interface LadderResult {
   resolved: Array<{ path: string; rule: HunkRule | 'rerere' | 'llm' }>;
   remaining: FileConflict[];
@@ -168,14 +225,20 @@ export function resolveHunkStructurally(path: string, h: Hunk, prefix?: readonly
       }
     }
   }
-  // Line by line when the three sides have the same line count (e.g. two registry literals edited in one hunk).
+  // Line by line when the three sides have the same line count (e.g. two registry literals or YAML flow-map rows edited in one hunk).
   if (h.base.length >= 1 && h.ours.length === h.base.length && h.theirs.length === h.base.length) {
+    const isYaml = /\.ya?ml$/i.test(path);
     const out: string[] = [];
+    let usedYamlFlowMap = false;
     for (let i = 0; i < h.base.length; i++) {
       const b = h.base[i]!; const ol = h.ours[i]!; const tl = h.theirs[i]!;
       if (ol === tl) { out.push(ol); continue; }
       if (ol === b) { out.push(tl); continue; }
       if (tl === b) { out.push(ol); continue; }
+      if (isYaml) {
+        const ym = mergeYamlFlowMapLine(b, ol, tl);
+        if (ym !== null) { out.push(ym); usedYamlFlowMap = true; continue; }
+      }
       const o = inlineInsertion(b, ol); const t = inlineInsertion(b, tl);
       // Only list / union items: each insertion is a separator-led (or -trailed) element — `, 'x'` · `|x` — never
       // operators like `!` (both sides adding `!` would merge into `!!`, flipping the intent).
@@ -184,7 +247,7 @@ export function resolveHunkStructurally(path: string, h: Hunk, prefix?: readonly
         : o[0] < t[0] ? b.slice(0, o[0]) + o[1] + b.slice(o[0], t[0]) + t[1] + b.slice(t[0])
           : b.slice(0, t[0]) + t[1] + b.slice(t[0], o[0]) + o[1] + b.slice(o[0]));
     }
-    if (out.length === h.base.length) return { lines: out, rule: 'inline-insert' };
+    if (out.length === h.base.length) return { lines: out, rule: usedYamlFlowMap ? 'yaml-flow-map' : 'inline-insert' };
   }
   if (/\.[cm]?[jt]sx?$/.test(path)) {
     const u = importUnion(h.theirs, h.ours, h.base);
@@ -235,6 +298,18 @@ export function runLadderSync(git: GitRun, worktree: string): LadderResult {
   for (const path of unmergedPaths(git)) {
     let text: string;
     try { text = readFileSync(join(worktree, path), 'utf8'); } catch { remaining.push({ path, text: '', hunks: [] }); continue; }
+    // LAND-SMART-MERGE-NOT-REFUSE ②: JSON (every file) and the policy's registry YAML merge by key with every untouched
+    // line kept byte-identical (registry-merge.ts) — a re-serialized file reads as «main lines removed» to the revert guard.
+    if (/\.json$/i.test(path) || (/\.ya?ml$/i.test(path) && isRegistryFile(path))) {
+      const st = [1, 2, 3].map(n => git(['show', `:${n}:${path}`]));
+      if (st.every(s => s.status === 0)) {
+        const rm = mergeRegistry(path, st[0]!.stdout, st[1]!.stdout, st[2]!.stdout);
+        if (rm.ok) {
+          writeFileSync(join(worktree, path), rm.text);
+          if (git(['add', '--', path]).status === 0) { resolved.push({ path, rule: 'registry-structural' }); continue; }
+        } else if (rm.semantic) { remaining.push({ path, text, hunks: [], clash: { keys: rm.keys, lines: rm.lines } }); continue; }
+      }
+    }
     // JSON is merged as complete Git index stages, never as comma-sensitive text hunks.
     if (/\.json$/i.test(path)) {
       const stages = [1, 2, 3].map(n => git(['show', `:${n}:${path}`]));
@@ -286,6 +361,7 @@ export async function runLadderLlm(git: GitRun, worktree: string, remaining: rea
 export function conflictCard(what: string, remaining: readonly FileConflict[], maxChars = 3000): string {
   const parts = [`needs-finisher: ${what} — ${remaining.length} file(s) the ladder (rerere → structural → LLM) could not resolve:`];
   for (const f of remaining) {
+    if (f.clash) { parts.push(`  ${f.path} · semantic conflict (same key, different values): ${f.clash.keys.slice(0, 6).join(' · ')}`, ...f.clash.lines.slice(0, 8).map(l => `    ! ${l}`)); continue; }
     parts.push(`  ${f.path}${f.hunks.length ? ` · ${f.hunks.length} hunk(s)` : ' · not a text conflict (binary / delete-modify)'}`);
     for (const h of f.hunks.slice(0, 2)) {
       parts.push(`    @@ line ${h.start + 1}`, ...h.ours.slice(0, 4).map(l => `    < ${l}`), ...h.theirs.slice(0, 4).map(l => `    > ${l}`));

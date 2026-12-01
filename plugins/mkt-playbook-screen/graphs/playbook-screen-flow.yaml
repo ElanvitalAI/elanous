@@ -1,0 +1,24 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: playbook-screen-flow
+  version: 1.0.0
+  layer: flow
+  purpose: "Project declarative market-war-room screen templates and 6 composites onto els and PWA targets"
+entry: project_screen
+packs: [composites-6, market-war-room-v1, market-war-room-v2]
+observe:
+  categories: [market.screen.pack]
+nodes:
+  - id: project_screen
+    type: capability
+    requires: market.screen-project@1
+    with:
+      screen: $input.screen
+      target: $input.target
+  - id: done
+    type: gate
+  - id: failed
+    type: gate
+edges:
+  - { from: project_screen, on: outcome, map: { done: done, failed: failed } }
+terminal: [done, failed]

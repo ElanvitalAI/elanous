@@ -55,13 +55,14 @@ const RULES = JSON.stringify([
   { when: 'QW-B', text: 'ANS-B' },
 ]);
 
-test('waiting rows: one dim row each (원문 · 나: · 대기 i/n), FIFO delivered once each with unique replies, rows clear; v views the full text read-only', async () => {
+test('waiting rows: each utterance as written (원문 · 나: · 대기 i/n), FIFO delivered once each with unique replies, rows clear; v views the full text read-only', async () => {
   const A = ['QW-A 첫째 대기', 'QW-A 둘째 대기', 'QW-A 셋째 대기', 'QW-A 넷째 대기', 'QW-A 다섯째 대기', 'QW-A 여섯째 대기'].join('\n');
   const B = 'QW-B second waiting line';
   const { run } = await waitDisplayRun([
     { label: 'slow', text: `${SLOW} 시작`, until: running },
     { label: 'two waiting', chunks: [A, '\r', B, '\r'], gapMs: 150,
-      until: (screen) => screen.includes('대기 1/2 · 나: QW-A 첫째 대기⏎') && screen.includes(`대기 2/2 · 나: ${B}`) },
+      // PERSON-UTTERANCE-FOLD (대표 12-01): a multi-line waiting utterance shows its lines as written (continuation indented).
+      until: (screen) => screen.includes('대기 1/2 · 나: QW-A 첫째 대기') && screen.includes('  QW-A 둘째 대기') && screen.includes(`대기 2/2 · 나: ${B}`) },
     // A kept draft survives under the waiting rows; the waiting rows survive the draft being cleared.
     { label: 'draft kept', text: 'QW-DRAFT-KEEP', enter: false,
       until: (screen) => promptRow(screen).includes('QW-DRAFT-KEEP') && screen.includes(`대기 2/2 · 나: ${B}`) },
@@ -78,7 +79,7 @@ test('waiting rows: one dim row each (원문 · 나: · 대기 i/n), FIFO delive
       until: (screen) => /steer · QW-A 첫째/.test(screen) && !screen.includes('lines 1-4/6') },
     // Reading did not consume: the list still holds both items; Esc closes the panel.
     { label: 'panel closed', keys: '\x1b',
-      until: (screen) => !/steer · /.test(screen) && screen.includes('대기 1/2 · 나: QW-A 첫째 대기⏎') },
+      until: (screen) => !/steer · /.test(screen) && screen.includes('대기 1/2 · 나: QW-A 첫째 대기') },
     // Esc interrupts the turn: the queue drains FIFO — A answered first, then B, each exactly once.
     { label: 'delivered', keys: '\x1b',
       until: (screen) => (screen.split('ANS-A').length - 1) >= 1 && (screen.split('ANS-B').length - 1) >= 1 },
@@ -103,7 +104,7 @@ test('r2 ③: Enter edit is the separate path — the item leaves the queue (not
   const { run } = await waitDisplayRun([
     { label: 'slow', text: `${SLOW} 시작`, until: running },
     { label: 'two waiting', chunks: [A, '\r', B, '\r'], gapMs: 150,
-      until: (screen) => screen.includes('대기 1/2 · 나: QW-A 편집용 원문⏎') && screen.includes('대기 2/2') },
+      until: (screen) => screen.includes('대기 1/2 · 나: QW-A 편집용 원문') && screen.includes('  QW-A 편집 둘째 줄') && screen.includes('대기 2/2') },
     { label: 'panel', keys: '\x1b[A', until: (screen) => /steer · QW-A 편집용/.test(screen) },
     // Enter edit: A is taken OUT of the queue — the waiting rows drop to 1/1 with only B left.
     { label: 'edited out', keys: '\r', until: (screen) => screen.includes('대기 1/1 · 나: QW-B 편집 참고로 남는 줄') },

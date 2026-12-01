@@ -198,6 +198,9 @@ export type CodexFixtureFrame =
 export interface CodexRecordedEvent {
   readonly kind: string;
   readonly payload: unknown;
+  /** HAND-ADAPTER-CODEX: the fixture frame (0-based) and its app-server method that produced this event (replay only). */
+  readonly frame?: number;
+  readonly method?: string;
 }
 
 export type CodexFixtureReplayResult =
@@ -207,8 +210,12 @@ export type CodexFixtureReplayResult =
 /** Replay an in-memory sequence of app-server fixture frames through CodexHandEventAdapter. */
 export function replayCodexFixture(frames: readonly CodexFixtureFrame[]): CodexFixtureReplayResult {
   const events: CodexRecordedEvent[] = [];
-  const adapter = new CodexHandEventAdapter((kind, payload) => events.push({ kind, payload }));
+  // each event carries the frame that produced it, so a replay can be printed row by row against the 1d table
+  let at: { frame: number; method: string } = { frame: -1, method: '' };
+  const adapter = new CodexHandEventAdapter((kind, payload) => events.push({ kind, payload, frame: at.frame, method: at.method }));
   for (const [index, frame] of frames.entries()) {
+    const rec = isRecord(frame) ? frame as Record<string, unknown> : {};
+    at = { frame: index, method: typeof rec.method === 'string' ? rec.method : typeof rec.type === 'string' ? rec.type : '' };
     if (!isRecord(frame) || typeof frame.type !== 'string') {
       return { ok: false, error: `invalid fixture frame at index ${index}`, events };
     }

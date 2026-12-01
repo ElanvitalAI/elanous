@@ -1,7 +1,7 @@
-# DSP-DISPATCHER (대표 11-30 10:0x «디스패처 좋은 개념 · 지금 바로») — DSP (배정자 · loop agent hand-steward · address DSP) is the
+# DSP-DISPATCHER (대표 11-30 10:0x «디스패처 좋은 개념 · 지금 바로») — DSP (배정자 · loop agent dsp · address DSP) is the
 # ONE owner of «who · when · which cell» whatever the worker kind. ONE reader: src/kit/dispatch/index.ts.
 #
-# S: assignment had two heads — the hand steward paired idle hands with ready cells while TC kept its own hands (TC-H-* ·
+# S: assignment had two heads — DSP paired idle hands with ready cells while TC kept its own hands (TC-H-* ·
 #    scope TC · steward:TC · TC answered «which cell next» ✋) — and each new worker kind (remote hands on other hosts · Claude
 #    subscription hands #40934) came with its own routing rule (claude-hands.yaml route) next to the model table
 #    (llm-accounts.yaml hand_models · #40940).
@@ -10,18 +10,18 @@
 # Q: who decides who works on what, for every kind of worker, and where does a ✋ go — technical vs assignment?
 # A: DSP alone assigns (assigners). Which KIND of worker a cell goes to is one table (route): the cell's deterministic difficulty
 #    tier (src/seat/model-by-difficulty.ts cellDifficulty) → worker kinds in order; which MODEL a hand runs stays
-#    llm-accounts.yaml hand_models.tiers (the same tier key) and a Claude hand's model stays claude-hands.yaml launch.model.
-#    The kit lint keeps the three files one table: same tier keys · claude-hand first exactly in claude-hands.yaml route.tiers.
+#    graphs/policies/llm/hands.yaml tiers (the same tier key) and a Claude hand's model is llm/hands.yaml claude_code.launch.model.
+#    The kit lint keeps them one table: same tier keys · claude-hand first exactly in llm/hands.yaml claude_code.route.tiers.
 #    A technical ✋ → TC · an assignment ✋ → DSP (src/kit/mail-route/hand-routes.yaml `dispatch` root · poolHandKeepTo TC).
 #
 # 세 얼굴: 관측 = the kind ⊕ tier on every DSP assignment line («HAND-07 ← CELL (hard → claude-hand · claude/opus)») ⊕
-#          `eln loop view hand-steward` · 판단 근거 = this file ⊕ cellDifficulty facts ⊕ the seat registry row (runtime · host) ·
+#          `eln loop view dsp` · 판단 근거 = this file ⊕ cellDifficulty facts ⊕ the seat registry row (runtime · host) ·
 #          수복과 인계 = no worker of the first kind idle → the next kind in the row · none of any kind → `workers_short` (guardian:
 #          grow the pool) · no ready cell → `cells_short` (BRD) · a worker stuck on a technical question → TC.
 version: 1
 
 # The assigning agent: the only address that may hand a worker a cell (assign · claim-for · reclaim · park · next cell).
-# Old address HAND-STEWARD forwards here (src/kit/mail-door/addresses.yaml).
+# Old addresses forward here (src/kit/mail-door/addresses.yaml — the one alias table).
 assigners: [DSP]
 # The technical first responder for workers — never an assigner.
 tech_responder: TC
@@ -32,35 +32,43 @@ tech_responder: TC
 # status reserved = declared so the route table and the lint already know the name; DSP never picks it (no match yet).
 workers:
   kinds:
-    - { id: claude-hand, status: active, match: { runtime: [claude-code] } }      # Claude subscription hand (#40934 · claude-hands.yaml)
-    - { id: hand-tab, status: active, match: { runtime: [eln, codex], host: local } }   # local hand tab
-    - { id: remote-hand, status: active, match: { runtime: [eln, codex], host: remote } } # remote hand (HND pool on another host)
+    - { id: claude-hand, status: active, match: { runtime: [claude-code] } }      # Claude subscription hand (#40934 · HAND-CC · llm/hands.yaml claude_code)
+    - { id: agy-hand, status: active, match: { runtime: [agy] } }                 # agy (Antigravity · Gemini) hand (HAND-AGY · 대표 12-01)
+    - { id: codex-hand, status: active, match: { runtime: [codex] } }             # codex CLI hand (대표 12-01: paused in llm/hands.yaml runtimes.pause)
+    - { id: hand-tab, status: active, match: { runtime: [eln], host: local } }    # local eln hand tab (GLM by llm/hands.yaml tiers)
+    - { id: remote-hand, status: active, match: { runtime: [eln], host: remote } } # remote eln hand (HND pool on another host)
     - { id: ta-run, status: reserved }   # a TA run (harness / graph runner) — WORKER-UNIFY: a worker kind once the run takes a cell
 
-# Cell → worker kinds, in order (the first kind with an idle worker gets the cell). Keys = the difficulty tiers of
-# llm-accounts.yaml hand_models.tiers. Source: 대표 11-30 «어려운 설계·리팩터 칸을 Claude 손으로» (hard → claude-hand first ·
-# claude-hands.yaml route.tiers [hard]) ⊕ «소총 일에 탱크 금지» (easy never takes a Claude hand) ⊕ HAND-MODEL-MIX (local tabs
-# before remote hands below hard: the same model, a shorter wake path).
+# Cell → worker kinds, in order (the first kind with an idle worker gets the cell) = graphs/policies/llm/hands.yaml `runtimes`
+# (LLM-ROUTING-POLICY-PACK 대표 12-01 08:0x — the hand runtime allocation lives in the LLM policy pack: tiers · P0 rows · pauses).
 route:
-  tiers:
-    hard: [claude-hand, hand-tab, remote-hand]
-    medium: [hand-tab, remote-hand, claude-hand]
-    easy: [hand-tab, remote-hand]
   # Cells of these dispatch kinds are never assigned (they are decided, not worked).
   never_dispatch_kinds: [umbrella, decision]
 
 # Data-driven worker mix weights (HAND-MIX-FROM-ATTRIBUTION · HAND-CONTRACT §9):
 # Recomputed from landing attribution fingerprints (Seat / Runtime / Model × difficulty tier → land rate · reverts · review findings).
-# Weights are integer % shares per difficulty tier summing to 100 over the active routed kinds in route.tiers.
+# Weights are integer % shares per difficulty tier summing to 100 over the active routed kinds in llm/hands.yaml runtimes.tiers
+# (대표 12-01: hard → Claude · medium/easy → agy · the rest GLM tabs · codex hands paused — a paused kind's share is not used).
 mix:
   min_samples: 3               # below this sample count in a (tier, kind) cell, keep baseline weight
   revert_penalty: 0.4          # per-revert rate deduction from effective score
   review_finding_penalty: 0.15 # per-review-finding rate deduction from effective score
   floor_weight: 5              # minimum weight share (%) for any active routed kind in a tier
   weights:
-    hard: { claude-hand: 60, hand-tab: 25, remote-hand: 15 }
-    medium: { hand-tab: 50, remote-hand: 30, claude-hand: 20 }
-    easy: { hand-tab: 65, remote-hand: 35 }
+    # OR-HANDS-FIRST-CLASS (대표 12-01 17:0x «open router 로 적극»): the eln hand tabs (OpenRouter neon ⊕ GLM) carry the larger share while codex is out.
+    hard: { claude-hand: 45, hand-tab: 25, remote-hand: 15, agy-hand: 10, codex-hand: 5 }
+    medium: { hand-tab: 40, remote-hand: 20, agy-hand: 25, claude-hand: 10, codex-hand: 5 }
+    easy: { hand-tab: 45, remote-hand: 20, agy-hand: 30, codex-hand: 5 }
+
+# Hand worker axis (HAND-DSP-WIRE · HAND-CONTRACT §13):
+# DSP routes a ready cell through the provider-neutral `hand.turn` graph node (`handler:hand-turn`),
+# atomically claiming one eligible worker instance and recording a selection receipt.
+hand_turn:
+  handler: hand-turn
+  capability: hand.turn
+  worker_kinds: [claude-hand, hand-tab, remote-hand]
+  external_cli_runtimes: [claude-code, codex, agy]
+  claim_ttl_sec: 900
 
 # Where DSP hands a problem it does not own (one line each · its card / mail goes there, not to OP).
 boundaries:

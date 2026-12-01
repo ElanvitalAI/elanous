@@ -10,6 +10,7 @@ import { pluginEnv } from '../plugins/install/plugin-credentials.js';
 import { debug } from '../debug/log.js';
 import { getNodeKind, type NodeKindEntry, type NodeKindRun } from '../graph-kinds/registry.js';
 import { executeBashNode } from './nodes/bash.js';
+import { executeCftNode } from './nodes/cft.js';
 import { executeHttpRequestNode } from './nodes/http.js';
 import { executeSkillNode } from './nodes/skill.js';
 import { listInstalledPlugins } from '../plugins/install/plugin-install.js';
@@ -23,10 +24,12 @@ export function isPluginKindNode(node: DagNode): node is PluginKindNode {
   return typeof (node as PluginKindNode).kind === 'string' && node.kind !== 'subworkflow';
 }
 
-export function pluginKindRunName(run: NodeKindRun): 'bash' | 'http' | 'skill' | 'mcp' {
+export function pluginKindRunName(run: NodeKindRun): 'bash' | 'http' | 'skill' | 'mcp' | 'cft' | 'kit' {
   if ('bash' in run) return 'bash';
   if ('http' in run) return 'http';
   if ('mcp' in run) return 'mcp';
+  if ('cft' in run) return 'cft';
+  if ('kit' in run) return 'kit';
   return 'skill';
 }
 
@@ -94,6 +97,22 @@ export async function executePluginKindNode(
     ...('mcp' in entry.run ? { server: entry.run.mcp.server, tool: entry.run.mcp.tool } : {}),
   });
   try {
+    if ('kit' in entry.run) {
+      const { executeKitNode } = await import('../graph-runner/kit-node-kinds.js');
+      const res = await executeKitNode({
+        kitName: entry.run.kit.name,
+        ...(entry.run.kit.action ? { action: entry.run.kit.action } : {}),
+        inputs: node.inputs,
+        root: elanousStateRoot(),
+        artifactsDir: ctx.artifactsDir,
+      });
+      return {
+        ok: res.ok,
+        output: JSON.stringify(res.result ?? {}),
+        ...(res.error ? { error: res.error } : {}),
+        durationMs: Date.now() - startedAt,
+      };
+    }
     if ('mcp' in entry.run) {
       const spec = entry.run.mcp;
       const args = Object.fromEntries(Object.entries(spec.args ?? {}).map(([key, value]) => [key, substituteMcpArg(value, node.inputs)]));
@@ -128,6 +147,17 @@ export async function executePluginKindNode(
           url: substituteInputs(spec.url, node.inputs, false),
           ...(spec.body !== undefined ? { body: substituteInputs(spec.body, node.inputs, false) } : {}),
         },
+      }, ctx, deps);
+    }
+    if ('cft' in entry.run) {
+      const spec = entry.run.cft;
+      const config = Object.fromEntries(
+        Object.entries(spec.config ?? {}).map(([key, value]) => [key, substituteMcpArg(value, node.inputs)]),
+      );
+      return await executeCftNode({
+        ...node,
+        cft: substituteInputs(spec.method, node.inputs, false),
+        config,
       }, ctx, deps);
     }
     const spec = (entry.run as { skill: { name: string; prompt?: string } }).skill;

@@ -3,12 +3,18 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { aggregateLandAttribution, buildAttributedLandFact, type LandAttributionSummary } from '../kit/land-attribution/index.js';
 import { type Fact, readFacts } from './ledger.js';
 
 export interface FedKpi {
   windowStart: string; windowEnd: string; hours: number;
   idleWithWorkHands: number; idleWithWorkSeats: string[];
   landedPerHour: number; landed: number;
+  /** HAND-RAISE-ZERO-BY-DESIGN — hand-raises in window and ratio per landed PR (`null` when handRaises > 0 and landed = 0). */
+  handRaises: number;
+  handsPerLand: number | null;
+  /** LAND-AUTHOR-ATTRIBUTION — landed PR counts by author bucket (hand · tc · harness-ta · claude-op · bot · unidentified). */
+  landedByAuthor?: LandAttributionSummary;
   opInboundPerHour: number; opInbound: number;
   opTurnsByMailPct: number | null; opTurns: number; opTurnsByMail: number;
   aux: { workNext: number; claims: number; stewardWakes: number; reclaims: number; blocks: number; greens: number };
@@ -17,6 +23,22 @@ export interface FedKpi {
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/** Count hand-raise events in a fact slice (audit ledger facts: decision raise/escalate, hand-kind mail or block). */
+export function countHandRaiseFacts(facts: readonly Fact[]): number {
+  return facts.filter((f) =>
+    (f.type === 'decision' && (f.state === 'raise' || f.state === 'escalate'))
+    || (f.type === 'mail' && f.state === 'post' && f.kind === 'hand')
+    || (f.type === 'work' && (f.state === 'block' || f.state === 'blocked') && f.kind === 'hand'),
+  ).length;
+}
+
+/** Compute hands_per_land ratio (fail-closed `null` when handRaises > 0 and landed === 0). */
+export function computeHandsPerLand(handRaises: number, landed: number): number | null {
+  if (landed <= 0) return handRaises === 0 ? 0 : null;
+  return round3(handRaises / landed);
+}
 
 /** Pure KPI over a fact list (window = [start, end)). */
 export function computeFedKpi(facts: readonly Fact[], start: Date, end: Date, opSeat = 'OP', hasWork?: (seat: string) => boolean, isHand?: (seat: string) => boolean, canon?: (seat: string) => string): FedKpi {
@@ -26,6 +48,9 @@ export function computeFedKpi(facts: readonly Fact[], start: Date, end: Date, op
   // one PR = one land even when coach-land and pr land both record it (dedupe by ref).
   const landFacts = inWin.filter(f => f.type === 'land');
   const landed = new Set(landFacts.filter(f => f.ref).map(f => f.ref)).size + landFacts.filter(f => !f.ref).length;
+  const handRaises = countHandRaiseFacts(inWin);
+  const handsPerLand = computeHandsPerLand(handRaises, landed);
+  const landedByAuthor = landFacts.length > 0 ? aggregateLandAttribution(landFacts) : undefined;
   const opInbound = inWin.filter(f => f.type === 'mail' && f.state === 'post' && f.to === opSeat).length;
   const opTurnFacts = inWin.filter(f => f.type === 'turn' && f.seat === opSeat);
   const opTurnsByMail = opTurnFacts.filter(f => f.state === 'mail').length;
@@ -34,6 +59,8 @@ export function computeFedKpi(facts: readonly Fact[], start: Date, end: Date, op
     windowStart: start.toISOString(), windowEnd: end.toISOString(), hours: round1(hours),
     idleWithWorkHands: idleWithWorkSeats.length, idleWithWorkSeats,
     landed, landedPerHour: round1(landed / hours),
+    handRaises, handsPerLand,
+    ...(landedByAuthor ? { landedByAuthor } : {}),
     opInbound, opInboundPerHour: round1(opInbound / hours),
     opTurns: opTurnFacts.length, opTurnsByMail,
     opTurnsByMailPct: opTurnFacts.length === 0 ? null : Math.round((opTurnsByMail / opTurnFacts.length) * 100),
@@ -139,7 +166,7 @@ export function gitLandFacts(start: Date, end: Date, gitDir: string = process.en
   let facts: Fact[] = [];
   try {
     if (!existsSync(gitDir)) return [];
-    const r = spawnSync('git', ['--git-dir', gitDir, 'log', 'origin/main', '--first-parent', `--since=${start.toISOString()}`, `--until=${end.toISOString()}`, '--format=%cI%x09%s'], { encoding: 'utf8', timeout: 5_000 });
+    const r = spawnSync('git', ['--git-dir', gitDir, 'log', 'origin/main', '--first-parent', `--since=${start.toISOString()}`, `--until=${end.toISOString()}`, '--format=%x1e%cI%x1f%s%x1f%b'], { encoding: 'utf8', timeout: 5_000 });
     if (r.status === 0) facts = parseGitLandLog(r.stdout, start, end);
   } catch { facts = []; }
   if (gitLandCache.size > 64) gitLandCache.clear();
@@ -147,9 +174,27 @@ export function gitLandFacts(start: Date, end: Date, gitDir: string = process.en
   return facts;
 }
 
-/** Pure: `%cI\t%s` lines → land facts for commits whose subject ends «(#N)» and whose time is in [start, end). */
+/** Pure: `%cI\t%s` lines OR `%x1e%cI%x1f%s%x1f%b` records → land facts for commits whose subject ends «(#N)» in [start, end). */
 export function parseGitLandLog(stdout: string, start: Date, end: Date): Fact[] {
   const out: Fact[] = [];
+  if (stdout.includes('\x1e')) {
+    for (const chunk of stdout.split('\x1e')) {
+      if (!chunk.trim()) continue;
+      const [ts, subj, body = ''] = chunk.split('\x1f');
+      const m = subj ? /\(#(\d+)\)\s*$/.exec(subj.trim()) : null;
+      const t = ts ? Date.parse(ts.trim()) : NaN;
+      if (m && Number.isFinite(t) && t >= start.getTime() && t < end.getTime()) {
+        out.push(buildAttributedLandFact({
+          ts: new Date(t).toISOString(),
+          pr: m[1]!,
+          source: 'git:main',
+          subject: subj ?? '',
+          commitBody: body,
+        }) as Fact);
+      }
+    }
+    return out;
+  }
   for (const line of stdout.split('\n')) {
     const [ts, subj] = line.split('\t');
     const m = subj ? /\(#(\d+)\)\s*$/.exec(subj) : null;

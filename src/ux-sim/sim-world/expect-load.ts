@@ -68,23 +68,39 @@ function readExpectFile(file: string): SimWorldExpectTable {
   }
 }
 
-/** Load the expectation table: legacy single file first, else discover `expect/<world>.json` fragments. */
+/** Load the expectation table: legacy single file first, else discover `expect/<world>.json` and `expect/<world>/*.json` shards. */
 export function readSimWorldExpectTable(legacyFile: string): SimWorldExpectTable {
   if (existsSync(legacyFile)) return readExpectFile(legacyFile);
   const fragmentDir = join(dirname(legacyFile), 'expect');
   if (!existsSync(fragmentDir)) throw new Error(`sim-world expect table not found: ${legacyFile} (and no ${fragmentDir} fragments)`);
-  const fragments = readdirSync(fragmentDir).filter((name) => name.endsWith('.json')).sort();
-  if (fragments.length === 0) throw new Error(`sim-world expect fragment dir is empty: ${fragmentDir}`);
+  const dirEntries = readdirSync(fragmentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const jsonFiles = dirEntries.filter((e) => e.isFile() && e.name.endsWith('.json'));
+  const shardDirs = dirEntries.filter((e) => e.isDirectory());
+  if (jsonFiles.length === 0 && shardDirs.length === 0) throw new Error(`sim-world expect fragment dir is empty: ${fragmentDir}`);
   const entries: Record<string, SimWorldExpectEntry> = {};
-  for (const name of fragments) {
-    const world = name.replace(/\.json$/u, '');
-    const table = readExpectFile(join(fragmentDir, name));
-    for (const [key, row] of Object.entries(table.entries)) {
-      // duplicate first: a second fragment claiming an existing key is reported as the
+  const mergeFile = (world: string, label: string, filePath: string, requireNonEmpty: boolean): void => {
+    const table = readExpectFile(filePath);
+    const rows = Object.entries(table.entries);
+    if (requireNonEmpty && rows.length === 0) throw new Error(`sim-world expect shard is empty: ${filePath}`);
+    for (const [key, row] of rows) {
+      // duplicate first: a second fragment or shard claiming an existing key is reported as the
       // cross-fragment duplicate it is, not masked as a foreign-key error (Rule 14).
       if (key in entries) throw new Error(`sim-world expect key duplicated across fragments: ${key}`);
-      if (!key.startsWith(`${world}/`)) throw new Error(`sim-world expect fragment ${name} holds a foreign key: ${key}`);
+      if (!key.startsWith(`${world}/`)) throw new Error(`sim-world expect fragment ${label} holds a foreign key: ${key}`);
       entries[key] = row;
+    }
+  };
+  for (const entry of jsonFiles) {
+    const world = entry.name.replace(/\.json$/u, '');
+    mergeFile(world, entry.name, join(fragmentDir, entry.name), false);
+  }
+  for (const dir of shardDirs) {
+    const world = dir.name;
+    const worldShardDir = join(fragmentDir, world);
+    const shards = readdirSync(worldShardDir).filter((name) => name.endsWith('.json')).sort();
+    if (shards.length === 0) throw new Error(`sim-world expect shard dir is empty: ${worldShardDir}`);
+    for (const shard of shards) {
+      mergeFile(world, `${world}/${shard}`, join(worldShardDir, shard), true);
     }
   }
   return { schema: 1, entries };

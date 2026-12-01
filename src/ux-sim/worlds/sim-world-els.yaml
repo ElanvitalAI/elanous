@@ -11,3 +11,7 @@ scenarios:
   - { id: E-REMOTE-SEATLESS-MIGRATE, module: src/ux-sim/sim-world/els/remote-transport.ts }
   - { id: E-REMOTE-FAIL-INCIDENT, module: src/ux-sim/sim-world/els/remote-transport.ts }
   - { id: E-REMOTE-CATCHUP-ACTOR, module: src/ux-sim/sim-world/els/remote-transport.ts }
+  - { id: E-TUI-ELSCONTROL-TOOL, module: src/ux-sim/sim-world/els/els-control-tool.ts }
+  - { id: E-TILE-FPS-SOAK, module: src/ux-sim/sim-world/els/tile-fps-soak.ts }
+  - { id: ELS-POD-TAB-S4-SH, module: src/ux-sim/sim-world/els/pod-tab.ts }
+  - { id: E-SEAT-MIGRATE-ONE-COMMAND, module: src/ux-sim/sim-world/els/seat-migrate.ts }

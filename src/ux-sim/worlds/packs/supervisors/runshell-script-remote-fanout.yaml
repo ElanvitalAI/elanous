@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-RUNSHELL-SCRIPT-REMOTE-FANOUT
+    module: src/ux-sim/sim-world/supervisors/runshell-script-remote-fanout.ts

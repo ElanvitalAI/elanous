@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RNR-A-NONE-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MAIN-RED-RNR-MAP-SITUATION-BOARD (re-listed · RNR #41022 scenes)",
+      "reason": "a domain with no A is refused (red) on the real map + fixture rnr (real liaison-map.yaml ⊕ FIXTURE rnr · 5 seeds · legacy+graph)"
+    },
+    "supervisors/RNR-A-TWO-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MAIN-RED-RNR-MAP-SITUATION-BOARD (re-listed · RNR #41022 scenes)",
+      "reason": "a domain with two A is refused (red) on the real map + fixture rnr (real liaison-map.yaml ⊕ FIXTURE rnr · 5 seeds · legacy+graph)"
+    },
+    "supervisors/RNR-EVENT-CI-SUBSCRIBE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MAIN-RED-RNR-MAP-SITUATION-BOARD (re-listed · RNR #41022 scenes)",
+      "reason": "an event domain derives its A·R·C·I subscribers; a hand-written drift is reported (real liaison-map.yaml ⊕ FIXTURE rnr · 5 seeds · legacy+graph)"
+    },
+    "supervisors/RNR-IRREVERSIBLE-NO-D": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MAIN-RED-RNR-MAP-SITUATION-BOARD (re-listed · RNR #41022 scenes)",
+      "reason": "an irreversible decision without a D decider is refused (real liaison-map.yaml ⊕ FIXTURE rnr · 5 seeds · legacy+graph)"
+    },
+    "supervisors/RNR-KPI-OWNER-NOT-A": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MAIN-RED-RNR-MAP-SITUATION-BOARD (re-listed · RNR #41022 scenes)",
+      "reason": "a KPI stage owner that is not the domain A is refused (real liaison-map.yaml ⊕ FIXTURE rnr · 5 seeds · legacy+graph)"
+    },
+    "supervisors/RNR-SHOW-OP": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MAIN-RED-RNR-MAP-SITUATION-BOARD (re-listed · RNR #41022 scenes)",
+      "reason": "`eln rnr show OP` / `착지` / unknown → the one sheet · exit 2 for unknown (real liaison-map.yaml ⊕ FIXTURE rnr · 5 seeds · legacy+graph)"
+    }
+  }
+}

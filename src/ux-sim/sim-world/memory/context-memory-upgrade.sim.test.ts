@@ -89,13 +89,13 @@ describe('reversion proofs and E4 receipt', () => {
       description: '주식 시작일 12-07 구 기준 · 만료 2099-01-01T00:00:00.000Z',
       type: 'feedback',
       body: '구 기준 12-07',
-    }, dir, 'OP', { origin: 'sim.supersede', now });
+    }, dir, 'OP', { origin: 'sim.supersede', now, meta: { kind: '교정', scope: 'seat', sourceEventId: 'decision:crown-1128-stock-start-old', reason: 'sim directive' } });
     saveSeatMemory({
       name: 'crown-1128-stock-start-latest',
       description: '주식 시작일 12-12 최신 기준 · 만료 2099-01-01T00:00:00.000Z',
       type: 'feedback',
       body: '최신 기준 12-12\nsupersedes: crown-1128-stock-start-old',
-    }, dir, 'OP', { origin: 'sim.supersede', now });
+    }, dir, 'OP', { origin: 'sim.supersede', now, meta: { kind: '교정', scope: 'seat', sourceEventId: 'decision:crown-1128-stock-start-latest', reason: 'sim directive' } });
 
     const tail = crownTurnTail(
       { seat: 'OP', dir, nowMs: now.getTime(), snapshot: null },

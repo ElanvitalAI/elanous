@@ -21,12 +21,26 @@ describe('INCIDENT-ONE-OWNER-CLOCK policy', () => {
     expect(parseIncidentPolicy('incident: { enabled: false }\n')).toBeNull();
     expect(parseIncidentPolicy("incident:\n  branch_owners:\n    - { match: '(', seat: TC }\n")).toBeNull();
   });
-  test('owner: PR body line → branch rule → coordinator', () => {
+  test('owner: PR body line → branch rule → cell writer → cell owner → DSP (AUTHOR-RESOLVE)', () => {
     const p = loadIncidentPolicy()!;
-    expect(resolveOwner({ body: 'x\n작성: mk\n', headRef: 'tc/a' }, p)).toEqual({ seat: 'MK', basis: 'pr-body' });
-    expect(resolveOwner({ headRef: 'tc-h-pool-3/b' }, p)).toEqual({ seat: hand('TC', 'H', 'POOL', '3'), basis: 'branch' });
-    expect(resolveOwner({ headRef: 'res-infra/c' }, p)).toEqual({ seat: 'TC', basis: 'branch' });
-    expect(resolveOwner({ headRef: 'loop-agent-v3-evolve' }, p)).toEqual({ seat: 'TC', basis: 'coordinator' });
+    const pick = (pr: { body?: string; headRef?: string }, cell?: { writer?: string | null; owner?: string | null }) => {
+      const o = resolveOwner(pr, p, cell); return [o.seat, o.basis];
+    };
+    expect(pick({ body: 'x\n작성: mk\n', headRef: 'tc/a' })).toEqual(['MK', 'pr-body']);
+    expect(pick({ headRef: 'tc-h-pool-3/b' })).toEqual([hand('TC', 'H', 'POOL', '3'), 'branch']);
+    expect(pick({ headRef: 'res-infra/c' })).toEqual(['TC', 'branch']);
+    // the pool-hand branches of 11-30/12-01 that fell to the coordinator (150 of 222 cases)
+    expect(pick({ headRef: 'hand-agy-3/graph-cap' })).toEqual(['HAND-AGY-3', 'branch']);
+    expect(pick({ headRef: 'hand-cc-1/x' })).toEqual(['HAND-CC-1', 'branch']);
+    expect(pick({ headRef: 'hand10/schedule' })).toEqual(['HAND-10', 'branch']);
+    expect(pick({ headRef: 'hand-06/y' })).toEqual(['HAND-06', 'branch']);
+    expect(pick({ headRef: 'hand10-schedule-trigger/z' })).toEqual(['HAND-10', 'branch']);
+    expect(pick({ headRef: 'hand-tui-d/w' })).toEqual(['OPC', 'branch']);
+    // no PR writer: the PR's cell writer, then its owner, then the assigner
+    expect(pick({ headRef: 'fix/a' }, { writer: 'HAND-27', owner: 'OP' })).toEqual(['HAND-27', 'cell-writer']);
+    expect(pick({ headRef: 'fix/a' }, { writer: null, owner: 'OP/claude' })).toEqual(['OP', 'cell-owner']);
+    expect(pick({ headRef: 'loop-agent-v3-evolve' })).toEqual(['DSP', 'fallback']);
+    expect(resolveOwner({ headRef: 'fix/a' }, p, { owner: '-' }).path).toBe('pr-body ✗ · branch fix/a ✗ · cell-writer ✗ · cell-owner ✗ · fallback DSP ✓');
   });
   test('coordinator: seat family above a hand seat · never the owner itself', () => {
     const p = loadIncidentPolicy()!;

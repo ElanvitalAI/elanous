@@ -78,3 +78,15 @@ test('--update only shrinks: a migrated file drops out, a grown file keeps its o
   expect(shrink(fresh, emptyCounts()).host).toEqual({});
   expect(shrink(fresh, emptyCounts(), true).host).toEqual({ 'src/new.ts': 2 });
 });
+
+ test('scan excludes only test TypeScript files, preserving product literal ratchet', () => {
+  const root = mkdtempSync(join(tmpdir(), 'facts-test-files-'));
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    for (const name of ['unit.test.ts', 'world.sim.test.ts', 'production.ts', 'not-test.ts'])
+      writeFileSync(join(root, 'src', name), "const host = 'node-b';\nconst expiry = '2026-11-21';\nconst seat = 'TC-H-CX-5';\nconst path = '/Users/example/elanous-hq/seat-state';\n");
+    const found = growth(scanRepo(root), emptyCounts());
+    expect(found).toHaveLength(8);
+    expect(found.every(x => x.startsWith('src/production.ts:') || x.startsWith('src/not-test.ts:'))).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

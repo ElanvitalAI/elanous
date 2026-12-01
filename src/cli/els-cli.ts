@@ -46,12 +46,13 @@ import { grepScreens, type GrepHit, type GrepScreen } from '../els/pane-grep.js'
 import type { ElsResult } from '../els/core.js';
 import { tabBadge } from '../els/tab-badge.js';
 import { proxyAwareSender } from '../proxy/proxy-identity.js';
-import { updateAllElsTabs, updateAllReasonText, updateResultsTable, updatePreview, updateSummary, updateInstallProgress } from '../els/update-all.js';
-import { remoteUpdateActor, runRemoteUpdate } from '../els/remote-update.js';
+import { updateAllElsTabs, updateAllReasonText, updateResultsTable, updatePreview, updateSummary, updateInstallProgress, type UpdateAllDeps, type UpdatePane } from '../els/update-all.js';
+import { remoteUpdateActor, runRemoteUpdate, type RemoteUpdateTransport } from '../els/remote-update.js';
 import { runSeatControl } from './seat-control-cli.js';
 import { detectSeatTui } from '../seat/seat-boot-preamble.js';
 import { resolveSeatStateRoot, syncSeatRegistryFromEls } from '../loops/msg-wake.js';
 import { openSeat } from '../els/seat-open.js';
+import { runSeatMigrateCli } from '../els/seat-migrate.js';
 import { listPtyManifestRowsStrict, stampPtyManifestSeat } from '../pty-shell/pty-manifest.js';
 import { requestRemotePtyControl } from '../pty-shell/pty-control-ipc.js';
 import { desiredSha } from '../nexus/host-registry/desired-sha.js';
@@ -79,6 +80,7 @@ import { insideElsPane, NESTED_ELS_MESSAGE } from '../els/nesting.js';
 import { createControlledBackend, createSocketBackend, serveElsMcpStdio } from '../els/mcp-serve.js';
 import { serveElsAcpStdio } from '../acp/els-acp-serve.js';
 import { elsHostName, elsSocketPath, elsSocketTaken, startElsServer, type ElsRequest } from '../els/server.js';
+import { loadRemoteLsPolicy } from '../els/remote-ls-policy.js';
 import { ensureServer, elanousCommandFor, serveCommandFor, supervisorOff, supervisorOn, supervisorPaths, supervisorStatus, type SupervisorDeps } from '../els/supervisor.js';
 
 function emit(result: ElsResult): void {
@@ -88,9 +90,8 @@ function emit(result: ElsResult): void {
 
 const ask = async (request: ElsRequest): Promise<void> => emit(await requestEls(elsSocketPath(), request));
 
-// 출처: a host on the tailnet answers a GET in well under a second; one that does not answer in this time is shown
-// as down rather than holding up the whole list.
-const REMOTE_TIMEOUT_MS = 2_000;
+// ELS-REMOTE-LS-TOLERANCE: a host's /els/ls wait, the remote cadence and the down judgement are policy
+// (graphs/policies/els-remote-ls.yaml — node-b under load answered in up to 2.35 s, past the old 2 s bound).
 
 // 출처: the receiving owner renders the pane's screen to check it is not busy before it answers (≤ the 10 s local request).
 const DO_TIMEOUT_MS = 8_000;
@@ -123,6 +124,166 @@ function localControl(): ReturnType<typeof journalControl> {
 
 /** `els send`: a host-qualified pane on another registered host has no local PTY (the local owner answered «unknown
  *  pane») — route it through the federation's remote line door, the path `els do` takes. `--no-enter` has no remote door. */
+
+/** UPDATE-ALL-GRAPH: the live ports of the update-all engine, shared by the SSH child (--local-only) and the graph's nodes
+ *  (src/els/update-all-graph-node.ts). `preApproved` = the terminal approval the CLI door already asked (graph input). */
+export function buildUpdateAllDeps(o: {
+  readonly sender: () => string | null;
+  readonly approvedTarget?: string;
+  readonly localOnly?: boolean;
+  readonly preApproved?: boolean;
+  readonly progress: (message: string) => void;
+  readonly onInstallStatus?: (status: 'already up to date (skipped)' | 'updated') => void;
+  readonly askTerminal?: () => Promise<boolean>;
+}): UpdateAllDeps {
+  const registryPath = elsHostsPath(elanousStateRoot());
+  let listedRegistry: HostRegistry | undefined;
+  let processTreeCache: ReadonlyMap<number, number> | undefined | null = null;
+  let declaredSeatRuntimes: Readonly<Record<string, string>> | null = null;
+  const sender = o.sender;
+  return {
+    sender,
+    progress: o.progress,
+    expectedDesired: o.approvedTarget,
+    prepare: async () => {
+      // Reuse guarded catch-up and keep the OP HITL in this command's install→migrate path.
+      // RES-INFRA operates only after an independently verified install.
+      // ELS-UPDATE-ALL-BY-OP: a CEO standing-approval record replaces the terminal prompt once the target is installed here.
+      if (sender() !== 'OP') return;
+      const { runCatchUp } = await import('./self-update-catch-up.js');
+      const target = o.approvedTarget;
+      const status = await prepareOpUpdate({
+        target,
+        installedCommit: () => readInstalledIdentity().installedCommit,
+        desired: () => desiredSha(),
+        standing: () => readStandingApproval(standingApprovalPath(elanousStateRoot())),
+        interactive: o.preApproved === true || (o.askTerminal !== undefined && process.stdin.isTTY === true),
+        askTerminal: async () => o.preApproved === true || (o.askTerminal ? await o.askTerminal() : false),
+        runCatchUp: (approveOp, out) => runCatchUp({ seat: 'OP', restart: false, expectedDesired: target }, { approveOp, out }),
+        log: (event, data) => debug.log('els', event, data),
+        stderr: line => process.stderr.write(`${line}\n`),
+      });
+      o.onInstallStatus?.(status);
+    },
+    target: () => ({ desired: desiredSha(), installed: readInstalledIdentity().installedCommit }),
+    list: async () => {
+      listedRegistry = loadHostRegistry(registryPath);
+      const listed = await federation(listedRegistry).list();
+      if (listed.exitCode !== 0) throw new Error(listed.message);
+      const all = JSON.parse(listed.message) as { panes: { address: string; host: string; reach: string; seat?: string; state: string; cwd: string; pid?: number; kind?: string }[]; hosts: { name: string; reach: string }[]; hostsProblem?: string; rejectedHosts?: string[] };
+      return o.localOnly ? { ...all, panes: all.panes.filter(pane => pane.reach === 'local'), hosts: all.hosts.filter(host => host.reach === 'local') } : all;
+    },
+    seats: listPtyManifestRowsStrict,
+    seatRuntime: (seat) => {
+      if (declaredSeatRuntimes === null) {
+        const map: Record<string, string> = {};
+        try {
+          const decl = readWorkspaceFile(process.cwd(), homedir()).config;
+          if (decl?.seats) {
+            for (const [id, cfg] of Object.entries(decl.seats)) {
+              if (cfg?.runtime) map[id] = cfg.runtime;
+            }
+          }
+        } catch { /* federation declaration unavailable */ }
+        declaredSeatRuntimes = map;
+      }
+      return declaredSeatRuntimes[seat];
+    },
+    // OP P1 #134152: one ps snapshot per run feeds the ancestor-chain pane↔TUI matching.
+    processTree: () => {
+      if (processTreeCache === null) {
+        try {
+          const table = spawnSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 4 * 1024 * 1024 });
+          const tree = new Map<number, number>();
+          if (table.status === 0) for (const line of String(table.stdout).split('\n')) {
+            const match = line.trim().match(/^(\d+)\s+(\d+)$/);
+            if (!match) continue;
+            const pid = Number(match[1]), ppid = Number(match[2]);
+            if (Number.isSafeInteger(pid) && Number.isSafeInteger(ppid)) tree.set(pid, ppid);
+          }
+          processTreeCache = tree;
+        } catch { processTreeCache = undefined; }
+      }
+      return processTreeCache;
+    },
+    migrate: (seat, expected) => runSeatControl(seat, 'migrate', {
+      sender,
+      rows: listPtyManifestRowsStrict,
+      send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options),
+    }, expected),
+    stampSeat: stampPtyManifestSeat,
+    sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
+    now: () => Date.now(),
+    localOnly: o.localOnly,
+    // ELS-BATON-AUTO-ON-RESTART: acting seat first, hand OP → TC, then OP; the server returns it when the new OP registers.
+    baton: {
+      acting: AUTO_ACTING_SEAT,
+      fallbacks: AUTO_ACTING_FALLBACKS,
+      hand: async (reason, exclude, acting) => {
+        const reply = await requestEls(elsSocketPath(), { op: 'baton', action: 'auto-hand', reason, exclude, acting });
+        return reply.exitCode === 0 ? { ok: true } : { ok: false, reason: reply.message };
+      },
+      giveBack: async (memo) => (await requestEls(elsSocketPath(), { op: 'baton', action: 'auto-return', handoff: memo })).exitCode === 0
+        && (await requestEls(elsSocketPath(), { op: 'baton', action: 'status' })).message.trim() === 'null',
+      skip: async (reason) => { await requestEls(elsSocketPath(), { op: 'baton', action: 'auto-skip', reason }); },
+    },
+    remoteUpdate: o.localOnly ? undefined : async (host, panes, desired) => {
+      if (!listedRegistry) throw new Error('els host listing snapshot absent');
+      const registered = registeredHostAtExecution(registryPath, listedRegistry, host.name);
+      return invokeCliRemoteUpdate(registered, panes, desired, {
+        env: process.env,
+        sender,
+        writeStderr: line => process.stderr.write(line),
+      });
+    },
+  };
+}
+
+/** The OP terminal HITL with the update preview (seat counts per host) — true = approved. */
+function updatePreviewAsk(approvedTarget: string | undefined): () => Promise<boolean> {
+  return async () => {
+    const answer = await federation().list();
+    if (answer.exitCode !== 0) throw new Error('Seat list unavailable');
+    const listing = JSON.parse(answer.message) as Parameters<typeof updatePreview>[0];
+    const identity = readInstalledIdentity();
+    return (await askHitlOnTerminal(HITL_TIMEOUT_MS)(updatePreview(listing, identity.installedVersion, identity.installedCommit, approvedTarget ?? ''))) === 'approve';
+  };
+}
+
+/** The SSH child of a remote update (`side update-all --local-only --json`): this host only, the in-process engine,
+ *  one machine-readable result line for the parent's remote node. Unchanged behavior, through the rail ledger door. */
+async function runLocalOnlyUpdateAll(o: { sender: () => string | null; approvedTarget?: string; json: boolean }): Promise<void> {
+  let installStatus: 'already up to date (skipped)' | 'updated' | undefined;
+  const { liveRailDoor } = await import('../kit/stage-ledger/rail-live.js');
+  const run = async (): Promise<void> => {
+    try {
+      const result = await updateAllElsTabs(buildUpdateAllDeps({
+        sender: o.sender, approvedTarget: o.approvedTarget, localOnly: true, onInstallStatus: s => { installStatus = s; },
+        askTerminal: updatePreviewAsk(o.approvedTarget),
+        progress: message => {
+          if (o.json) {
+            const match = /^Remaining seats: ([0-9]{1,6}) · ([0-9]{1,6})s remaining$/.exec(message);
+            if (match) process.stderr.write(`ELS_UPDATE_PROGRESS remaining=${match[1]} eta=${match[2]}\n`);
+          } else process.stderr.write(`els update-all: ${message}\n`);
+        },
+      }));
+      const { liveUpdateAllIncidentDoor, recordUnidentifiedTabIncidents } = await import('../els/update-all-incident.js');
+      // UNIDENTIFIED-TABS-OWNER: seatless stale eln tabs open `unidentified-tab-stale` incidents (owner = liaison-map update-all owner).
+      for (const line of recordUnidentifiedTabIncidents(result.rows, liveUpdateAllIncidentDoor(elanousStateRoot())).lines) process.stderr.write(`els update-all: ${line}\n`);
+      if (!o.json && installStatus) process.stderr.write(`${updateInstallProgress(installStatus, result.requested)}\n`);
+      if (o.json) process.stdout.write(`ELS_UPDATE_ALL_RESULT=${JSON.stringify({ ...result, desired: result.pinnedSha ?? desiredSha(), installed: result.pinnedSha ?? readInstalledIdentity().installedCommit })}\n`);
+      else process.stdout.write(`${result.reason ? `els update-all: ${updateAllReasonText(result.reason, o.sender(), process.cwd())}\n` : ''}${updateSummary(result.rows)}\n${updateResultsTable(result.rows)}\n`);
+      if (!result.ok) process.exitCode = 1;
+    } catch (error) {
+      process.exitCode = 1;
+      process.stderr.write(`els update-all: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  };
+  const door = await liveRailDoor({ kind: 'update-all', door: 'els update-all --local-only', actor: o.sender() ?? null, target: o.approvedTarget ?? null },
+    async () => { await run(); const rc = typeof process.exitCode === 'number' ? process.exitCode : 0; return { value: rc, rc, target: readInstalledIdentity().installedCommit || null }; });
+  if (door.refused) { process.exitCode = 1; process.stderr.write(`els update-all: rail ledger refused: ${door.reason}${door.incidentKey ? ` · incident ${door.incidentKey}` : ''}\n`); }
+}
+
 export async function routeElsSend(pane: string, text: string, enter: boolean, deps: {
   localHost: string; from: string;
   remoteDo: (pane: string, text: string, from: string) => Promise<ElsResult>;
@@ -140,7 +301,7 @@ function federation(registry: HostRegistry = loadHostRegistry(elsHostsPath(elano
   // ELS-ONE-SPACE ④ — the herdr panes of this machine are one more host (`herdr:`) in the same list when herdr is here.
   const hosts = withHerdrHost({
     registry,
-    fetchJson: (host, path) => fetchHostJson(host, path, REMOTE_TIMEOUT_MS),
+    fetchJson: (host, path) => fetchHostJson(host, path, loadRemoteLsPolicy().timeoutMs),
     postJson: (host, path, payload) => fetchHostJson(host, path, DO_TIMEOUT_MS, payload),
   });
   return createFederation({
@@ -270,6 +431,31 @@ export async function federationPanesForPool(): Promise<readonly { seat?: unknow
     const answer = await federation().list();
     if (answer.exitCode !== 0) return null;
     return parseFederationPoolPanes(answer.message);
+  } catch { return null; }
+}
+
+/** STUCK-HAND-DETECTION — one pane's screen through the federation (local or a registered host) · null = not readable. */
+export async function federationReadScreen(address: string): Promise<string | null> {
+  try {
+    const answer = await federation().read(address);
+    return answer.exitCode === 0 ? answer.message : null;
+  } catch { return null; }
+}
+
+/** HAND-QUESTION-AUTO-CONTINUE — type one line into a pane through the federation (local owner or a registered host). */
+export async function federationDo(address: string, text: string, from: string): Promise<{ ok: boolean; line: string }> {
+  try {
+    const answer = await federation().do(address, text, from);
+    return { ok: answer.exitCode === 0, line: answer.message.slice(0, 200) };
+  } catch (error) { return { ok: false, line: String(error).slice(0, 200) }; }
+}
+
+/** STUCK-HAND-DETECTION — the federation pane rows (address · host · seat · cwd · status · kind) · null = els does not answer. */
+export async function federationPaneRows(): Promise<readonly Record<string, unknown>[] | null> {
+  try {
+    const answer = await federation().list();
+    if (answer.exitCode !== 0) return null;
+    return parseFederationPoolPanes(answer.message) as readonly Record<string, unknown>[] | null;
   } catch { return null; }
 }
 
@@ -471,6 +657,30 @@ export function registerElsCommands(program: Command): void {
     if (reply.message) console.log(reply.message);
     process.exitCode = reply.exitCode ?? 1;
   });
+  seatGroup.command('migrate <seat>')
+    .description('Migrate a seat into ELS in one fail-closed command: stop confirm → runtime/model pin → footer check → priority HANDOFF → LIVE 1-turn & mail receipt')
+    .option('--runtime <runtime>', 'seat runtime: eln | codex | claude', 'eln')
+    .option('--provider <provider>', 'explicit provider (required for eln; ignores global llm.model)')
+    .option('--model <model>', 'explicit pinned model (required; never falls back to global llm.model)')
+    .option('--ws <workspace>', 'destination ELS workspace', 'HQ')
+    .option('--handoff <path>', 'explicit HANDOFF.md path (default: canonical seat-state HANDOFF.md)')
+    .option('--dry-run', 'validate pinned launch spec and canonical HANDOFF without stopping or spawning processes')
+    .option('--json', 'emit JSON receipt')
+    .action(async (seat: string, opts: { runtime?: string; provider?: string; model?: string; ws?: string; handoff?: string; dryRun?: boolean; json?: boolean }) => {
+      const result = await runSeatMigrateCli({
+        seat,
+        stateRoot: resolveSeatStateRoot(),
+        ...(opts.runtime ? { runtime: opts.runtime } : {}),
+        ...(opts.provider ? { provider: opts.provider } : {}),
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.ws ? { ws: opts.ws } : {}),
+        ...(opts.handoff ? { handoff: opts.handoff } : {}),
+        ...(opts.dryRun ? { dryRun: true } : {}),
+        request: (r) => requestEls(elsSocketPath(), r),
+      });
+      console.log(JSON.stringify(result.receipt));
+      process.exitCode = result.exitCode;
+    });
 
   const baton = side.command('baton').description('Delegate or return the OP acting lease');
   baton.command('hand <owner>').requiredOption('--to <seat>').requiredOption('--reason <reason>').requiredOption('--ttl <duration>')
@@ -601,10 +811,9 @@ export function registerElsCommands(program: Command): void {
         : listedRaw;
       if (answer.exitCode !== 0) { emit(answer); return; }
       const listed = JSON.parse(answer.message) as { panes: { build?: { age?: string }; workspace?: unknown; ws?: unknown; status?: unknown }[]; notice?: string;
-        hqCoordinatorSeat?: unknown; workspaces?: { id?: unknown; name?: unknown; coordinatorSeat?: unknown }[]; loops?: { workspace?: unknown }[] };
-      // LOOP-AGENT-SPACE: loop agents as kind=loop rows under their space (separate from panes: a loop agent is not a PTY)
+        hqCoordinatorSeat?: unknown; workspaces?: { id?: unknown; name?: unknown; coordinatorSeat?: unknown }[]; loops?: { workspace?: unknown; status?: unknown }[] };
+      // LOOP-AGENT-SPACE · LOOP-TAB-PARITY: loop agents as kind=loop rows with seat-parity status (WORKING/IDLE) & lastTurn
       Object.assign(listed, await loopRowsForListing(listed));
-      if (opts.ws !== undefined && listed.loops) listed.loops = listed.loops.filter((row) => row.workspace === opts.ws);
       if (!opts.older && !states && opts.ws === undefined) { emit({ ...answer, message: JSON.stringify(listed, null, 2) }); return; }
       if (opts.older) {
         listed.notice = '자체 보고 · 미인증: 배포 또는 제어의 신뢰 판단에 사용 금지';
@@ -616,7 +825,9 @@ export function registerElsCommands(program: Command): void {
         if (scope && opts.ws !== undefined && !scope.includes(opts.ws)) {
           process.stderr.write(`els ls --ws ${opts.ws}: outside this coordinator's spaces (${scope.join(', ')})\n`); process.exitCode = 1; return;
         }
-        listed.panes = filterPanesBySeatState(listed.panes, { ...(states ? { states: states.states } : {}), ...(opts.ws !== undefined ? { ws: opts.ws } : {}), ...(scope ? { scope } : {}) });
+        const filterOpts = { ...(states ? { states: states.states } : {}), ...(opts.ws !== undefined ? { ws: opts.ws } : {}), ...(scope ? { scope } : {}) };
+        listed.panes = filterPanesBySeatState(listed.panes, filterOpts);
+        if (listed.loops) listed.loops = filterPanesBySeatState(listed.loops, filterOpts);
       }
       emit({ ...answer, message: JSON.stringify(listed, null, 2) });
     });
@@ -650,6 +861,10 @@ export function registerElsCommands(program: Command): void {
         } finally { store.close(); }
       } catch { hands = null; }
       const blocked = blockedSeatsLine(blockedSeatsSummary(panes as Parameters<typeof blockedSeatsSummary>[0], Date.now(), (seat) => handRung.get(seat.toUpperCase())));
+      // STUCK-HAND-DETECTION ⓐ — «✋ 막힌 손 N · 주인 OP n · 최장 HAND-07 42분 · 미관측 n» (✋ ledger ⊕ work blocks ⊕ hand screens,
+      // remote hosts included · fail-soft: no line).
+      let stuckHands: string | null = null;
+      try { stuckHands = (await (await import('../kit/stuck-hands/live.js')).liveStuckHands()).line; } catch { stuckHands = null; }
       // SPACE-ADVISOR — «🧭 TC-ADV 30m — resolved n · recommended n · TC-picked n · auto n · escalated n · TC ✋ open n» (fail-soft).
       let advisor: string | null = null;
       try { advisor = (await import('../steward/space/advisor.js')).liveAdvisorBoardLines(Date.now()); } catch { advisor = null; }
@@ -705,8 +920,8 @@ export function registerElsCommands(program: Command): void {
         judgeWeekly = null;
         judgeWeeklyLines = ['⚖ 판정국 주간 효과(M7) [미확보] — 비교값 미산출 (판정 기록 조회 실패)'];
       }
-      const boardTail = [blocked, ...(recipe ? [recipe] : []), ...(watchers ? [watchers] : []), ...(hands ? [hands] : []), ...(advisor ? [advisor] : []), ...(handPool ? [handPool] : []), ...(resourceOpt ? [resourceOpt] : []), ...(watches ? [watches] : []), ...(guardian ? [guardian] : []), ...judgeWeeklyLines];
-      process.stdout.write(opts.json ? `${JSON.stringify({ panes, blocked, ...(hands ? { hands } : {}), ...(advisor ? { advisor } : {}), ...(handPool ? { handPool } : {}), ...(resourceOpt ? { resourceOpt } : {}), ...(watches ? { watches } : {}), ...(guardian ? { guardian } : {}), judgeWeekly }, null, 2)}\n` : `${[...statusBoardLines(panes, Date.now()), ...boardTail].join('\n')}\n`);
+      const boardTail = [blocked, ...(stuckHands ? [stuckHands] : []), ...(recipe ? [recipe] : []), ...(watchers ? [watchers] : []), ...(hands ? [hands] : []), ...(advisor ? [advisor] : []), ...(handPool ? [handPool] : []), ...(resourceOpt ? [resourceOpt] : []), ...(watches ? [watches] : []), ...(guardian ? [guardian] : []), ...judgeWeeklyLines];
+      process.stdout.write(opts.json ? `${JSON.stringify({ panes, blocked, ...(stuckHands ? { stuckHands } : {}), ...(hands ? { hands } : {}), ...(advisor ? { advisor } : {}), ...(handPool ? { handPool } : {}), ...(resourceOpt ? { resourceOpt } : {}), ...(watches ? { watches } : {}), ...(guardian ? { guardian } : {}), judgeWeekly }, null, 2)}\n` : `${[...statusBoardLines(panes, Date.now()), ...boardTail].join('\n')}\n`);
     });
   // SEAT-INPLACE-UPDATE (대표 11-25): rail chains move one seat to the current install in its own pane — no `els pane close`
   // / `els new`. The seat-control migrate door waits for the turn boundary, then the TUI execs itself (same pid · same
@@ -753,120 +968,26 @@ export function registerElsCommands(program: Command): void {
         process.stdout.write(`Standing approval granted at ${record.grantedAt}.\n`);
         return;
       }
-      const registryPath = elsHostsPath(elanousStateRoot());
-      let listedRegistry: HostRegistry | undefined;
-      let processTreeCache: ReadonlyMap<number, number> | undefined | null = null;
-      let installStatus: 'already up to date (skipped)' | 'updated' | undefined;
       const approvedTarget = opts.expectedDesired ?? (sender() === 'OP' ? desiredSha() : undefined);
-      // RAIL-ACTOR-LEDGER: update-all is a request to the rail stage ledger (graphs/policies/stage-ledger/rail.yaml) — the sender seat
-      // (else ELANOUS_ACTOR/TRACK · a terminal person) is the actor; none → refused before any install or migration ⊕ one incident.
-      const { liveRailDoor } = await import('../kit/stage-ledger/rail-live.js');
-      const updateAllRun = async (): Promise<void> => {
-        try {
-          const result = await updateAllElsTabs({
-            sender,
-            progress: message => {
-              if (opts.localOnly && opts.json) {
-                const match = /^Remaining seats: ([0-9]{1,6}) · ([0-9]{1,6})s remaining$/.exec(message);
-                if (match) process.stderr.write(`ELS_UPDATE_PROGRESS remaining=${match[1]} eta=${match[2]}\n`);
-              } else process.stderr.write(`els update-all: ${message}\n`);
-            },
-            expectedDesired: approvedTarget,
-            prepare: async () => {
-              // Reuse guarded catch-up and keep the OP HITL in this command's install→migrate path.
-              // RES-INFRA operates only after an independently verified install.
-              // ELS-UPDATE-ALL-BY-OP: a CEO standing-approval record replaces the terminal prompt once the target is installed here.
-              if (sender() !== 'OP') return;
-              const { runCatchUp } = await import('./self-update-catch-up.js');
-              const target = approvedTarget;
-              installStatus = await prepareOpUpdate({
-                target,
-                installedCommit: () => readInstalledIdentity().installedCommit,
-                desired: () => desiredSha(),
-                standing: () => readStandingApproval(standingApprovalPath(elanousStateRoot())),
-                interactive: process.stdin.isTTY === true,
-                askTerminal: async () => {
-                  const answer = await federation().list();
-                  if (answer.exitCode !== 0) throw new Error('Seat list unavailable');
-                  const listing = JSON.parse(answer.message) as Parameters<typeof updatePreview>[0];
-                  const identity = readInstalledIdentity();
-                  return (await askHitlOnTerminal(HITL_TIMEOUT_MS)(updatePreview(listing, identity.installedVersion, identity.installedCommit, target ?? ''))) === 'approve';
-                },
-                runCatchUp: (approveOp, out) => runCatchUp({ seat: 'OP', restart: false, expectedDesired: target }, { approveOp, out }),
-                log: (event, data) => debug.log('els', event, data),
-                stderr: line => process.stderr.write(`${line}\n`),
-              });
-            },
-            target: () => ({ desired: desiredSha(), installed: readInstalledIdentity().installedCommit }),
-            list: async () => {
-              listedRegistry = loadHostRegistry(registryPath);
-              const listed = await federation(listedRegistry).list();
-              if (listed.exitCode !== 0) throw new Error(listed.message);
-              const all = JSON.parse(listed.message) as { panes: { address: string; host: string; reach: string; seat?: string; state: string; cwd: string; pid?: number; kind?: string }[]; hosts: { name: string; reach: string }[]; hostsProblem?: string; rejectedHosts?: string[] };
-              return opts.localOnly ? { ...all, panes: all.panes.filter(pane => pane.reach === 'local'), hosts: all.hosts.filter(host => host.reach === 'local') } : all;
-            },
-            seats: listPtyManifestRowsStrict,
-            // OP P1 #134152: one ps snapshot per run feeds the ancestor-chain pane↔TUI matching.
-            processTree: () => {
-              if (processTreeCache === null) {
-                try {
-                  const table = spawnSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 4 * 1024 * 1024 });
-                  const tree = new Map<number, number>();
-                  if (table.status === 0) for (const line of String(table.stdout).split('\n')) {
-                    const match = line.trim().match(/^(\d+)\s+(\d+)$/);
-                    if (!match) continue;
-                    const pid = Number(match[1]), ppid = Number(match[2]);
-                    if (Number.isSafeInteger(pid) && Number.isSafeInteger(ppid)) tree.set(pid, ppid);
-                  }
-                  processTreeCache = tree;
-                } catch { processTreeCache = undefined; }
-              }
-              return processTreeCache;
-            },
-            migrate: (seat, expected) => runSeatControl(seat, 'migrate', {
-              sender,
-              rows: listPtyManifestRowsStrict,
-              send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options),
-            }, expected),
-            stampSeat: stampPtyManifestSeat,
-            sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
-            now: () => Date.now(),
-            localOnly: opts.localOnly,
-            // ELS-BATON-AUTO-ON-RESTART: acting seat first, hand OP → TC, then OP; the server returns it when the new OP registers.
-            baton: {
-              acting: AUTO_ACTING_SEAT,
-              fallbacks: AUTO_ACTING_FALLBACKS,
-              hand: async (reason, exclude, acting) => {
-                const reply = await requestEls(elsSocketPath(), { op: 'baton', action: 'auto-hand', reason, exclude, acting });
-                return reply.exitCode === 0 ? { ok: true } : { ok: false, reason: reply.message };
-              },
-              giveBack: async (memo) => (await requestEls(elsSocketPath(), { op: 'baton', action: 'auto-return', handoff: memo })).exitCode === 0
-                && (await requestEls(elsSocketPath(), { op: 'baton', action: 'status' })).message.trim() === 'null',
-              skip: async (reason) => { await requestEls(elsSocketPath(), { op: 'baton', action: 'auto-skip', reason }); },
-            },
-            remoteUpdate: opts.localOnly ? undefined : async (host, panes, desired) => {
-              if (!listedRegistry) throw new Error('els host listing snapshot absent');
-              const registered = registeredHostAtExecution(registryPath, listedRegistry, host.name);
-              return runRemoteUpdate(registered, panes, desired, message => process.stderr.write(`els update-all: ${message}\n`), remoteUpdateActor(process.env, sender()));
-            },
-          });
-          // REMOTE-UPDATE-TRANSPORT ④: a failed remote host is a guardian-owned incident, not only rc 1 (the SSH child is not the owner).
-          if (!opts.localOnly) {
-            const { liveUpdateAllIncidentDoor, recordRemoteUpdateIncidents } = await import('../els/update-all-incident.js');
-            for (const line of recordRemoteUpdateIncidents(result.rows, liveUpdateAllIncidentDoor(elanousStateRoot()))) process.stderr.write(`els update-all: ${line}\n`);
-          }
-          if (!opts.json && installStatus) process.stderr.write(`${updateInstallProgress(installStatus, result.requested)}\n`);
-          if (opts.json) process.stdout.write(`ELS_UPDATE_ALL_RESULT=${JSON.stringify({ ...result, desired: desiredSha(), installed: readInstalledIdentity().installedCommit })}\n`);
-          else process.stdout.write(`${result.reason ? `els update-all: ${updateAllReasonText(result.reason, sender(), process.cwd())}\n` : ''}${updateSummary(result.rows)}\n${updateResultsTable(result.rows)}\n`);
-          if (!result.ok) process.exitCode = 1;
-        } catch (error) {
-          process.exitCode = 1;
-          process.stderr.write(`els update-all: ${error instanceof Error ? error.message : String(error)}\n`);
-        }
-      };
-      const door = await liveRailDoor({ kind: 'update-all', door: `els update-all${opts.localOnly ? ' --local-only' : ''}`, actor: sender() ?? null, target: approvedTarget ?? null },
-        async () => { await updateAllRun(); const rc = typeof process.exitCode === 'number' ? process.exitCode : 0; return { value: rc, rc, target: readInstalledIdentity().installedCommit || null }; });
-      if (door.refused) { process.exitCode = 1; process.stderr.write(`els update-all: rail ledger refused: ${door.reason}${door.incidentKey ? ` · incident ${door.incidentKey}` : ''}\n`); }
+      if (opts.localOnly) {
+        // The SSH child (one host · its parent's remote node) keeps the in-process engine: it is a transport of the graph's
+        // remote node, not an orchestrator of its own.
+        await runLocalOnlyUpdateAll({ sender, approvedTarget, json: opts.json === true });
+        return;
+      }
+      // UPDATE-ALL-GRAPH (대표 12-01 09:4x «update all 도 그래프러너로»): this command is a thin door — it resolves the actor and the
+      // terminal approval (the only two things that need this terminal), launches graphs/triggers/els-update-all.yaml and
+      // prints the same summary and table from the wave ledger. Seats still at their turn boundary stay in the ledger; the
+      // graph's own trigger resumes them (a rail timeout no longer loses them).
+      const { launchUpdateAllGraph } = await import('../els/update-all-graph-door.js');
+      const out = await launchUpdateAllGraph({
+        sender, approvedTarget,
+        askTerminal: updatePreviewAsk(approvedTarget),
+        runGraph: async (path, options) => (await import('../graph-runner/runner.js')).runGraph(path, options),
+      });
+      if (out.stderr) process.stderr.write(out.stderr);
+      if (out.stdout) process.stdout.write(out.stdout);
+      if (out.rc !== 0) process.exitCode = out.rc;
     });
   const createPane = async (opts: { ws?: string; cwd?: string; title?: string; raw?: boolean; host?: string }, command: string[], herdrShape: boolean): Promise<void> => {
     const hint = misplacedOptionHint({ ...opts, command });
@@ -1114,13 +1235,39 @@ export function registerElsCommands(program: Command): void {
     .description('What a pane is doing, from the PTY the server owns: working/idle/exited/unknown (+ why) · input empty · last output ago · running tool')
     .option('--json', 'the PaneStatus object as JSON')
     .action(async (pane: string, opts: { json?: boolean }) => {
-      const answer = await requestEls(elsSocketPath(), { op: 'status', pane });
+      // STUCK-HAND-DETECTION ③: host:ws/tab/pane reads a remote pane (the HQ said «unknown pane» for minim5 · node-b before)
+      const answer = await federation().status(pane);
       if (answer.exitCode !== 0 || opts.json) { emit(answer); return; }
       emit({ exitCode: 0, message: formatPaneStatus(JSON.parse(answer.message) as PaneStatus) });
     });
   side.command('grep <pattern>')
     .description('Search the last screen of every pane — this host, the registered hosts and the herdr rows — for a literal pattern (hits as JSON: address · line · text)')
     .action(async (pattern: string) => emit(await grepEverywhere(pattern)));
+  // ELS-DUMP (대표 12-01 16:0x): every pane's activity and screen, local and remote, in one time-named folder (read-only).
+  const collect = (value: string, previous: string[] = []): string[] => [...previous, value];
+  side.command('dump')
+    .description('Dump every pane (this host + els/hosts.json hosts): activity table (index.md · index.json) and each screen as .ans (colours) · .svg · .txt, one screens.html per space, under ~/.elanous/els/dumps/<YYYYMMDD-HHMMSS>/')
+    .option('--ws <space>', 'only this space (name or id · repeatable · remote spaces of the same name included)', collect)
+    .option('--host <host>', 'only this host (repeatable)', collect)
+    .option('--lines <n>', 'keep only the last n screen lines')
+    .option('--json', 'the summary (hosts · counts · folder) as JSON')
+    .action(async (opts: { ws?: string[]; host?: string[]; lines?: string; json?: boolean }) => {
+      const lines = opts.lines === undefined ? undefined : Number.parseInt(opts.lines, 10);
+      if (lines !== undefined && (!Number.isFinite(lines) || lines < 1)) { emit({ exitCode: 2, message: 'els dump: --lines needs a positive number' }); return; }
+      const { runDump, dumpSummaryLine, readDumpPolicy } = await import('../els/dump.js');
+      const fed = federation();
+      const result = await runDump({
+        list: () => fed.list(),
+        frame: (address) => fed.frame(address),
+        now: () => Date.now(),
+        mkdir: (path) => mkdirSync(path, { recursive: true }),
+        write: (path, content) => writeFileSync(path, content),
+        log: (event, data) => debug.log('els', event, data),
+      }, { root: join(elanousStateRoot(), 'els', 'dumps'), policy: readDumpPolicy(), ...(opts.ws?.length ? { spaces: opts.ws } : {}), ...(opts.host?.length ? { hosts: opts.host } : {}), ...(lines !== undefined ? { lines } : {}) });
+      try { debug.flush(); } catch { /* the log line is best-effort */ }
+      if ('error' in result) { emit({ exitCode: 1, message: `els dump: ${result.error}` }); return; }
+      emit({ exitCode: 0, message: opts.json ? JSON.stringify({ dir: result.dir, at: result.at, summary: result.summary, hosts: result.hosts }, null, 2) : dumpSummaryLine(result) });
+    });
   side.command('send <pane> <text>')
     .description('Type text into a live pane and press Enter (--no-enter: text only)')
     .option('--no-enter', 'do not press Enter after the text')
@@ -1562,6 +1709,7 @@ function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: A
     // ELS-VOICE-CONTROL-POPUP: ctrl+b : asks the cheap one-shot model (budget tier; local LM Studio fallback) — null = rules.
     voiceModel: async (prompt) => (await import('../domains/signal-dedup.js')).llmOnce(prompt),
     remote: { list: () => hosts.list(), read: (address) => hosts.read(address),
+      tolerance: { pollEveryTicks: loadRemoteLsPolicy().pollEveryTicks, downAfterFailures: loadRemoteLsPolicy().downAfterFailures },
       resize: (address, cols, rows) => hosts.resize(address, cols, rows, process.env.ELANOUS_TRACK || process.env.ELANOUS_SEAT || 'unknown') },
     // REMOTE-HAND-HND-POOL: seat-roles.yaml `display` names ⊕ the hands' home (read once · unreadable = plain ids).
     ...liveSeatDisplay(),
@@ -1647,3 +1795,22 @@ export const elsFederationDoors = {
   adoptOwner: (): void => adoptOwnerCredential(),
   syncSeatRegistry: (opened: ReadonlySet<string>): Promise<void> => syncSeatRegistry(opened),
 };
+
+export interface CliRemoteUpdateWiring {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly sender: () => string | null;
+  readonly writeStderr: (line: string) => void;
+  readonly transport?: RemoteUpdateTransport;
+}
+
+/** UNIDENTIFIED-TABS-OWNER: exact `els-cli` → `runRemoteUpdate` actor-resolution and invalid-actor diagnostic bridge. */
+export function invokeCliRemoteUpdate(
+  registered: FederatedHost,
+  panes: readonly UpdatePane[],
+  desired: string,
+  wiring: CliRemoteUpdateWiring,
+): ReturnType<typeof runRemoteUpdate> {
+  const emit = (message: string) => wiring.writeStderr(`els update-all: ${message}\n`);
+  const actor = remoteUpdateActor(wiring.env, wiring.sender(), emit);
+  return runRemoteUpdate(registered, panes, desired, emit, actor, wiring.transport ? { transport: wiring.transport } : undefined);
+}

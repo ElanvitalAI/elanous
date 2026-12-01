@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-UI-YAML-LOADER": {
+      "expect": "green",
+      "greenSince": "ELS-UI-YAML-LOADER (this PR)",
+      "reason": "Generic els ui element loads and lowers all 3 WidgetSpec v2 seed scenarios (dashboard-default, heap-graph, iul-timeline-viewer) into ElementDef and renders cleanly in tile and popup frames across 5 seeds on legacy+graph engines with zero src/dashboard imports"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+# L-HOT-FILE-SMART-MERGE — 핫 파일 churn 을 거절로 처리 — smart-merge 로 병합하지 않음
+schema: recipe/1
+id: L-HOT-FILE-SMART-MERGE
+title: "핫 파일 churn 을 거절로 처리 — smart-merge 로 병합하지 않음"
+signals:
+  - { source: log, match: "land:merge-conflict" }
+  - { source: log, match: "land:stale-base" }
+  - { source: log, match: "churn" }
+  - { source: top-blocker, match: "hot-file-churn" }
+words: ["churn", "smart-merge", "등록부", "구조 병합", "충돌", "registry"]
+check:
+  - "eln land graph status"
+  - "eln logs --grep smart-merge --since 2h"
+device:
+  state: present
+  name: "기차 매니저 smart-merge 사다리 — 등록부(JSON·YAML) 구조 병합 → rerere → LLM · 문법 검사 (ta-land 경로)"
+  evidence: "src/kit/smart-merge/structured-merge.ts"
+manual:
+  - "거절 대신 기차 매니저에 smart-merge 갱신 요청 — 등록부 파일은 줄 합치기 아닌 구조 병합"
+owner: "TRAIN-MANAGER (기차 매니저)"
+lesson: "같은 등록부에 줄을 더하는 PR 들은 충돌이 아니라 합집합 — 거절하면 착지만 준다"
+source:
+  date: "2026-12-01"
+  refs: ["graphs/policies/ta-land.yaml", "#41074 TA-LAND-LAND-MERGE-CONFLICT"]
+related: [L-HOT-LANE]

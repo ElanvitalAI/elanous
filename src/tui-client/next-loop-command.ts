@@ -1,4 +1,6 @@
+import type { Database } from 'bun:sqlite';
 import { createLoopScheduler, type LoopScheduler } from '../loops/loop-scheduler.js';
+import { reapSessionTriggers } from '../loops/session-triggers.js';
 import type { InternalTurnGate } from '../tui/input/internal-turn.js';
 
 export interface NextLoopCommand {
@@ -8,6 +10,10 @@ export interface NextLoopCommand {
 
 export interface NextLoopCommandOptions {
   schedule?: (callback: () => void, intervalMs: number) => { unsubscribe(): void };
+  /** SESSION-OWNED-TRIGGERS: store `/loop` as an `owner: session:<id>` row in `graph-trigger-registry.db` and reap on dispose. */
+  registryDb?: Database;
+  sessionId?: string;
+  now?: () => number;
 }
 
 export interface NextTuiLoopBranch {
@@ -92,6 +98,13 @@ export function createNextLoopCommand(
         intervalMs: parsed.intervalMs,
         isIdle: () => true,
         ...(options.schedule ? { schedule: options.schedule } : {}),
+        ...(options.registryDb && options.sessionId ? {
+          registryDb: options.registryDb,
+          sessionId: options.sessionId,
+          triggerId: 'tui-loop',
+          prompt,
+          ...(options.now ? { now: options.now } : {}),
+        } : {}),
         fire: () => {
           const result = gate.startTurnIfIdle(prompt, { origin: 'scheduled', reason: '/loop' });
           if (result.opened) log('fired', { turnId: result.turnId });
@@ -101,6 +114,11 @@ export function createNextLoopCommand(
       scheduler.start();
       return [`↻ /loop 시작 — ${parsed.label}마다: ${prompt}`];
     },
-    dispose: stop,
+    dispose() {
+      stop();
+      if (options.registryDb && options.sessionId) {
+        reapSessionTriggers(options.registryDb, options.sessionId, new Date((options.now ?? Date.now)()), 'session-ended');
+      }
+    },
   };
 }

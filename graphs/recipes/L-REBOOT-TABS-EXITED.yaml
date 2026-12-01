@@ -17,7 +17,7 @@ device:
   name: "federation.yaml 한방 복구 — eln federation export · up · lint (FEDERATION-ONE-SHOT-UP)"
   evidence: "src/cli/federation-cli.ts"
 manual:
-  - "eln federation up (서비스 → 루프 몸 → OP → 조율자 → 나머지) · 운영 보조 = OP 운영 도구 reboot-recover"
+  - "eln federation up (서비스 → 루프 몸 → OP → 조율자 → 나머지)"
 owner: "OP"
 lesson: "재부팅 복구는 옛 배치가 아니라 오늘 조직 — 정본은 federation.yaml 한 장"
 source:

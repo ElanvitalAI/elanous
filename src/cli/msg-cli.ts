@@ -15,6 +15,7 @@ import { registerMsgUpwardCommand } from './msg-upward-cli.js';
 import { registerMsgClearCommand, registerMsgQuestionCommand, registerMsgResetCommand } from './msg-clear-cli.js';
 import { registerMsgRequirementCommands } from './msg-requirement-cli.js';
 import { registerMsgReceiptsCommands } from './msg-receipts-cli.js';
+import { registerMsgConsumeCommand } from './msg-consume-cli.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -23,6 +24,7 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { knownSeats } from '../msg/msg-reset.js';
 import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, LOOP_AGENT_SEATS, openMsgStore, openMsgStoreReadOnly, type Message, type MessageEnvelope, type MsgStore } from '../msg/msg-store.js';
 import { archiveDeliveredRows, defaultArchivePath, MSG_ARCHIVE_DEFAULT_DAYS } from '../msg/msg-archive.js';
+import { cleanupSeatCursors, formatSeatCursorCleanup } from '../msg/seat-cursor-cleanup.js';
 import { buildMsgHookOutput, seatFromCwd, type MsgHookEvent, type MsgHookFormat } from '../msg/msg-hook.js';
 import { SEAT_AGENT_RUNTIMES, type SeatAgentRuntime } from '../loops/seat-registry.js';
 import { MAIL_FALLBACK_MS, runMailFallback, spawnMailFallback } from '../msg/msg-mail-fallback.js';
@@ -41,6 +43,10 @@ import { startMsgSseServer } from '../msg/msg-sse-server.js';
 import { debug } from '../debug/log.js';
 import { ANNOUNCE_KIND, announceRefs, newAnnounceId, normalizeAnnounceId, normalizeAnnounceScope, parseApplyField, recordAnnounceApply } from '../msg/announce.js';
 import { ackDigestInputs, recordAckDigest, type AckDigestInput, type AckDigestPorts } from '../msg/msg-ack-digest.js';
+import { isProxySeat } from '../msg/proxy-lane.js';
+import {
+  BUS_DEFAULT_SPACE, busBodySha256, classifyPollutedDirective, isBusCrownId, readBus, verifyBusCrownProvenance,
+} from '../op-context-bus/bus.js';
 
 /** OP 승인 #106323(2026-11-19) — TTY 가 아닌데도 닫히지 않는 파이프 stdin(테스트·데몬이 fd 0 을 붙잡은 경우)에
  *  hook 이 영구 블록되지 않게 하는 읽기 상한. 상한 초과 시 빈 입력 폴백 + 원장 'stdin-timeout' 1줄. */
@@ -202,25 +208,121 @@ function cliPriorityLevel(raw: string | undefined, flag: string, warn: (line: st
 }
 
 /**
- * mf2 §1: `--crown-directive <id>` names the crown directive this message executes. The id must
- * resolve against the directive ledger (directives.db rowid); a missing ledger or unknown id is a
- * human-readable rejection — the post must not silently drop the delegation link.
+ * CROWN-RELAY-VERIFIABLE + mf2 §1: `--crown-directive <id|b-...>` names the crown directive this
+ * message executes.
+ * - Bus IDs (`b-...`): ALWAYS fail closed — requires `directives.db` present, verified human
+ *   provenance on the OP context bus, untampered body digest, non-polluted text, and an indexed
+ *   ledger row. A bus ID or seat name alone NEVER grants human crown authority.
+ * - Integer IDs: rejects quarantined, automated/polluted, or tampered rows fail-closed; keeps the
+ *   MSG-FILTERS-RELAX warning for missing DB / unresolved legacy integer IDs.
+ * Returns verified provenance refs (`crown-directive:<rowid>`, `crown-bus:<busId>`, `crown-sha:<sha12>`)
+ * so OP can verify original text and provenance on the next turn.
  */
-function checkCrownDirective(crownDirective: string | undefined, warn: (line: string) => void): void {
-  if (crownDirective === undefined) return;
-  // MSG-FILTERS-RELAX: an unresolved directive id is a warning — the message and its link are stored as written.
-  try {
-    const dbPath = directiveDbPath();
-    if (!existsSync(dbPath)) { warn(`msg post 경고: --crown-directive: 지시 원장을 찾을 수 없습니다 (${dbPath}) — 링크는 그대로 저장`); return; }
-    const id = Number(crownDirective);
-    if (!Number.isSafeInteger(id) || id < 1) { warn(`msg post 경고: --crown-directive: 올바른 지시 ID가 아닙니다: ${crownDirective} — 링크는 그대로 저장`); return; }
+function checkCrownDirective(crownDirective: string | undefined, warn: (line: string) => void): string[] {
+  if (crownDirective === undefined) return [];
+  const ref = crownDirective.trim();
+  const stateDir = elanousStateRoot();
+  const dbPath = directiveDbPath();
+
+  if (isBusCrownId(ref)) {
+    if (!existsSync(dbPath)) {
+      throw new Error(`--crown-directive 거부: 지시 원장을 찾을 수 없습니다 (${dbPath})`);
+    }
+    const busEntry = readBus(stateDir, BUS_DEFAULT_SPACE).find(item => item.id === ref);
+    if (!busEntry) {
+      throw new Error(`--crown-directive 거부: 인증되지 않은 버스 ID입니다: ${ref}`);
+    }
+    const prov = verifyBusCrownProvenance(busEntry);
+    if (!prov.ok) {
+      throw new Error(`--crown-directive 거부: ${prov.reason}`);
+    }
+    const polluted = classifyPollutedDirective({ text: busEntry.body, origin: prov.surface });
+    if (polluted) {
+      throw new Error(`--crown-directive 거부: 자동/오염 프롬프트는 사람 지시로 승격할 수 없습니다 (${polluted})`);
+    }
     const db = new Database(dbPath, { readonly: true });
     try {
-      const hit = db.query('SELECT 1 FROM directives WHERE rowid = ? LIMIT 1').get(id);
-      if (hit === null || hit === undefined) warn(`msg post 경고: --crown-directive: 존재하지 않는 지시 ID입니다: ${crownDirective} — 링크는 그대로 저장 (elanous directives search 로 확인)`);
-    } finally { db.close(); }
-  } catch (error) {
-    warn(`msg post 경고: --crown-directive 확인 실패: ${error instanceof Error ? error.message : String(error)} — 링크는 그대로 저장`);
+      db.run('PRAGMA busy_timeout = 5000');
+      const hasMeta = Boolean(db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='directive_crown_meta' LIMIT 1").get());
+      if (!hasMeta) {
+        throw new Error(`--crown-directive 거부: 지시 원장에 버스 검증 메타 테이블이 없습니다 (${ref})`);
+      }
+      const row = db.query(`SELECT d.rowid, d.text, m.bus_id, m.body_sha256, m.quarantine_reason
+        FROM directives d INNER JOIN directive_crown_meta m ON m.directive_rowid = d.rowid
+        WHERE m.bus_id = ? OR m.body_sha256 = ? ORDER BY d.rowid ASC LIMIT 1`).get(ref, prov.bodySha256) as {
+        rowid: number; text: string; bus_id: string | null; body_sha256: string | null; quarantine_reason: string | null;
+      } | null;
+      if (!row) {
+        throw new Error(`--crown-directive 거부: 버스 ID ${ref}가 지시 원장에 색인되지 않았습니다`);
+      }
+      if (row.quarantine_reason) {
+        throw new Error(`--crown-directive 거부: 격리된 오염 행(#${row.rowid})은 사용할 수 없습니다 (${row.quarantine_reason})`);
+      }
+      const rowSha = busBodySha256(row.text);
+      if ((row.body_sha256 && rowSha !== row.body_sha256) || rowSha !== prov.bodySha256) {
+        throw new Error(`--crown-directive 거부: 원장 행 #${row.rowid}과 버스 ${ref} 원문 변조가 감지됐습니다`);
+      }
+      return [`crown-directive:${row.rowid}`, `crown-bus:${row.bus_id ?? ref}`, `crown-sha:${prov.bodySha256.slice(0, 12)}`];
+    } finally {
+      db.close();
+    }
+  }
+
+  // MSG-FILTERS-RELAX: an unresolved integer directive id is a warning — quarantined/automated/tampered rows still fail closed.
+  if (!existsSync(dbPath)) { warn(`msg post 경고: --crown-directive: 지시 원장을 찾을 수 없습니다 (${dbPath}) — 링크는 그대로 저장`); return []; }
+  const id = Number(ref);
+  if (!/^[1-9]\d*$/.test(ref) || !Number.isSafeInteger(id) || id < 1) {
+    warn(`msg post 경고: --crown-directive: 올바른 지시 ID가 아닙니다: ${crownDirective} — 링크는 그대로 저장`);
+    return [];
+  }
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    db.run('PRAGMA busy_timeout = 5000');
+    const hasMeta = Boolean(db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='directive_crown_meta' LIMIT 1").get());
+    const row = (hasMeta
+      ? db.query(`SELECT d.rowid, d.text, d.cwd, d.source_file, m.bus_id, m.body_sha256, m.quarantine_reason
+          FROM directives d LEFT JOIN directive_crown_meta m ON m.directive_rowid = d.rowid
+          WHERE d.rowid = ? LIMIT 1`).get(id)
+      : db.query(`SELECT rowid, text, cwd, source_file,
+          NULL AS bus_id, NULL AS body_sha256, NULL AS quarantine_reason
+          FROM directives WHERE rowid = ? LIMIT 1`).get(id)) as {
+      rowid: number; text: string | null; cwd: string | null; source_file: string | null;
+      bus_id: string | null; body_sha256: string | null; quarantine_reason: string | null;
+    } | null;
+    if (!row) {
+      warn(`msg post 경고: --crown-directive: 존재하지 않는 지시 ID입니다: ${crownDirective} — 링크는 그대로 저장 (elanous directives search 로 확인)`);
+      return [];
+    }
+    if (row.quarantine_reason) {
+      throw new Error(`--crown-directive 거부: 격리된 오염 행(#${id})은 사람 지시로 사용할 수 없습니다 (${row.quarantine_reason})`);
+    }
+    if (row.text !== null) {
+      const polluted = classifyPollutedDirective({ text: row.text, cwd: row.cwd, source_file: row.source_file });
+      if (polluted) {
+        throw new Error(`--crown-directive 거부: 자동/오염 프롬프트(#${id})는 사람 지시로 승격할 수 없습니다 (${polluted})`);
+      }
+      const actualSha = busBodySha256(row.text);
+      if (row.body_sha256 && row.body_sha256 !== actualSha) {
+        throw new Error(`--crown-directive 거부: 원장 행 #${id} 원문 변조가 감지됐습니다`);
+      }
+      if (row.bus_id) {
+        const busEntry = readBus(stateDir, BUS_DEFAULT_SPACE).find(item => item.id === row.bus_id);
+        if (busEntry) {
+          const prov = verifyBusCrownProvenance(busEntry);
+          if (!prov.ok) throw new Error(`--crown-directive 거부: ${prov.reason}`);
+          if (prov.bodySha256 !== actualSha) {
+            throw new Error(`--crown-directive 거부: 원장 행 #${id}과 연결된 버스 ${row.bus_id} 원문 불일치`);
+          }
+        }
+      }
+      const refs = [`crown-directive:${row.rowid}`];
+      if (row.bus_id) refs.push(`crown-bus:${row.bus_id}`);
+      if (row.body_sha256 || row.bus_id) refs.push(`crown-sha:${actualSha.slice(0, 12)}`);
+      return refs;
+    }
+    return [];
+  } finally {
+    db.close();
   }
 }
 
@@ -664,7 +766,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       const text = watchModule !== null && watch !== null ? watchModule.withWatchFooter(rawText, watch) : rawText;
       for (const warning of postBodyWarnings(text))
         out.error(`msg post 경고: ${warning} — 본문을 확인하고 다음 보고는 --body-file 또는 stdin 사용`);
-      checkCrownDirective(opts.crownDirective, warn);
+      const crownRefs = checkCrownDirective(opts.crownDirective, warn);
       // CROWN-GOAL-APPLY — the goal is a structured field; only a goal setter (or a crown-directive mail) may carry one.
       if (opts.goal !== undefined && !opts.goal.trim()) throw new Error('--goal needs a nonempty goal line');
       if (opts.goal !== undefined) {
@@ -684,7 +786,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         scope: normalizeAnnounceScope(opts.announceScope) };
       const urgency = opts.urgency === undefined ? null : (await import('../loops/op-pulse-urgency.js')).parseUrgency(opts.urgency);
       if (urgency !== null && !opts.crownDirective) throw new Error('--urgency needs --crown-directive (urgency is a field of a CEO line)');
-      const refs = [...(opts.ref ?? []), ...(announce === null ? [] : announceRefs(announce.id, announce.scope)), ...(urgency === null ? [] : [`urgency:${urgency}`])];
+      const refs = [...(opts.ref ?? []), ...crownRefs, ...(announce === null ? [] : announceRefs(announce.id, announce.scope)), ...(urgency === null ? [] : [`urgency:${urgency}`])];
       // DIRECTIVE-EXPIRY (Q5) — expiry by kind ⊕ structured directive fields; flags override. `--retracts` → supersedes.
       const retracts = opts.retracts === undefined ? undefined : integer(opts.retracts, '--retracts', 0, 1, Number.MAX_SAFE_INTEGER);
       const expiry = postExpiry({ kind: announce !== null ? ANNOUNCE_KIND : opts.kind ?? null, crownDirective: opts.crownDirective ?? null, goal: opts.goal ?? null,
@@ -756,6 +858,9 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
             || Boolean(envelope.crownDirective?.trim())
             || (envelope.priority ?? 0) >= 1
             || envelope.intent === 'alert'
+            // MAIL-CAPS-IMPORTANCE: a proxy-lane post (CLAUDE-OP) is judged by the gate's lane (immediate · next-turn digest) — never
+            // merged into an earlier row by this coalescer (its info used to land inside an old row instead of the digest)
+            || isProxySeat(envelope.from)
             || /(?:🚨|\b(?:urgent|security)\b|긴급|보안)/i.test(envelope.body);
           // OUTBOUND-COALESCE (H6) — ordinary orders only.
           if (!preserveSignal && opts.coalesce !== false && opts.originKey === undefined && coalesceEligible({ senderAbove: senderAbove === true, kind: envelope.kind ?? null, intent: envelope.intent ?? null, priority: envelope.priority ?? null,
@@ -807,7 +912,8 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       const decided = gate as ReturnType<typeof gatePost> | null;
       if (decided?.action === 'refuse') throw new Error(decided.error);
       if (decided?.action === 'divert') {
-        emit({ diverted: decided.ledger, to, kind: decided.shape.kind, needsReply: decided.shape.needsReply, line: decided.line }, opts.json, () => out.log(`msg post: ${decided.line}`));
+        const receipt = decided.ledger === 'coach-note' ? { receipt: 'coach-note 로 전달됨' } : {};
+        emit({ diverted: decided.ledger, to, kind: decided.shape.kind, needsReply: decided.shape.needsReply, line: decided.line, ...receipt }, opts.json, () => out.log(`msg post: ${decided.line}`));
         return;
       }
       if (decided?.action === 'post' && decided.warning) out.error(decided.warning);
@@ -1059,6 +1165,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
   registerMsgUpwardCommand(msg, { openStore: open, out, setExitCode, ...(deps.now === undefined ? {} : { now: deps.now }) });
   // MSG-CLEAR (CEO 11-25) — bulk-ack by filters (receipt · undo) ⊕ reset = delete by seat/space/federation (snapshot · restore).
   registerMsgClearCommand(msg, { openStore: open, out, setExitCode, ...(deps.now === undefined ? {} : { now: deps.now }) });
+  registerMsgConsumeCommand(msg, { openStore: open, out, setExitCode, ...(deps.now === undefined ? {} : { now: deps.now }) });
   registerMsgQuestionCommand(msg, { openStore: open, out, setExitCode });
   registerMsgResetCommand(msg, { openStore: open, out, setExitCode, ...(deps.now === undefined ? {} : { now: deps.now }) });
   // SEAT-INBOX B1-C — 영수증 읽기·구독(receipts --follow = 우체국 SSE) ⊕ 명시 영수증(receipt).
@@ -1216,6 +1323,17 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       const outcome = withStore(store => archiveDeliveredRows(store, archive, { days }));
       emit({ ...outcome, archive, days }, opts.json,
         () => out.log(`archived ${outcome.archived} row(s) to ${archive} (cutoff ${outcome.cutoffIso}; cursors ${JSON.stringify(outcome.cursors)})`));
+    })());
+
+  // MSG-SEAT-CURSOR-CLEANUP — 낡은 자리 커서를 미읽음 직전(또는 미읽음 0이면 최신 ID)까지 안전하게 전진.
+  msg.command('cursor-cleanup').description('Advance stale seat cursors safely without skipping unread mail')
+    .option('--to <seat>', 'restrict cleanup to one seat')
+    .option('--dry-run', 'preview cursor changes without writing')
+    .option('--json')
+    .action((opts: CommonOptions & { to?: string; dryRun?: boolean }) => run(() => {
+      const seats = opts.to ? [seat(opts.to, '--to')] : undefined;
+      const outcome = withStore(store => cleanupSeatCursors(store, { seats, dryRun: opts.dryRun === true }));
+      emit(outcome, opts.json, () => out.log(formatSeatCursorCleanup(outcome)));
     })());
 
   // MAILBOX-HYGIENE-AUTO — 미읽음 우편함 분류(고아·대체·만료·비지도·종류별).

@@ -226,3 +226,43 @@ export function recipeContextLines(live: ReadonlyArray<{ source: SignalSource; v
     return [`- 📖 Recipes for the signals now (graphs/recipes · eln recipe show <id>):`, ...hits.map(r => `  ${recipeLine(r)}`)];
   } catch { return []; }
 }
+
+// ── RECIPE-REACH (12-01 «레시피가 모두에게 닿게») ─────────────────────────────────────────────────────────────────────
+// S: #41007 printed the recipe ids on four tools (pulse · status-board · incident · WORLD) — OP and whoever ran the tool saw them.
+// C: a coordinator turn, a loop agent's voice / L0 card, a hand's `work next` / pull mail, a ✋ / block answer and the Claude Code
+//    · agy hands (no eln TUI context at all) never carried a recipe.
+// Q: one line, one source, every actor's next input?
+// A: {@link recipeReachLine} = the recipes for the live signals (the saved fed snapshot) ⊕ the door's own text (signal matches
+//    only — word hits are too loose for an unasked line) · fallback (doors that end a hand's turn) = {@link RECIPE_DOOR_LINE}.
+//    The doors call kit/recipe-book/live.ts (reads the snapshot dir) — no second book, no copy of the find.
+export type LiveSignal = { source: SignalSource; value: string };
+
+/** The line a hand without a recipe hit still carries: where to look when stuck (the agy · Claude Code hands' only path). */
+export const RECIPE_DOOR_LINE = '📖 막히면 `eln recipe find <증상>` — 신호 → 확인 → 장치 → 손 처치 (graphs/recipes)';
+
+/** The live signals of a saved fed snapshot (`latest.json`: top blocker ⊕ anomaly rules) · fail-open []. */
+export function snapshotSignals(dir: string): LiveSignal[] {
+  try {
+    const snap = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8')) as { top?: { kind?: string; route?: string } | null; anomalies?: Array<{ rule?: string }> };
+    const live: LiveSignal[] = [];
+    if (snap.top?.kind && snap.top.route !== 'none') live.push({ source: 'top-blocker', value: snap.top.kind });
+    for (const a of snap.anomalies ?? []) if (typeof a.rule === 'string') live.push({ source: 'anomaly', value: a.rule });
+    return live;
+  } catch { return []; }
+}
+
+/** The recipe ids for the live signals ⊕ a door's text (signal-level matches only) — best first, ≤ RECIPES_PER_CONTEXT. */
+export function reachIds(book: RecipeBook, live: readonly LiveSignal[], text = ''): string[] {
+  const ids = recipesForSignals(book, live).map(r => r.id);
+  if (text.trim()) for (const h of findRecipes(book, text)) if (h.why.includes('signal') && !ids.includes(h.recipe.id)) ids.push(h.recipe.id);
+  return ids.slice(0, RECIPES_PER_CONTEXT);
+}
+
+/** One line for any actor's next input: «📖 레시피 A · B — eln recipe show A» · none → the door line (`door`) or ''. Fail-open. */
+export function recipeReachLine(live: readonly LiveSignal[], o: { text?: string; door?: boolean; book?: RecipeBook } = {}): string {
+  try {
+    const ids = reachIds(o.book ?? recipeBook(), live, o.text ?? '');
+    if (ids.length) return `📖 레시피 ${ids.join(' · ')} — eln recipe show ${ids[0]}`;
+  } catch { /* fail-open */ }
+  return o.door ? RECIPE_DOOR_LINE : '';
+}

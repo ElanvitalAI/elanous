@@ -1,0 +1,29 @@
+# CLOUD-VM-ROSTER (0.4.2 · 대표 12-01 07:1x «하루 동안 GCP VM 켜진 것을 감지 못해 비용 낭비 · cloud VM 로스터 관리가 안 된다»)
+# S: gcp3 (n2-highmem-16 · $1.35/h) ran 153 h with 0 work from 11-24 (~$206): golden-daily started it directly and never stopped it,
+#    vm-auto skipped it as a hand-tab host, and nothing looked at «running VM without a lease».
+# A: The ONE policy the vm-roster graph (graphs/triggers/vm-roster.yaml · src/res-graphs/vm-roster.ts) reads. Numbers live here only.
+schema: 1
+
+timing:
+  ownerless_min: 15        # a running VM with no lease in RES/graph-state/leases.json and no work signal → stop after this
+  idle_min: 30             # a leased VM with 0 work signal this long → stop
+  sample_min: 10           # the graph's cron period — one cost sample covers this many minutes
+
+work_signal:
+  cpu_busy_ratio: 0.05     # load5 / cores above this = work
+  processes: [eln, els, elanous, codex, claude, bun, node, pregate, tsc, buildkitd, cargo, rustc]
+
+cost:
+  daily_cost_cap_usd: 30   # 대표 확정 전 제안값 — over it = one guardian incident a day
+
+# Never stopped by this graph (cloud-vm.sh refuses them too — two layers).
+protect: [dream, members, relay, elanous-dream, elanous-members, relay-edge-seoul-1]
+
+# Exception = a lease whose reason starts with this prefix and whose endsAt is in the future
+#   (eln res lease adopt <host> --ends-at <ISO> --reason "keep: <why>").
+keep_reason_prefix: 'keep:'
+
+incident:
+  owner: GUARDIAN
+  coordinator: OP
+  severity: P1

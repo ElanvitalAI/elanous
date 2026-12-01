@@ -27,8 +27,8 @@ export async function executeSubworkflowNode(
     const inputs = Object.fromEntries(Object.entries(node.inputs).map(([name, expression]) => [
       name, interpolate(expression, ctx).text,
     ]));
-    const { runWorkflowToCompletion } = await import('../executor.js');
-    const result = await runWorkflowToCompletion({
+    const { runWorkflowViaGraphToCompletion } = await import('../../graph-unify/wf-graph-native.js');
+    const result = await runWorkflowViaGraphToCompletion({
       workflow: child,
       arguments: JSON.stringify(inputs),
       runId: childRunId,

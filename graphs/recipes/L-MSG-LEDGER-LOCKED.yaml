@@ -16,7 +16,6 @@ device:
   evidence: "src/msg/ledger-lock.ts"
 manual:
   - "같은 원장을 오래 붙잡은 프로세스를 정확 PID 로 찾아 끝낸다(⛔ pkill)"
-  - "설치본에 #40985 가 들어갔는지 확인"
 owner: "TC"
 lesson: "공유 sqlite 는 WAL ⊕ 짧은 쓰기 ⊕ 재시도 — 읽기 루프가 쓰기를 굶기지 않게"
 source:

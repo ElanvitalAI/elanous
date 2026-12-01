@@ -1,7 +1,7 @@
 // LOOP-AGENT v3 executor kind `tab-health.observe` — HAND-TAB-NORMALIZE (대표 11-30 05:2x «손탭 정상화 … 누가 책임소재를 쥐고
 // 있는지 명확하게 어싸인하고 액션이 없지 않도록»). A whole body as ONE shared kind (no per-agent TS): any graph body whose kind
 // is this one keeps its seats' tabs healthy with its own policies — today graphs/triggers/hand-tab-health.yaml, owned by
-// loop:hand-steward (its agent.yaml supervises: hand-tab-health · KPI hand_tab_healthy).
+// loop:dsp (its agent.yaml supervises: hand-tab-health · KPI hand_tab_healthy).
 //
 // observe = the fed snapshot rows (src/fed-observe: els panes ⊕ log queue depths ⊕ last turns ⊕ unread mail ⊕ hand pool) →
 //   kit/tab-health judge → one kit/case-ledger case per unhealthy tab (domain hand-tab · the episode memory) → KPI = unhealthy
@@ -232,7 +232,7 @@ export function liveTabHealthDeps(env: BodyEnv): TabHealthDeps {
             const unseated = listPtyManifestRowsStrict().filter(r => r.kind === 'tui' && r.alive && !(r.seat ?? '').trim() && seatOfWorkdir(r.workdir) === seat);
             if (unseated.length === 1) stampPtyManifestSeat(unseated[0]!.id, seat);
           } catch { /* fall through to migrate / exit+resume */ }
-          // OP's door (the hand steward's L0) — seat-control authorizes OP · same pane, same session, current install
+          // OP's door (DSP's L0) — seat-control authorizes OP · same pane, same session, current install
           const r = await runSeatControl(seat, 'migrate', { sender: () => 'OP', rows: listPtyManifestRowsStrict, send: (id, action, payload, options) => requestRemotePtyControl(id, action, payload, options) });
           if (r.status === 'success') return { ok: true, mode: 'migrate', line: 'seat-control migrate 수락(다음 턴 경계 · 같은 세션)' };
           // migrate door unavailable (e.g. seat-not-running / blank manifest seat) → fall through to exit+resume reopen

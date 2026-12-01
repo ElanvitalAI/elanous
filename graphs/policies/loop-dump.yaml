@@ -1,0 +1,39 @@
+# LOOP-DUMP (대표 12-01 17:0x «조율자들의 활동을 한 번에 알 수 있는, 주요 루프 에이전트 포함해서 덤프 기능 · 루프 에이전트 활동 덤프가
+# 기능이 많이 떨어진다 · 탭 수준의 디버깅 정보가 나오도록») — the numbers of `eln loop dump`. Read by name through
+# src/loop-agent/v3/loop-dump.ts loadLoopDumpPolicy. Change the value here, not in TS. A malformed pack is refused (named field).
+#
+# S: `eln loop view <agent>` shows one screen; «what did it do, why, and what is it stuck on now» was spread over the agent home
+#    (journal · cases · last-tick) · the trigger registry · the rights exec ledger · mail · incidents.
+# C: «stuck» and «stalled» are judgements — their thresholds live here, never as TS constants.
+version: 1
+dump:
+  # Default window of the activity timeline (minutes) when --since is not given.
+  since_default_min: 120
+  # Timeline rows kept per agent (newest first) · mail rows per section · trigger fire rows per trigger.
+  timeline_rows: 80
+  mail_rows: 5
+  fire_rows: 5
+  # Bytes read from the tail of a large JSONL ledger (cases.jsonl · rights exec.jsonl) — the window lives near the end.
+  tail_bytes: 3000000
+  # «멈춤 의심»: no action for this long while a KPI is breached, or the oldest unread mail older than this (minutes).
+  stall_suspect_min: 45
+  unread_old_min: 30
+  # Voice turns are counted over this window to compare with agent.yaml budget.llm_turns_per_hour (minutes).
+  voice_window_min: 60
+  # Characters kept from an exec output / error / why (first line · masked) in the human page.
+  excerpt_chars: 220
+  # warn+ log rows kept per agent (`eln logs` · one query for all) · its timeout (seconds).
+  log_rows: 8
+  logs_timeout_sec: 20
+  # Remote hosts (--hosts): one `ssh <host> eln loop dump --json` each, in parallel, bounded by this (seconds).
+  remote_timeout_sec: 45
+  # The dump command on a remote host (its installed CLI) — `ssh <host> <remote_command> --json --no-write …`.
+  remote_command: eln loop dump
+# Secret masks applied to every text the dump writes (on top of the agent's rights-profile masks). Case-insensitive.
+mask:
+  - 'sk-[A-Za-z0-9_-]{16,}'
+  - 'gh[pousr]_[A-Za-z0-9]{20,}'
+  - 'xox[abpr]-[A-Za-z0-9-]{10,}'
+  - 'AKIA[0-9A-Z]{16}'
+  - '(?:token|password|passwd|secret|api[_-]?key)\s*[=:]\s*[^\s",]+'
+  - 'Bearer\s+[A-Za-z0-9._-]{12,}'

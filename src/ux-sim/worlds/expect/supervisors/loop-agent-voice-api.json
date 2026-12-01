@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-AGENT-VOICE-API-GUARDIAN": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LOOP-AGENT-VOICE-API",
+      "reason": "POST /v1/agents/<id>/voice resolves loop:guardian from world ledger, serves els/webchat/telegram thin adapters on one endpoint, answers @guardian with journal evidence in <30s, keeps cross-surface thread continuity, and persists cross-surface proposal approval (5 seeds x legacy+graph)"
+    }
+  }
+}

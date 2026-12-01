@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHostRegistry, registeredHostAtExecution, type FederatedHost } from './hosts.js';
+import { invokeCliRemoteUpdate } from '../cli/els-cli.js';
 import { remoteProgressLines, remoteRefusal, remoteUpdateActor, remoteUpdateCommand, runRemoteUpdate, translateRemoteRows } from './remote-update.js';
 import { updateResultsTable, updateSummary } from './update-all.js';
 
@@ -196,4 +197,93 @@ test('the remote catch-up and update-all lines both carry the caller actor; no a
     `env COORD_ID=RES-INFRA ELANOUS_ACTOR='OP' 'eln' side update-all --local-only --json --expected-desired '${'c'.repeat(40)}'`]);
   expect(remoteUpdateCommand(host, 'c'.repeat(40)).script).not.toContain('ELANOUS_ACTOR');
   expect(() => remoteUpdateCommand(host, 'c'.repeat(40), "x'; rm -rf /")).toThrow('hostb: invalid rail actor');
+});
+
+// UNIDENTIFIED-TABS-OWNER synthetic E4: `els-cli` delivers a valid actor all the way to `runRemoteUpdate`,
+// and any actor shape validation failure records exactly one diagnostic line (both on fallback and on explicit rejection).
+test('synthetic E4: els-cli delivers valid actor to runRemoteUpdate and records one line on actor shape failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'els-cli-actor-e4-'));
+  const known = join(dir, 'known_hosts');
+  writeFileSync(known, '100.64.0.9 ssh-ed25519 AAAA\n', { mode: 0o600 });
+  const desired = 'c'.repeat(40);
+  const beforeSha = 'd'.repeat(40);
+  const host: FederatedHost = {
+    name: 'simhost',
+    baseUrl: 'http://100.64.0.9:8790',
+    update: { sshTarget: 'operator@100.64.0.9', knownHostsFile: known, catchUpSeat: 'TC' },
+  };
+  const panes = [{ address: 'simhost:w/t/TC', host: 'simhost', reach: 'up', seat: 'TC', state: 'idle', cwd: '/seats/TC', kind: 'eln' }];
+  const capturedScripts: string[] = [];
+  const fakeTransport = async (_argv: readonly string[], script: string) => {
+    capturedScripts.push(script);
+    return {
+      code: 0,
+      stdout: [
+        `ELS_UPDATE_ALL_BEFORE=${JSON.stringify({ commit: beforeSha })}`,
+        `ELS_UPDATE_ALL_RESULT=${JSON.stringify({
+          ok: true,
+          desired,
+          installed: desired,
+          requested: 1,
+          rows: [{ tab: 'simhost:w/t/TC', seat: 'TC', runtime: 'eln', result: 'updated', detail: desired.slice(0, 12) }],
+        })}`,
+      ].join('\n'),
+      stderr: '',
+    };
+  };
+
+  // 1) Valid actor flows end-to-end from els-cli to runRemoteUpdate without any invalid-actor warning.
+  const cleanStderr: string[] = [];
+  const okRun = await invokeCliRemoteUpdate(host, panes, desired, {
+    env: { ELANOUS_ACTOR: 'cron:rail-regular-2h', ELANOUS_TRACK: 'OP' },
+    sender: () => 'OP',
+    writeStderr: line => cleanStderr.push(line),
+    transport: fakeTransport,
+  });
+  expect(okRun.result).toBe('updated');
+  expect(cleanStderr).toEqual([]);
+  expect(capturedScripts[0]).toContain(`ELANOUS_ACTOR='cron:rail-regular-2h'`);
+
+  // 2) Malformed ELANOUS_ACTOR records one diagnostic line (without echoing raw payload) and falls back to valid ELANOUS_TRACK.
+  const fallbackStderr: string[] = [];
+  const fallbackRun = await invokeCliRemoteUpdate(host, panes, desired, {
+    env: { ELANOUS_ACTOR: "bad'; rm -rf /\nsecret", ELANOUS_TRACK: 'OP' },
+    sender: () => 'RES-INFRA',
+    writeStderr: line => fallbackStderr.push(line),
+    transport: fakeTransport,
+  });
+  expect(fallbackRun.result).toBe('updated');
+  expect(fallbackStderr).toEqual([
+    'els update-all: remote-update actor rejected (ELANOUS_ACTOR): invalid actor shape — fallback OP\n',
+  ]);
+  expect(fallbackStderr[0]).not.toContain('rm -rf');
+  expect(fallbackStderr[0]).not.toContain('secret');
+  expect(capturedScripts[1]).toContain(`ELANOUS_ACTOR='OP'`);
+
+  // 3) Malformed explicit actor passed directly to runRemoteUpdate logs one diagnostic line before rejecting (no transport call).
+  const directLog: string[] = [];
+  let transportCalled = false;
+  await expect(runRemoteUpdate(host, panes, desired, msg => directLog.push(msg), "bad'; rm -rf /", {
+    transport: async (argv, script) => { transportCalled = true; return fakeTransport(argv, script); },
+  })).rejects.toThrow('simhost: invalid rail actor');
+  expect(transportCalled).toBe(false);
+  expect(directLog).toEqual(['remote-update actor rejected (simhost:actor): invalid actor shape']);
+
+  // One raw-output line per injected actor case (UNIDENTIFIED-TABS-OWNER judge: the evidence must show the actor that reached
+  // runRemoteUpdate's SSH script and the one-line shape failure) — asserted literally, then printed. The raw bad value is never printed.
+  const actorIn = (script: string | undefined) => script ? [...script.matchAll(/ELANOUS_ACTOR='([^']*)'/g)].map(m => m[1]) : [];
+  const perCase = [
+    { case: 'valid-actor', path: 'els-cli→runRemoteUpdate', env: 'ELANOUS_ACTOR=cron:rail-regular-2h ELANOUS_TRACK=OP', sender: 'OP',
+      actorInRemoteScript: actorIn(capturedScripts[0]), shapeFailureLines: cleanStderr, result: okRun.result },
+    { case: 'bad-env-actor', path: 'els-cli→runRemoteUpdate', env: 'ELANOUS_ACTOR=<malformed> ELANOUS_TRACK=OP', sender: 'RES-INFRA',
+      actorInRemoteScript: actorIn(capturedScripts[1]), shapeFailureLines: fallbackStderr, result: fallbackRun.result },
+    { case: 'bad-explicit-actor', path: 'runRemoteUpdate(actor=<malformed>)', env: '-', sender: '-',
+      actorInRemoteScript: actorIn(capturedScripts[2]), shapeFailureLines: directLog, result: transportCalled ? 'transport-called' : 'rejected: simhost: invalid rail actor' },
+  ];
+  expect(perCase.map(c => ({ case: c.case, actorInRemoteScript: c.actorInRemoteScript, shapeFailureLines: c.shapeFailureLines, result: c.result }))).toEqual([
+    { case: 'valid-actor', actorInRemoteScript: ['cron:rail-regular-2h', 'cron:rail-regular-2h', 'cron:rail-regular-2h', 'cron:rail-regular-2h'], shapeFailureLines: [], result: 'updated' },
+    { case: 'bad-env-actor', actorInRemoteScript: ['OP', 'OP', 'OP', 'OP'], shapeFailureLines: ['els update-all: remote-update actor rejected (ELANOUS_ACTOR): invalid actor shape — fallback OP\n'], result: 'updated' },
+    { case: 'bad-explicit-actor', actorInRemoteScript: [], shapeFailureLines: ['remote-update actor rejected (simhost:actor): invalid actor shape'], result: 'rejected: simhost: invalid rail actor' },
+  ]);
+  for (const line of perCase) console.log(`UNIDENTIFIED-TABS ${JSON.stringify({ ...line, shapeFailureLines: line.shapeFailureLines.map(l => l.trimEnd()) })}`);
 });

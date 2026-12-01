@@ -1,0 +1,107 @@
+# 직권 착지 (OPS-SCRIPTS-TO-GRAPHS · 대표 12-01 12:5x) — op-direct-land-v2.sh 의 가드 사슬을 노드로. 결정적 사슬이라 감독자 없음(대표 13:0x ·
+# 고정 그래프 · ARG 구조 변경 0). merge 노드는 비가역 → 실행 권한 = OP · CLAUDE-OP · CROWN 만(ops.rights.nodes.merge · 범용 노드가 집행).
+# 단계 원장 = {stateRoot}/ops-graphs/direct-land.jsonl — 어느 가드가 왜 멈췄는지(옛 셸은 exit 2~11 숫자만 남겼다).
+# 실행: `eln graph run graphs/ops/direct-land.yaml --input '{"pr":"…","head":"<40>","reason":"…","extra":"<path>"}'` (행위자 = ELANOUS_ACTOR).
+graph_id: direct-land
+version: 1
+ops:
+  owner: TRAIN-MANAGER
+  purpose: 판정국 자치 착지의 예외 — OP·Claude OP 직권 착지(영수 원문 ⊕ 사유) 때만. 가드 사슬 전부 통과 뒤 squash merge(head 고정)
+  replaces:
+    - '{seatState}/OP/tools/op-direct-land-v2.sh'
+  effect: 직권 착지 뒤 24시간 안 되돌림 0 · 가드 STOP 사유가 원장에 이름으로 남는 비율 100%
+  inputs: { pr: pr, head: head40, reason: text, extra: path, batch_receipt: path }
+  rights:
+    run: [OP, CLAUDE-OP, CROWN, TRAIN-MANAGER]
+    nodes:
+      merge: [OP, CLAUDE-OP, CROWN]
+loop:
+  title: Direct land (OP · Claude OP · CROWN only)
+  root: 판정국
+  description: >-
+    Guard chain of the old op-direct-land-v2.sh as nodes — failure-name diff (baseline) · base = main · stale-base-revert ·
+    failure-name diff (main) · batch receipt OR ratchet + tsc + isolation preflight · waiver · JUD HOLD at merge · merge (head pinned).
+    Any STOP raises one incident to TRAIN-MANAGER naming the guard; merge runs only for OP · CLAUDE-OP · CROWN.
+entry_node: name-diff-base
+terminal_nodes: [done, stopped]
+nodes:
+  - node_id: name-diff-base
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input: { run: 'python3 "$OPS_SEAT_STATE/OP/tools/land-name-diff-check.py" "$OPS_IN_HEAD" - "$OPS_IN_REASON" "$OPS_IN_EXTRA"', timeout_ms: 300000 }
+  - node_id: base-main
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input: { run: 'git fetch -q origin main && git fetch -q origin "refs/pull/$OPS_IN_PR/head"; test "$(bun bin/elanous.mjs gh pr view "$OPS_IN_PR" --json baseRefName --jq .baseRefName 2>/dev/null | grep -v "^\[gh" | tail -1)" = main', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
+  - node_id: stale-base-revert
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input: { run: 'b=$(mktemp) && bun bin/elanous.mjs gh pr view "$OPS_IN_PR" --json body --jq .body 2>/dev/null | grep -v "^\[gh" > "$b"; bun src/land-guard/stale-base-revert.ts "$(git rev-parse origin/main)" "$OPS_IN_HEAD" --repo . --pr-body-file "$b"; rc=$?; rm -f "$b"; exit $rc', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+  - node_id: name-diff-main
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input: { run: 'python3 "$OPS_SEAT_STATE/OP/tools/land-name-diff-check.py" "$OPS_IN_HEAD" "$(git rev-parse origin/main)" "$OPS_IN_REASON" "$OPS_IN_EXTRA"', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+  # TRAIN-LIGHT: a batch receipt (this PR ⊕ this head in a passed composite ≤ 90 min, its main an ancestor of now) skips the three
+  # per-PR preflights. rc 0 = receipt valid → waiver · rc 3 = no valid receipt → preflights (outcome partial).
+  - node_id: batch-receipt
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input:
+      run: 'test -n "${OPS_IN_BATCH_RECEIPT:-}" || exit 3; python3 -c "import json,sys,subprocess,time;r=json.load(open(sys.argv[1]));pr,h,m=sys.argv[2:5];ok=r.get(\"status\")==\"passed\" and r.get(\"prs\",{}).get(pr)==h and time.time()-float(r.get(\"epoch\",0))<5400 and subprocess.run([\"git\",\"merge-base\",\"--is-ancestor\",r[\"main\"],m]).returncode==0;sys.exit(0 if ok else 3)" "$OPS_IN_BATCH_RECEIPT" "$OPS_IN_PR" "$OPS_IN_HEAD" "$(git rev-parse origin/main)"'
+      cwd: '{seatState}/../seats/OP'
+      timeout_ms: 60000
+      partial_rc: [3]
+  - node_id: ratchet-preflight
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input: { run: 'zsh "$OPS_SEAT_STATE/OP/tools/enqueue-ratchet-preflight.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$(git rev-parse origin/main)" "$PWD"', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+  - node_id: tsc-preflight
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    # .md-only diffs skip the type check (same rule as the old chain)
+    input: { run: 'M=$(git rev-parse origin/main); test -z "$(git diff --name-only "$M...$OPS_IN_HEAD" | grep -v "\.md$" | head -1)" || zsh "$OPS_SEAT_STATE/OP/tools/enqueue-tsc-preflight.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" "$PWD"', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+  - node_id: isolation
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input: { run: 'zsh "$OPS_SEAT_STATE/OP/tools/isolation-merge-check.sh" "$OPS_IN_HEAD" "$(git rev-parse origin/main)"', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+  - node_id: waiver
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input: { run: 'zsh "$OPS_SEAT_STATE/OP/tools/op-waiver.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$OPS_IN_REASON" "$OPS_IN_EXTRA"', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+  - node_id: hold-check
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    # JUD-RELAX: JUD keeps the veto — any JUD HOLD verdict file of this head stops the merge (race: a HOLD landing mid-chain).
+    input: { run: 'for f in "$HOME"/.elanous/review-results/hold-"$OPS_IN_PR"-* "$HOME"/.elanous/review-results/jud*-"$OPS_IN_PR"-*; do case "$f" in *"-${OPS_IN_HEAD:0:12}.json") test "$(python3 -c "import json,sys;print(str(json.load(open(sys.argv[1])).get(\"verdict\",\"\")).lower())" "$f" 2>/dev/null)" = hold && { echo "HOLD $f"; exit 10; };; esac; done; exit 0', timeout_ms: 60000 }
+  - node_id: merge
+    kind: agent
+    recipe: 'cmd:ops-step'
+    max_visits: 1
+    input: { run: 'bun bin/elanous.mjs gh pr merge "$OPS_IN_PR" --squash --match-head-commit "$OPS_IN_HEAD" && git fetch -q origin main && git log origin/main --oneline -1', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+  - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: direct-land-stop, owner: TRAIN-MANAGER, severity: P1, detail: 'direct land STOP' } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: stopped, kind: gate, recipe: none, max_visits: 1 }
+terminal_status: { done: done, stopped: failed }
+edges:
+  - { from: name-diff-base, on: outcome, map: { ok: base-main, fail: incident, error: incident, denied: incident } }
+  - { from: base-main, on: outcome, map: { ok: stale-base-revert, fail: incident, error: incident, denied: incident } }
+  - { from: stale-base-revert, on: outcome, map: { ok: name-diff-main, fail: incident, error: incident, denied: incident } }
+  - { from: name-diff-main, on: outcome, map: { ok: batch-receipt, fail: incident, error: incident, denied: incident } }
+  - { from: batch-receipt, on: outcome, map: { ok: waiver, partial: ratchet-preflight, fail: incident, error: incident, denied: incident } }
+  - { from: ratchet-preflight, on: outcome, map: { ok: tsc-preflight, fail: incident, error: incident, denied: incident } }
+  - { from: tsc-preflight, on: outcome, map: { ok: isolation, fail: incident, error: incident, denied: incident } }
+  - { from: isolation, on: outcome, map: { ok: waiver, fail: incident, error: incident, denied: incident } }
+  - { from: waiver, on: outcome, map: { ok: hold-check, fail: incident, error: incident, denied: incident } }
+  - { from: hold-check, on: outcome, map: { ok: merge, fail: incident, error: incident, denied: incident } }
+  - { from: merge, on: outcome, map: { ok: done, fail: incident, error: incident, denied: incident } }
+  - { from: incident, on: outcome, map: { ok: stopped, fail: stopped, error: stopped } }

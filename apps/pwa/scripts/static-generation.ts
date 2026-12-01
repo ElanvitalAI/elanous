@@ -3,7 +3,64 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { publishStaticGeneration } from './publish-static-generation';
+import {
+  assertExportedLibghosttyWasm,
+  hasWasmMagicHeader,
+  isLibghosttyWasmRequired,
+  LIBGHOSTTY_WASM_FILES,
+  publishStaticGeneration,
+  validateStaticGeneration,
+} from './publish-static-generation';
+
+export function assertValidLibghosttyWasmFile(filePath: string): void {
+  if (!existsSync(filePath) || !lstatSync(filePath).isFile()) {
+    throw new Error(`invalid libghostty asset: missing regular ghostty-vt.wasm at ${filePath}`);
+  }
+  const bytes = readFileSync(filePath);
+  if (!hasWasmMagicHeader(bytes)) {
+    throw new Error(`invalid libghostty asset: ghostty-vt.wasm has invalid WASM magic header at ${filePath}`);
+  }
+}
+
+function assertValidLibghosttyAssetDir(assetDir: string, label: string): void {
+  for (const file of LIBGHOSTTY_WASM_FILES) {
+    const fullPath = join(assetDir, file);
+    if (!existsSync(fullPath) || !lstatSync(fullPath).isFile()) {
+      throw new Error(`invalid libghostty asset directory (${label}): missing regular ${file}`);
+    }
+    if (file === 'ghostty-vt.wasm') {
+      assertValidLibghosttyWasmFile(fullPath);
+    } else if (readFileSync(fullPath, 'utf8').trim().length === 0) {
+      throw new Error(`invalid libghostty asset directory (${label}): ${file} is empty`);
+    }
+  }
+}
+
+export function stageLibghosttyWasmAssets(
+  stagedApp: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { required: boolean; staged: boolean } {
+  const configuredDir = env.ELANOUS_LIBGHOSTTY_WASM_DIR?.trim();
+  const stagedPublic = join(stagedApp, 'public');
+  if (configuredDir) {
+    const resolvedDir = resolve(configuredDir);
+    assertValidLibghosttyAssetDir(resolvedDir, `ELANOUS_LIBGHOSTTY_WASM_DIR (${resolvedDir})`);
+    mkdirSync(stagedPublic, { recursive: true });
+    for (const file of LIBGHOSTTY_WASM_FILES) {
+      cpSync(join(resolvedDir, file), join(stagedPublic, file), { force: true });
+    }
+    return { required: true, staged: true };
+  }
+  if (env.ELANOUS_REQUIRE_LIBGHOSTTY_WASM === '1') {
+    assertValidLibghosttyAssetDir(stagedPublic, `staged public directory (${stagedPublic})`);
+    return { required: true, staged: false };
+  }
+  if (existsSync(join(stagedPublic, 'ghostty-vt.wasm'))) {
+    assertValidLibghosttyAssetDir(stagedPublic, `canonical public directory (${stagedPublic})`);
+    return { required: true, staged: false };
+  }
+  return { required: false, staged: false };
+}
 
 export function validateStaticExport(candidate: string): void {
   const index = join(candidate, 'index.html');
@@ -16,6 +73,16 @@ export function validateStaticExport(candidate: string): void {
   // it is a build failure, not a publishable export (PWA-APP-ROOT-EXPORT-CRASH).
   if (readFileSync(index, 'utf8').includes('__next_error__')) {
     throw new Error(`invalid static export: index.html is the Next.js prerender fallback shell (__next_error__) in ${candidate}`);
+  }
+  const termIndex = join(candidate, 'term', 'index.html');
+  if (!existsSync(termIndex) || !lstatSync(termIndex).isFile()) {
+    throw new Error(`invalid static export: missing regular term/index.html in ${candidate}`);
+  }
+  if (readFileSync(termIndex, 'utf8').includes('__next_error__')) {
+    throw new Error(`invalid static export: term/index.html is the Next.js prerender fallback shell (__next_error__) in ${candidate}`);
+  }
+  if (isLibghosttyWasmRequired(process.env)) {
+    assertValidLibghosttyWasmFile(join(candidate, 'ghostty-vt.wasm'));
   }
 }
 
@@ -230,6 +297,7 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
           segments.at(-1) !== 'out' && !segments.includes('.pwa-generations');
       },
     });
+    const wasmStage = stageLibghosttyWasmAssets(stagedApp);
     cpSync(join(repoRoot, 'src'), join(stagedRepo, 'src'), { recursive: true });
     cpSync(join(repoRoot, 'scripts'), join(stagedRepo, 'scripts'), { recursive: true });
     cpSync(join(repoRoot, 'skills', 'omni-crawl'), join(stagedRepo, 'skills', 'omni-crawl'), { recursive: true });
@@ -260,10 +328,18 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
       }).status ?? 1;
     if (status !== 0) throw new Error(`next build failed (${status})`);
     if (buildCommit && existsSync(join(stagedApp, 'out'))) writePwaBuildMarker(join(stagedApp, 'out'), buildCommit);
+    const publish = () => wasmStage.required
+      ? publishStaticGeneration(join(stagedApp, 'out'), appDir, {
+        validateGeneration: async (generation) => {
+          await validateStaticGeneration(generation);
+          await assertExportedLibghosttyWasm(generation);
+        },
+      })
+      : publishStaticGeneration(join(stagedApp, 'out'), appDir);
     if (!existsSync(join(repoRoot, '.git'))) {
-      await replaceInstalledRealDirOut(appDir, () => publishStaticGeneration(join(stagedApp, 'out'), appDir));
+      await replaceInstalledRealDirOut(appDir, publish);
     } else {
-      await publishStaticGeneration(join(stagedApp, 'out'), appDir);
+      await publish();
     }
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });

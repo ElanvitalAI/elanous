@@ -258,10 +258,22 @@ export interface GateRemoteRunner {
   ssh(host: string, script: string, timeoutMs: number): SshResult;
 }
 
+// Strip inherited Git repository overrides so the explicit repo path decides where commits are checked and pushed.
+export function withoutGitRepositoryOverrides(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clean = { ...env };
+  for (const key of [
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE',
+    'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  ]) delete clean[key];
+  return clean;
+}
+
 export const realGateRemoteRunner: GateRemoteRunner = {
   local(cmd, args, cwd, options) {
+    const env = cmd === 'git' ? withoutGitRepositoryOverrides(options?.env ?? process.env) : options?.env;
     const run = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-      ...(options?.env ? { env: options.env } : {}), ...(options?.timeoutMs ? { timeout: options.timeoutMs, killSignal: 'SIGKILL' as const } : {}) });
+      ...(env ? { env } : {}), ...(options?.timeoutMs ? { timeout: options.timeoutMs, killSignal: 'SIGKILL' as const } : {}) });
     return { rc: run.status, stdout: run.stdout ?? '', stderr: run.stderr ?? '', ...(run.error ? { error: String(run.error) } : {}) };
   },
   ssh(host, script, timeoutMs) {

@@ -4,7 +4,7 @@
 // S (대표 11-30 16:0x): the 11-30 reorganization (OP space = OP·BRD·TC·MK·UX·ADMIN · HND = hands · JUD · SUP) never reached
 // ~/.elanous/federation.yaml (6 lines from 11-26), so a reboot reopened tabs in the old seat-roles home spaces. A: every org
 // change that is not in the declaration is an error here; `eln org` changes and the org-change kit call this lint.
-import type { WorkspaceConfig } from '../els/workspace-config.js';
+import { isDynamicHandId, type WorkspaceConfig } from '../els/workspace-config.js';
 import type { OrgMap } from '../org/org-map.js';
 
 export interface LintInput {
@@ -55,6 +55,10 @@ export function lintFederationDrift(i: LintInput): LintFinding[] {
     if (sp && sp !== i.seatRoles.handsHome) err('hand-outside-pool', `seat ${id} is in space ${sp} — seat-roles.yaml hands.home_workspace is ${i.seatRoles.handsHome}`);
   }
   if (i.seatRoles.handsHome && hand && [...seats].some(s => hand.test(s)) && !i.config.spaces[i.seatRoles.handsHome]) err('hand-pool-space-missing', `seat-roles.yaml hands.home_workspace ${i.seatRoles.handsHome} is not a federation.yaml space`);
+  // FEDERATION-DYNAMIC-HANDS (대표 12-01 22:0x): hand tabs are the guardian's hand pool — a HAND-* under seats: is revived by every up
+  const handGlobs = i.config.dynamic?.hands?.match ?? (i.seatRoles.handPrefix ? [`${i.seatRoles.handPrefix}-*`] : ['HAND-*']);
+  const staticHands = Object.keys(i.config.seats).filter(id => isDynamicHandId(id, handGlobs)).sort();
+  if (staticHands.length) warn('hand-in-static', `seats: ${staticHands.length} hand seat(s) (${staticHands.slice(0, 3).join(' · ')}${staticHands.length > 3 ? ' …' : ''}) are in the static section — move them to dynamic.hands (owner GUARDIAN · source hand-pool)${i.config.dynamic?.hands ? ' · up skips them already' : ' · up reopens them every run'}`);
   for (const { seat, kind } of i.seatRoles.exact) {
     if (known(seat)) continue;
     (kind === 'coordinator' ? err : warn)('seat-roles-undeclared', `seat-roles.yaml seats.${seat} (${kind}) is not in federation.yaml — \`els seat ${seat}\` would guess its space`);

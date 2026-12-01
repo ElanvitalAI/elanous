@@ -263,7 +263,8 @@ describe('회전 판정 — 결정 넷', () => {
     expect(codexAccountThresholdPercent('team', {})).toBe(85);
     expect(codexAccountThresholdPercent('team', { thresholdPercent: 80 })).toBe(80);
     expect(codexAccountThresholdPercent('default', { thresholdPercentByAccount: { default: 50 } })).toBe(50);
-    expect(codexAccountThresholdPercent('default', { thresholdPercentByAccount: { default: 0 } })).toBe(60);
+    expect(codexAccountThresholdPercent('default', { thresholdPercentByAccount: { default: 0 } })).toBe(0);
+    expect(codexAccountThresholdPercent('default', { thresholdPercentByAccount: { default: -1 } })).toBe(60);
     expect(codexAccountThresholdPercent('team', { thresholdPercent: 80, thresholdPercentByAccount: { team: 101 } })).toBe(80);
     expect(codexAccountThresholdPercent('toString', {})).toBe(85);
   });
@@ -272,7 +273,7 @@ describe('회전 판정 — 결정 넷', () => {
     const decision = decideCodexRotation({
       ...base, currentReached: undefined, currentUsedPercent: 60,
       thresholdPercent: 90,
-      thresholdPercentByAccount: { alpha: 70, team: 0 },
+      thresholdPercentByAccount: { alpha: 70, team: -1 },
       candidates: [cand('alpha', undefined, '/h/alpha', 70), cand('team', undefined, '/h/team', 85)],
     });
     expect(decision.reason).toBe('rotated');

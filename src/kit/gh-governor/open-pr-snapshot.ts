@@ -358,6 +358,9 @@ export interface LocalGitRefreshDeps {
   readonly remote?: string;
   readonly mainBranch?: string;
   readonly force?: boolean;
+  /** `prNumbers` is the whole open set (the tick's list): heads of PRs outside it are dropped. Otherwise (a single-PR
+   *  re-read after a land · a reap prefetch) heads of PRs not named in this call are kept as they were. */
+  readonly allOpen?: boolean;
 }
 
 export type LocalGitRefreshResult =
@@ -367,6 +370,15 @@ export type LocalGitRefreshResult =
 const isSha = (s: string): boolean => /^[0-9a-f]{40}$/i.test(s);
 // Source: 5s tolerance matches open-PR snapshot clock-skew guard on line 196.
 const isFutureClock = (ts: number, nowMs: number): boolean => ts > nowMs + 5_000;
+
+/**
+ * LOCAL-GIT-LATEST-REFRESH-DEADLOCK ②: the land tick's start-of-tick refresh — the whole open set, on the policy cadence
+ * (`refresh_interval_sec` · never forced, so a fresh state is a no-op), git fetch only (API 0). Without it a stale state stayed
+ * stale: every prNow failed closed, nothing landed, and only a land refreshed it.
+ */
+export function refreshLocalGitLatestAtTickStart(t: SnapshotTarget, d: Omit<LocalGitRefreshDeps, 'force' | 'allOpen'>): LocalGitRefreshResult {
+  return refreshLocalGitLatest(t, { ...d, allOpen: true });
+}
 
 /**
  * latest-refresh (API 0): fetches origin/main + every open PR head (`+refs/pull/<N>/head:<prRefPrefix>/<N>`) in one git fetch
@@ -437,7 +449,11 @@ export function refreshLocalGitLatest(t: SnapshotTarget, d: LocalGitRefreshDeps)
   const mainSha = mainRev.status === 0 ? mainRev.stdout.trim() : '';
   if (!isSha(mainSha)) return recordFail(`rev-parse ${mainRef} failed: ${mainRev.stderr}`);
 
+  // LOCAL-GIT-LATEST-REFRESH-DEADLOCK ①: a partial refresh (one PR after a land) must not wipe the other PRs' heads —
+  // that turned every later re-read into «pr re-read failed». Only a call that names the whole open set prunes.
+  const named = new Set(uniqPrs.map(String));
   const prHeads: Record<string, string> = {};
+  if (!d.allOpen && prev) for (const [k, v] of Object.entries(prev.prHeads)) if (!named.has(k)) prHeads[k] = v;
   for (const n of uniqPrs) {
     if (missingPrs.includes(n)) continue;
     const rev = git(d.repo, ['rev-parse', '--verify', localPrRef(n, prRefPrefix)], timeoutMs);
@@ -476,6 +492,9 @@ export interface LocalGitQueryDeps {
   readonly now: () => number;
   readonly policy: GhGovernorPolicy;
   readonly git?: LocalGitRunner;
+  readonly remote?: string;
+  /** Attempt one on-demand `git fetch` of `refs/pull/<pr>/head` when the local ref is missing (default true). */
+  readonly onDemandFetch?: boolean;
 }
 
 export type LocalGitPrHeadResult =
@@ -583,7 +602,7 @@ export function detectLocalPrLanded(t: SnapshotTarget, pr: number, d: LocalGitQu
 }
 
 export type LocalLatestPrRead =
-  | { readonly ok: true; readonly source: 'local-git'; readonly landed: boolean; readonly basis?: 'ancestor' | 'squash-grep' | 'tree-contained'; readonly pr: OpenPrRecord | null }
+  | { readonly ok: true; readonly source: 'local-git'; readonly landed: boolean; readonly basis?: 'ancestor' | 'squash-grep' | 'tree-contained'; readonly metadataFallback?: boolean; readonly pr: OpenPrRecord | null }
   | { readonly ok: false; readonly status: 'absent' | 'failed' | 'stale' | 'missing-ref'; readonly reason: string };
 
 /**
@@ -623,7 +642,48 @@ export function readPrFromLocalLatest(
   }
   if (!snapRow) return { ok: true, source: 'local-git', landed: false, pr: null };
 
-  const filesRes = readLocalPrChangedFiles(t, pr, d);
+  let filesRes = readLocalPrChangedFiles(t, pr, d);
+  if (!filesRes.ok && filesRes.status === 'missing-ref') {
+    // SMART-MERGE-RESYNC-UNIFY (TC #261921): local-git-latest is fresh and fresh open-pr-snapshot has this OPEN PR.
+    // Never collapse `missing-ref` to null (which breaks `eln land smart-merge <pr>` and `repair one` `stillOpen()`):
+    // 1) Try one on-demand fetch of `refs/pull/<pr>/head:<ref>`; re-check landing if fetched head differs.
+    if (d.onDemandFetch !== false) {
+      const git = d.git ?? defaultLocalGitRunner;
+      const remote = d.remote ?? 'origin';
+      const ref = localPrRef(pr, fresh.state.prRefPrefix);
+      const timeoutMs = d.policy.localGitLatest.fetchTimeoutSec * 1000;
+      const fetched = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, `+refs/pull/${pr}/head:${ref}`], timeoutMs);
+      if (fetched.status === 0) {
+        filesRes = readLocalPrChangedFiles(t, pr, d);
+        if (filesRes.ok) {
+          const postLanded = detectLocalPrLanded(t, pr, d, { expectedHead: filesRes.head });
+          if (!postLanded.ok) return postLanded;
+          if (postLanded.landed) {
+            return {
+              ok: true,
+              source: 'local-git',
+              landed: true,
+              basis: postLanded.basis,
+              pr: { ...snapRow, headRefOid: filesRes.head, state: 'MERGED' },
+            };
+          }
+        }
+      }
+    }
+    // 2) If still missing-ref, fall back cleanly to fresh snapshot metadata (`headRefOid`/`headRefName`/`state: 'OPEN'`).
+    if (!filesRes.ok && filesRes.status === 'missing-ref') {
+      return {
+        ok: true,
+        source: 'local-git',
+        landed: false,
+        metadataFallback: true,
+        pr: {
+          ...snapRow,
+          state: 'OPEN',
+        },
+      };
+    }
+  }
   if (!filesRes.ok) return filesRes;
   return {
     ok: true,

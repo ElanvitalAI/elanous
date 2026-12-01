@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-CHAT-DUAL-CHANNEL-RECEIPTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 CHAT-DUAL-CHANNEL-RECEIPTS",
+      "reason": "Telegram<->Discord dual-channel failover records per-channel receipts, enforces 1-message=1-thread status reactions, alerts red on dual failure, and delegates to RES on 5m unanswered SLA"
+    }
+  }
+}

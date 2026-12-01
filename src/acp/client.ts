@@ -15,7 +15,9 @@
 // Discord chat keeps its conversation across messages.
 
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs';
+import { homedir as osHomedir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { getSessionCwd } from '../session/working-dir.js';
 import { NESTED_AGENT_ENV_BLOCKLIST } from '../agent/nested-agent-env.js';
@@ -48,6 +50,7 @@ import {
   AcpForkSessionUnsupportedError,
   AcpListSessionsUnsupportedError,
   AcpLoadSessionUnsupportedError,
+  AcpProtocolVersionError,
   AcpResumeSessionUnsupportedError,
   buildClientDeclaration,
   checkProtocolVersion,
@@ -119,7 +122,12 @@ export type AcpUpdateCallback = (update: SessionUpdate) => void;
 
 export const ACP_FRAME_LOG_BODY_LIMIT_BYTES = 8 * 1024;
 
-type AcpFrameDirection = 'outgoing' | 'incoming';
+export type AcpFrameDirection = 'outgoing' | 'incoming';
+
+/** Raw-frame tap (HAND-ADAPTER-ACP): every complete NDJSON frame on the
+ *  shared connection, parsed (`undefined` when the line is not JSON). Read-only
+ *  — the bytes still reach the SDK unchanged; a tap error never breaks transport. */
+export type AcpFrameTap = (direction: AcpFrameDirection, frame: unknown) => void;
 
 function truncateAcpFrameBody(body: string): { body: string; bodyTruncated: boolean } {
   const bytes = Buffer.from(body, 'utf8');
@@ -133,10 +141,18 @@ function truncateAcpFrameBody(body: string): { body: string; bodyTruncated: bool
   };
 }
 
-function observeAcpFrame(direction: AcpFrameDirection, frame: Uint8Array): void {
+function tapFrame(tap: AcpFrameTap | undefined, direction: AcpFrameDirection, parsed: unknown): void {
+  if (!tap) return;
+  try { tap(direction, parsed); } catch { /* a tap never interrupts ACP transport */ }
+}
+
+function observeAcpFrame(direction: AcpFrameDirection, frame: Uint8Array, tap?: AcpFrameTap): void {
+  let decoded: unknown;
   try {
     const rawBody = new TextDecoder().decode(frame);
     const parsed = JSON.parse(rawBody) as { id?: unknown; method?: unknown };
+    decoded = parsed;
+    tapFrame(tap, direction, parsed);
     const method = typeof parsed.method === 'string' ? parsed.method : null;
     // Authentication notifications may contain an email: never log their raw frame.
     if (direction === 'incoming' && method === '_auth/status_update') return;
@@ -151,6 +167,7 @@ function observeAcpFrame(direction: AcpFrameDirection, frame: Uint8Array): void 
       parseFailed: false,
     });
   } catch {
+    if (decoded === undefined && frame.byteLength > 0) tapFrame(tap, direction, undefined);
     try {
       const truncated = truncateAcpFrameBody(redactSecretText(new TextDecoder().decode(frame)));
       debug.log('acp.client', 'frame', {
@@ -168,7 +185,7 @@ function observeAcpFrame(direction: AcpFrameDirection, frame: Uint8Array): void 
   }
 }
 
-function createAcpFrameObserver(direction: AcpFrameDirection): (chunk: Uint8Array) => void {
+function createAcpFrameObserver(direction: AcpFrameDirection, tap?: AcpFrameTap): (chunk: Uint8Array) => void {
   let pending = new Uint8Array(0);
   return (chunk: Uint8Array): void => {
     try {
@@ -179,7 +196,7 @@ function createAcpFrameObserver(direction: AcpFrameDirection): (chunk: Uint8Arra
       for (let index = 0; index < combined.byteLength; index += 1) {
         if (combined[index] === 0x0a) {
           const frameEnd = index > frameStart && combined[index - 1] === 0x0d ? index - 1 : index;
-          observeAcpFrame(direction, combined.subarray(frameStart, frameEnd));
+          observeAcpFrame(direction, combined.subarray(frameStart, frameEnd), tap);
           frameStart = index + 1;
         }
       }
@@ -195,9 +212,10 @@ function createAcpFrameObserver(direction: AcpFrameDirection): (chunk: Uint8Arra
 export function createObservedAcpStreams(
   writable: WritableStream<Uint8Array>,
   readable: ReadableStream<Uint8Array>,
+  tap?: AcpFrameTap,
 ): { writable: WritableStream<Uint8Array>; readable: ReadableStream<Uint8Array> } {
-  const observeOutgoing = createAcpFrameObserver('outgoing');
-  const observeIncoming = createAcpFrameObserver('incoming');
+  const observeOutgoing = createAcpFrameObserver('outgoing', tap);
+  const observeIncoming = createAcpFrameObserver('incoming', tap);
   const writer = writable.getWriter();
   return {
     writable: new WritableStream<Uint8Array>({
@@ -405,6 +423,12 @@ export interface AcpAgentOpts {
    *  request_permission call fall back to the permission approver
    *  (i.e. degrade gracefully as yes/no). */
   questionApprover?: AcpQuestionApprover;
+  /** Protocol versions this caller can speak (HAND-ADAPTER-ACP). The highest
+   *  is offered at initialize; the peer's answer must be one of them. Omitted
+   *  = the SDK version only, with the strict mismatch check. */
+  protocolVersions?: readonly number[];
+  /** Read-only raw-frame tap (see AcpFrameTap). */
+  onFrame?: AcpFrameTap;
 }
 
 function isUnsupportedSteerMethodError(error: unknown): boolean {
@@ -429,6 +453,7 @@ export class AcpAgent {
   private readonly cwd: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly spawnChild: typeof spawn;
+  private readonly hasCustomSpawnChild: boolean;
   private readonly billingEnvScrub: AcpBillingEnvScrubObservation;
   private readonly log: (msg: string) => void;
   private readonly onCapabilities: ((capabilities: ElanousCapabilities) => void) | undefined;
@@ -448,6 +473,9 @@ export class AcpAgent {
    *  AgentCapabilities blob through every layer. */
   private peerCapabilities: ElanousCapabilities | null = null;
   private authMethods: string[] = [];
+  private readonly protocolVersions: readonly number[] | undefined;
+  private readonly onFrame: AcpFrameTap | undefined;
+  private negotiated: number | null = null;
 
   constructor(opts: AcpAgentOpts) {
     this.spec = opts.backendSpec ?? getAcpBackend(opts.backendId);
@@ -471,11 +499,19 @@ export class AcpAgent {
     }
     this.billingEnvScrub = scrubAcpBillingEnv(this.spec, cleanEnv);
     this.env = cleanEnv;
+    this.hasCustomSpawnChild = Boolean(opts.spawnChild);
     this.spawnChild = opts.spawnChild ?? spawn;
     this.log = opts.log ?? ((m) => console.error(`[acp:${this.spec.id}] ${m}`));
     this.onCapabilities = opts.onCapabilities;
     this.permissionApprover = opts.permissionApprover ?? null;
     this.questionApprover = opts.questionApprover ?? null;
+    this.protocolVersions = opts.protocolVersions && opts.protocolVersions.length > 0 ? [...opts.protocolVersions] : undefined;
+    this.onFrame = opts.onFrame;
+  }
+
+  /** Protocol version agreed at initialize (null before start()). */
+  get negotiatedProtocolVersion(): number | null {
+    return this.negotiated;
   }
 
   setPermissionApprover(approver?: AcpPermissionApprover): void {
@@ -510,6 +546,10 @@ export class AcpAgent {
     if (this.cwd && !existsSync(this.cwd)) {
       debug.log('acp.client', 'spawn', { ...spawnEvent, success: false });
       throw new Error(`acp spawn: cwd does not exist: ${this.cwd}`);
+    }
+    if (!resolvedBin.ok && !this.hasCustomSpawnChild) {
+      debug.log('acp.client', 'spawn', { ...spawnEvent, success: false, blocked: resolvedBin.status });
+      throw new Error(`ACP_BIN_BLOCKED(${resolvedBin.status}): ${resolvedBin.detail ?? resolvedBin.path}`);
     }
 
     if (this.spec.id === 'claude') {
@@ -602,7 +642,7 @@ export class AcpAgent {
     // through `unknown` is the correct TS escape hatch.
     const nodeWritable = Writable.toWeb(child.stdin) as unknown as WritableStream<Uint8Array>;
     const nodeReadable = Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>;
-    const { writable, readable } = createObservedAcpStreams(nodeWritable, nodeReadable);
+    const { writable, readable } = createObservedAcpStreams(nodeWritable, nodeReadable, this.onFrame);
     const stream = ndJsonStream(writable, readable);
 
     this.connection = new ClientSideConnection(
@@ -619,22 +659,34 @@ export class AcpAgent {
     // package while retaining a safe startup path outside npm metadata.
     const clientInfo = readClientInfo();
     this.log(`initializing — clientInfo name=${clientInfo.name} version=${clientInfo.version}`);
+    const clientCapabilities = this.spec.id === 'claude'
+      ? { ...buildClientDeclaration(), auth: { terminal: true } }
+      : buildClientDeclaration();
+    const offered = this.protocolVersions ? Math.max(...this.protocolVersions) : PROTOCOL_VERSION;
+    // ACP v2 (draft · SDK `experimental/v2`) renames clientInfo/clientCapabilities
+    // to info/capabilities. Offering v2 sends both spellings: a v1 peer ignores
+    // the unknown keys and answers 1 (negotiation falls back), a v2 peer reads its own.
     const response = await this.connection.initialize({
-      protocolVersion: PROTOCOL_VERSION,
+      protocolVersion: offered,
       clientInfo,
-      clientCapabilities: this.spec.id === 'claude'
-        ? { ...buildClientDeclaration(), auth: { terminal: true } }
-        : buildClientDeclaration(),
-    });
+      clientCapabilities,
+      ...(offered >= 2 ? { info: clientInfo, capabilities: clientCapabilities } : {}),
+    } as Parameters<ClientSideConnection['initialize']>[0]);
     // H2 #4 — fail loudly on protocol-version mismatch instead of
     // silently proceeding. Message points at the upgrade path.
-    const versionErr = checkProtocolVersion(PROTOCOL_VERSION, response.protocolVersion);
+    const versionErr = this.protocolVersions
+      ? (this.protocolVersions.includes(response.protocolVersion) ? null : new AcpProtocolVersionError(offered, response.protocolVersion))
+      : checkProtocolVersion(PROTOCOL_VERSION, response.protocolVersion);
     if (versionErr) throw versionErr;
+    this.negotiated = response.protocolVersion;
     this.authMethods = this.spec.id === 'claude'
       ? (response.authMethods?.map(({ id }) => id) ?? [])
         .filter((id) => id === 'claude-login' || id === 'claude-ai-login')
       : [];
-    this.recordCapabilities(response.agentCapabilities, response.protocolVersion);
+    this.recordCapabilities(
+      response.agentCapabilities ?? (response as typeof response & { capabilities?: typeof response.agentCapabilities }).capabilities,
+      response.protocolVersion,
+    );
     this.initialized = true;
   }
 
@@ -981,6 +1033,7 @@ export class AcpAgent {
     this.connection = null;
     this.initialized = false;
     this.authMethods = [];
+    this.negotiated = null;
     this.pendingBySession.clear();
   }
 
@@ -1084,45 +1137,203 @@ export class AcpAgent {
     };
   }
 
-  private resolveBinPath(): { path: string; reason: 'configured' | 'configured-missing' | 'default' } {
-    const configuredPath = getUserConfig().acp.binaryPaths?.[this.spec.id];
-    if (configuredPath) {
+  private resolveBinPath(): AcpBinResolution {
+    return resolveAcpBinPath(this.spec, { cwd: this.cwd, env: this.env });
+  }
+}
+
+export type AcpBinResolveStatus =
+  | 'configured'
+  | 'installed-node-modules'
+  | 'extra-candidate'
+  | 'path'
+  | 'configured-missing'
+  | 'configured-not-executable'
+  | 'binary-missing'
+  | 'binary-not-executable';
+
+export interface AcpBinResolution {
+  readonly ok: boolean;
+  readonly path: string;
+  readonly status: AcpBinResolveStatus;
+  /** Compatibility reason for existing spawn log consumers. */
+  readonly reason: 'configured' | 'configured-missing' | 'default';
+  readonly detail?: string;
+  readonly nonExecutableCandidates?: readonly string[];
+}
+
+export interface ResolveAcpBinPathOpts {
+  /** Override configured binary path (`null` bypasses user config for isolated tests). */
+  readonly configuredPath?: string | null;
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Explicit package/workspace roots whose `node_modules/.bin/<command>` are searched. */
+  readonly installRoots?: readonly string[];
+  readonly homedir?: string;
+  readonly checkExecutable?: (path: string) => 'executable' | 'not-executable' | 'missing';
+}
+
+function defaultCheckExecutable(candidate: string): 'executable' | 'not-executable' | 'missing' {
+  try {
+    const st = statSync(candidate);
+    if (!st.isFile()) return 'not-executable';
+  } catch {
+    return 'missing';
+  }
+  try {
+    accessSync(candidate, fsConstants.X_OK);
+    return 'executable';
+  } catch {
+    return 'not-executable';
+  }
+}
+
+function collectNodeModulesBinCandidates(roots: readonly string[], command: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const maxAscend = 6; // not-policy: directory ancestor walk safety bound · 출처: src/acp/client.ts resolveBinPath
+  for (const rawRoot of roots) {
+    if (!rawRoot) continue;
+    let cur = resolve(rawRoot);
+    for (let depth = 0; depth < maxAscend; depth += 1) {
+      const candidate = join(cur, 'node_modules', '.bin', command);
+      if (!seen.has(candidate)) {
+        seen.add(candidate);
+        out.push(candidate);
+      }
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  return out;
+}
+
+/**
+ * ACP-BIN-RESOLVE: resolve an ACP backend binary cleanly with executable verification:
+ *   1. Explicit configured binary path (`acp.binaryPaths[id]`)
+ *   2. Direct path if `spec.command` contains a path separator
+ *   3. Installed `node_modules/.bin/<command>` (cwd, process.cwd, installed package root)
+ *   4. `spec.extraBinCandidates` (with `~/` expansion)
+ *   5. `PATH` directories
+ * Distinguishes `binary-missing` vs `binary-not-executable` (and `configured-missing` vs
+ * `configured-not-executable`) so callers can fail closed or fall back to an approved reviewer.
+ */
+export function resolveAcpBinPath(
+  spec: Pick<AcpBackendSpec, 'id' | 'command' | 'extraBinCandidates'>,
+  opts: ResolveAcpBinPathOpts = {},
+): AcpBinResolution {
+  const check = opts.checkExecutable ?? defaultCheckExecutable;
+  const configuredPath = opts.configuredPath !== undefined
+    ? (opts.configuredPath ?? undefined)
+    : getUserConfig().acp.binaryPaths?.[spec.id];
+
+  if (configuredPath) {
+    const state = check(configuredPath);
+    if (state === 'executable') {
+      return { ok: true, path: configuredPath, status: 'configured', reason: 'configured' };
+    }
+    if (state === 'not-executable') {
       return {
+        ok: false,
         path: configuredPath,
-        reason: existsSync(configuredPath) ? 'configured' : 'configured-missing',
+        status: 'configured-not-executable',
+        reason: 'configured-missing',
+        detail: `configured ACP binary is not executable: ${configuredPath}`,
+        nonExecutableCandidates: [configuredPath],
       };
     }
-
-    // node_modules/.bin/<command> is what npm/bun symlinks. Resolve
-    // from process.cwd() upward to handle monorepo layouts.
-    const candidates = [
-      `${process.cwd()}/node_modules/.bin/${this.spec.command}`,
-      // Fallback: search up to repo root by looking for our own
-      // package's node_modules. Not exhaustive but covers the
-      // typical install layouts (root + workspaces).
-      `${import.meta.dir}/../../node_modules/.bin/${this.spec.command}`,
-      // Extra spec-provided candidates (e.g. grok's `~/.grok/bin/grok`
-      // from xAI install.sh · outside node_modules layout). Expand
-      // leading `~` to homedir.
-      ...(this.spec.extraBinCandidates ?? []).map((p) =>
-        p.startsWith('~/')
-          ? `${require('node:os').homedir()}/${p.slice(2)}`
-          : p,
-      ),
-    ];
-    for (const p of candidates) {
-      try {
-        // Bun has Bun.file().exists(), Node has fs.existsSync — both
-        // are sync and fast. Use require('node:fs').existsSync for
-        // portability.
-        const fs = require('node:fs') as typeof import('node:fs');
-        if (fs.existsSync(p)) return { path: p, reason: 'default' };
-      } catch { /* keep searching */ }
-    }
-    // Last resort: rely on PATH. Lets the user globally install the
-    // backend (`bun add -g @agentclientprotocol/claude-agent-acp`).
-    return { path: this.spec.command, reason: 'default' };
+    return {
+      ok: false,
+      path: configuredPath,
+      status: 'configured-missing',
+      reason: 'configured-missing',
+      detail: `configured ACP binary not found: ${configuredPath}`,
+    };
   }
+
+  // Direct absolute or relative command path (e.g. `/bin/sleep` or `./bin/fake-acp`).
+  if (isAbsolute(spec.command) || spec.command.includes('/') || spec.command.includes('\\')) {
+    const direct = isAbsolute(spec.command) ? spec.command : resolve(opts.cwd ?? process.cwd(), spec.command);
+    const state = check(direct);
+    if (state === 'executable') {
+      return { ok: true, path: direct, status: 'configured', reason: 'default' };
+    }
+    if (state === 'not-executable') {
+      return {
+        ok: false,
+        path: direct,
+        status: 'binary-not-executable',
+        reason: 'default',
+        detail: `ACP binary is not executable: ${direct}`,
+        nonExecutableCandidates: [direct],
+      };
+    }
+    return {
+      ok: false,
+      path: direct,
+      status: 'binary-missing',
+      reason: 'default',
+      detail: `ACP binary not found: ${direct}`,
+    };
+  }
+
+  const nonExecutable: string[] = [];
+  const defaultRoots = [
+    ...(opts.cwd ? [opts.cwd] : []),
+    process.cwd(),
+    resolve(import.meta.dir, '../..'),
+  ];
+  const nodeModulesCandidates = opts.installRoots !== undefined
+    ? opts.installRoots.map(r => join(resolve(r), 'node_modules', '.bin', spec.command))
+    : collectNodeModulesBinCandidates(defaultRoots, spec.command);
+
+  for (const candidate of nodeModulesCandidates) {
+    const state = check(candidate);
+    if (state === 'executable') {
+      return { ok: true, path: candidate, status: 'installed-node-modules', reason: 'default' };
+    }
+    if (state === 'not-executable') nonExecutable.push(candidate);
+  }
+
+  const home = opts.homedir ?? osHomedir();
+  for (const raw of spec.extraBinCandidates ?? []) {
+    const candidate = raw.startsWith('~/') ? join(home, raw.slice(2)) : raw;
+    const state = check(candidate);
+    if (state === 'executable') {
+      return { ok: true, path: candidate, status: 'extra-candidate', reason: 'default' };
+    }
+    if (state === 'not-executable') nonExecutable.push(candidate);
+  }
+
+  const pathEnv = opts.env?.PATH ?? process.env.PATH ?? '';
+  for (const dir of pathEnv.split(delimiter).filter(Boolean)) {
+    const candidate = join(dir, spec.command);
+    const state = check(candidate);
+    if (state === 'executable') {
+      return { ok: true, path: candidate, status: 'path', reason: 'default' };
+    }
+    if (state === 'not-executable') nonExecutable.push(candidate);
+  }
+
+  if (nonExecutable.length > 0) {
+    return {
+      ok: false,
+      path: spec.command,
+      status: 'binary-not-executable',
+      reason: 'default',
+      detail: `ACP binary "${spec.command}" found but not executable (${nonExecutable.join(', ')})`,
+      nonExecutableCandidates: nonExecutable,
+    };
+  }
+
+  return {
+    ok: false,
+    path: spec.command,
+    status: 'binary-missing',
+    reason: 'default',
+    detail: `ACP binary "${spec.command}" not found in installed node_modules/.bin or PATH`,
+  };
 }
 
 export function chooseAcpPermissionOption(options: PermissionOption[], approved: boolean): string | null {

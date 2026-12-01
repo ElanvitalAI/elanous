@@ -125,7 +125,7 @@ import { WorkerRegistryStore } from './worker-registry/store.js';
 import { createNexusScrapsRouteOptions } from './api/scraps-web-digest.js';
 import { trustedTlsEdgeFromEnv } from './api/tls-edge.js';
 import { createGeneratedAppPublisher, createGeneratedAppPublishRoute, withGeneratedAppsPrivateIngress, type GeneratedAppPublisher } from './apps/generated-app-publish.js';
-import { createDynamicAppPublisher, createDynamicAppPublishRoute, createDynamicAppDeployHook, useVerifiedMemberIssuer, verifiedDynamicOwner, type DynamicAppPublisher } from './apps/dynamic-app-publish.js';
+import { createDynamicAppArtifactApprover, createDynamicAppPublisher, createDynamicAppPublishRoute, createDynamicAppDeployHook, useVerifiedMemberIssuer, verifiedDynamicOwner, type DynamicAppPublisher } from './apps/dynamic-app-publish.js';
 import { createAppDeploymentApprovalProvider } from './apps/app-deployment-approval-intent.js';
 import { createAppBuildLocalIssuerBridge } from './apps/app-build-local-bridge.js';
 import { createAppBuildRunAuthority, createAppDeploymentGrantProvider,
@@ -2856,6 +2856,16 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
             .then(({ sweepTriggerClock }) => sweepTriggerClock({ stateRoot: effectiveInstanceRoot(), schedules: listScheduleRows(bridgeScheduleDb), spawn: defaultSpawnJob }))
             .then((r) => { if (r.status !== 'ok' && r.status !== 'not-installed') console.log(`[nexus] trigger-clock ${r.status}: ${r.line}`); })
             .catch(() => { /* best-effort */ });
+          // HOST-SCHEDULE-INTERNAL — the daemon IS the registry tick's beat (graphs/policies/trigger-clock.yaml `pulse:` · 60 s);
+          // the crontab line only ticks when this beat went quiet (`--if-stale`). Hosts without the tick entry are skipped.
+          if (process.env.NODE_ENV !== 'test') {
+            try {
+              const { startTriggerPulse } = await import('../loops/trigger-pulse.js');
+              startTriggerPulse({ stateRoot: effectiveInstanceRoot, schedules: () => listScheduleRows(bridgeScheduleDb), spawn: defaultSpawnJob, log: (line) => console.log(line) });
+            } catch (err) {
+              console.warn(`[nexus] trigger-pulse wiring failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }
           // 주기 sweep(데몬 wake-from-sleep 복구) — 5분마다.
           const cuTimer = setInterval(() => { void runCatchUp(); if (process.env.NODE_ENV !== 'test') void runTriggerClock(); }, 5 * 60_000);
           if (typeof (cuTimer as { unref?: () => void }).unref === 'function') {
@@ -3414,6 +3424,9 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       testApprovalExpiresAt: process.env.ELANOUS_APPROVED_TEST_APP_UNTIL,
     });
     for (const path of [dynamicSourceRoot, dynamicSealRoot, dynamicRuntimeRoot]) mkdirSync(path, { recursive: true, mode: 0o700 });
+    const dynamicDeploymentApprovals = createAppDeploymentApprovalProvider({
+      getSession: () => readTuiMemberSession(tuiMemberSessionPath(getElanousConfigDir(), process.env.ELANOUS_MEMBER_SESSION_FILE)),
+    });
     dynamicAppPublisher = createDynamicAppPublisher({
       sourceRoot: dynamicSourceRoot, sealRoot: dynamicSealRoot, runtimeRoot: dynamicRuntimeRoot, appHost,
       relayRoutes: {
@@ -3436,13 +3449,13 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         root: joinPath(getElanousConfigDir(), 'app-build', 'deployment-grants'),
         getSession: () => readTuiMemberSession(tuiMemberSessionPath(getElanousConfigDir(), process.env.ELANOUS_MEMBER_SESSION_FILE)),
       }),
-      deploymentApprovals: createAppDeploymentApprovalProvider({
-        getSession: () => readTuiMemberSession(tuiMemberSessionPath(getElanousConfigDir(), process.env.ELANOUS_MEMBER_SESSION_FILE)),
-      }),
+      deploymentApprovals: dynamicDeploymentApprovals,
       relayKeyId: () => readRelayMemberKeyId(getElanousConfigDir()),
-      approveArtifact: (_owner, _runId, _appSlug, digest) =>
-        !!process.env.ELANOUS_APPROVED_TEST_APP_ARTIFACT_SHA256
-        && process.env.ELANOUS_APPROVED_TEST_APP_ARTIFACT_SHA256 === digest,
+      approveArtifact: createDynamicAppArtifactApprover({
+        verifiedMemberIssuer,
+        hasDeploymentApprovals: Boolean(dynamicDeploymentApprovals),
+        testApprovedArtifactSha256: process.env.ELANOUS_APPROVED_TEST_APP_ARTIFACT_SHA256,
+      }),
     });
     const localAppBuildIssuerBridge = createAppBuildLocalIssuerBridge({
       sourceHead: dynamicIssuerSourceHead,

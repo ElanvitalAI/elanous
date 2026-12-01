@@ -12,6 +12,8 @@ import { loadDeclaredSeatRoles, loadFederationLadder } from '../../msg/hand-rais
 import { listChecklist } from '../../release-loop/checklist.js';
 import { liveWorkingVersion, type WorkingVersion } from '../../release-loop/working-version.js';
 import type { CellLanes, WaitFacts } from '../../steward/space/cell-wait.js';
+import type { ParkFacts, ParkPr } from './autopark.js';
+import { localParkHeads, readLocalOpenPrs } from './autopark-live.js';
 import { liveCellLanes, liveGhTargetDeps, liveSources, parsePanes, parsePrs, resolveGhTarget } from '../../steward/space/sources.js';
 import type { BoardCell } from '../../steward/space/work-next.js';
 import { liveBlockView } from './block-view.js';
@@ -38,6 +40,8 @@ export interface WorkNextContext {
   /** Every open PR; throws when the source is unavailable. */
   readonly openPrs: () => import('../../steward/space/model.js').PrView[];
   readonly waitFacts: () => WaitFacts | null;
+  /** WIP-GUARD-AUTOPARK — local-only park facts (receipts · verdicts · the open-PR snapshot FILE · local PR refs · no gh). */
+  readonly parkFacts: () => ParkFacts | null;
   readonly cells: (version: string) => readonly BoardCell[];
   readonly lanes: (version: string) => CellLanes | undefined;
   readonly blocks: (version: string) => ReturnType<typeof liveBlockView>;
@@ -85,6 +89,20 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
     } catch { facts = null; }
     return facts;
   };
+  // WIP-GUARD-AUTOPARK — the same receipts ⊕ verdicts, the open-PR snapshot as a FILE (never a gh refresh) and the local PR
+  // refs. Unreadable → null: nothing is parked by evidence (the pre-fix behaviour), never a wrong park.
+  let park: ParkFacts | null | undefined;
+  const parkFacts = (): ParkFacts | null => {
+    if (park !== undefined) return park;
+    try {
+      const sources = liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS });
+      const target = resolveGhTarget(undefined, liveGhTargetDeps());
+      const prs: ReadonlyMap<number, ParkPr> = readLocalOpenPrs(effectiveInstanceRoot(), target);
+      const heads = localParkHeads(effectiveInstanceRoot(), target);
+      park = { receipts: sources.receipts(), verdicts: sources.verdicts(), prOf: (n) => prs.get(n), localHeadOf: (n) => heads().get(n) };
+    } catch { park = null; }
+    return park;
+  };
   // Per board, read once (claims re-read nothing: swapOwnerIf checks the owner it ranked on).
   const items = new Map<string, readonly BoardCell[]>();
   const cells = (v: string): readonly BoardCell[] => { let c = items.get(v); if (!c) { c = listChecklist(v).items as readonly BoardCell[]; items.set(v, c); } return c; };
@@ -115,7 +133,7 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
   let roster: { v: ReturnType<typeof readRoster> } | undefined;
   let working: WorkingVersion | undefined;
   return {
-    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, cells, lanes, blocks, knownSeats,
+    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, parkFacts, cells, lanes, blocks, knownSeats,
     priority: () => (priority ??= cli().readPriorityOrder(effectiveInstanceRoot())),
     roster: () => (roster ??= { v: readRoster(effectiveInstanceRoot()) }).v,
     working: () => (working ??= liveWorkingVersion()),
@@ -163,4 +181,22 @@ export function liveSeatHasWork(now: number = Date.now()): (seat: string) => boo
       return liveWorkNext(seat, { ctx, peek: true }).code !== 3;
     } catch { return true; }
   };
+}
+
+/**
+ * WORK-NEXT-ALL-ACTIVE-VERSIONS (0.4.3 P0 · 12-01) — the board a named cell lives on, for a door that takes a cell id without
+ * `--version` (`eln work block`): the first walked board (working board, then the scheduled boards in release order) that
+ * carries it; none = the working board (the door then answers «no cell … in <working>»). 12-01: `work next` continued a 0.4.3
+ * WIP cell, and `work block <that cell>` looked only at 0.4.2 → exit 5 «no cell» → the hand sat on it.
+ */
+export function boardCarrying(cellId: string, versions: readonly string[], cellsOf: (version: string) => readonly { readonly id: string }[]): string {
+  const id = cellId.trim();
+  return versions.find((v) => { try { return cellsOf(v).some((c) => c.id === id); } catch { return false; } }) ?? versions[0]!;
+}
+
+/** Live {@link boardCarrying} over the same boards `eln work next` walks. */
+export function liveBoardCarrying(cellId: string): string {
+  const working = liveWorkingVersion().version;
+  const versions = pullBoards(working, liveScheduledVersions(), livePullPolicy().policy.fallthroughBoards);
+  return boardCarrying(cellId, versions, (v) => listChecklist(v).items as readonly BoardCell[]);
 }

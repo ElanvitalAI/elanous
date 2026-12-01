@@ -4,7 +4,7 @@
 // go through writeUserConfigPatch (which round-trips: load → patch → write).
 // File is created lazily on first write — boot tolerates missing file.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   USER_CONFIG_VERSION,
@@ -12,6 +12,7 @@ import {
 } from './types.js';
 import { userConfigPath } from './paths.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
+import { guardConfigWrite } from '../../kit/config-overwrite-guard/index.js';
 
 function defaultUserConfig(): UserConfig {
   return { version: USER_CONFIG_VERSION, global: {}, tabs: {} };
@@ -44,7 +45,16 @@ export function readUserConfig(): UserConfig {
 export function writeUserConfig(cfg: UserConfig): void {
   const path = userConfigPath();
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  const text = JSON.stringify(cfg, null, 2);
+  // OPS-CONFIG-OVERWRITE-GUARD — readUserConfig falls back to `{version, global, tabs}` on a version mismatch or a
+  // parse error; writing that back would wipe llm/onboarding. The guard refuses it on the ops config.
+  guardConfigWrite(path, text, { what: 'write the NEXUS user config' });
+  // Atomic (tmp → rename): an in-place write let a concurrent reader see a truncated file, parse-fail to defaults,
+  // and save those defaults back — the shape of the 253-byte wipe.
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, text, { mode: 0o600 });
+  renameSync(tmp, path);
+  try { chmodSync(path, 0o600); } catch { /* best-effort */ }
 }
 
 /** Convenience: load → mutate → save in a single operation. Returns

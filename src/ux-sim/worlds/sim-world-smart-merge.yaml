@@ -3,6 +3,7 @@
 schema: 1
 world: smart-merge
 scenarios:
+  - { id: SM-BEACON-RELEVANCE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-STALE-PR-REAP, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-STACK-4DEEP, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-STACK-MANUAL-MERGE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
@@ -38,4 +39,8 @@ scenarios:
   - { id: SM-GH-SHIM-100-VIEWS, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-LATEST-LOCAL-GIT-SOURCE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-LATEST-LOCAL-GIT-FAIL-STALE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: SM-LATEST-LOCAL-GIT-REFRESH-DEADLOCK, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
   - { id: SM-GH-GLOBAL-GRAPHQL-CAP, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: LBT-FOUR-READY, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: LBT-BISECT, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }
+  - { id: LBT-EXCLUDE, module: src/ux-sim/sim-world/smart-merge/scenarios.ts }

@@ -33,6 +33,7 @@ import { buildGpt6CoordinatorAddendum, buildGpt6FamilyAddendum } from './gpt6-fa
 import type { SeatRole } from '../seat/seat-role.js';
 import { buildGeminiFamilyAddendum } from './gemini-family-addendum.js';
 import { buildAnthropicFamilyAddendum } from './anthropic-family-addendum.js';
+import { handWorkRootPreamble } from '../instance/work-root.js';
 import { buildGrokFamilyAddendum } from './grok-family-addendum.js';
 import { buildSessionGuidanceAddendum } from './session-guidance.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
@@ -1332,7 +1333,10 @@ export function buildUniversalPreamble(ctx: UniversalPreambleContext): LLMMessag
     ...message,
     content: `${String(message.content)}\n\n${environment}`,
   })));
-  if (ctx.seatRole || leader) out.push({ role: 'system', content: SEAT_OPERATING_CONTRACT });
+  if (ctx.seatRole || leader) {
+    const workRootLine = ctx.seatRole === 'hand' ? `\n\n${handWorkRootPreamble(ctx.cwd)}` : '';
+    out.push({ role: 'system', content: `${SEAT_OPERATING_CONTRACT}${workRootLine}` });
+  }
   // Family-specific behavioral addendums. Append after the anchor +
   // lifecycle so the model sees project context first, then the generic
   // pipeline shape, then per-family discipline.

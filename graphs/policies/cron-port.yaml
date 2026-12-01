@@ -1,0 +1,62 @@
+# SCHEDULER-CRON-PORT-ALL — policy SSOT for inventorying and porting legacy crons
+# (eln schedule jobs · crontab lines · loop crons · session crons) to condition-trigger graphs.
+# CORE D20/D21: keep only the 7 allowed wallclock classes; port the rest to time+event/fact triggers
+# and retire the legacy execution path with a verifiable D25 removal receipt (rc=0).
+version: 1
+defaults:
+  owner: OP
+  supervisor: guardian
+  cooldown_min: 10
+  max_wait_min: 60
+  goal_deadline_min: 15
+  max_attempts: 2
+  backoff_sec: [60]
+  cutover_after: 0
+template:
+  entry_node: run
+  done_node: done
+  failed_node: failed
+  recipe: 'cmd:cron-port-run'
+wallclock_keep_classes:
+  - id: trigger-tick
+    description: Single registry tick entry point (CORE D20)
+    tokens: ['elanous-loop=graph-trigger-tick', 'loop trigger tick']
+  - id: guardian-deadman
+    description: Outside deadman driver for guardian (CORE D20/D21)
+    tokens: ['guardian deadman', 'guardian-deadman']
+  - id: hq-heartbeat
+    description: HQ host heartbeat cadence (CORE D20/D21)
+    tokens: ['hq-heartbeat', 'hq heartbeat']
+  - id: release-window
+    description: Release cut/publish/rehearsal wallclock constraints (CORE D21)
+    tokens: ['release-cut', 'release-publish', 'release-rehearsal']
+  - id: backup
+    description: Scheduled durability backups (CORE D21)
+    tokens: ['backup', 'snapshot']
+  - id: human-cadence
+    description: Daily/weekly human-facing digests and reports (CORE D21)
+    tokens: ['daily-retro', 'weekly-report', 'morning-brief']
+  - id: market-hours
+    description: Exchange open/close wallclock schedules (CORE D21)
+    tokens: ['market-open', 'market-close', 'krx-open', 'us-close']
+bundles:
+  schedule-job:
+    default_owner: OP
+    default_supervisor: guardian
+    default_cooldown_min: 10
+    default_max_wait_min: 60
+  crontab-line:
+    default_owner: OP
+    default_supervisor: guardian
+    default_cooldown_min: 10
+    default_max_wait_min: 60
+  loop-cron:
+    default_owner: TC
+    default_supervisor: guardian
+    default_cooldown_min: 5
+    default_max_wait_min: 30
+  session-cron:
+    default_owner: OP
+    default_supervisor: guardian
+    default_cooldown_min: 5
+    default_max_wait_min: 30

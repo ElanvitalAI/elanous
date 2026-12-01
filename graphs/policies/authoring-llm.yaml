@@ -1,0 +1,7 @@
+# ALIAS — LLM-ROUTING-POLICY-PACK (대표 12-01 08:0x «이 모든 정책이 yaml 로 정리되나요?» → «구현»). This file moved, unchanged, to
+# graphs/policies/llm/uses.yaml uses.author.
+# Kept for ONE release as a read-compatible alias: every reader resolves `alias_of` to the pack view
+# (src/kit/resource-facts/llm-pack.ts readPolicyDoc). Edit the pack, never this file. Delete cell: LLM-POLICY-ALIAS-DELETE (0.4.2).
+version: 1
+alias_of: llm/uses.yaml
+view: authoring

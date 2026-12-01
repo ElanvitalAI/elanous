@@ -46,7 +46,7 @@ EVIDENCE_DIR="$DEFAULT_EVIDENCE_DIR"
 HISTORY_DIR="${ELANOUS_HISTORY_DIR:-}"
 
 usage() {
-  echo "Usage: $0 --phase <boot|flood|briefs|check|capture|teardown> [--dry-run] [--port N(31500-31599)] [--state-dir D] [--evidence-dir D]"
+  echo "Usage: $0 --phase <boot|flood|briefs|ta-worker|check|capture|teardown> [--dry-run] [--port N(31500-31599)] [--state-dir D] [--evidence-dir D]"
   echo "  flood 실발송은 격리 검증 전 HOLD; dry-run 계획에는 ELANOUS_HISTORY_DIR=<시험 우주 상태루트>/history 필수."
 }
 
@@ -65,7 +65,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$PHASE" ] || { usage >&2; exit 2; }
-case "$PHASE" in boot|flood|briefs|check|capture|teardown) ;; *) echo "unknown phase: $PHASE" >&2; exit 2 ;; esac
+case "$PHASE" in boot|flood|briefs|ta-worker|check|capture|teardown) ;; *) echo "unknown phase: $PHASE" >&2; exit 2 ;; esac
 case "$PORT" in
   ''|*[!0-9]*) echo "port not a number: $PORT" >&2; exit 2 ;;
 esac
@@ -148,6 +148,15 @@ phase_briefs() {
   echo "[receipt] phase=briefs briefs=3 marker=DEMO1126_BRIEFS_PRINTED dry-run=$DRY_RUN"
 }
 
+phase_ta_worker() {
+  # 데모 2막 TA 그래프 워커 1 (ELS-ORCH-TA-WORKER · ELS-ORCHESTRATION §5/§5-1).
+  # 이 스크립트는 실행 가능한 graph envelope이 제공되지 않아 계획만 출력한다. 실제 모드 성공처럼 가장하지 않는다.
+  [ "$DRY_RUN" = 1 ] || refuse "TA worker graph envelope is not bound to this rehearsal; use runTaWorker from the coordinator"
+  echo "[ta-worker] ⎔ demo-act2-report — cell=DEMO-ACT2-TA-REPORT correlationId=demo-act2-ta-report"
+  echo "[plan] runTaWorker(buildTaWorkEnvelope) → agent-events child(source=graph ⎔ + graph-node: build → test → deploy) → TaskResultEnvelope(state=done)"
+  echo "[receipt] phase=ta-worker workers=1 marker=DEMO1126_TA_WORKER_PLANNED dry-run=1"
+}
+
 phase_check() {
   if [ "$DRY_RUN" = 1 ]; then
     echo "[plan] curl http://127.0.0.1:$PORT$HEALTH_PATH"
@@ -203,6 +212,7 @@ case "$PHASE" in
   boot) phase_boot ;;
   flood) phase_flood ;;
   briefs) phase_briefs ;;
+  ta-worker) phase_ta_worker ;;
   check) phase_check ;;
   capture) phase_capture ;;
   teardown) phase_teardown ;;

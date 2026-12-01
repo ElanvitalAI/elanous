@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { decayWeight, judgePin, loadLivenessPolicy, parseLivenessPolicy, planRef, planWorktree, refSpec, sweepPins, worktreeSpec, type PinSpec, type RefFacts, type WorktreeFacts } from './index.js';
+import { deadlineRule, decayWeight, judgePin, judgePinWith, loadLivenessPolicy, parseLivenessPolicy, planRef, planWorktree, refSpec, sweepPins, worktreeSpec, type PinSpec, type RefFacts, type WorktreeFacts } from './index.js';
 
 // Expected values are literals (rule 11): the rule under test is written in the YAML below, not read from the shipped policy.
 const POLICY = parseLivenessPolicy(`schema: pin-liveness-policy/1
@@ -62,5 +62,31 @@ describe('git debris kinds (plan only)', () => {
     const v = judgePin(own, refSpec, POLICY, T);
     expect(v.state).toBe('suspect');
     expect(planRef(own, v)).toMatchObject({ id: 'ref:train-manager/pr/102', action: 'archive-ref' });
+  });
+});
+
+describe('deadline rules (PIN-LIVENESS-ONE · the holders that own their minutes)', () => {
+  const at = (min: number) => ({ id: 'd', at: T - min * MS_PER_MIN });
+  test('inclusive expire_min: suspect AT the deadline · strict: only after it · Infinity never', () => {
+    expect(judgePinWith(at(89), spec, deadlineRule(90), T).state).toBe('live');
+    expect(judgePinWith(at(90), spec, deadlineRule(90), T).state).toBe('suspect');
+    expect(judgePinWith(at(360), spec, deadlineRule(360, { strict: true }), T).state).toBe('live');
+    expect(judgePinWith(at(361), spec, deadlineRule(360, { strict: true }), T).state).toBe('suspect');
+    expect(judgePinWith(at(1e9), spec, deadlineRule(Infinity), T).state).toBe('live');
+  });
+  test('policy expire_min / expire_strict parse · a bad value is refused', () => {
+    const p = parseLivenessPolicy('schema: pin-liveness-policy/1\nkinds:\n  k: { grace_min: 10, half_life_min: 20, suspect_below: 0.25, unknown_weight: 1, expire_min: 15, expire_strict: true }\n');
+    expect(p.kinds.k).toMatchObject({ expireMin: 15, expireStrict: true });
+    expect(judgePin({ id: 'a', at: T - 16 * MS_PER_MIN }, spec, p, T)).toMatchObject({ state: 'suspect', basis: 'act' });
+    expect(() => parseLivenessPolicy('schema: pin-liveness-policy/1\nkinds:\n  k: { grace_min: 1, half_life_min: 1, suspect_below: 0.1, unknown_weight: 1, expire_min: -1 }\n')).toThrow(/expire_min/);
+    expect(Object.keys(loadLivenessPolicy().kinds)).toEqual(expect.arrayContaining(['draft-pr', 'work-block', 'cell-lease', 'registry-row']));
+  });
+  test('an open PR or an unreadable count never lets a ref be deleted', () => {
+    const ref = (o: Partial<RefFacts>): RefFacts => ({ ref: 'r', kind: 'branch', openPrUpdatedMs: null, ownCommits: 0, lastCommitMs: null, landed: false, prClosed: false, ...o });
+    const v = judgePin(ref({ prClosed: true }), refSpec, POLICY, T);
+    expect(planRef(ref({ prClosed: true, openPrUpdatedMs: T - 9e9 }), v).action).toBe('keep');
+    expect(planRef(ref({ prClosed: true, ownCommits: Number.NaN }), v).action).toBe('keep');
+    expect(planRef(ref({}), v).action).toBe('keep');
+    expect(judgePin(ref({ landed: true, ownCommits: -1 }), refSpec, POLICY, T).state).not.toBe('ended');
   });
 });

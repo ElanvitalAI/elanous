@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -420,6 +420,104 @@ export class DecisionLedger {
     });
     return { ok: problems.length === 0, problems, legacy };
   }
+  /**
+   * TRUST-ROOT-REVOKE-ORDER (0.4.16): repairs operational decision ledgers where an older TG runner
+   * appended unhashed rows (missing `chainSha`/`chainPrev` or `via`) after hash-chaining had already started.
+   * Refuses fail-closed if ANY already-chained row has a tampered payload (`chainSha` mismatch) or invalid JSON.
+   * Always creates an immutable `.bak` backup before atomically rewriting the re-linked chain.
+   */
+  repairLegacyChain(opts: { dryRun?: boolean } = {}): {
+    ok: boolean;
+    repaired: number;
+    relinked: number;
+    backupPath: string | null;
+    reason?: string;
+  } {
+    return this.locked(() => {
+      if (!existsSync(this.path)) return { ok: true, repaired: 0, relinked: 0, backupPath: null };
+      const lines = readFileSync(this.path, 'utf8').split('\n').filter(Boolean);
+      const parsedRows: Array<{
+        raw: string;
+        event: Record<string, unknown>;
+        hasValidSelfHash: boolean;
+        chainPrev?: string;
+        chainSha?: string;
+      }> = [];
+
+      let firstChainedIndex = -1;
+      for (let i = 0; i < lines.length; i += 1) {
+        let parsed: Record<string, unknown>;
+        try { parsed = JSON.parse(lines[i]!) as Record<string, unknown>; }
+        catch { return { ok: false, repaired: 0, relinked: 0, backupPath: null, reason: `row ${i + 1}: invalid JSON` }; }
+        const { chainSha, chainPrev, ...event } = parsed;
+        const hasChainFields = typeof chainSha === 'string' && /^[0-9a-f]{64}$/.test(chainSha)
+          && (chainPrev === 'GENESIS' || (typeof chainPrev === 'string' && /^[0-9a-f]{64}$/.test(chainPrev)));
+        if (hasChainFields) {
+          const expectedSelfSha = createHash('sha256').update(`${chainPrev}\n${JSON.stringify(event)}`).digest('hex');
+          if (expectedSelfSha !== chainSha) {
+            return {
+              ok: false,
+              repaired: 0,
+              relinked: 0,
+              backupPath: null,
+              reason: `row ${i + 1}: payload tampered (chainSha mismatch) — refusing legacy repair`,
+            };
+          }
+          if (firstChainedIndex === -1) firstChainedIndex = i;
+          parsedRows.push({ raw: lines[i]!, event, hasValidSelfHash: true, chainPrev: chainPrev as string, chainSha: chainSha as string });
+        } else {
+          parsedRows.push({ raw: lines[i]!, event, hasValidSelfHash: false });
+        }
+      }
+
+      if (firstChainedIndex === -1) return { ok: true, repaired: 0, relinked: 0, backupPath: null };
+
+      let repaired = 0;
+      let relinked = 0;
+      const outLines: string[] = [];
+      let prev = 'GENESIS';
+
+      for (let i = 0; i < parsedRows.length; i += 1) {
+        const row = parsedRows[i]!;
+        if (i < firstChainedIndex) {
+          outLines.push(row.raw);
+          continue;
+        }
+        const sha = createHash('sha256').update(`${prev}\n${JSON.stringify(row.event)}`).digest('hex');
+        if (!row.hasValidSelfHash) {
+          repaired += 1;
+          outLines.push(JSON.stringify({ ...row.event, chainPrev: prev, chainSha: sha }));
+        } else if (row.chainPrev !== prev || row.chainSha !== sha) {
+          relinked += 1;
+          outLines.push(JSON.stringify({ ...row.event, chainPrev: prev, chainSha: sha }));
+        } else {
+          outLines.push(row.raw);
+        }
+        prev = sha;
+      }
+
+      if (repaired === 0 && relinked === 0) {
+        return { ok: true, repaired: 0, relinked: 0, backupPath: null };
+      }
+      if (opts.dryRun) {
+        return { ok: true, repaired, relinked, backupPath: null };
+      }
+
+      const backupPath = `${this.path}.pre-repair-${Date.now()}.bak`;
+      copyFileSync(this.path, backupPath);
+      const tmpPath = `${this.path}.repair-${process.pid}.tmp`;
+      writeFileSync(tmpPath, `${outLines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+      renameSync(tmpPath, this.path);
+      const post = this.verifyChain();
+      return {
+        ok: post.ok,
+        repaired,
+        relinked,
+        backupPath,
+        ...(post.ok ? {} : { reason: post.problems.join('; ') }),
+      };
+    });
+  }
   list(filters: { status?: 'open' | 'decided' | 'all'; since?: string; version?: string; decidedBy?: 'human' | 'auto'; category?: DecisionCategory } = {}): DecisionEntry[] {
     if (filters.since && !Number.isFinite(Date.parse(filters.since))) throw new Error('invalid since date');
     if (filters.status && !['open', 'decided', 'all'].includes(filters.status)) throw new Error('invalid status');
@@ -568,6 +666,11 @@ export class DecisionLedger {
       debug.log('decisions', 'decided', { id, category: old.category, by: by.kind });
       const decided = this.show(id);
       try { this.pointToBus(decided, this.stateDir, this.now().getTime()); } catch { /* fail-open — the decision is durable */ }
+      // DECISION-FENCE-AT-CUT: monotonically advance the federation decision epoch on every committed decision.
+      try {
+        const { advanceDecisionEpoch } = require('../kit/decision-fence/index.js') as typeof import('../kit/decision-fence/index.js');
+        advanceDecisionEpoch(this.stateDir, { decisionId: decided.id, title: decided.title, at: decided.decidedAt ?? this.now().toISOString() });
+      } catch { /* fail-open — the decision is durable */ }
       return { entry: decided, delivery: this.deliverAnswer(decided), notice: this.notifyDecided(decided) };
     });
   }

@@ -42,3 +42,5 @@ scenarios:
   - { id: TURN-GIVEUP-FANOUT-NOT-VERIFY, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }
   - { id: TURN-GIVEUP-TWO-FOLDERS-INLINE, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }
   - { id: TURN-GIVEUP-FILE-WRITE-FAIL-CONTINUE, module: src/ux-sim/sim-world/capsule-events/turn-gives-up.ts }
+  - { id: TURN-PROGRESS-CAPSULE, module: src/ux-sim/sim-world/capsule-events/turn-progress-capsule.ts }
+  - { id: S6-HARNESS-WORKER, module: src/ux-sim/sim-world/capsule-events/s6-harness-worker.ts }

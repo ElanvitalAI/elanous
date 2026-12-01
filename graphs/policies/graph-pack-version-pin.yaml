@@ -1,0 +1,7 @@
+schema: 1
+policyId: graph-pack-version-pin
+cellId: GRAPH-PACK-VERSION-PIN
+requireVersionPin: true
+allowSemverRange: false
+verifyContentDigestWhenPinned: true
+recordPinProvenanceReceipt: true

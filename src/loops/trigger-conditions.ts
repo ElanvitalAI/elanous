@@ -102,7 +102,23 @@ export type Predicate =
   | { kind: 'absent'; name?: string; source: Occurrence; withinMin: number; graceMin: number; unknownAlarmAfter: number; while?: Predicate; whileAtLeast?: { quantity: Quantity; atLeast: number } }
   /** B — disagree: `a` and `b` differ beyond `tolerance` on `forEvals` consecutive evaluations. */
   | { kind: 'mismatch'; name?: string; a: Quantity; b: Quantity; tolerance: number; forEvals: number; bucket: number }
-  | { kind: 'forecast'; name?: string; series: Quantity; cap: number; horizonMin: number; maxGapMin: number };
+  /** C — forecast exhaustion: linear slope projects hitting `cap` inside `horizonMin`. */
+  | { kind: 'forecast'; name?: string; series: Quantity; cap: number; horizonMin: number; maxGapMin: number }
+  /**
+   * HOST-SCHEDULE-INTERNAL — a state predicate over one quantity: the value is above / at-least / below / at-most `bound`
+   * and has stayed so for `forMin` (0 = the moment it turns true). One episode = one key (the first true evaluation), so a
+   * condition that persists fires once; it re-arms when the value goes back across the bound. «Repeat pattern» (the same
+   * refusal N times in M minutes) is this over a `count` quantity with `within_min`.
+   */
+  | { kind: 'threshold'; name?: string; quantity: Quantity; op: 'above' | 'at-least' | 'below' | 'at-most'; bound: number; forMin: number }
+  /** D — idle-capacity: load <= maxLoad AND queue >= minQueue for `forEvals` consecutive evaluations. */
+  | { kind: 'idle-capacity'; name?: string; load: Quantity; maxLoad: number; queue: Quantity; minQueue: number; forEvals: number }
+  /** E — slope: rate-of-change (units/min) or ratio change vs previous evaluation window crosses `threshold`. */
+  | { kind: 'slope'; name?: string; series: Quantity; direction: 'up' | 'down' | 'abs'; threshold: number; maxGapMin: number; mode: 'rate' | 'ratio'; baselineFloor: number }
+  /** F — relate-changed: declared policy/code sources changed digest -> notify dependent units once per digest. */
+  | { kind: 'relate-changed'; name?: string; sources: Array<{ file: string } | { json: string; field: string }>; dependents: string[] }
+  /** G — presence: owner/human activity state (`active` | `sleeping` | `away`) from structured occurrence + KST sleep window. */
+  | { kind: 'presence'; name?: string; source: Occurrence; activeWithinMin: number; sleepHoursKst?: [number, number]; expect: 'active' | 'sleeping' | 'away' };
 export type Scalar = string | number | boolean;
 
 /** A path given literally, or read from a JSON file field (the gh mirror's `mirror` dir in mirror.json). */
@@ -329,7 +345,8 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       return { kind: 'event', ledger: str('ledger'), match: p.match as Record<string, Scalar>, ...(p.since !== undefined ? { since: p.since as string } : {}) };
     }
     case 'timeout': parseTimeExpr(str('after')); return { kind: 'timeout', after: str('after'), then: str('then') };
-    case 'absent': {
+    case 'absent':
+    case 'expected-missing': {
       const withinMin = int('within_min');
       if (withinMin < 1) throw new Error(`${at}.within_min must be ≥ 1`);
       const source = parseOccurrence(p.source, `${at}.source`);
@@ -354,7 +371,18 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       return { kind: 'forecast', ...(p.name === undefined ? {} : { name: str('name') }), series: parseQuantity(p.series, `${at}.series`),
         cap: number('cap', false), horizonMin: number('horizon_min', true), maxGapMin: p.max_gap_min === undefined ? 30 : number('max_gap_min', true) };
     }
-    case 'mismatch': {
+    case 'threshold': {
+      const ops = (['above', 'at_least', 'below', 'at_most'] as const).filter(k => p[k] !== undefined);
+      if (ops.length !== 1) throw new Error(`${at} needs exactly one of above | at_least | below | at_most`);
+      const bound = p[ops[0]!];
+      if (typeof bound !== 'number' || !Number.isFinite(bound)) throw new Error(`${at}.${ops[0]} must be a finite number`);
+      const forMin = p.for_min === undefined ? 0 : p.for_min;
+      if (typeof forMin !== 'number' || !Number.isFinite(forMin) || forMin < 0) throw new Error(`${at}.for_min must be a number ≥ 0`);
+      return { kind: 'threshold', ...(p.name === undefined ? {} : { name: str('name') }), quantity: parseQuantity(p.quantity, `${at}.quantity`),
+        op: ops[0]!.replace('_', '-') as 'above', bound, forMin };
+    }
+    case 'mismatch':
+    case 'disagree': {
       const num = (k: string, dflt: number, min: number, integer: boolean) => {
         if (p[k] === undefined) return dflt;
         const v = p[k];
@@ -365,6 +393,97 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       if (bucket <= 0) throw new Error(`${at}.bucket must be > 0`);
       return { kind: 'mismatch', ...(p.name === undefined ? {} : { name: str('name') }), a: parseQuantity(p.a, `${at}.a`), b: parseQuantity(p.b, `${at}.b`),
         tolerance: num('tolerance', 0, 0, false), forEvals: num('for', 1, 1, true), bucket };
+    }
+    case 'idle-capacity': {
+      const num = (k: string, min: number, integer: boolean, dflt?: number) => {
+        const raw = p[k] === undefined ? dflt : p[k];
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < min || (integer && !Number.isInteger(raw))) {
+          throw new Error(`${at}.${k} must be ${integer ? 'an integer' : 'a number'} ≥ ${min}`);
+        }
+        return raw;
+      };
+      return {
+        kind: 'idle-capacity',
+        ...(p.name === undefined ? {} : { name: str('name') }),
+        load: parseQuantity(p.load, `${at}.load`),
+        maxLoad: num('max_load', 0, false),
+        queue: parseQuantity(p.queue, `${at}.queue`),
+        minQueue: num('min_queue', 1, false),
+        forEvals: num('for', 1, true, 1),
+      };
+    }
+    case 'slope': {
+      const dir = p.direction === undefined ? 'up' : p.direction;
+      if (dir !== 'up' && dir !== 'down' && dir !== 'abs') throw new Error(`${at}.direction must be up | down | abs`);
+      const mode = p.mode === undefined ? 'rate' : p.mode;
+      if (mode !== 'rate' && mode !== 'ratio') throw new Error(`${at}.mode must be rate | ratio`);
+      const pos = (k: string, dflt?: number) => {
+        const raw = p[k] === undefined ? dflt : p[k];
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) throw new Error(`${at}.${k} must be positive and finite`);
+        return raw;
+      };
+      return {
+        kind: 'slope',
+        ...(p.name === undefined ? {} : { name: str('name') }),
+        series: parseQuantity(p.series, `${at}.series`),
+        direction: dir,
+        threshold: pos('threshold'),
+        maxGapMin: pos('max_gap_min', 30), // 출처: 내부 문서 `GRAPH-SCHEDULER` (default evaluation gap cap)
+        mode,
+        baselineFloor: pos('baseline_floor', 1),
+      };
+    }
+    case 'relate-changed': {
+      if (!Array.isArray(p.sources) || !p.sources.length) throw new Error(`${at}.sources must be a non-empty list`);
+      const sources: Array<{ file: string } | { json: string; field: string }> = [];
+      for (let i = 0; i < p.sources.length; i += 1) {
+        const item = p.sources[i] as Record<string, unknown> | null;
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`${at}.sources[${i}] must be an object`);
+        if (typeof item.file === 'string' && item.file.trim()) {
+          sources.push({ file: item.file.trim() });
+        } else if (typeof item.json === 'string' && item.json.trim() && typeof item.field === 'string' && item.field.trim()) {
+          sources.push({ json: item.json.trim(), field: item.field.trim() });
+        } else {
+          throw new Error(`${at}.sources[${i}] must specify { file } or { json, field }`);
+        }
+      }
+      if (!Array.isArray(p.dependents) || !p.dependents.length || p.dependents.some(d => typeof d !== 'string' || !d.trim())) {
+        throw new Error(`${at}.dependents must be a non-empty string list`);
+      }
+      return {
+        kind: 'relate-changed',
+        ...(p.name === undefined ? {} : { name: str('name') }),
+        sources,
+        dependents: (p.dependents as string[]).map(d => d.trim()),
+      };
+    }
+    case 'presence': {
+      const expectState = p.expect;
+      if (expectState !== 'active' && expectState !== 'sleeping' && expectState !== 'away') {
+        throw new Error(`${at}.expect must be active | sleeping | away`);
+      }
+      const activeWithinMin = p.active_within_min === undefined ? 30 : int('active_within_min'); // 출처: 내부 문서 `GRAPH-SCHEDULER` (default presence window)
+      if (activeWithinMin < 1) throw new Error(`${at}.active_within_min must be ≥ 1`);
+      let sleepHoursKst: [number, number] | undefined;
+      if (p.sleep_hours_kst !== undefined) {
+        if (
+          !Array.isArray(p.sleep_hours_kst)
+          || p.sleep_hours_kst.length !== 2
+          || !p.sleep_hours_kst.every(h => typeof h === 'number' && Number.isInteger(h) && h >= 0 && h <= 23) // 출처: 내부 문서 `GRAPH-SCHEDULER` (24-hour clock bounds)
+          || p.sleep_hours_kst[0] === p.sleep_hours_kst[1]
+        ) {
+          throw new Error(`${at}.sleep_hours_kst must be [startHour, endHour] with distinct integers 0–23`);
+        }
+        sleepHoursKst = [p.sleep_hours_kst[0] as number, p.sleep_hours_kst[1] as number];
+      }
+      return {
+        kind: 'presence',
+        ...(p.name === undefined ? {} : { name: str('name') }),
+        source: parseOccurrence(p.source, `${at}.source`),
+        activeWithinMin,
+        ...(sleepHoursKst ? { sleepHoursKst } : {}),
+        expect: expectState,
+      };
     }
     default: throw new Error(`${at}.kind ${String(p.kind)} is not a known predicate`);
   }
@@ -576,7 +695,11 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       const ledger = opts.expand(pred.ledger);
       const since = pred.since === undefined ? null : resolveTime(pred.since, facts());
       if (pred.since !== undefined && since === null) return { met: false, key: `event:${ledger}@unresolved`, evidence: `event since ${pred.since} unresolved` };
-      for (const line of probes.readLines(ledger)) {
+      // Newest first (HOST-SCHEDULE-INTERNAL event door): the key is the row id, so a NEW matching event is a new edge — the
+      // oldest-first scan kept returning the first row forever and a second event never fired.
+      const lines = probes.readLines(ledger);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i]!;
         let row: Record<string, unknown>; try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
         if (!Object.entries(pred.match).every(([k, v]) => field(row, k) === v)) continue;
         const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
@@ -651,6 +774,24 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       memo[slot] = { at: t, value, ...(episode ? { episode } : {}) };
       return { met, key: `${slot}@${episode ?? 'clear'}`, evidence: `forecast ${id}: value=${value} cap=${pred.cap} slope=${slope}/min remaining=${Number.isFinite(remaining) ? remaining : 'unknown'}m horizon=${pred.horizonMin}m` };
     }
+    case 'threshold': {
+      const id = pred.name ?? quantityId(pred.quantity, opts.expand);
+      const slot = `threshold:${id}`; const memo = opts.memo ?? {};
+      const prev = (memo[slot] ?? {}) as { since?: unknown };
+      const value = await measure(pred.quantity, probes, opts.expand);
+      const want = `${pred.op} ${pred.bound}${pred.forMin ? ` for ${pred.forMin}m` : ''}`;
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        // Unmeasured is not «below the bound»: the episode is kept (a blip in the probe does not restart a long hold).
+        return { met: false, unknown: true, key: `${slot}@unmeasured`, evidence: `threshold ${id}: unmeasured (want ${want})` };
+      }
+      const beyond = pred.op === 'above' ? value > pred.bound : pred.op === 'at-least' ? value >= pred.bound
+        : pred.op === 'below' ? value < pred.bound : value <= pred.bound;
+      if (!beyond) { delete memo[slot]; return { met: false, key: `${slot}@clear`, evidence: `threshold ${id}: ${value} (want ${want})` }; }
+      const since = typeof prev.since === 'string' && Date.parse(prev.since) <= now.getTime() ? prev.since : now.toISOString();
+      memo[slot] = { since };
+      const heldMin = (now.getTime() - Date.parse(since)) / 60_000;
+      return { met: heldMin >= pred.forMin, key: `${slot}@${since}`, evidence: `threshold ${id}: ${value} ${pred.op} ${pred.bound} since ${since} (${Math.floor(heldMin)}m · want ${pred.forMin}m)` };
+    }
     case 'mismatch': {
       const id = pred.name ?? `${quantityId(pred.a, opts.expand)}~${quantityId(pred.b, opts.expand)}`;
       const a = await measure(pred.a, probes, opts.expand); const b = await measure(pred.b, probes, opts.expand);
@@ -668,6 +809,113 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       memo[slot] = differ ? { streak, since } : { streak: 0 };
       return { met: differ && streak >= pred.forEvals, key: `mismatch:${id}:${bucketOf(a, pred.bucket)}|${bucketOf(b, pred.bucket)}@${differ ? since : 'agree'}`,
         evidence: `mismatch ${id}: a=${show(a)} b=${show(b)} (tolerance ${pred.tolerance}) · streak ${streak}/${pred.forEvals}` };
+    }
+    case 'idle-capacity': {
+      const id = pred.name ?? `${quantityId(pred.load, opts.expand)}|${quantityId(pred.queue, opts.expand)}`;
+      const loadVal = await measure(pred.load, probes, opts.expand);
+      const queueVal = await measure(pred.queue, probes, opts.expand);
+      const memo = opts.memo ?? {}; const slot = `idle-capacity:${id}`;
+      const prev = (memo[slot] ?? {}) as { streak?: unknown; since?: unknown };
+      if (typeof loadVal !== 'number' || typeof queueVal !== 'number') {
+        memo[slot] = { streak: 0 };
+        return { met: false, key: `${slot}@unmeasured`, evidence: `idle-capacity ${id}: load=${show(loadVal)} queue=${show(queueVal)} — unmeasured` };
+      }
+      const surplus = loadVal <= pred.maxLoad && queueVal >= pred.minQueue;
+      const streak = surplus ? (typeof prev.streak === 'number' && prev.streak > 0 ? prev.streak : 0) + 1 : 0;
+      const since = streak > 1 && typeof prev.since === 'string' ? prev.since : now.toISOString();
+      memo[slot] = surplus ? { streak, since } : { streak: 0 };
+      return {
+        met: surplus && streak >= pred.forEvals,
+        key: `${slot}@${surplus ? since : 'busy'}`,
+        evidence: `idle-capacity ${id}: load=${loadVal}<=${pred.maxLoad} queue=${queueVal}>=${pred.minQueue} · streak ${streak}/${pred.forEvals}`,
+      };
+    }
+    case 'slope': {
+      const id = pred.name ?? quantityId(pred.series, opts.expand);
+      const slot = `slope:${id}`; const memo = opts.memo ?? {};
+      const prev = memo[slot] as { at?: number; value?: number; episode?: string } | undefined;
+      const value = await measure(pred.series, probes, opts.expand);
+      const t = now.getTime();
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        delete memo[slot];
+        return { met: false, key: `${slot}@unmeasured`, evidence: `slope ${id}: unmeasured` };
+      }
+      if (!prev || typeof prev.at !== 'number' || typeof prev.value !== 'number' || t <= prev.at || t - prev.at > pred.maxGapMin * 60_000) { // 출처: 내부 문서 `GRAPH-SCHEDULER` (minute to ms)
+        memo[slot] = { at: t, value };
+        return { met: false, key: `${slot}@baseline`, evidence: `slope ${id}: baseline ${value}` };
+      }
+      const dtMin = (t - prev.at) / 60_000; // 출처: 내부 문서 `GRAPH-SCHEDULER` (minute to ms)
+      const delta = value - prev.value;
+      const metric = pred.mode === 'rate' ? delta / dtMin : delta / Math.max(Math.abs(prev.value), pred.baselineFloor);
+      const met = pred.direction === 'up' ? metric >= pred.threshold
+        : pred.direction === 'down' ? -metric >= pred.threshold
+          : Math.abs(metric) >= pred.threshold;
+      const episode = met ? prev.episode ?? now.toISOString() : undefined;
+      memo[slot] = { at: t, value, ...(episode ? { episode } : {}) };
+      const unit = pred.mode === 'rate' ? '/min' : 'x';
+      return {
+        met,
+        key: `${slot}@${episode ?? 'clear'}`,
+        evidence: `slope ${id}: value=${value} prev=${prev.value} ${pred.mode}=${Number(metric.toFixed(4))}${unit} dir=${pred.direction} threshold=${pred.threshold}`,
+      };
+    }
+    case 'relate-changed': {
+      const id = pred.name ?? pred.dependents.join(',');
+      const slot = `relate-changed:${id}`; const memo = opts.memo ?? {};
+      const prev = memo[slot] as { digest?: string; snapshot?: Record<string, string> } | undefined;
+      const snapshot: Record<string, string> = {};
+      for (const src of pred.sources) {
+        if ('file' in src) {
+          const p = opts.expand(src.file);
+          const mtime = probes.mtimeMs(p);
+          snapshot[`file:${p}`] = mtime === null ? 'missing' : String(mtime);
+        } else {
+          const p = opts.expand(src.json);
+          const v = field(probes.readJson(p), src.field);
+          snapshot[`json:${p}#${src.field}`] = v === undefined ? 'missing' : JSON.stringify(v);
+        }
+      }
+      const digest = sha(JSON.stringify(snapshot));
+      if (!prev?.digest) {
+        memo[slot] = { digest, snapshot };
+        return { met: false, key: `${slot}@baseline:${digest}`, evidence: `relate-changed ${id}: baseline ${digest} (dependents: ${pred.dependents.join(',')})` };
+      }
+      if (prev.digest === digest) {
+        return { met: false, key: `${slot}@${digest}`, evidence: `relate-changed ${id}: unchanged ${digest}` };
+      }
+      const changed = Object.keys(snapshot).filter(k => snapshot[k] !== prev.snapshot?.[k]);
+      memo[slot] = { digest, snapshot };
+      return {
+        met: true,
+        key: `${slot}@${digest}`,
+        evidence: `relate-changed ${id}: changed [${changed.join(', ')}] -> dependents [${pred.dependents.join(', ')}]`,
+      };
+    }
+    case 'presence': {
+      const id = pred.name ?? occurrenceId(pred.source, opts.expand);
+      const slot = `presence:${id}`; const memo = opts.memo ?? {};
+      const occ = await lastOccurrence(pred.source, probes, opts.expand);
+      if ('unknown' in occ) {
+        return { met: false, unknown: true, key: `${slot}@unknown`, evidence: `presence ${id}: source unknown (${occ.unknown})` };
+      }
+      const nowMs = now.getTime();
+      const lastMs = occ.at === null ? null : Math.min(occ.at, nowMs);
+      const active = lastMs !== null && nowMs - lastMs <= pred.activeWithinMin * 60_000; // 출처: 내부 문서 `GRAPH-SCHEDULER` (minute to ms)
+      const kstHour = new Date(nowMs + 9 * 3_600_000).getUTCHours(); // 출처: 내부 문서 `GRAPH-SCHEDULER` (Asia/Seoul UTC+9)
+      const inSleepWindow = (() => {
+        if (!pred.sleepHoursKst) return false;
+        const [startH, endH] = pred.sleepHoursKst;
+        return startH < endH ? kstHour >= startH && kstHour < endH : kstHour >= startH || kstHour < endH;
+      })();
+      const state: 'active' | 'sleeping' | 'away' = active ? 'active' : inSleepWindow ? 'sleeping' : 'away';
+      const prev = memo[slot] as { state?: string; since?: string } | undefined;
+      const since = prev?.state === state && typeof prev.since === 'string' ? prev.since : now.toISOString();
+      memo[slot] = { state, since };
+      return {
+        met: state === pred.expect,
+        key: `${slot}:${state}@${since}`,
+        evidence: `presence ${id}: state=${state} expect=${pred.expect} kstHour=${kstHour}${lastMs !== null ? ` last=${new Date(occ.at!).toISOString()}` : ' last=never'}`,
+      };
     }
     case 'timeout': {
       const at = resolveTime(pred.after, facts());

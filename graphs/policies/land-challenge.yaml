@@ -1,0 +1,24 @@
+# LAND100-10H-CHALLENGE 정책 (cell LAND100-10H-CHALLENGE · ADMIN 인계 #255174) — read by src/kit/land-challenge parseLandPolicy.
+# The challenge numbers live HERE, not in code: the window, the target, the rate, the hold target and the two checkpoints.
+# Carrier = the EXISTING loop agent that runs it on its own tick (no new runner · timer · script): `carrier` names its agent id;
+# its body (src/loop-agent/v3/obligation-kind.ts observe) calls kit/land-challenge landTick each tick.
+# PRIVATE PATHS: the board and the ledger locations are instance settings in <agent home>/instance.yaml (`land_board:` ·
+# `land_ledger:`), never in the repo — both absent = the challenge is inert on that host (test universes · other hosts).
+version: 1
+challenge: LAND100-10H-CHALLENGE
+carrier: admin
+# the landing source: first-parent commits of this ref (squash landings · committer time = landing time · PR = trailing «(#N)»)
+ref: origin/main
+# the instance calendar for the board text (KST)
+tz_offset_min: 540
+window:
+  start: "2026-12-01T08:00:00+09:00"   # inclusive
+  close: "2026-12-01T18:00:00+09:00"   # exclusive
+target_landed: 100          # cumulative unique PRs landed inside the window
+rate_per_hour: 10           # the trailing-window count that counts as «holding the rate»
+rate_window_min: 60         # the trailing window (minutes) of that count
+# «연속 유지» succeeds when one continuous holding stretch lasts this long (the whole window after the first ramp hour)
+hold_target_min: 540
+checkpoints:
+  - { id: midterm, label: 중간 회고, at: "2026-12-01T10:00:00+09:00" }
+  - { id: final, label: 최종, at: "2026-12-01T18:00:00+09:00", final: true }

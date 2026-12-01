@@ -73,8 +73,11 @@ export function openRemoteHand(input: { seat: string; host: string; ws: string; 
   if (!HOST.test(input.host)) throw new Error(`remote hand: invalid host ${input.host}`);
   const dir = `${input.seatsRoot}/${input.seat}`;
   if (/[\s'"$`\\]/.test(dir)) throw new Error(`remote hand: unsafe seat path ${dir}`);
+  const hqRoot = input.seatsRoot.replace(/\/seats\/?$/, '');
+  const workDir = `${hqRoot}/work/${input.seat}`;
+  const scratchDir = `${hqRoot}/tmp/${input.seat}`;
   const prep = deps.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', input.host,
-    `mkdir -p '${dir}/.hq-bin' && cat > '${dir}/.hq-bin/eln' && chmod +x '${dir}/.hq-bin/eln' && cp '${dir}/.hq-bin/eln' '${dir}/.hq-bin/elanous'`],
+    `mkdir -p '${dir}/.hq-bin' '${workDir}' '${scratchDir}' && cat > '${dir}/.hq-bin/eln' && chmod +x '${dir}/.hq-bin/eln' && cp '${dir}/.hq-bin/eln' '${dir}/.hq-bin/elanous'`],
   remoteHandWrapper(input.hqSsh, input.seat, input.seatsRoot), input.timeoutSec * 1000);
   if (prep.status !== 0) throw new Error(`remote hand ${input.seat}@${input.host}: seat folder (ssh exit ${prep.status}: ${prep.stderr.trim().slice(0, 100)})`);
   const made = deps.run([input.elsBin, 'new', '--host', input.host, '--ws', input.ws, '--cwd', dir, '--title', input.seat, '--', ...remoteHandCommand(input.seat, dir)], undefined, input.timeoutSec * 1000);

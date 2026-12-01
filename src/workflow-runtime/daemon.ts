@@ -11,7 +11,7 @@
 // invoke `start()` / `stop()` explicitly.
 
 import { findWorkflow } from './discovery.js';
-import { runWorkflowToCompletion } from './executor.js';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../graph-unify/wf-graph-native.js';
 import {
   readWorkflowLifecycle,
   type WorkflowLifecycleStatus,
@@ -46,7 +46,7 @@ export type DaemonTriggerVariant = 'schedule' | 'webhook' | 'discord' | 'telegra
 export interface WorkflowRuntimeDaemonOpts {
   /** Workflows to subscribe. Typically `discoverWorkflows()`. */
   workflows: WorkflowEntry[];
-  /** Installed graph plugin assets registered with the daemon webhook router. */
+  /** Installed graph plugin assets registered with the daemon schedule source (webhooks route through els HOOK-IN). */
   graphFiles?: readonly string[];
   /** WorkflowDeps to pass to `runWorkflowToCompletion` on each emit. */
   deps: WorkflowDeps;
@@ -277,10 +277,8 @@ export function createWorkflowRuntimeDaemon(
           input: { schedule: { nodeId: fire.nodeId, scheduledAt } },
         });
       });
-      for (const file of opts.graphFiles ?? []) webhookSource.subscribeGraph(file, async request => {
-        const { handlePluginGraphWebhook } = await import('../graph-runner/plugin-graph-entry.js');
-        return handlePluginGraphWebhook(file, request);
-      });
+      // TRIGGER-WEBHOOK-ONE-DOOR: plugin graph webhooks no longer mount on workflow-runtime webhookSource;
+      // they route exclusively through els HOOK-IN (POST /els/v1/hook/<name> -> hook.in).
       for (const entry of entries) {
         scheduleSource.subscribe(entry, emit);
         webhookSource.subscribe(entry, emit);

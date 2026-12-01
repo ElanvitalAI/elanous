@@ -1,0 +1,48 @@
+# WEB-DEPLOY-ONE-PLACE (0.4.18) — Single canonical ledger of public Elanous web sites.
+# Every public web site (homepage, docs, PWA shell) declares its source folder, hosting provider,
+# domain, deploy command, and owner here so deployment targets never scatter across legacy paths.
+version: 1
+
+sites:
+  - id: homepage
+    sourceDir: external/elanous-homepage
+    hosting: vercel
+    domain: elanous.ai
+    deployCommand: vercel deploy --prod --yes
+    owner: MK
+    status: active
+
+  - id: docs
+    sourceDir: website
+    buildDir: website/build
+    vercelConfig: website/vercel.json
+    hosting: vercel
+    domain: docs.elanous.ai
+    deployCommand: bun run --cwd website build && vercel deploy --prod --yes --cwd website
+    owner: OP
+    status: active
+
+  - id: pwa-shell
+    sourceDir: apps/pwa
+    buildDir: apps/pwa/out
+    hosting: vercel
+    domain: app.elanous.ai
+    deployCommand: bun run --cwd apps/pwa build
+    owner: UX
+    status: active
+
+retiredPaths:
+  - target: docs/site/dist
+    replacedBySite: docs
+    redirectUrl: https://docs.elanous.ai
+    reason: legacy static HTML builder retired in favor of website/ Docusaurus on Vercel
+
+  - target: elanous-docs-three.vercel.app
+    replacedBySite: docs
+    redirectUrl: https://docs.elanous.ai
+    reason: legacy preview domain retired; redirect-only
+
+  - target: elanvitalai.github.io/elanous
+    replacedBySite: docs
+    redirectUrl: https://docs.elanous.ai
+    reason: legacy GitHub Pages target unified into Vercel docs.elanous.ai structure

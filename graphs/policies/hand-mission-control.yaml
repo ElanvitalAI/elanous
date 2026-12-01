@@ -1,0 +1,44 @@
+# HAND-MISSION-CONTROL (0.4.5 P0 · HAND-MESSAGING §7 ②): mission parent control policy.
+# Holds approval delegation allow/deny rules, limit-window rotation order, stall wake thresholds,
+# and host migration invariants. Concrete host/account/model ids come from runtime slots, never here.
+schema: 1
+
+approval_delegation:
+  default_action: escalate
+  allow_rules:
+    - id: read-only-inspection
+      actions: [file.read, search, list, git.status, git.diff]
+      require_workspace_scope: false
+      decision: allow
+    - id: scoped-workspace-edit
+      actions: [file.edit, file.write]
+      require_workspace_scope: true
+      decision: allow
+    - id: verification-runner
+      actions: [command.test, command.lint]
+      require_workspace_scope: true
+      decision: allow
+  deny_rules:
+    - id: destructive-actions
+      actions: [git.push_force, git.reset_hard, process.kill_all, pr.merge]
+      decision: deny
+
+limit_window_rotation:
+  window_preference: [five_hour, weekly]
+  rotation_order:
+    - same_hand_alternate_account
+    - fallback_model_same_account
+    - alternate_hand_capable_resume
+  cooldown_buffer_sec: 30
+  max_rotations_per_mission: 4
+
+stall_recovery:
+  stall_threshold_sec: 180
+  max_wake_attempts: 3
+  wake_backoff_sec: [15, 45, 90]
+  escalation_after_max_wakes: escalate_to_supervisor
+
+host_migration:
+  require_checkpoint_before_move: true
+  preserve_receipt_sequence: true
+  max_handoff_gap_sec: 60

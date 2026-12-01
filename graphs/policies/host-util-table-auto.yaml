@@ -1,0 +1,11 @@
+# HOST-UTIL-TABLE-AUTO declarative policy (0.4.12)
+# Automated host/VM/Pod utilization and 30-minute idle classification replacing manual RES UTIL tables.
+schema: 1
+idleLoadRatioThreshold: 0.1
+idleDurationThresholdMs: 1800000
+highLoadRatioWarn: 0.85
+podPressureRatioWarn: 0.85
+staleSampleMaxAgeMs: 300000
+failClosedOnMissingMetrics: true
+roundDecimals: 2
+msPerMinute: 60000

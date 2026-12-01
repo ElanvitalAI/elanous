@@ -12,7 +12,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 test('the scene list is literal', () => {
-  expect(simWorldScenarios.map(s => s.id)).toEqual(['LIAISON-LAND-STALL-FANOUT', 'LIAISON-WAIT-REROUTE', 'LIAISON-SAME-SITUATION', 'LIAISON-REVIEW-QUEUE', 'LIAISON-HOST-ID', 'LIAISON-KPI-OWNER-LINT', 'LIAISON-WEAKEST-SUPPLY']);
+  expect(simWorldScenarios.map(s => s.id)).toEqual(['LIAISON-LAND-STALL-FANOUT', 'LIAISON-WAIT-REROUTE', 'LIAISON-SAME-SITUATION', 'LIAISON-REVIEW-QUEUE', 'LIAISON-HOST-ID', 'LIAISON-KPI-OWNER-LINT', 'LIAISON-WEAKEST-SUPPLY', 'RES-MAINT-WINDOW-ON-BOARD']);
 });
 
 for (const scene of simWorldScenarios) {

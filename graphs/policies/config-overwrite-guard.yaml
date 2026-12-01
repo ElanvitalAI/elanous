@@ -1,0 +1,27 @@
+# CONFIG-OVERWRITE-GUARD · OPS-CONFIG-OVERWRITE-GUARD (0.4.3 P0)
+#
+# S: 운영 집 config.json 이 6KB → 253 바이트로 덮였다(llm · onboarding 블록 소실 · 남은 키 = 기본값 저장의 흔적).
+#    그 뒤 뜨는 모든 elanous 가 needsFirstRun → first-run «Choose LLM» 메뉴에 멈췄다(손 7 정지).
+#    근거: seat-state/OP/evidence/20261201/quick-surgery-2355.md «추가 ③».
+# C: 쓰기 통로(saveUserConfig · nexus writeUserConfig · .bak 복원 · import 되돌리기)는 디스크에 무엇이 있었는지 보지 않고
+#    덮었다. 시험 프로세스가 운영 집에 쓰는 것도 config 쓰기에서는 막히지 않았다.
+# Q: 설치가 «설정됨» 을 뜻하는 블록을 떨어뜨리는 쓰기를 어떻게 멈추고, 정당한 큰 축소는 다음 사건의 행위자를 남기나?
+# A: 운영 config 쓰기마다 src/kit/config-overwrite-guard 가 디스크와 새 바이트를 비교한다 —
+#    protected_keys 중 디스크에 있던 블록이 사라지면 거절(의도 플래그 reset/restore 만 통과) ·
+#    통과한 쓰기가 shrink_backup_ratio 아래로 줄면 옆에 config.json.bak-guard-<ms>-<pid> 백업 + 사건 한 줄.
+#    시험 프로세스가 계정의 운영 집에 쓰면 의도와 무관하게 거절(instance/test-write-guard).
+# 세 얼굴: 관측 = debug 로그 `config.guard` (overwrite-refused · shrink-backup · actor argv/pid/cwd · 크기 · 떨어진 키) /
+#          판단 근거 = 이 파일 + guardConfigWrite / 수복과 인계 = 백업 파일(사람이 고른다 · 자동 복원 안 함).
+# 숫자·목록은 여기서만 바꾼다(TypeScript 아님). 읽지 못하면 loader 의 안전 기본값 = llm·onboarding 보호 · 축소면 항상 백업.
+version: 1
+
+# 디스크에 있던 이 최상위 블록이 새 바이트에 없으면 거절한다(설정된 설치의 표지).
+protected_keys:
+  - llm
+  - onboarding
+
+# 새 크기 < 옛 크기 × 이 비율이면 «크게 줄임» — 쓰기 전에 옛 바이트를 백업하고 사건을 남긴다.
+shrink_backup_ratio: 0.5
+
+# 같은 config 옆에 남기는 가드 백업 수(오래된 것부터 지운다).
+keep_backups: 5

@@ -41,7 +41,7 @@ const MIN = 60_000; // not-policy: unit conversion (1 minute in ms · the scenar
 const DELETED: ReadonlyArray<readonly [string, string]> = [['machine-sanitize', 'macrophage'], ['secret-exposure', 'keys'], ['resource-heartbeat-collect', 'pulse'], ['host-reservation-watch', 'lease']];
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 /** Shipped owned detectors the seeds rotate through (graph id → its owner supervisor · literal, rule 11). */
-const SHIPPED: ReadonlyArray<readonly [string, string]> = [['world-sweep', 'guardian'], ['board-steward', 'hand-steward'], ['dev-review-post-impl', 'judge-butler'], ['gh-mirror', 'guardian'], ['op-pulse', 'guardian']];
+const SHIPPED: ReadonlyArray<readonly [string, string]> = [['world-sweep', 'guardian'], ['board-steward', 'dsp'], ['dev-review-post-impl', 'judge-butler'], ['gh-mirror', 'guardian'], ['op-pulse', 'guardian']];
 
 /** A temp tree: the shipped detector verbatim ⊕ an unowned copy ⊕ one naming a demoted agent · the owner's agent.yaml only. */
 function tree(root: string, graph: string, owner: string): void {
@@ -198,7 +198,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (a.duplicateOwnerKpis.length) return fail('two-owners', JSON.stringify(a.duplicateOwnerKpis));
         if (a.unownedDetectors.length) return fail('unowned-detectors', JSON.stringify(a.detectors.filter(d => !d.ok)));
         if (twice.length) return fail('supervised-twice', JSON.stringify(twice));
-        if (JSON.stringify(a.top) !== '["admin","guardian","hand-steward","judge-butler","release-rocket","review-loop","run-doctor","steward-mail","train-manager"]') return fail('top-nine', JSON.stringify(a.top));
+        // ⊕ memory-steward (MEMORY-STEWARD-LOOP · landed without this list) ⊕ brd (BRD-LOOP-AGENT 12-01 · the BRD tab → loop agent)
+        if (JSON.stringify(a.top) !== '["admin","brd","dsp","guardian","judge-butler","memory-steward","release-rocket","review-loop","run-doctor","steward-mail","train-manager"]') return fail('top-eleven', JSON.stringify(a.top));
         if (existsSync(join(REPO, 'graphs', 'ops', `${gone}.yaml`))) return fail('deleted', `${gone}.yaml still ships`);
         const subBlock = guardian.slice(guardian.indexOf(`id: ${sub}`));
         if (guardian.indexOf(`id: ${sub}`) < 0 || !/absorbs: \[[^\]]*\]/u.exec(subBlock)?.[0].includes(gone)) return fail('absorbed-by', `${gone} not in guardian/${sub} absorbs`);

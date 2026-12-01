@@ -1,0 +1,48 @@
+# OBJECT-CACHE-BUS-INVALIDATED (0.4.7 P1 · OP/claude):
+# Shared object cache policy: bus event kind -> invalidated cache targets (object kind + id).
+# TTL is strictly auxiliary; bus write events are the primary invalidation key.
+version: 1
+
+default_ttl_ms: 300000
+
+object_kinds:
+  - board
+  - cell
+  - pr-list
+  - pr
+  - fed-snapshot
+  - kpi
+  - resource-ledger
+
+invalidation_rules:
+  cell.updated:
+    - { kind: cell, id: "$objectId" }
+  cell.claimed:
+    - { kind: cell, id: "$objectId" }
+    - { kind: board, id: "$scopeId" }
+  cell.released:
+    - { kind: cell, id: "$objectId" }
+    - { kind: board, id: "$scopeId" }
+  cell.done:
+    - { kind: cell, id: "$objectId" }
+    - { kind: board, id: "$scopeId" }
+  board.updated:
+    - { kind: board, id: "$objectId" }
+  pr.opened:
+    - { kind: pr, id: "$objectId" }
+    - { kind: pr-list, id: "open" }
+  pr.updated:
+    - { kind: pr, id: "$objectId" }
+    - { kind: pr-list, id: "open" }
+  pr.merged:
+    - { kind: pr, id: "$objectId" }
+    - { kind: pr-list, id: "open" }
+  pr.closed:
+    - { kind: pr, id: "$objectId" }
+    - { kind: pr-list, id: "open" }
+  fed.snapshot.written:
+    - { kind: fed-snapshot, id: "$objectId" }
+  kpi.recorded:
+    - { kind: kpi, id: "$objectId" }
+  resource.ledger.updated:
+    - { kind: resource-ledger, id: "$objectId" }

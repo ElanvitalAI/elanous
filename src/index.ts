@@ -348,6 +348,9 @@ const registerMemberConnectCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'm
 const registerMemberFilePublishCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'member'
   ? (() => undefined)
   : (require('./cli/member-file-quick-publish.js') as typeof import('./cli/member-file-quick-publish.js')).registerMemberFilePublishCommands) as typeof import('./cli/member-file-quick-publish.js').registerMemberFilePublishCommands;
+const registerMembersOrgCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'members'
+  ? (() => undefined)
+  : (require('./cli/members-org-cli.js') as typeof import('./cli/members-org-cli.js')).registerMembersOrgCommands) as typeof import('./cli/members-org-cli.js').registerMembersOrgCommands;
 const registerSetupCommand = (shouldRegisterSetupCommand
   ? (require('./cli/setup-cli.js') as typeof import('./cli/setup-cli.js')).registerSetupCommand
   : (() => undefined)) as typeof import('./cli/setup-cli.js').registerSetupCommand;
@@ -1399,13 +1402,18 @@ hqCmd.command('lease').argument('<action>', 'acquire|renew|status|release')
       if (!result.ok) process.exitCode = 2;
     } catch (error) { if (error instanceof CliUserError) throw error; console.error(`hq lease: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
   });
-hqCmd.command('promote').description('HQ 승격 런북 (기본 dry-run · --apply 일 때만 변경)')
-  .option('--to <host>', '기존 임대 취득 후 승격 대상 호스트 (생략하면 mbp → node-b 전환 포함)')
-  .option('--apply', '임대 이전 및 승격 실행 · 터미널 확인 필수 (기존 --to 경로는 임대 보유 필요)')
+hqCmd.command('promote').description('HQ 승격 런북 — 원천 = 대기 본부의 ~/.elanous-hqstate-mirror (기본 dry-run · --apply 일 때만 변경)')
+  .option('--to <host>', '임대를 이미 쥔 대상의 승격(비상) · 생략하면 본부 → 대기 본부 계획 전환')
+  .option('--partial', '부분 승격: 임대·우편·칸·착지 쓰기 주인만 (자리 탭·federation up 없음 · 전체 승격은 OP 승인 런북 A3)')
+  .option('--planned', '계획 전환: 본부가 살아 있을 때 CAS 로 임대를 넘기고 거울 나이 ≤ 30분을 요구')
+  .option('--apply', '임대 이전 및 승격 실행 · TRANSFER 입력 확인 필수 (--to 경로는 임대 보유 필요)')
   .option('--json', 'JSON 출력')
-  .action(async (opts: { to: string; apply?: boolean; json?: boolean }) => {
+  .action(async (opts: { to: string; partial?: boolean; planned?: boolean; apply?: boolean; json?: boolean }) => {
     try {
-      if (!opts.to) {
+      // CEO 12-01: the formal HQ rest = `hq promote --partial --planned` → rest → `hq handback`. Only the partial scope exists in code.
+      if (opts.planned && !opts.partial) throw new Error('--planned needs --partial (a full promotion — seat tabs · federation up — is the OP-approved runbook A3)');
+      if (opts.planned && opts.to && opts.to !== (await import('./hq/transfer.js')).transferStandby()) throw new Error('--planned moves the HQ to the configured standby only');
+      if (!opts.to || opts.planned) {
         const { transferHq, formatTransfer } = await import('./hq/transfer.js');
         const result = transferHq('promote', opts.apply === true);
         if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
@@ -1413,14 +1421,15 @@ hqCmd.command('promote').description('HQ 승격 런북 (기본 dry-run · --appl
         if (!result.ok) process.exitCode = 1;
         return;
       }
-      const { promoteHq, formatPromote } = await import('./hq/promote.js');
-      const result = promoteHq(opts.to, opts.apply === true);
+      const { promoteHq, formatPromote, defaultPromoteRunner, mirrorAgeLimits } = await import('./hq/promote.js');
+      // `--to` = the target already holds the lease (emergency): a dead HQ cannot refresh the mirror, so its age is the RPO.
+      const result = promoteHq(opts.to, opts.apply === true, defaultPromoteRunner(), { maxMirrorAgeSeconds: mirrorAgeLimits().emergency });
       if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
       else console.log(formatPromote(result));
       if (!result.ok) process.exitCode = 1;
     } catch (error) { console.error(`hq promote: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
   });
-hqCmd.command('handback').description('node-b → mbp 임대·크론 울타리 복귀 (기본 읽기 전용)')
+hqCmd.command('handback').description('대기 본부 → 본부 복귀: 쓰기 멈춤 → 임대 반납 → 1등급 역동기 → 본부 임대 (기본 읽기 전용)')
   .option('--apply', '각 검사를 통과한 뒤 터미널 확인을 받고 이전 실행')
   .option('--json', '단계별 결과·저널 경로 JSON 출력')
   .action(async (opts: { apply?: boolean; json?: boolean }) => {
@@ -1710,6 +1719,7 @@ registerHooksCommands(program);
 registerSetupCommand(program);
 registerMemberConnectCommands(program);
 registerMemberFilePublishCommands(program);
+registerMembersOrgCommands(program);
 if (shouldRegisterSetupCommand) {
   program.commands.find(command => command.name() === 'setup')!
     .option('--terminal', 'Run the terminal onboarding wizard')
@@ -1812,7 +1822,7 @@ const workCmd = program.command('work').description('PULL work: claim your next 
 workCmd.command('next').description('Claim the next READY cell from the federation hand pool: P0/priority cells in any space → your space board → other spaces (borrow · pool.lend) · WIP 1 counts active cells only — cells waiting on a verdict/receipt/HOLD do not block (exit 4 = continue your active cell) · exit 3 = 일감 0')
   .option('--scope <space>', 'coordinator scope (default: your seat\'s coordinator)')
   .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
-  .option('--version <v>', 'checklist version (default: current dev)')
+  .option('--version <v>', 'checklist version (default: every active board — the working board first, then the scheduled boards in release order)')
   .option('--json', 'JSON result')
   .action(async (opts: { scope?: string; seat?: string; version?: string; json?: boolean }) => {
     process.exitCode = await (await import('./steward/space/work-next-cli.js')).runWorkNextCli(opts);
@@ -1858,12 +1868,18 @@ workCmd.command('block <cell>').description('My cell waits on another seat (appr
   .option('--about <topic>', 'what the wait is about (mail steward table): assign · receipt · writer · launch-path · runner · board · money · security · irreversible · scope · other — runner (the existing runner\'s state · coordinates · raw output · receipt) and board (which board / owner is canonical) are answered at once from the ledgers whatever the awaited seat; money/security/irreversible/scope go to the awaited seat as a decision; the rest are answered by the table when it can')
   .option('--ref <ref>', 'what the wait is about, structured (repeatable): pr:<n> · run:<id> · cell:<id> — the runner lookup reads it', (v: string, acc: string[] = []) => [...acc, v])
   .option('--seat <seat>', 'calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
-  .option('--version <v>', 'checklist version (default: current dev)')
+  .option('--version <v>', 'checklist version (default: the first active board that carries the cell)')
   .option('--json', 'JSON result')
   .action(async (cell: string, opts: { on?: string; reason?: string; kind?: string; about?: string; ref?: string[]; seat?: string; version?: string; json?: boolean }) => {
     process.exitCode = await (await import('./steward/space/work-next-cli.js')).runWorkBlockCli(cell, opts);
   });
 // QA-WRITER-STATE-DOOR (BLOCK-ANSWER-RUNNER-STATUS · 11-30 qa-retro) — «who writes this cell now · HEAD · raw output · may I take over».
+workCmd.command('pregate-done').description('(called by the pregate tool when it ends) HAND-DONE-AUTO-REPORT: mail the calling hand its result in one line (wakes it) · PASS also writes the hand/done fact (DSP) and pr:<N> evidence on its cell · exit 0 (2 = missing arguments)')
+  .requiredOption('--pr <n>', 'PR number').requiredOption('--head <sha>', 'gate head SHA').requiredOption('--host <host>', 'gate host').requiredOption('--status <status>', 'gate status')
+  .option('--receipt <path>', 'kept receipt lane').option('--fail <text>', 'failed step').option('--seat <seat>', 'caller seat (default ELANOUS_TRACK · ELANOUS_ACTOR · cwd seat)').option('--json', 'JSON line')
+  .action(async (opts: { pr?: string; head?: string; host?: string; status?: string; receipt?: string; fail?: string; seat?: string; json?: boolean }) => {
+    process.exitCode = await (await import('./kit/work-pull/pregate-report-live.js')).runPregateDoneCli(opts);
+  });
 workCmd.command('who <cell>').description('Who runs this cell now: the writer and its lease age · open PRs · landed PRs · PREGATE-GREEN receipts (head · host · path) · runs (--ref run:<id>) → live / stale / none and the successor rule — the same lookup the run doctor answers `--about runner` blocks with')
   .option('--version <v>', 'checklist version (default: current working board)')
   .option('--ref <ref>', 'also read pr:<n> · run:<id> (repeatable)', (v: string, acc: string[] = []) => [...acc, v])
@@ -1923,6 +1939,8 @@ workReviewCmd.command('scan').description('first-pregate scan (graphs/triggers/d
   });
 // OP-PULSE — `eln pulse status|verify|burst …` (structural pulse that replaces OP's pinned standing goal).
 (await import('./loops/op-pulse-cli.js')).registerPulseCommands(program);
+// OP-PHASE-LEDGER — `eln phase set|show|capacity|explain|propose|calibrate|resource-plan|sign|cos-tick` (내부 문서 `OP-PHASE`).
+(await import('./cli/op-phase-cli.js')).registerPhaseCommands(program);
 (await import('./cli/recipe-cli.js')).registerRecipeCommands(program);
 // COACH-CONTEXT-AUTO-INJECT — `eln coach act|list` · `eln op world [--write]`.
 (await import('./op-world/op-world-cli.js')).registerOpWorldCommands(program);
@@ -1930,6 +1948,8 @@ workReviewCmd.command('scan').description('first-pregate scan (graphs/triggers/d
 (await import('./resource-ledger/world-cli.js')).registerWorldCommands(program);
 // RESOURCE-FACTS-FROM-LEDGER — `eln route host <purpose>` (machines routed by the registry · CEO 11-27 10:5x).
 (await import('./kit/resource-facts/cli.js')).registerRouteCommands(program);
+// GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`) — `eln job submit|status|collect|cancel|dispatch|run`.
+(await import('./kit/gate-desk/cli.js')).registerJobCommands(program);
 // LLM-ACCOUNT-POLICY-YAML — `eln policy show|lint|explain llm-accounts` · `eln policy override set|ls|clear` (CEO 11-27 16:2x).
 (await import('./kit/resource-facts/policy-cli.js')).registerPolicyCommands(program);
 // ALLOCATION-BUDGET — `eln alloc ls|who|by-purpose|by-period|top|budget|summary|advise|grant|release|reclaim|reconcile|policy` (CEO 11-27).

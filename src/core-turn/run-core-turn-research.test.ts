@@ -425,12 +425,12 @@ test('deep non-research prompts get Bloom without skill or search tools (plan ju
   expect(researchCalls).toBe(1);
   expect(researchTurn).toBe(false);
   expect(toolsSeen).toContain('Read');
-  expect(toolsSeen).not.toEqual(expect.arrayContaining(['skill_exec', 'WebSearch', 'OmniSearch', 'WebFetch', 'ToolSearch']));
+  expect(toolsSeen).not.toEqual(expect.arrayContaining(['skill_exec', 'WebSearch', 'OmniSearch', 'WebFetch']));
   expect(bloomFrameSeen).toBe(true);
   expect(result.finalText).toBe('analysis answer');
 });
 
-test('deep non-research named-skill requests keep active skill_exec without research or ToolSearch', async () => {
+test('deep non-research named-skill requests keep active skill_exec and ToolSearch while suppressing WebSearch', async () => {
   const request = "Use the 'first-principles' skill to explain this clearly.";
   expect(isResearchAgentIntent(request)).toBe(false);
   let toolsSeen: string[] = [];
@@ -462,9 +462,10 @@ test('deep non-research named-skill requests keep active skill_exec without rese
 
   expect(researchCalls).toBe(0);
   expect(toolsSeen).toContain('skill_exec');
-  expect(toolsSeen).not.toEqual(expect.arrayContaining(['WebSearch', 'ToolSearch']));
+  expect(toolsSeen).toContain('ToolSearch');
+  expect(toolsSeen).not.toContain('WebSearch');
   expect(tierSplitEvent).toMatchObject({
-    activeCount: 4, immediateCount: 2, deferredCount: 1, deferred: ['DeferredFixture'],
+    activeCount: 4, immediateCount: 3, deferredCount: 1, deferred: ['DeferredFixture'],
   });
   expect(result.finalText).toBe('first-principles analysis');
 });

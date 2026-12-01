@@ -14,6 +14,15 @@ import { resolveMainRepoRoot } from '../git-fs/worktree.js';
 import { debug } from '../debug/log.js';
 import { harnessSpaceEnv, resolveRunIdentity } from './harness-space.js';
 import { makeLineBuffer, handleHitlReqLine, HITL_REQ_PREFIX, type HitlRelay } from './detached-hitl.js';
+import type { UnifiedWorkerRegistry } from '../els/worker-registry.js';
+import { capsuleDoneFromDetachedRun } from '../turn-capsule/capsule-sources.js';
+import type { CapsuleDoneEvent } from '../turn-capsule/contract.js';
+import {
+  spawnHarnessWorker,
+  type HarnessSurfaceBus,
+  type HarnessWorkerHandle,
+  type HarnessWorkerRegistryPort,
+} from '../turn-capsule/harness-worker.js';
 
 /** subprocess 인자 직렬화(base64 JSON) — 셸 이스케이프 회피. */
 export function encodeDetachedPayload(rawArgs: Record<string, unknown>): string {
@@ -137,6 +146,20 @@ export interface DetachedDispatchOpts {
   /** 자식 HITLREQ: 라인 → 진짜 채널 relay(부모 SurfaceUx.confirm/question 그대로 넘김). 없으면
    *  자식 confirm=fail-closed(false)·question=null(off/safe 비인터랙티브와 동일). */
   hitlRelay?: HitlRelay;
+  /** HARNESS-AS-WORKER: register this detached run as a `pane-agent` worker in WorkerRegistryStore. */
+  workerRegistry?: HarnessWorkerRegistryPort;
+  /** HARNESS-AS-WORKER: register this detached run in UnifiedWorkerRegistry for one-door `stop`. */
+  unifiedRegistry?: UnifiedWorkerRegistry;
+  /** HARNESS-AS-WORKER: shared TUI/Telegram completion bus for the ONE `CapsuleDoneEvent`. */
+  surfaceBus?: HarnessSurfaceBus;
+  /** HARNESS-AS-WORKER: sessionId stamped on the emitted `CapsuleDoneEvent`. */
+  sessionId?: string;
+  /** HARNESS-AS-WORKER: completion callback receiving the emitted `CapsuleDoneEvent`. */
+  onCompletionEvent?: (event: CapsuleDoneEvent) => void;
+  /** Test seam for spawning the detached child process (defaults to `node:child_process` `spawn`). */
+  spawnProcess?: typeof spawn;
+  /** Optional clock seam for deterministic completion timestamps. */
+  now?: () => number;
 }
 
 /** Detached payload와 부모 환경에서 run identity를 SSOT로 해석한다. */
@@ -168,23 +191,47 @@ export function dispatchRunDevHarnessDetached(
     //   순으로 SSOT에서 해석한다. process.env를 바꾸지 않아 반복 dispatch의 identity bleed를 막고, 자식에는
     //   harnessSpaceEnv 명시 stamp로만 전파한다 → K3 pty_manifest join.
     const { runId, source: runIdSource } = resolveDetachedRunIdentity(rawArgs);
-    const child = spawn('bun', [`${binRoot}/bin/elanous.mjs`, 'harness', 'run-detached', payload], {
+    const spawnArgs = [`${binRoot}/bin/elanous.mjs`, 'harness', 'run-detached', payload];
+    const spawnOpts = {
       cwd: process.cwd(),
       // ★ configDir/stateDir 격리 상속 + ELANOUS_HARNESS_DETACHED=1(재귀 위임 가드 — subprocess 안에선
       //   dispatchRunDevHarness 가 다시 detached 로 안 빠지고 인프로세스 실행) + 공간 자기인지 마커.
       env: { ...process.env, ELANOUS_HARNESS_DETACHED: '1', ...harnessSpaceEnv(spaceKind, spaceId, runId) },
       // stdin 'pipe' — 부모→자식 HITLRES 회신 경로(#24 완결). 없으면 off/safe HITL 이 안 돌아온다.
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+      stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'],
+    };
+    const child = o.spawnProcess
+      ? o.spawnProcess('bun', spawnArgs, spawnOpts)
+      : spawn('bun', spawnArgs, spawnOpts);
+    let workerHandle: HarnessWorkerHandle | undefined;
+    if (o.workerRegistry || o.unifiedRegistry || o.surfaceBus || o.onCompletionEvent) {
+      workerHandle = spawnHarnessWorker({
+        workerId: runId,
+        kind: 'run-detached',
+        goal: spaceId || spaceKind,
+        sessionId: o.sessionId ?? runId,
+        label: spaceId || `detached:${runId}`,
+        ...(o.workerRegistry ? { registry: o.workerRegistry } : {}),
+        ...(o.unifiedRegistry ? { unifiedRegistry: o.unifiedRegistry } : {}),
+        ...(o.surfaceBus ? { surfaceBus: o.surfaceBus } : {}),
+        ...(o.onCompletionEvent ? { onCompletionEvent: o.onCompletionEvent } : {}),
+        onStop: () => { try { child.kill('SIGTERM'); } catch { /* already exited */ } },
+        ...(o.now ? { now: o.now } : {}),
+      });
+    }
     debug.log('harness.frontdoor', 'detached-spawn', { pid: child.pid ?? null, autoDrive: rawArgs.auto_drive, hitlRelay: !!o.hitlRelay });
     debug.log('run-identity', 'bind', { runId, runIdSource, kind: spaceKind, spaceId, pid: child.pid ?? null, via: 'detached' });
     let out = ''; let err = '';
-    const sendToChild = (line: string): void => { try { child.stdin?.write(`${line}\n`); } catch { /* fail-soft */ } };
+    const sendToChild = (line: string): void => {
+      if (line.startsWith('HITLRES:')) workerHandle?.markWorking();
+      try { child.stdin?.write(`${line}\n`); } catch { /* fail-soft */ }
+    };
     // 라인 버퍼 — HITLREQ JSON 이 청크 경계에서 안 쪼개지게. PROGRESS 는 라이브 카드, HITLREQ 는 relay.
     const onStdoutLine = (line: string): void => {
       if (line.startsWith('PROGRESS:')) {
         try { o.onProgress?.(line.slice('PROGRESS:'.length)); } catch { /* fail-soft */ }
       } else if (line.startsWith(HITL_REQ_PREFIX)) {
+        workerHandle?.markNeedsApproval('detached-hitl');
         if (o.hitlRelay) {
           const relay = o.hitlRelay;
           void handleHitlReqLine(line, relay, sendToChild).then((handled) => {
@@ -201,12 +248,36 @@ export function dispatchRunDevHarnessDetached(
     child.stderr?.on('data', (d: Buffer) => { err += d.toString(); });
     child.on('error', (e: Error) => {
       debug.log('harness.frontdoor', 'detached-error', { error: String(e?.message ?? e).slice(0, 200) }, { level: 'error' });
-      resolve({ output: `RunDevHarness ⚠️ subprocess 위임 실패: ${String(e?.message ?? e).slice(0, 200)}` });
+      const output = `RunDevHarness ⚠️ subprocess 위임 실패: ${String(e?.message ?? e).slice(0, 200)}`;
+      if (workerHandle && !workerHandle.stopped) {
+        workerHandle.complete(capsuleDoneFromDetachedRun({
+          runId,
+          sessionId: o.sessionId ?? runId,
+          label: spaceId || `detached:${runId}`,
+          exitCode: 1,
+          output,
+          startedAt: workerHandle.startedAt,
+          endedAt: (o.now ?? Date.now)(),
+        }));
+      }
+      resolve({ output });
     });
     child.on('exit', (code: number | null) => {
       const { result } = parseDetachedStdout(out);
       const output = result ?? (err.trim().slice(-500) || `RunDevHarness ⚠️ subprocess 종료(code=${code}) — 결과 없음`);
       debug.log('harness.frontdoor', 'detached-done', { code, hasResult: result !== null });
+      if (workerHandle && !workerHandle.stopped) {
+        workerHandle.complete(capsuleDoneFromDetachedRun({
+          runId,
+          sessionId: o.sessionId ?? runId,
+          label: spaceId || `detached:${runId}`,
+          exitCode: code,
+          output,
+          aborted: workerHandle.stopped,
+          startedAt: workerHandle.startedAt,
+          endedAt: (o.now ?? Date.now)(),
+        }));
+      }
       resolve({ output });
     });
   });

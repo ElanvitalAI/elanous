@@ -10,8 +10,9 @@ import { AGENT_LEVELS, addLesson, agentHome, decideLesson, fileAgentMemory, grep
 import { BESPOKE_AGENTS, hasBody, loadBody, VOICE_DOORS } from './registry.js';
 import { livePorts, liveStateRoot, refreshHome } from './live.js';
 import { levelOf } from './runtime.js';
+import { formatKstStamp } from '../tui/widgets/scenes/loop-agent-view.js';
 
-interface AgentOpts { all?: boolean; today?: boolean; since?: string; json?: boolean; by?: string; grep?: string; reason?: string; title?: string; situation?: string; prescription?: string; measure?: string; kind?: string; text?: string }
+interface AgentOpts { all?: boolean; today?: boolean; since?: string; json?: boolean; by?: string; grep?: string; reason?: string; title?: string; situation?: string; prescription?: string; measure?: string; kind?: string; text?: string; dryRun?: boolean }
 
 const print = (v: unknown, json: boolean | undefined, text: string): void => console.log(json ? JSON.stringify(v) : text);
 const byOf = (by?: string): string => { const who = (by ?? process.env.ELANOUS_TRACK ?? '').trim().toUpperCase(); if (!who) throw new Error('who? --by <L0 seat|OP|CLAUDE-OP|CEO>'); return who; };
@@ -87,10 +88,18 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       const k = { id, level: lvl, lastTickAt: s.lastTickAt ?? v3?.lastTickAt ?? null, ticks: s.ticks, kpi: s.lastKpi, kpiOk: s.kpiOk ?? v3?.kpiOk ?? null, breachSince: s.breachSince, kpiLine: c ? kpiLine(c.kpi, s.lastKpi) : v3?.kpi ?? null, ...(v3 ? { kpis: v3.kpis, runtime: 'v3', supervisor: v3.supervisor, node: v3.body } : {}),
         lessons: { active: lessons.filter(l => l.status === 'active').length, candidate: lessons.filter(l => l.status === 'candidate').length }, knowhow: { items: kh.items.length, version: kh.meta.version }, policy: pol, body: hasBody(id), bespoke: BESPOKE_AGENTS[id] ?? null };
       const recent = mem.cases(10);
-      print({ ...k, recent }, o.json, [`${c?.name ?? v3?.name ?? id} (${id}) · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${k.lastTickAt ?? '—'} · ticks ${s.ticks} · body ${hasBody(id) ? 'yes' : v3 ? `v3 ${v3.body} · L0 ${v3.supervisor}` : BESPOKE_AGENTS[id] ? `bespoke (${BESPOKE_AGENTS[id]})` : 'none'}`,
+      // LOOP-VOICE-MODEL: the voice chain (agent.yaml voice.model ⊕ uses.yaml loop-voice) and the model the last voice turn used
+      const rl = await import('./role-llm.js');
+      const { DEFAULT_LLM } = await import('../kit/resource-facts/defaults.js');
+      const vpick = rl.agentVoiceSteps(id, c?.voice.model ?? null, rl.loopVoicePolicy());
+      const vchain = rl.voiceRouteChain(null, vpick.steps, DEFAULT_LLM.routes);
+      const lastVoice = mem.cases(200).filter(r => r.kind === 'voice').pop() as { extra?: { model?: unknown } } | undefined;
+      const voiceLine = `voice ${vpick.override ? `agent.yaml ${vpick.override}` : 'policy'}${vpick.grade ? ` · grade ${vpick.grade}` : ''} · chain ${vchain.map(v => `${v.id}(${v.model})`).join(' → ') || 'role default'} · last used ${typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : '—'}`;
+      print({ ...k, voice: { override: vpick.override, grade: vpick.grade, chain: vchain.map(v => v.id), lastUsed: typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : null }, recent }, o.json, [`${c?.name ?? v3?.name ?? id} (${id}) · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${k.lastTickAt ?? '—'} · ticks ${s.ticks} · body ${hasBody(id) ? 'yes' : v3 ? `v3 ${v3.body} · L0 ${v3.supervisor}` : BESPOKE_AGENTS[id] ? `bespoke (${BESPOKE_AGENTS[id]})` : 'none'}`,
         `${k.kpiLine ?? `KPI ${s.lastKpi ?? '?'}`}${s.breachSince ? ` · 위반 시작 ${s.breachSince}` : ''} · 이력 ${s.kpiHistory.slice(-8).map(h => h.v ?? '?').join(' ')}`,
+        voiceLine,
         `lessons active ${k.lessons.active} · candidate ${k.lessons.candidate} · knowhow ${k.knowhow.items} items v${k.knowhow.version}${pol.focus ? ` · focus «${pol.focus}»` : ''}${Object.keys(pol.values).length ? ` · policy ${JSON.stringify(pol.values)}` : ''}${pol.disabled.length ? ` · disabled ${pol.disabled.join(',')}` : ''}`,
-        ...recent.map(r => `  ${r.at.slice(5, 16)} ${r.kind} ${r.subject} — ${r.why.slice(0, 110)}`)].join('\n'));
+        ...recent.map(r => `  ${formatKstStamp(r.at)} ${r.kind} ${r.subject} — ${r.why.slice(0, 110)}`)].join('\n'));
       return;
     }
     case 'tick': {
@@ -98,11 +107,24 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         // JUDGE-BUTLER-V3-LISTED: the shared v3 door — agent.yaml body.entry_node kind → its runner (the bespoke door is an alias)
         const v3 = await listedOf(id, stateRoot);
         if (v3) {
-          const { KIND_RUNNERS, KIND_DOORS } = await import('./v3/kind-runners.js');
+          const { KIND_RUNNERS, KIND_DOORS, runAgentBody } = await import('./v3/kind-runners.js');
           const run = KIND_RUNNERS[v3.body];
           if (!run) throw new Error(`${id}: node kind ${v3.body} has no runner on the shared door yet — ${KIND_DOORS[v3.body] ?? 'no door'}`);
-          const r = await run({ stateRoot });
-          print(r.summary, o.json, r.text);
+          // JUDGE-SCALE-OUT-WIRE (D6): walk the agent.yaml body (entry ⊕ e.g. the scale-out dispatch node behind it, even when the entry fails)
+          const { lintAgentDir } = await import('./v3/agent-yaml.js');
+          const { cardsRoot } = await import('./card.js');
+          const compiled = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
+          if (!compiled) { const r = await run({ stateRoot, agentId: id }); print(r.summary, o.json, r.text); return; }
+          const startedMs = Date.now();
+          const walked = await runAgentBody({ agentId: id, stateRoot, body: compiled.body });
+          // TC-SUPER-AGENT-TICK: the walk leaves one tick record (goal file) unless a node already wrote it this tick
+          try { (await import('./v3/kind-runners.js')).writeWalkTickFile({ home: agentHome(stateRoot, id), agentId: id, level: v3.level, startedMs, now: new Date(), runs: walked.runs, failed: walked.failed }); } catch { /* the tick result still prints · the registry's goal deadline reports a missing file */ }
+          const entry = walked.runs.find(x => x.node === compiled.body.entry);
+          const others = walked.runs.filter(x => x !== entry && x.outcome !== 'skip');
+          print({ ...(entry?.summary && typeof entry.summary === 'object' ? entry.summary as object : {}), nodes: walked.runs.map(x => ({ node: x.node, kind: x.kind, outcome: x.outcome, ...(x.error ? { error: x.error } : {}) })),
+            ...Object.fromEntries(others.map(x => [x.node, x.summary ?? { error: x.error }])) }, o.json,
+            [entry?.text ?? (entry?.error ? `${id} ${entry.node} error: ${entry.error}` : ''), ...others.map(x => x.text ?? `${x.node} error: ${x.error}`)].filter(Boolean).join('\n'));
+          if (walked.failed) throw walked.failed;
           return;
         }
       }
@@ -112,11 +134,18 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         const body = await loadBody(id, { stateRoot, card: c });
         // LOOP-AGENT v3: graphs/loop-agents/<id>/agent.yaml (when present and clean) is the definition — policies · step graph · L0 by duty.
         // A refused agent.yaml → the v2 card ⊕ one deduped L0 card (supervisorTick — the same entry the sims drive).
-        const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now);
+        // JUDGE-SCALE-OUT-WIRE (D6): the body's loop-scale-out.dispatch node runs the live dispatcher (after observe ok AND error)
+        const nodeRunners = { 'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; } };
+        const { cardsRoot: cr } = await import('./card.js');
+        const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners);
         // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
         // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤5 per tick in one line → seen (= ack) → decision / commitment on the
         // L0's bus → each open ✋ to it gets ONE outcome → the backlog past the 6 h window is folded (undo line) → bus cursor ack
-        try {
+        // BRD-LOOP-AGENT: an agent that replaces a seat tab (agent.yaml rights_turn.tab · the same address) leaves the mail to that
+        // tab while it is live — one address, one reader; the loop's pass starts when the tab is closed.
+        const tabLive = (await import('./v3/rights-turn-kind.js')).liveReplacedTab(id);
+        if (tabLive) Object.assign(r, { inbox: { skipped: `tab-live:${tabLive}` } });
+        else try {
           const { voiceAgent } = await import('./runtime.js');
           const { liveOwnInboxPass } = await import('./own-inbox-pass.js');
           const inbox = await liveOwnInboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
@@ -175,28 +204,53 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       print(e, o.json, retroLine(e)); return;
     }
     case 'inbox': {
-      // LOOP-TAB-PARITY step 2 — the own-inbox pass as a tab sees it: what waits (answers · ✋ · backlog fold) · `undo <run>` reverses
-      // one backlog fold exactly (its receipt and ack rows · the notes it sent stay).
+      // LOOP-TAB-PARITY step 2 + COS-INBOX-BACKLOG: inspect own inbox, dispose backlog (`dispose [--dry-run]`), or undo a fold/disposition run.
       const p = await import('./own-inbox-pass.js');
+      const oi = await import('./own-inbox.js');
       const { openLiveStore } = await import('./live.js');
       const a = p.ownInboxAgent(id, { address: card?.address ?? id.toUpperCase(), l0: supervisorOf(id, card) });
       const undoFile = join(agentHome(stateRoot, id), 'inbox-fold.jsonl');
+      const disposeLedgerFile = join(agentHome(stateRoot, id), 'backlog-disposition.jsonl');
       const store = openLiveStore();
       try {
-        if (args[0] === 'undo') {
-          const run = args[1] ?? p.foldRuns(undoFile).at(-1)?.run;
-          if (!run) throw new Error(`${id}: no fold run to undo (${undoFile})`);
-          const r = p.undoBacklogFold(store, run);
-          print({ run, ...r }, o.json, `${id} fold ${run} 되돌림 · 영수 ${r.receipts}행 · ack ${r.acks}행 삭제 · 보낸 정리 우편 ${r.notes.length}통은 남음(${r.notes.map(n => `#${n}`).join(' ') || '없음'})`);
+        if (args[0] === 'dispose') {
+          const rep = oi.disposeInboxBacklog({
+            address: a.address,
+            aliases: a.aliases,
+            store,
+            now,
+            dryRun: o.dryRun === true,
+            ledgerFile: disposeLedgerFile,
+            undoCommand: (run) => `eln loop agent ${id} inbox undo ${run}`,
+          });
+          if (!rep.ok || !rep.entry) throw new Error(rep.error ?? 'disposition failed');
+          const e = rep.entry;
+          print(rep, o.json, `${a.address}${e.dryRun ? ' [dry-run]' : ''} 처분 ${e.run} · 미읽음 ${e.beforeUnread}→${e.afterUnread} (상한 ${e.unreadCap}) · 처분 ${e.disposed.total} (정보성 ${e.disposed.infoAuto} · 목소리접힘 ${e.disposed.voiceFolded} · 만료 ${e.disposed.expired} · 같은꼴접기 ${e.disposed.foldedDuplicates} · 상한초과 ${e.disposed.capOverflow}) · 남김 ${e.kept.total} (요청 ${e.kept.requests} · ✋ ${e.kept.openHands} · 왕관 ${e.kept.crown}) · 삭제 0${e.undoCommand ? ` · 되돌리기: ${e.undoCommand}` : ''}`);
           return;
         }
-        const { pendingOwnMail } = await import('./own-inbox.js');
-        const pending = pendingOwnMail(store, a.address, now.getTime(), 40);
+        if (args[0] === 'undo') {
+          const dispRuns = oi.readDispositionLedger(disposeLedgerFile);
+          const foldRunList = p.foldRuns(undoFile);
+          const run = args[1] ?? dispRuns.at(-1)?.run ?? foldRunList.at(-1)?.run;
+          if (!run) throw new Error(`${id}: no fold or disposition run to undo (${undoFile})`);
+          const du = oi.undoInboxDisposition(store, run);
+          if (du.receipts > 0 || du.acks > 0) {
+            print({ run, kind: 'disposition', ...du }, o.json, `${id} disposition ${run} 되돌림 · 영수 ${du.receipts}행 · ack ${du.acks}행 삭제`);
+            return;
+          }
+          const r = p.undoBacklogFold(store, run);
+          print({ run, kind: 'fold', ...r }, o.json, `${id} fold ${run} 되돌림 · 영수 ${r.receipts}행 · ack ${r.acks}행 삭제 · 보낸 정리 우편 ${r.notes.length}통은 남음(${r.notes.map(n => `#${n}`).join(' ') || '없음'})`);
+          return;
+        }
+        const pending = oi.pendingOwnMail(store, a.address, now.getTime(), 40);
         const backlog = p.backlogRows(store, [a.address, ...a.aliases], now.getTime(), 100_000);
+        const unreadTotal = oi.unackedInboxCount(store, [a.address, ...a.aliases]);
         const runs = p.foldRuns(undoFile);
-        const v = { agent: id, address: a.address, aliases: a.aliases, l0: a.l0, space: a.space, pending: pending.map(m => m.id), backlog: { total: backlog.length, info: backlog.filter(b => !b.question && !b.answered).length, answered: backlog.filter(b => b.answered).length, questions: backlog.filter(b => b.question && !b.answered).length }, runs };
-        print(v, o.json, [`${a.address}${a.aliases.length ? ` (옛 ${a.aliases.join(',')})` : ''} · L0 ${a.l0} · 공간 ${a.space} · 답할 우편 ${pending.length}${pending.length ? ` (${pending.slice(0, 8).map(id2 => `#${id2}`).join(' ')})` : ''}`,
+        const dispRuns = oi.readDispositionLedger(disposeLedgerFile);
+        const v = { agent: id, address: a.address, aliases: a.aliases, l0: a.l0, space: a.space, unreadTotal, pending: pending.map(m => m.id), backlog: { total: backlog.length, info: backlog.filter(b => !b.question && !b.answered).length, answered: backlog.filter(b => b.answered).length, questions: backlog.filter(b => b.question && !b.answered).length }, runs, dispositions: dispRuns.slice(-5).map(r => ({ run: r.run, at: r.at, beforeUnread: r.beforeUnread, afterUnread: r.afterUnread, disposed: r.disposed.total })) };
+        print(v, o.json, [`${a.address}${a.aliases.length ? ` (옛 ${a.aliases.join(',')})` : ''} · L0 ${a.l0} · 공간 ${a.space} · 총 미읽음 ${unreadTotal} · 답할 우편 ${pending.length}${pending.length ? ` (${pending.slice(0, 8).map(id2 => `#${id2}`).join(' ')})` : ''}`,
           `창 밖 미읽음 ${v.backlog.total} = 정보성 ${v.backlog.info} · 답한 것 ${v.backlog.answered} · 질문 ${v.backlog.questions} — 다음 틱이 ≤${p.OWN_FOLD_MAX_PER_TICK} 접는다`,
+          ...dispRuns.slice(-5).map(r => `  dispose ${r.run} ${r.at.slice(0, 16)} ${r.beforeUnread}→${r.afterUnread} (처분 ${r.disposed.total}) — 되돌리기: eln loop agent ${id} inbox undo ${r.run}`),
           ...runs.slice(-5).map(r => `  fold ${r.run} ${r.at.slice(0, 16)} seen ${r.seen} — 되돌리기: eln loop agent ${id} inbox undo ${r.run}`)].join('\n'));
       } finally { store.close(); }
       return;
@@ -310,7 +364,7 @@ export function registerAgentCommands(loop: Command): void {
   loop.command('agent <id> [verb] [args...]')
     .description('LOOP-AGENT v2 (generic): `list` · `lint [<id>]` (v3 agent.yaml) · `gen [<id>]` (goal.yaml ← agent.yaml) · `room` (voices ⊕ ws:supervisors) · `journal <id> [--since 2h|ISO|today] | journal --all --today` (교정 일지 · rollup ⊕ KPI) · `<id> card|status|tick|voice|inbox [undo <run>]|retro [ls] [--since 6h]|memory [--grep q]|knowhow ls|show|add|lesson ls|approve|reject|add|level <l>|policy [key value]`')
     .option('--json').option('--all').option('--today').option('--since <when>').option('--by <seat>').option('--grep <q>').option('--reason <text>')
-    .option('--title <t>').option('--situation <t>').option('--prescription <t>').option('--measure <cmd>').option('--kind <k>').option('--text <t>')
+    .option('--title <t>').option('--situation <t>').option('--prescription <t>').option('--measure <cmd>').option('--kind <k>').option('--text <t>').option('--dry-run')
     .action(async (id: string, verb: string | undefined, args: string[], o: AgentOpts) => {
       try {
         if (id === 'room') {

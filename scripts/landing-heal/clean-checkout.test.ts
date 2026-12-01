@@ -271,7 +271,7 @@ test('a failed check never posts landing-verified even when postVerified is true
 
 test('graph recipe leaves time for two 600-second checks, two 30-second cleanups and reporting', () => {
   const recipe = readFileSync(join(import.meta.dir, '../../graphs/landing/recipes.yaml'), 'utf8');
-  const timeout = /clean-checkout:\n  command: 'bun scripts\/landing-heal\/run-mission\.ts clean-checkout'\n  timeout_ms: (\d+)/.exec(recipe);
+  const timeout = /clean-checkout:\n  command: 'bun "\$ELANOUS_GRAPH_DIR\/\.\.\/\.\.\/scripts\/landing-heal\/run-mission\.ts" clean-checkout'\n  timeout_ms: (\d+)/.exec(recipe);
   expect(timeout).not.toBeNull();
   expect(Number(timeout![1])).toBeGreaterThan(2 * (600_000 + 30_000));
 });

@@ -139,8 +139,16 @@ export async function dispatchGraphTriggerRun(input: DispatchGraphTriggerRunInpu
   graphRunOptions?: Pick<GraphRunOptions, 'eventBus' | 'quiet' | 'deps' | 'routeGraphEvents'>;
 } = {}): Promise<DispatchedGraphTriggerRun> {
   const graphDoc = parseYaml(readFileSync(input.graphPath, 'utf8')) as unknown;
-  const actualGraphId = graphDoc && typeof graphDoc === 'object' && !Array.isArray(graphDoc)
-    ? (graphDoc as Record<string, unknown>).graph_id : undefined;
+  const graphRoot = graphDoc && typeof graphDoc === 'object' && !Array.isArray(graphDoc)
+    ? graphDoc as Record<string, unknown> : undefined;
+  const v2Head = graphRoot?.apiVersion === 'elanous.dev/graph/v2'
+    && graphRoot.graph && typeof graphRoot.graph === 'object' && !Array.isArray(graphRoot.graph)
+    ? graphRoot.graph as Record<string, unknown> : undefined;
+  const actualGraphId = typeof graphRoot?.graph_id === 'string' && graphRoot.graph_id.trim()
+    ? graphRoot.graph_id
+    : typeof v2Head?.id === 'string' && v2Head.id.trim()
+      ? v2Head.id
+      : undefined;
   if (actualGraphId !== input.graphId)
     throw new Error(`graph trigger graph identity mismatch: ${input.graphId} != ${String(actualGraphId)}`);
 

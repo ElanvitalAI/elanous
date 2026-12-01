@@ -1,0 +1,207 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { greenStatusOf, readReceipt, redReceipts } from '../../cli/land-graph-cli.js';
+import { pregateLane, scanPregateLane } from '../../loop-agent/bodies/run-lifecycle-shared.js';
+import { readReceipts } from '../../steward/space/sources.js';
+import {
+  appendReceiptRow,
+  findSameHeadPregateReceipt,
+  indexPregateReceiptDirs,
+  listPregateReceiptDirs,
+  pregateEvidenceDir,
+  pregateLaneDir,
+  readPregateGreenStatus,
+  readPregateReceipt,
+  readPregateRedReceipts,
+  readReceiptRows,
+  scanPregateLaneSummaries,
+  scanRecentPregateReceipts,
+  writePregateReceipt,
+} from './index.js';
+
+const temps: string[] = [];
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  temps.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (temps.length) {
+    const dir = temps.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('kit/receipt (RECEIPT-KIT-ONE)', () => {
+  const head = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const patchId = '0123456789abcdef0123456789abcdef01234567';
+  const pr = 41999;
+
+  test('one receipt written via kit/receipt is read identically by land-graph, judge-butler, throughput, steward, run-lifecycle, and feature-overlap', () => {
+    const seatState = makeTempDir('receipt-kit-parity-');
+    const nowMs = Date.now();
+    const greenLane = pregateLaneDir('PREGATE-GREEN', seatState);
+    const writtenDir = join(greenLane, `${pr}-${head.slice(0, 12)}-lane-a`);
+    writePregateReceipt(
+      writtenDir,
+      {
+        pr,
+        head,
+        host: 'lane-a',
+        status: 'LIGHT_PASS_NOT_FULL_GATE',
+        mode: 'light',
+        grade: 'L2',
+        minutes: 1.4, // 출처: 내부 문서 `YAML-SYSTEM` §3
+        focused: ['src/kit/receipt/index.test.ts'],
+        rawDir: '/tmp/sim-raw',
+        patchId,
+        focusedBaseline: { mine: 0, onMain: 0, newFailures: [] }, // 출처: 내부 문서 `YAML-SYSTEM` §3
+        steps: [
+          { name: 'rules-and-ratchets', exit: 0 },
+          { name: 'focused', exit: 0 },
+          { name: 'changed-tsc', exit: 0 },
+        ],
+      },
+      {
+        pr,
+        head,
+        host: 'lane-a',
+        status: 'LIGHT_PASS_NOT_FULL_GATE',
+        mode: 'light',
+        minutes: 1.4, // 출처: 내부 문서 `YAML-SYSTEM` §3
+        stages: ['rules-and-ratchets', 'focused', 'changed-tsc'],
+      },
+    );
+
+    expect(pregateEvidenceDir(seatState)).toBe(join(seatState, 'RES', 'evidence'));
+    expect(pregateLane('PREGATE-GREEN', seatState)).toBe(greenLane);
+
+    // 1. kit/receipt direct (used by judge-butler & land-graph)
+    const viaKit = findSameHeadPregateReceipt(seatState, pr, head);
+    expect(viaKit).not.toBeNull();
+    expect(viaKit!.dir).toBe(writtenDir);
+    expect(viaKit!.head).toBe(head);
+    expect(viaKit!.host).toBe('lane-a');
+    expect(viaKit!.focusedExit).toBe(0);
+    expect(viaKit!.tscExit).toBe(0);
+    expect(viaKit!.patchId).toBe(patchId);
+    expect(viaKit!.focusedBaseline).toEqual({ mine: 0, onMain: 0, newFailures: [] }); // 출처: 내부 문서 `YAML-SYSTEM` §3
+
+    // 2. land-graph-cli (readReceipt + greenStatusOf + index)
+    const dirs = listPregateReceiptDirs(pr, 'PREGATE-GREEN', seatState);
+    expect(dirs).toEqual([writtenDir]);
+    expect(indexPregateReceiptDirs(seatState, 'PREGATE-GREEN').get(pr)).toEqual([writtenDir]);
+    const viaLand = readReceipt(writtenDir, { expectedPr: pr });
+    expect(viaLand).not.toBeNull();
+    expect(viaLand!.head).toBe(viaKit!.head);
+    expect(viaLand!.host).toBe(viaKit!.host);
+    expect(viaLand!.focusedExit).toBe(viaKit!.focusedExit);
+    expect(greenStatusOf(dirs, pr, head)).toBe('LIGHT_PASS_NOT_FULL_GATE');
+    expect(readPregateGreenStatus(dirs, pr, head)).toBe('LIGHT_PASS_NOT_FULL_GATE');
+
+    // 3. throughput-controller (scanRecentPregateReceipts)
+    const viaThroughput = scanRecentPregateReceipts(greenLane, { nowMs, maxAgeMs: 3_600_000 }); // 출처: 내부 문서 `THROUGHPUT-CONTROLLER` (window)
+    expect(viaThroughput).toHaveLength(1);
+    expect(viaThroughput[0]!.pr).toBe(pr);
+    expect(viaThroughput[0]!.head).toBe(head);
+    expect(viaThroughput[0]!.host).toBe('lane-a');
+    expect(viaThroughput[0]!.hasTscStep).toBe(true);
+    expect(viaThroughput[0]!.tscExit).toBe(0);
+    expect(viaThroughput[0]!.status).toBe('LIGHT_PASS_NOT_FULL_GATE');
+
+    // 4. steward space sources (readReceipts)
+    const viaSteward = readReceipts(greenLane, nowMs);
+    expect(viaSteward).toHaveLength(1);
+    expect(viaSteward[0]!.pr).toBe(pr);
+    expect(viaSteward[0]!.head12).toBe(head.slice(0, 12)); // 출처: 내부 문서 `YAML-SYSTEM` §3
+    expect(viaSteward[0]!.host).toBe('lane-a');
+    expect(viaSteward[0]!.status).toBe('LIGHT_PASS_NOT_FULL_GATE');
+
+    // 5. run-lifecycle-shared (scanPregateLane)
+    const viaLifecycle = scanPregateLane(greenLane, nowMs - 60_000); // 출처: 내부 문서 `LOOP-AGENT-LIFECYCLE`
+    expect(viaLifecycle).not.toBeNull();
+    expect(viaLifecycle).toHaveLength(1);
+    expect(viaLifecycle![0]!.pr).toBe(pr);
+    expect(viaLifecycle![0]!.head).toBe(head);
+    expect(viaLifecycle![0]!.host).toBe('lane-a');
+    expect(viaLifecycle![0]!.status).toBe('LIGHT_PASS_NOT_FULL_GATE');
+    expect(viaLifecycle![0]!.stages).toEqual(['rules-and-ratchets', 'focused', 'changed-tsc']);
+    expect(scanPregateLaneSummaries(greenLane, nowMs - 60_000)).toEqual(viaLifecycle);
+  });
+
+  test('RED receipts carry failed steps and fail closed on PR mismatch or malformed JSON', () => {
+    const seatState = makeTempDir('receipt-kit-red-');
+    const redDir = join(pregateLaneDir('PREGATE-RED', seatState), `${pr}-${head.slice(0, 12)}-lane-b`);
+    writePregateReceipt(redDir, {
+      pr,
+      head,
+      host: 'lane-b',
+      status: 'RED',
+      failure: 'changed-tsc_RED',
+      steps: [
+        { name: 'rules-and-ratchets', exit: 0 },
+        { name: 'changed-tsc', exit: 124 },
+      ],
+    });
+    const redDirs = listPregateReceiptDirs(pr, 'PREGATE-RED', seatState);
+    const viaKit = readPregateRedReceipts(redDirs, head, pr);
+    const viaLand = redReceipts(redDirs, head, pr);
+    expect(viaKit).toHaveLength(1);
+    expect(viaLand).toHaveLength(1);
+    expect(viaKit[0]!.red).toEqual({
+      failed: [{ name: 'changed-tsc', exit: 124 }],
+      failure: 'changed-tsc_RED',
+    });
+    expect(viaLand[0]!.red).toEqual(viaKit[0]!.red);
+
+    // Mismatched PR fails closed to null
+    expect(readPregateReceipt(redDir, { expectedPr: pr + 1 })).toBeNull();
+
+    // Malformed receipt.json fails closed to null
+    const badDir = join(pregateLaneDir('PREGATE-GREEN', seatState), `${pr}-${head.slice(0, 12)}-lane-bad`);
+    mkdirSync(badDir, { recursive: true });
+    writeFileSync(join(badDir, 'receipt.json'), '{not-json');
+    expect(readPregateReceipt(badDir, { expectedPr: pr })).toBeNull();
+  });
+
+  test('JSONL receipt row writer/reader round-trips rows and skips corrupted lines fail-closed', () => {
+    const dir = makeTempDir('receipt-kit-jsonl-');
+    const file = join(dir, 'receipts.jsonl');
+    appendReceiptRow(file, { kind: 'judgment', pr, head, verdict: 'pass' });
+    appendReceiptRow(file, { kind: 'land', pr, head, action: 'land' });
+    writeFileSync(file, `${readFileSync(file, 'utf8')}{broken-line\n`);
+    const rows = readReceiptRows<{ kind: string; pr: number; head: string }>(file);
+    expect(rows).toHaveLength(2);
+    expect(rows.map(r => r.kind)).toEqual(['judgment', 'land']);
+    expect(readReceiptRows(join(dir, 'missing.jsonl'))).toEqual([]);
+  });
+
+  test('source-copy ratchet: direct RES/evidence/PREGATE-* path builders stay consolidated inside kit/receipt', () => {
+    const srcRoot = join(import.meta.dir, '..', '..');
+    const directBuilders: string[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+          if (name === 'ux-sim' || name === 'fixtures') continue;
+          walk(full);
+          continue;
+        }
+        if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
+        const text = readFileSync(full, 'utf8');
+        if (/join\([^)\n]*['"]RES['"][^)\n]*['"]evidence['"][^)\n]*PREGATE-/u.test(text)) {
+          directBuilders.push(relative(srcRoot, full));
+        }
+      }
+    };
+    walk(srcRoot);
+    directBuilders.sort();
+    expect(directBuilders).toEqual([
+      'commitment/pregate-receipt-dir.ts',
+    ]);
+  });
+});

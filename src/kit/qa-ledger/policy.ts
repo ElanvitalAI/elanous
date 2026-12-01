@@ -23,6 +23,11 @@ export interface QaRetroPolicy {
     readonly promoteTargets: Readonly<Record<string, string>>; readonly upstreamUnansweredShareMin: number; readonly upstreamOwner: Readonly<Record<string, string>>; readonly promoteSources: readonly string[]; readonly neverPromoteCodes: readonly string[];
     readonly kpi: { readonly questionsPerLandMax: number; readonly answerWaitP50MaxMin: number; readonly unansweredShareMax: number; readonly promotedRulesMin: number };
   };
+  /** QA-RETRO-APPLY — the retro → apply loop (auto promotion · upstream cell registration · OP decision delivery · overdue signal). */
+  readonly apply: {
+    readonly ledgerFile: string; readonly sameRuleShareMin: number; readonly evidenceMin: number;
+    readonly cellPriority: string; readonly decisionKind: string; readonly overdueWindows: number; readonly opKpiSignalTo: string;
+  };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -43,7 +48,9 @@ const obj = (v: unknown, at: string): Record<string, unknown> => { if (!isObj(v)
 export function parseQaRetroPolicy(doc: unknown): QaRetroPolicy {
   const d = obj(doc, '(root)'); const l = obj(d.ledger, 'ledger'); const r = obj(d.retro, 'retro');
   const m = obj(l.mail, 'ledger.mail'); const b = obj(l.block, 'ledger.block'); const j = obj(l.judge, 'ledger.judge'); const ld = obj(l.land, 'ledger.land');
-  const k = obj(r.kpi, 'retro.kpi');
+  const k = obj(r.kpi, 'retro.kpi'); const a = obj(d.apply, 'apply');
+  const share = num(a.same_rule_share_min, 'apply.same_rule_share_min');
+  if (share <= 0 || share > 1) throw new Error('qa-retro policy: apply.same_rule_share_min must be in (0, 1]');
   const hour = num(r.daily_hour, 'retro.daily_hour');
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) throw new Error('qa-retro policy: retro.daily_hour must be 0..23');
   return {
@@ -68,6 +75,12 @@ export function parseQaRetroPolicy(doc: unknown): QaRetroPolicy {
         questionsPerLandMax: num(k.questions_per_land_max, 'retro.kpi.questions_per_land_max'), answerWaitP50MaxMin: num(k.answer_wait_p50_max_min, 'retro.kpi.answer_wait_p50_max_min'),
         unansweredShareMax: num(k.unanswered_share_max, 'retro.kpi.unanswered_share_max'), promotedRulesMin: num(k.promoted_rules_min, 'retro.kpi.promoted_rules_min'),
       },
+    },
+    apply: {
+      ledgerFile: str(a.ledger_file, 'apply.ledger_file'), sameRuleShareMin: share, evidenceMin: num(a.evidence_min, 'apply.evidence_min'),
+      cellPriority: str(a.cell_priority, 'apply.cell_priority'),
+      decisionKind: str(a.decision_kind, 'apply.decision_kind'), overdueWindows: num(a.overdue_windows, 'apply.overdue_windows'),
+      opKpiSignalTo: str(a.op_kpi_signal_to, 'apply.op_kpi_signal_to').toUpperCase(),
     },
   };
 }

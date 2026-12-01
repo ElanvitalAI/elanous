@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-TA-PREFLIGHT-PRELAUNCH-DEADLINE": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "TA preflight applies code-default WO numeric budgetLimits so condition 4 passes without extra flags and refuses over-cap WOs fail-closed with a durable reason ledger"
+    }
+  }
+}

@@ -349,6 +349,8 @@ export interface ScenarioTurn {
   rotate?: string;
   /** MSG-SOURCE-HIERARCHY: who sent this turn (structured; parsed, never guessed from the text). */
   from?: unknown;
+  /** MEMORY-NO-USE-WIRING: structured per-task opt-out (`'off'` → recall 0 · store untouched · next turn recalls again). */
+  memory?: 'on' | 'off';
   /** File paths to attach as image content blocks. Resolved
    *  relative to the scenario file (or cwd for stdin). */
   attachments?: string[];
@@ -485,10 +487,21 @@ export function buildReplTools(options: {
   if (options.nextTui) {
     const els = require('../els/els-control-tool.js') as typeof import('../els/els-control-tool.js');
     if (els.elsControlSocketPath()) {
-      const spec = els.buildElsControlTool();
+      const { dispatchToolByName, getToolRuntime, registerToolRuntime } =
+        require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js');
+      const { elsControlRuntime } =
+        require('../tool-runtime/els-control-runtime.js') as typeof import('../tool-runtime/els-control-runtime.js');
+      const runtime = getToolRuntime(els.ELS_CONTROL_TOOL_NAME) ?? (registerToolRuntime(elsControlRuntime), elsControlRuntime);
+      const spec = runtime.spec;
       specs.push(spec);
-      dispatchByName.set(spec.name, async args => {
-        const result = await els.dispatchElsControl(args);
+      dispatchByName.set(spec.name, async (args, callSignal) => {
+        const dispatched = await dispatchToolByName(spec.name, args, {
+          surface: 'dashboard',
+          ...(callSignal ? { signal: callSignal } : {}),
+        });
+        const result = typeof (dispatched as { output?: unknown }).output === 'string'
+          ? (dispatched as { output: string }).output
+          : JSON.stringify(dispatched);
         return coordinator ? coordinatorElsReadResult(args, result) : result;
       });
     }
@@ -775,75 +788,79 @@ export function buildReplTools(options: {
       const bypassRefusal = declineGuard.refuse(name, args);
       if (bypassRefusal) return bypassRefusal;
       if (isToolSearchCall(name)) return routeToolSearch(args, specs, { surface: 'tui-next', requireQueryCoverage: name === CAPABILITY_SEARCH_NAME });
-      const direct = dispatchByName.get(name);
-      if (direct) return await direct(args, dctx?.signal);
-      if (isReplMessageTool(name)) return await dispatchReplMessageTool(name, coordinator && name === 'MsgList' ? coordinatorMsgListArgs(args) : args);
-      return await sr.dispatchSessionRuntimeTool(name, args, {
-        // ELN-CAPSULE-COMPLETION-SCOPED ①: background Agent receipts carry this session (was unscoped → any session drained them).
-        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-        // ELN-SEAT-TURN-HARD-CAP ④: Agent and the other session tools stop on the cap or Esc (was undefined).
-        signal: callSignal,
-        userText: '',
-        modelFamily: undefined,
-        searchPlannerState: planner,
-        turnIndex: undefined,
-        ptyDashboardOn: false,
-        // Match the CLI agent path: native Agent fallback needs the parent's
-        // catalog and dispatcher so children can actually use inherited tools.
-        agentHostTools: specs,
-        agentDispatchTool: dispatch,
-        // ELN-SUBAGENT-INHERIT-SEAT-TOOLS: a seat's general-purpose child gets the seat's catalog, not the 5-tool CLI
-        // allowlist. CLI specs (cwd-bound to the child) win on a name clash; seat-only tools (Msg*, RunShell, ElsControl, …)
-        // route back through this parent dispatch, so mail is sent by the parent seat and RunShell keeps its capsule hold.
-        inheritGeneralPurposeToolCatalog: true,
-        buildChildToolCatalog: (childCwd: string) => {
-          const cli = require('../cli/agent-cli.js') as typeof import('../cli/agent-cli.js');
-          const child = cli.buildCliAgentTools(undefined, undefined, childCwd, {});
-          const childNames = new Set(child.specs.map(spec => spec.name));
-          const seatOnly = specs.filter(spec => !childNames.has(spec.name));
-          const seatOnlyNames = new Set(seatOnly.map(spec => spec.name));
-          return {
-            ...child,
-            specs: [...child.specs, ...seatOnly],
-            dispatch: (toolName: string, toolArgs: Record<string, unknown>) => seatOnlyNames.has(toolName)
-              ? dispatch(toolName, toolArgs) : child.dispatch(toolName, toolArgs),
-          };
-        },
-        getToolRuntime: () => undefined,
-        dispatchToolRuntime: async (n) => ({ error: `runtime unavailable in REPL: ${n}` }),
-        dispatchPluginTool: async (toolName, toolArgs) => {
-          const routed = await pluginBridge.dispatchPluginTool(toolName, toolArgs);
-          declineGuard.observe(routed);
-          if (!routed.ok) return routed;
-          if (toolName === 'brief_today') {
-            const handlerRef = pluginBridge.hostTools.find(tool => tool.name === toolName)?.handlerRef;
-            const expectedGraphId = handlerRef?.replace(/^(?:\.\/)?graph:/, '') ?? '';
-            if (!handlerRef || !/^(?:\.\/)?graph:/.test(handlerRef)) return routed;
-            const { nextScene2BriefReceipt } = await import('./scene2-brief-receipt.js');
-            const output = nextScene2BriefReceipt(routed.result, expectedGraphId);
-            if (!output || !routed.result || typeof routed.result !== 'object') return routed;
-            const { output: _oldOutput, ...graphResult } = routed.result as Record<string, unknown>;
-            return { ok: true, result: { output, ...graphResult } };
-          }
-          if (toolName !== 'suggest_accept' || typeof toolArgs.suggestionId !== 'string') return routed;
-          try {
-            const session = await options.memberBoardSession?.();
-            if (!session?.nexusUrl || !session.sessionToken) return routed;
-            const { resolveDashboardVerifiedOwner } = await import('../dashboard/plugin-route-adapter.js');
-            const owner = await resolveDashboardVerifiedOwner(session);
-            if (!owner?.id) return routed;
-            const handlerRef = pluginBridge.hostTools.find(tool => tool.name === toolName)?.handlerRef;
-            if (!handlerRef || !/^(?:\.\/)?graph:/.test(handlerRef)) return routed;
-            const { nextScene6BoardReceipt } = await import('./scene6-board-receipt.js');
-            const output = await nextScene6BoardReceipt({ graph: routed.result,
-              expectedGraphId: handlerRef.replace(/^(?:\.\/)?graph:/, ''), cardId: toolArgs.suggestionId,
-              memberId: owner.id, nexusUrl: session.nexusUrl, sessionToken: session.sessionToken });
-            if (!output || !routed.result || typeof routed.result !== 'object') return routed;
-            const { output: _oldOutput, ...graphResult } = routed.result as Record<string, unknown>;
-            return { ok: true, result: { output, ...graphResult } };
-          } catch { return routed; }
-        },
-      });
+      // DISPATCH-REGISTRY-ONE — every REPL tool call enters through the registry door (one audit line per call): the
+      // REPL's own table first, then mail tools and the session runtime (Agent and the native families) as the fallback.
+      const { dispatchThroughToolDoor } = require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js');
+      return await dispatchThroughToolDoor({ scope: 'repl', surface: 'tui-next', table: dispatchByName, name, args,
+        ...(dctx?.signal ? { signal: dctx.signal } : {}), fallback: async () => {
+        if (isReplMessageTool(name)) return await dispatchReplMessageTool(name, coordinator && name === 'MsgList' ? coordinatorMsgListArgs(args) : args);
+        return await sr.dispatchSessionRuntimeTool(name, args, {
+          // ELN-CAPSULE-COMPLETION-SCOPED ①: background Agent receipts carry this session (was unscoped → any session drained them).
+          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+          // ELN-SEAT-TURN-HARD-CAP ④: Agent and the other session tools stop on the cap or Esc (was undefined).
+          signal: callSignal,
+          userText: '',
+          modelFamily: undefined,
+          searchPlannerState: planner,
+          turnIndex: undefined,
+          ptyDashboardOn: false,
+          // Match the CLI agent path: native Agent fallback needs the parent's
+          // catalog and dispatcher so children can actually use inherited tools.
+          agentHostTools: specs,
+          agentDispatchTool: dispatch,
+          // ELN-SUBAGENT-INHERIT-SEAT-TOOLS: a seat's general-purpose child gets the seat's catalog, not the 5-tool CLI
+          // allowlist. CLI specs (cwd-bound to the child) win on a name clash; seat-only tools (Msg*, RunShell, ElsControl, …)
+          // route back through this parent dispatch, so mail is sent by the parent seat and RunShell keeps its capsule hold.
+          inheritGeneralPurposeToolCatalog: true,
+          buildChildToolCatalog: (childCwd: string) => {
+            const cli = require('../cli/agent-cli.js') as typeof import('../cli/agent-cli.js');
+            const child = cli.buildCliAgentTools(undefined, undefined, childCwd, {});
+            const childNames = new Set(child.specs.map(spec => spec.name));
+            const seatOnly = specs.filter(spec => !childNames.has(spec.name));
+            const seatOnlyNames = new Set(seatOnly.map(spec => spec.name));
+            return {
+              ...child,
+              specs: [...child.specs, ...seatOnly],
+              dispatch: (toolName: string, toolArgs: Record<string, unknown>) => seatOnlyNames.has(toolName)
+                ? dispatch(toolName, toolArgs) : child.dispatch(toolName, toolArgs),
+            };
+          },
+          getToolRuntime: () => undefined,
+          dispatchToolRuntime: async (n) => ({ error: `runtime unavailable in REPL: ${n}` }),
+          dispatchPluginTool: async (toolName, toolArgs) => {
+            const routed = await pluginBridge.dispatchPluginTool(toolName, toolArgs);
+            declineGuard.observe(routed);
+            if (!routed.ok) return routed;
+            if (toolName === 'brief_today') {
+              const handlerRef = pluginBridge.hostTools.find(tool => tool.name === toolName)?.handlerRef;
+              const expectedGraphId = handlerRef?.replace(/^(?:\.\/)?graph:/, '') ?? '';
+              if (!handlerRef || !/^(?:\.\/)?graph:/.test(handlerRef)) return routed;
+              const { nextScene2BriefReceipt } = await import('./scene2-brief-receipt.js');
+              const output = nextScene2BriefReceipt(routed.result, expectedGraphId);
+              if (!output || !routed.result || typeof routed.result !== 'object') return routed;
+              const { output: _oldOutput, ...graphResult } = routed.result as Record<string, unknown>;
+              return { ok: true, result: { output, ...graphResult } };
+            }
+            if (toolName !== 'suggest_accept' || typeof toolArgs.suggestionId !== 'string') return routed;
+            try {
+              const session = await options.memberBoardSession?.();
+              if (!session?.nexusUrl || !session.sessionToken) return routed;
+              const { resolveDashboardVerifiedOwner } = await import('../dashboard/plugin-route-adapter.js');
+              const owner = await resolveDashboardVerifiedOwner(session);
+              if (!owner?.id) return routed;
+              const handlerRef = pluginBridge.hostTools.find(tool => tool.name === toolName)?.handlerRef;
+              if (!handlerRef || !/^(?:\.\/)?graph:/.test(handlerRef)) return routed;
+              const { nextScene6BoardReceipt } = await import('./scene6-board-receipt.js');
+              const output = await nextScene6BoardReceipt({ graph: routed.result,
+                expectedGraphId: handlerRef.replace(/^(?:\.\/)?graph:/, ''), cardId: toolArgs.suggestionId,
+                memberId: owner.id, nexusUrl: session.nexusUrl, sessionToken: session.sessionToken });
+              if (!output || !routed.result || typeof routed.result !== 'object') return routed;
+              const { output: _oldOutput, ...graphResult } = routed.result as Record<string, unknown>;
+              return { ok: true, result: { output, ...graphResult } };
+            } catch { return routed; }
+          },
+        });
+      } });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { error: `dispatch failed: ${msg}` };
@@ -1016,6 +1033,11 @@ function buildReplVolatileContext(ctx: ReplSystemPromptContext): string[] {
     if (seatContext) {
       const world = (require('../op-world/op-world.js') as typeof import('../op-world/op-world.js')).worldBlockForSeatTurn(seatContext.seat);
       if (world) out.push(world);
+      // RECIPE-REACH — a seat without the WORLD block (coordinators · eln hands) still carries the recipes for the live signals.
+      else {
+        const recipe = (require('../kit/recipe-book/live.js') as typeof import('../kit/recipe-book/live.js')).liveRecipeReachLine();
+        if (recipe) out.push(recipe);
+      }
     }
   } catch { /* the WORLD block only drops out */ }
   // SESSION-AUTOPILOT — while ON, the decision-autonomy paragraph + the person's goals ride the turn's volatile tail.
@@ -1199,6 +1221,32 @@ function loadAttachment(rawPath: string, baseDir: string): PendingAttachment | n
   return { path: resolved, block };
 }
 
+/** MEMORY-NO-USE-WIRING — REPL turn memory recall helper (shared by runOneTurn and MC5-NO-USE-REPL sim/tests). */
+export function resolveReplTurnRecall(
+  input: {
+    cwd: string;
+    userText: string;
+    fromKind?: import('../session/index.js').MessageSource['kind'];
+    sessionId: string;
+    modelKey: string;
+    memory?: import('../seat-memory/seat-memory-layers.js').TaskMemoryMode;
+  },
+  deps: SeatBootDeps = {},
+): string | null {
+  const layers = require('../seat-memory/seat-memory-layers.js') as typeof import('../seat-memory/seat-memory-layers.js');
+  const envelope = require('../session/human-envelope.js') as typeof import('../session/human-envelope.js');
+  return layers.seatMemoryRecallText(
+    {
+      cwd: input.cwd,
+      userText: envelope.recallKeyText(input.userText, input.fromKind),
+      sessionId: input.sessionId,
+      modelKey: input.modelKey,
+      ...(input.memory !== undefined ? { memory: input.memory } : {}),
+    },
+    deps,
+  );
+}
+
 async function runOneTurn(
   cfg: UserConfig,
   sessionId: string,
@@ -1228,6 +1276,8 @@ async function runOneTurn(
   /** ELN-PROMPT-CACHE-PIN — this turn's volatile context (els location · owner check · self-health): sent after
    *  the history, outside the cached system prefix. */
   turnVolatileContext?: readonly string[],
+  /** MEMORY-NO-USE-WIRING — structured per-task opt-out (`'off'` → recall 0 · rehydration 0 · store untouched). */
+  memory?: import('../seat-memory/seat-memory-layers.js').TaskMemoryMode,
 ): Promise<{ reply: string; provider: string; model: string | null; durationMs: number; logPath: string | null; measuredUsage?: MeasuredTurnUsage; goalComplete?: boolean; goalStopReason?: string; goalCompletionVia?: string }> {
   const startedAt = Date.now();
   const seatContext = resolveSeatMemoryContext(getSessionCwd());
@@ -1295,13 +1345,36 @@ async function runOneTurn(
   if (nextTuiNotifications) userImages.unshift({ type: 'text', text: nextTuiNotifications });
   // 🧠 OP-MEMORY-PARITY (O6) — 자리 세션 턴 회상: 이 글(사람·우편)에 맞는 자리 기억을 배경 블록으로 싣는다(추가 모델 호출 0).
   //    시스템 프롬프트가 아니라 이번 호출의 사용자 역할 텍스트 블록 — 캐시 접두를 흔들지 않는다.
+  //    MEMORY-NO-USE-WIRING — 작업별 memory: 'off' 입력 시 회상 0 · 재수화 0 (저장소는 그대로).
+  const effectiveTaskMemory = (require('../seat-memory/seat-memory-layers.js') as typeof import('../seat-memory/seat-memory-layers.js')).resolveTaskMemoryMode(memory);
   try {
-    const recall = (require('../seat-memory/seat-memory-layers.js') as typeof import('../seat-memory/seat-memory-layers.js'))
-      // CEO-UTTERANCE-TAGGED-LAST ⑦ — keyed on the person's line only (a bundle keys on mail bodies, never on harness lines).
-      // CONTEXT-MEMORY-UPGRADE — pass active provider:model so a mid-session model switch re-delivers recalled memories.
-      .seatMemoryRecallText({ cwd: getSessionCwd(), userText: (require('../session/human-envelope.js') as typeof import('../session/human-envelope.js')).recallKeyText(userText, from?.kind), sessionId, modelKey: `${cfg.llm.provider}:${cfg.llm.model ?? ''}` });
+    // CEO-UTTERANCE-TAGGED-LAST ⑦ — keyed on the person's line only (a bundle keys on mail bodies, never on harness lines).
+    // CONTEXT-MEMORY-UPGRADE — pass active provider:model so a mid-session model switch re-delivers recalled memories.
+    const recall = resolveReplTurnRecall({
+      cwd: getSessionCwd(),
+      userText,
+      ...(from?.kind !== undefined ? { fromKind: from.kind } : {}),
+      sessionId,
+      modelKey: `${cfg.llm.provider}:${cfg.llm.model ?? ''}`,
+      memory: effectiveTaskMemory,
+    });
     if (recall) userImages.unshift({ type: 'text', text: recall });
   } catch { /* 회상만 빠진다 */ }
+  // SESSION-REHYDRATE — automatic actor continuity block on first turn of a new process, model switch, or seat move (HANDOFF=0).
+  if (effectiveTaskMemory !== 'off') try {
+    const seatContext = resolveSeatMemoryContext(getSessionCwd(), {});
+    if (seatContext) {
+      const rehydrated = (require('../session/session-rehydrate.js') as typeof import('../session/session-rehydrate.js'))
+        .rehydrateActorFirstTurn({
+          actorId: seatContext.seat,
+          sessionId,
+          seat: seatContext.seat,
+          provider: cfg.llm.provider,
+          model: cfg.llm.model ?? '',
+        });
+      if (rehydrated.injected && rehydrated.text) userImages.unshift({ type: 'text', text: rehydrated.text });
+    }
+  } catch { /* fail-soft: turn proceeds without rehydration block */ }
   const surfaceRunId = onJsonMessageBlock ? randomUUID() : undefined;
   const messageBlocks = onJsonMessageBlock ? createNextTuiMessageBlockEmitter({
     sessionId, runId: surfaceRunId!, emit: onJsonMessageBlock,
@@ -1762,6 +1835,7 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
         ...Array(12).fill(undefined) as [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
         turn.workReferences,
         scenarioPrompt.volatile,
+        (require('../seat-memory/seat-memory-layers.js') as typeof import('../seat-memory/seat-memory-layers.js')).parseTaskMemoryMode(turn.memory),
       );
       backgroundBridge?.emit();
       const failures = applyAsserts(result.reply, turn.asserts, sc.defaults?.asserts, turnId);
@@ -1944,6 +2018,7 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
             : undefined,
           turn.workReferences,
           turnVolatileContext,
+          (require('../seat-memory/seat-memory-layers.js') as typeof import('../seat-memory/seat-memory-layers.js')).parseTaskMemoryMode(turn.memory),
         );
       } catch (error) {
         if (streamTurn) process.off('SIGTERM', onTerminate);

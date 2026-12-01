@@ -38,7 +38,7 @@ export interface Fact {
   supervisedBy?: string;
   /** HAND-POOL-LEDGER-SCALE — the usage fields of a hand's work event (work: claimed … done) and of the pool's own rows
    *  (hand: opened · first-turn-failed · closed · demand · incident): who lent the hand (the cell's coordinator), what ran it,
-   *  what it cost, how the cell ended, and the demand the hand steward measured (ready cells · idle hands · live hands). */
+   *  what it cost, how the cell ended, and the demand DSP measured (ready cells · idle hands · live hands). */
   coordinator?: string;
   runtime?: string;
   model?: string;
@@ -47,6 +47,14 @@ export interface Fact {
   ready?: number;
   idle?: number;
   hands?: number;
+  /** HAND-DONE-AUTO-REPORT — hand/done (source pregate): the kept pregate receipt (lane dir or receipt.json). */
+  receipt?: string;
+  /** LAND-AUTHOR-ATTRIBUTION — structured commit/PR fingerprint preserved on land facts. */
+  run?: string;
+  host?: string;
+  authorBucket?: string;
+  attributionWarning?: string;
+  mixedAuthors?: readonly string[];
 }
 
 export function fedStatePath(root: string = elanousStateRoot()): string { return join(root, 'fed-state', 'facts.jsonl'); }

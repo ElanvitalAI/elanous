@@ -27,7 +27,7 @@ test('real CLI first run waits for health before printing a claimable setup link
     events.push(new URL(request.url).pathname);
     return new Response('ok');
   } });
-  const env = { ...process.env, ELANOUS_HOME: dir, HOME: dir, XDG_CONFIG_HOME: dir,
+  const env = { ...process.env, ELANOUS_STATE_DIR: dir, HOME: dir, XDG_CONFIG_HOME: dir,
     ELANOUS_RUN_CONTEXT: 'production', DISPLAY: '', WAYLAND_DISPLAY: '' };
   try {
     registerPwaInstance({
@@ -70,7 +70,7 @@ test('stale ready marker without a provider still enters web-first', async () =>
   writeFileSync(join(dir, 'config.json'), JSON.stringify({
     onboarding: { ready: true, completed: false },
   }));
-  const env = { ...process.env, ELANOUS_HOME: dir, HOME: dir, XDG_CONFIG_HOME: dir,
+  const env = { ...process.env, ELANOUS_STATE_DIR: dir, HOME: dir, XDG_CONFIG_HOME: dir,
     ELANOUS_RUN_CONTEXT: 'production', DISPLAY: '', WAYLAND_DISPLAY: '' };
   try {
     registerPwaInstance({
@@ -122,7 +122,7 @@ test.skip('real CLI does not print a link when health responds with an error', a
     }, { registryPath: join(dir, 'pwa-registry.json') });
     const child = Bun.spawn([process.execPath, cli, `--test=${dir}`], {
       cwd: resolve(import.meta.dir, '../..'),
-      env: { ...process.env, ELANOUS_HOME: dir, HOME: dir, XDG_CONFIG_HOME: dir,
+      env: { ...process.env, ELANOUS_STATE_DIR: dir, HOME: dir, XDG_CONFIG_HOME: dir,
         ELANOUS_RUN_CONTEXT: 'production', DISPLAY: '', WAYLAND_DISPLAY: '' },
       stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
     });
@@ -150,7 +150,7 @@ test.skip('real CLI honors explicit webFirst=false without probing health or iss
     writeFileSync(join(dir, 'elanous', 'config.json'), JSON.stringify({ ...configuredLlm, onboarding: { webFirst: false } }));
     const child = Bun.spawn([process.execPath, cli, `--test=${dir}`], {
       cwd: resolve(import.meta.dir, '../..'),
-      env: { ...process.env, ELANOUS_HOME: dir, HOME: dir, XDG_CONFIG_HOME: dir,
+      env: { ...process.env, ELANOUS_STATE_DIR: dir, HOME: dir, XDG_CONFIG_HOME: dir,
         ELANOUS_RUN_CONTEXT: 'production', DISPLAY: '', WAYLAND_DISPLAY: '' },
       stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
     });
@@ -172,7 +172,7 @@ test('real CLI setup --terminal selects the terminal wizard without a TTY or web
   try {
     const child = Bun.spawn([process.execPath, cli, `--test=${dir}`, 'setup', '--terminal'], {
       cwd: resolve(import.meta.dir, '../..'),
-      env: { ...process.env, ELANOUS_LANG: 'ko', ELANOUS_HOME: dir, HOME: dir, XDG_CONFIG_HOME: dir, ELANOUS_RUN_CONTEXT: 'production' },
+      env: { ...process.env, ELANOUS_LANG: 'ko', ELANOUS_STATE_DIR: dir, HOME: dir, XDG_CONFIG_HOME: dir, ELANOUS_RUN_CONTEXT: 'production' },
       stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
     });
     const timer = setTimeout(() => child.kill(), 30_000);

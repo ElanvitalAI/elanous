@@ -36,3 +36,12 @@ scenarios:
   - { id: RES-LOOP-STABLE-24H, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: RES-LOOP-STABLE-FAULTS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
   - { id: RES-LOOP-STABLE-EDGES, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ROSTER-OWNERLESS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ROSTER-LEASE-EXPIRED, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ROSTER-IDLE, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: VM-ROSTER-OWNERLESS-BUSY, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: GRD-TRAFFIC-HOST-LIVENESS, module: src/ux-sim/sim-world/guardian/release-traffic-liveness.ts }
+  - { id: GUARDIAN-STABLE-24H, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: GUARDIAN-STABLE-6FAULTS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: GUARDIAN-STABLE-FAILURE-PATHS, module: src/ux-sim/sim-world/guardian/scenarios.ts }
+  - { id: GRD-HAND-SLA-ENV, module: src/ux-sim/sim-world/guardian/scenarios.ts }

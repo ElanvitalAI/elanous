@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { BINDING_BASES, type BindingBasis } from '../land-graph/cell-link.js';
-import { loadPrBindingPolicy, PR_BINDING_POLICY } from '../land-graph/pr-binding.js';
+import { loadPrBindingPolicy, PR_BINDING_POLICY } from '../land-graph/pr-binding-policy.js';
 
 export interface GoalCard {
   kpi: { greens_per_hour_min: number; judge_queue_median_wait_max_min: number; frozen_hands_max: number; hand_answer_sla_min: number };

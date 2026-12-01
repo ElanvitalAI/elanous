@@ -22,4 +22,5 @@ export * from './hand-routes.js';
 export * from './hand-cells.js';
 export * from './hand-dedupe.js';
 export * from './dormant-watch.js';
+export * from './env-hand-answer.js';
 export * from './steward-mail.js';

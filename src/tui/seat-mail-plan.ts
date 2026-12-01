@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { emitTurnLife } from '../debug/turn-life.js';
 import {
   MAX_ACTIVE_PLAN_ITEMS,
   decomposeRequests,
@@ -48,8 +49,8 @@ export interface SeatPlanLedger {
 
 /**
  * ELN-SEAT-WORK-QUEUE supersede rule (OP decision on #38288 · this is its canonical text):
- * a message may replace (`supersedes`) only its own sender's earlier mail · OP and 대표 (crown) may replace anyone's ·
- * an item from a 대표 directive can be replaced only by 대표 · anything else is refused (ignored + `plan.supersede-refused`).
+ * a message may replace (`supersedes`) only its own sender's earlier mail · OP and CEO (crown) may replace anyone's ·
+ * an item from a CEO directive can be replaced only by CEO · anything else is refused (ignored + `plan.supersede-refused`).
  */
 export function supersedeAllowed(by: Pick<Message, 'from' | 'crownDirective' | 'origin'>, target: Pick<Message, 'from' | 'crownDirective' | 'origin'>): boolean {
   const byCrown = Boolean(by.crownDirective || by.origin?.delegatedByCrown);
@@ -187,7 +188,7 @@ export function messageToTaskRequest(message: Message): TaskRequest {
 }
 
 /**
- * ELN-SEAT-WORK-QUEUE «🔴/대표 > P0 > 일반» from structured fields only: a crown directive or crown delegation and
+ * ELN-SEAT-WORK-QUEUE «🔴/CEO > P0 > 일반» from structured fields only: a crown directive or crown delegation and
  * B1-A priority ≥ 2 (`--priority urgent`) → urgent · priority 1 (`p0`) → p0 · otherwise none (the text marks still apply).
  */
 export function structuredPriority(message: Pick<Message, 'priority' | 'crownDirective' | 'origin'>): 'urgent' | 'p0' | undefined {
@@ -382,6 +383,16 @@ export function wireSeatMailToPlan(queue: SeatPlanQueuePort, options: SeatMailPl
       persist();
       revised(before, 'stale-on-boot', { itemId: expired.join(',') });
     } else if (items.some(task => task.bootOffers !== undefined)) persist();
+    if (saved !== null) {
+      emitTurnLife('turn-life:plan-boot-sweep', {
+        source: 'seat-plan',
+        origin: 'src/tui/seat-mail-plan.ts:wireSeatMailToPlan',
+        seat,
+        expiredCount: expired.length,
+        expiredIds: expired,
+        remainingActive: items.filter(task => task.status === 'active').length,
+      });
+    }
   }
   // A restart starts with an empty prompt queue: the saved active item is queued again, nothing else.
   syncQueueWithPlan();
@@ -419,7 +430,7 @@ export function createSeatPlanTurnLink(runtime: SeatPlanRuntime) {
 }
 
 /**
- * Prompt queue → plan port. Plan items travel as `seat-mail` notices (대표 addendum C: notices wait behind what the person typed).
+ * Prompt queue → plan port. Plan items travel as `seat-mail` notices (CEO addendum C: notices wait behind what the person typed).
  * `syncPlan` retracts the notice of an item that closed before its turn started; a notice already delivered cannot be retracted.
  */
 export function seatTaskQueueFromPromptQueue(

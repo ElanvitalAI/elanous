@@ -13,7 +13,7 @@
 //                     land:pregate-red 3× → ONE upstream cell TA-LAND-LAND-PREGATE-RED owned by TC · a class the autopsy already
 //                     carded gets no second cell · research runs excluded · the next tick repeats nothing · classes leaving the
 //                     window close their cases.
-//   TAB-TA-OWNERS   — `eln loop owners`: hand_tab_healthy → hand-steward · ta_land_rate → run-doctor · 0 unowned KPIs · 0 watch-only
+//   TAB-TA-OWNERS   — `eln loop owners`: hand_tab_healthy → dsp · ta_land_rate → run-doctor · 0 unowned KPIs · 0 watch-only
 //                     detectors · both kinds registered · detect→act over the scene's cases = 100%.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -168,7 +168,7 @@ export const simWorldScenarios: SimWorldScenario[] = [
   },
   {
     id: 'TAB-TA-OWNERS',
-    title: 'eln loop owners: hand_tab_healthy → hand-steward · ta_land_rate → run-doctor · 0 unowned KPIs · 0 watch-only detectors · both kinds registered · detect→act 100%',
+    title: 'eln loop owners: hand_tab_healthy → dsp · ta_land_rate → run-doctor · 0 unowned KPIs · 0 watch-only detectors · both kinds registered · detect→act 100%',
     async run(ctx) {
       for (const seed of seeds(ctx.seed)) {
         const a = accountability(REPO);
@@ -186,9 +186,9 @@ export const simWorldScenarios: SimWorldScenario[] = [
           try { await loadBodyForKind(kind, { stateRoot: state, card: readGraphBody(g).card }); kinds += 1; } catch { /* counted below */ }
         }
         ctx.recorder.event('sup:tab-ta-owners', { seed, tab: row('hand_tab_healthy'), ta: row('ta_land_rate'), dTab: det('hand-tab-health'), dTa: det('ta-land-rate'), unownedKpis: a.unownedKpis, unownedDetectors: a.unownedDetectors, ratio, kinds });
-        if (JSON.stringify(row('hand_tab_healthy')?.owners) !== '["hand-steward"]') return fail('tab-owner', JSON.stringify(row('hand_tab_healthy')));
+        if (JSON.stringify(row('hand_tab_healthy')?.owners) !== '["dsp"]') return fail('tab-owner', JSON.stringify(row('hand_tab_healthy')));
         if (JSON.stringify(row('ta_land_rate')?.owners) !== '["run-doctor"]') return fail('ta-owner', JSON.stringify(row('ta_land_rate')));
-        if (det('hand-tab-health')?.owner !== 'hand-steward' || det('hand-tab-health')?.ok !== true) return fail('tab-detector', JSON.stringify(det('hand-tab-health')));
+        if (det('hand-tab-health')?.owner !== 'dsp' || det('hand-tab-health')?.ok !== true) return fail('tab-detector', JSON.stringify(det('hand-tab-health')));
         if (det('ta-land-rate')?.owner !== 'run-doctor' || det('ta-land-rate')?.ok !== true) return fail('ta-detector', JSON.stringify(det('ta-land-rate')));
         if (a.unownedKpis.length || a.unownedDetectors.length || a.duplicateOwnerKpis.length) return fail('watch-only-0', JSON.stringify({ k: a.unownedKpis, d: a.unownedDetectors, dup: a.duplicateOwnerKpis }));
         if (kinds !== 2) return fail('kinds-registered', `seed ${seed}: ${kinds}`);

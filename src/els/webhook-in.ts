@@ -54,6 +54,8 @@ export interface HookDeps {
   }) => Promise<'approve' | 'deny' | 'timeout'>;
   /** Injected for tests; the default dispatches through the graph trigger entrance (GRAPH-SCHEDULER §5). */
   readonly dispatchHookInGraphTrigger?: (envelope: HookInGraphTriggerEnvelope) => Promise<GraphExternalTriggerDispatchResult>;
+  /** TRIGGER-WEBHOOK-ONE-DOOR — optional plugin graph hook resolver (fallback when hooks.json has no entry). */
+  readonly resolvePluginHook?: (name: string) => HookConfig | undefined;
 }
 
 export interface HookRequest {
@@ -178,7 +180,10 @@ export async function routeElsHook(deps: HookDeps, req: HookRequest): Promise<{ 
     return json(400, { error: reason });
   };
   if (!NAME.test(req.name)) return json(404, { error: 'not found' });
-  const hook = loadHook(deps.stateDir, req.name);
+  // TRIGGER-WEBHOOK-ONE-DOOR — operator hooks.json takes precedence; installed plugin graph hooks
+  // fall back into the exact same verified HOOK-IN door and are re-validated through parseHook.
+  const pluginCandidate = deps.resolvePluginHook ? parseHook(deps.resolvePluginHook(req.name)) : undefined;
+  const hook = loadHook(deps.stateDir, req.name) ?? (pluginCandidate?.graph !== undefined ? pluginCandidate : undefined);
   if (!hook) return json(404, { error: 'not found' });
   if (hook.sources && hook.sources.length > 0 && !hook.sources.includes(source)) return refuse('source not allowed');
   const secret = readSecret(deps.stateDir, hook.secretRef);

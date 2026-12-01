@@ -47,10 +47,10 @@ function harness(fuel: { snap?: UsageSnapshot | null; fresh?: UsageSnapshot | nu
 }
 
 describe('guardian thin body — pulse aggregates, spawns sub-agents (one line each), decides the route', () => {
-  test('first pulse at 10:00 (node-b 135/32 · a dead and a bad supervisor): all 7 spawn once, each in its own line; the body writes the route', () => {
+  test('first pulse at 10:00 (node-b 135/32 · a dead and a bad supervisor): all 8 spawn once, each in its own line; the body writes the route', () => {
     const h = harness();
     const r = runResidentPulse(h.deps(T0));
-    expect(r.spawned.map(s => s.split('(')[0]).sort()).toEqual(['fuel', 'keys', 'lease', 'macrophage', 'patrol', 'post', 'pulse']);
+    expect(r.spawned.map(s => s.split('(')[0]).sort()).toEqual(['fuel', 'host-baseline', 'keys', 'lease', 'macrophage', 'patrol', 'post', 'pulse']);
     expect(r.spawned).toContain('lease(event host-overload)');
     expect(r.spawned).toContain('pulse(event supervisor-dead)');
     // LOOP-AGENTS-AS-PLUGINS P1: a dead trigger is the registry's (refire · retry · owner card) — the 맥박 only counts it
@@ -60,7 +60,9 @@ describe('guardian thin body — pulse aggregates, spawns sub-agents (one line e
     expect(h.routes).toEqual(['minim5']); // final load-switch decision by the body
     expect(r.route).toBe('minim5');
     const snap = readPulseSnapshot(h.root)!;
-    expect(snap.kpi).toHaveLength(7);
+    expect(snap.kpi).toHaveLength(8);
+    // STATE-CONVERGE: this world has no target ports → the 기준선관 says so (never ssh from a sim)
+    expect(renderKpiTable(snap.kpi)).toContain('host-baseline: 수렴 포트 없음 (이 우주)');
     expect(renderKpiTable(snap.kpi)).toContain('✘ 맥박(pulse) — 감독자·호스트 heartbeat 결손 0: 감독자 결손 2/3');
     // GUARDIAN-SUBS: patrol/post run (no peer registered in this world → «?», never «not built yet» and never a false 0)
     expect(renderKpiTable(snap.kpi)).toContain('· 순찰대(patrol) — 좀비 런 0 · 미분류 사망 0: 좀비 런 ? · 미분류 사망 ? · 실패 진단 ? · 루프 예외 0 · 응답 없는 서브 0/0');
@@ -68,8 +70,8 @@ describe('guardian thin body — pulse aggregates, spawns sub-agents (one line e
     expect(renderWorld(snap.world)).toContain('node-b overloaded 4.22');
     // every spawn is one line, opened and closed
     const lines = h.memory.cases().filter(c => c.kind === 'spawn');
-    expect(lines.filter(c => c.why.startsWith('open')).length).toBe(7);
-    expect(lines.filter(c => c.why.startsWith('close')).length).toBe(7);
+    expect(lines.filter(c => c.why.startsWith('open')).length).toBe(8);
+    expect(lines.filter(c => c.why.startsWith('close')).length).toBe(8);
     expect(memorySpawnLedger(h.memory).openLines()).toEqual([]);
   });
 

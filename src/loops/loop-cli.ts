@@ -126,8 +126,32 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
   (require('../kit/supervisor-index/cli.js') as typeof import('../kit/supervisor-index/cli.js')).registerOwnersCommand(loop);
   // LOOP-AGENT-SPACE (대표 11-30 08:2x) — one loop agent's live view (its els tab · `els loop open <agent>`).
   (require('../loop-agent/v3/loop-view-cli.js') as typeof import('../loop-agent/v3/loop-view-cli.js')).registerViewCommand(loop);
+  // LOOP-DUMP (대표 12-01 17:0x «조율자·루프 에이전트 활동 덤프 · 탭 수준의 디버깅 정보») — every coordinator ⊕ loop agent, one page each.
+  (require('../loop-agent/v3/loop-dump-cli.js') as typeof import('../loop-agent/v3/loop-dump-cli.js')).registerDumpCommand(loop);
   // 판정 집사 (JUD-BUTLER · 0.3.38) — first loop agent v2.
   (require('../judge-butler/butler-cli.js') as typeof import('../judge-butler/butler-cli.js')).registerButlerCommands(loop);
   // 수호자 (guardian · 0.3.38) — second loop agent v2.
   (require('../guardian-agent/guardian-cli.js') as typeof import('../guardian-agent/guardian-cli.js')).registerGuardianCommands(loop);
+  // Consumer loop agent templates (MARKET-CORE-LOOP-TEMPLATES · 0.4.9 P1)
+  const templates = loop.command('templates').description('Consumer loop agent templates (LLM Cost Guardian, Repo Quality Gatekeeper, Task Butler)');
+  templates.command('list').option('--json', 'Print JSON').action((opts: { json?: boolean }) => handle(async () => {
+    const { listLoopAgentTemplates } = await import('../market/loop-templates.js');
+    const items = listLoopAgentTemplates();
+    if (opts.json) { await output(items, true); return; }
+    for (const t of items) console.log(`${t.id}\t${t.name}\t${t.kpi.name}\tstrict-4/4`);
+  }));
+  templates.command('show <id>').option('--json', 'Print JSON').action((id: string, opts: { json?: boolean }) => handle(async () => {
+    const { getLoopAgentTemplate } = await import('../market/loop-templates.js');
+    const tpl = getLoopAgentTemplate(id);
+    if (!tpl) throw new Error(`unknown loop template: ${id}`);
+    await output(tpl, !!opts.json);
+  }));
+  templates.command('chat <id> <message>').option('--channel <ch>', 'Channel name', 'chat').option('--kpi <n>', 'Observed KPI value', '0').option('--json', 'Print JSON')
+    .action((id: string, message: string, opts: { channel: string; kpi: string; json?: boolean }) => handle(async () => {
+      const { getLoopAgentTemplate, respondInTemplateChannel } = await import('../market/loop-templates.js');
+      const tpl = getLoopAgentTemplate(id);
+      if (!tpl) throw new Error(`unknown loop template: ${id}`);
+      const res = respondInTemplateChannel({ templateId: tpl.id, channel: opts.channel, message, observedKpi: Number(opts.kpi) });
+      await output(opts.json ? res : res.reply, !!opts.json);
+    }));
 }

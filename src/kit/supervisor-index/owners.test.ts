@@ -84,6 +84,6 @@ test('ownerLabels: an agent whose address is not its id upper-cased shows «ADDR
   expect([label('sim-chief'), label('sim-keeper'), label('sim-gone')]).toEqual(['SC(sim-chief)', 'sim-keeper', 'sim-gone']);
   const shipped = readAgents(join(import.meta.dir, '..', '..', '..'));
   expect(ownerLabels(shipped)('steward-mail')).toBe('COS(steward-mail)');
-  expect(ownerLabels(shipped)('hand-steward')).toBe('DSP(hand-steward)'); // DSP-DISPATCHER 11-30
+  expect(ownerLabels(shipped)('dsp')).toBe('dsp'); // DSP-RENAME 12-01: id = address lower-cased → one name, no «ADDRESS(id)»
   expect(ownerLabels(shipped)('guardian')).toBe('guardian');
 });

@@ -5,6 +5,7 @@ import { requestEls } from '../../els/client.js';
 import { createFederation } from '../../els/federation.js';
 import { withHerdrHost } from '../../els/herdr-host.js';
 import { elsHostsPath, fetchHostJson, loadHostRegistry } from '../../els/hosts.js';
+import { loadRemoteLsPolicy } from '../../els/remote-ls-policy.js';
 import { humanOwnerToken } from '../../els/human-terminal-auth.js';
 import { elsHostName, elsSocketPath } from '../../els/server.js';
 import { subscribeEls } from '../../els/subscribe-client.js';
@@ -12,10 +13,9 @@ import { fetchElsSidetabRows, type ElsSubscribeDeps } from './els-rows.js';
 
 export { fetchElsSidetabRows };
 
-// 출처: same bounds as `els ls` (src/cli/els-cli.ts): a socket answers at once; a tailnet host that is silent for
-// this long is shown ✕ instead of holding up the panel's 1 s refresh (which skips a poll while one is pending).
+// 출처: same bound as `els ls` (src/cli/els-cli.ts): a socket answers at once. A tailnet host's wait is policy
+// (graphs/policies/els-remote-ls.yaml · ELS-REMOTE-LS-TOLERANCE); the panel's refresh skips a poll while one is pending.
 const LOCAL_TIMEOUT_MS = 2_000;
-const REMOTE_TIMEOUT_MS = 2_000;
 
 // 출처: the receiving owner renders the pane's screen to check it is not busy before it answers (≤ the 10 s local request);
 // same bound as `els do` in src/cli/els-cli.ts.
@@ -34,7 +34,7 @@ export function realElsFederation(): { federation: ReturnType<typeof createFeder
   // ELS-ONE-SPACE ④ — the herdr panes of this machine appear as the `herdr` host in the same list.
   const hosts = withHerdrHost({
     registry: loadHostRegistry(elsHostsPath(stateRoot)),
-    fetchJson: (host, path) => fetchHostJson(host, path, REMOTE_TIMEOUT_MS),
+    fetchJson: (host, path) => fetchHostJson(host, path, loadRemoteLsPolicy().timeoutMs),
     postJson: (host, path, payload) => fetchHostJson(host, path, DO_TIMEOUT_MS, payload),
   });
   const federation = createFederation({

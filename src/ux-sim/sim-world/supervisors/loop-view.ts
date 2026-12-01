@@ -42,17 +42,17 @@ async function door(register: (p: Command) => void, argv: string[]): Promise<str
 
 /** Seed → one declaration change and the whole expected membership (literal). */
 const SPACE_CASES: ReadonlyArray<{ change: string; edit: (root: string) => void; want: Record<string, [string, boolean]> }> = [
-  // DSP-DISPATCHER (대표 11-30 10:1x): hand-steward (DSP) declares space OP — OP's direct loop agent, like COS · HND = workers only.
+  // DSP-DISPATCHER (대표 11-30 10:1x): dsp (DSP) declares space OP — OP's direct loop agent, like COS · HND = workers only.
   { change: 'steward-mail space removed → its L0 OP', edit: r => strip(r, 'steward-mail'),
-    want: { 'steward-mail': ['OP', false], guardian: ['SUP', true], 'hand-steward': ['OP', true], 'release-rocket': ['OP', false] } },
+    want: { 'steward-mail': ['OP', false], guardian: ['SUP', true], 'dsp': ['OP', true], 'release-rocket': ['OP', false] } },
   { change: 'guardian moved to HND', edit: r => setSpace(r, 'guardian', 'HND'),
-    want: { 'steward-mail': ['OP', true], guardian: ['HND', true], 'hand-steward': ['OP', true], 'release-rocket': ['OP', false] } },
+    want: { 'steward-mail': ['OP', true], guardian: ['HND', true], 'dsp': ['OP', true], 'release-rocket': ['OP', false] } },
   { change: 'release-rocket declares TC', edit: r => setSpace(r, 'release-rocket', 'TC'),
-    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'hand-steward': ['OP', true], 'release-rocket': ['TC', true] } },
-  { change: 'hand-steward space removed → its L0 (board → OP)', edit: r => strip(r, 'hand-steward'),
-    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'hand-steward': ['OP', false], 'release-rocket': ['OP', false] } },
-  { change: 'hand-steward moved to HND', edit: r => setSpace(r, 'hand-steward', 'HND'),
-    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'hand-steward': ['HND', true], 'release-rocket': ['OP', false] } },
+    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'dsp': ['OP', true], 'release-rocket': ['TC', true] } },
+  { change: 'dsp space removed → its L0 (board → OP)', edit: r => strip(r, 'dsp'),
+    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'dsp': ['OP', false], 'release-rocket': ['OP', false] } },
+  { change: 'dsp moved to HND', edit: r => setSpace(r, 'dsp', 'HND'),
+    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'dsp': ['HND', true], 'release-rocket': ['OP', false] } },
 ];
 const yamlOf = (root: string, id: string): string => join(root, 'graphs', 'loop-agents', id, 'agent.yaml');
 function strip(root: string, id: string): void { writeFileSync(yamlOf(root, id), readFileSync(yamlOf(root, id), 'utf8').replace(/^space: [A-Z]+$/mu, '')); }
@@ -102,11 +102,12 @@ function cosUniverse(ctx: SimWorldScenarioContext, seed: number, tag: string, ti
   return { state, msgPath, mem, tick, store, unreadIds, sentIds };
 }
 
-function frameOf(u: ReturnType<typeof cosUniverse>, target: string, nowMs: number): string[] {
+function frameOf(u: ReturnType<typeof cosUniverse>, target: string, nowMs: number): { lines: string[]; snap: NonNullable<ReturnType<ReturnType<typeof loopViewSession>['snapshot']>> } {
   const s = loopViewSession({ target, cardsRoot: CARDS, stateRoot: u.state, policy: loadLoopViewPolicy(), mail: storeMailPort(u.store), msgPath: u.msgPath, org: DEFAULT_ORG, now: () => new Date(nowMs) });
   s.refresh();
-  if (!s.snapshot()) throw new Error(`no snapshot: ${s.error()}`);
-  return s.frame(160, 60);
+  const snap = s.snapshot();
+  if (!snap) throw new Error(`no snapshot: ${s.error()}`);
+  return { lines: s.frame(160, 60), snap };
 }
 const cosRow = (u: ReturnType<typeof cosUniverse>, nowMs: number) => loopElsRows({ cardsRoot: CARDS, stateRoot: u.state, now: new Date(nowMs), policy: loadLoopViewPolicy(), org: DEFAULT_ORG,
   listing: { workspaces: WORKSPACES, panes: [] }, unread: a => a.reduce((n, x) => n + (readUnreadCount(x, u.msgPath) ?? 0), 0) }).find(r => r.agent === 'steward-mail')!;
@@ -117,12 +118,15 @@ async function recent(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
     const u = cosUniverse(ctx, seed, 'recent', 2, n);
     try {
       const target = seed % 2 ? 'COS' : 'steward-mail';
-      const lines = frameOf(u, target, T0);
+      const { lines, snap } = frameOf(u, target, T0);
       const row = cosRow(u, T0);
       const has = (s: string) => lines.some(l => l.includes(s));
-      ctx.recorder.event('sup:loop-view-recent', { seed, target, head: lines.slice(0, 2), unread: row.unread, state: row.state });
+      ctx.recorder.event('sup:loop-view-recent', { seed, target, head: lines.slice(0, 2), unread: row.unread, state: row.state, recentAtUtc: snap.recent[0]?.at });
       if (!lines[0]!.startsWith('● COS · ') || !lines[0]!.includes('(steward-mail) · 공간 OP · L0 OP')) return fail('head', { seed, head: lines[0] });
       if (!lines[1]!.startsWith('  살아 있음 · 마지막 틱 2분 전 · 주기 5분 · 15분 넘으면 멈춤')) return fail('alive', { seed, line: lines[1] });
+      // LOOP-VIEW-KST: T0 - 3m = 2026-11-30T08:27:00.000Z → screen renders KST «11-30 17:27» while ledger snapshot stays UTC.
+      if (snap.recent[0]?.at !== '2026-11-30T08:27:00.000Z') return fail('recent-ledger-not-utc', { seed, got: snap.recent[0]?.at });
+      if (!has('11-30 17:27 act') || has('11-30 08:27')) return fail('recent-not-kst', { seed, lines: lines.filter(l => l.includes('fold:OP')) });
       for (const s of [`answer:msg:${100 + seed} — s${seed} 정해진 답`, `fold:OP — s${seed} 10통 → 카드 1장`, `brief:msg:${200 + seed} — s${seed} 결정 1건 → OP`])
         if (!has(s)) return fail('recent-actions', { seed, missing: s });
       if (!has(`내 앞 우편 · 미읽음 ${n} `)) return fail('unread-count', { seed, n, lines: lines.filter(l => l.includes('미읽음')) });
@@ -140,11 +144,11 @@ async function stall(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     const ago = 15 + seed;   // past 3 × the 5-minute wake (agent.yaml max_wait_min 5 · loop-view.yaml stale_after_cadences 3)
     const u = cosUniverse(ctx, seed, 'stall', ago, 1);
     try {
-      const stalled = frameOf(u, 'COS', T0); const rowStalled = cosRow(u, T0);
+      const stalled = frameOf(u, 'COS', T0).lines; const rowStalled = cosRow(u, T0);
       u.tick(0);
-      const alive = frameOf(u, 'COS', T0); const rowAlive = cosRow(u, T0);
+      const alive = frameOf(u, 'COS', T0).lines; const rowAlive = cosRow(u, T0);
       u.mem.setLevel('off', 'OP', `s${seed} 정비`, new Date(T0));
-      const off = frameOf(u, 'COS', T0); const rowOff = cosRow(u, T0);
+      const off = frameOf(u, 'COS', T0).lines; const rowOff = cosRow(u, T0);
       ctx.recorder.event('sup:loop-view-stall', { seed, ago, stalled: stalled[1], alive: alive[1], off: off[1], rows: [rowStalled.state, rowAlive.state, rowOff.state] });
       if (stalled[1] !== `  멈춤 · 마지막 틱 ${ago}분 전 · 주기 5분 · 15분 넘으면 멈춤 · 틱 ${10 + seed} · → L0 OP 확인` || !stalled[0]!.startsWith('✕ COS')) return fail('stalled-view', { seed, head: stalled.slice(0, 2) });
       if (rowStalled.state !== 'stalled' || rowStalled.lastTickAgeMin !== ago) return fail('stalled-row', { seed, row: rowStalled });

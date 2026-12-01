@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
 import { deviceFidelityStatus } from '../device-fidelity.js';
-import { runSimWorlds, simWorldReplayOptions, type SimWorldRunOptions } from './kernel.js';
+import { loadSimWorldPack, runSimWorlds, simWorldReplayOptions, type SimWorldRunOptions } from './kernel.js';
 import { SIM_WORLD_IDS } from './types.js';
 
 const roots: string[] = [];
@@ -266,4 +266,41 @@ describe('SIM-WORLD-KERNEL', () => {
     expect(sandboxed.events.map((event) => event.kind)).not.toContain('sandbox-failed');
   // Source: R-LIVE10 — this one boots a real sandboxed runner process, so it gets a process-boot allowance.
   }, 60_000);
+
+  test('SIM-SUPERVISORS-SHARD: packs/<world>/*.yaml shards load without monolithic pack, run both engines seeds 1..5, and reject empty/duplicate shards', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sim-world-shard-kernel-'));
+    roots.push(root);
+    const packs = join(root, 'packs');
+    mkdirSync(join(packs, 'packs', 'memory'), { recursive: true });
+    mkdirSync(join(packs, 'expect', 'memory'), { recursive: true });
+    writeFileSync(join(packs, 'packs', 'memory', 'k01.yaml'), `schema: 1\nworld: memory\nscenarios:\n  - { id: K01, module: ${EXAMPLE} }\n`);
+    writeFileSync(join(packs, 'expect', 'memory', 'k01.json'), JSON.stringify({ schema: 1, entries: { 'memory/K01': GREEN } }));
+    const loaded = loadSimWorldPack('memory', packs);
+    expect(loaded.scenarios.map((s) => s.id)).toEqual(['K01']);
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const summary = await runSimWorlds({
+        worldId: 'memory',
+        seed,
+        engine: 'both',
+        only: null,
+        expectBaseFile: null,
+        stateRoot: root,
+        runId: `shard-s${seed}`,
+        packRoot: packs,
+        isolate: 'inline',
+      });
+      expect(summary.ok).toBe(true);
+      expect(summary.scenarios).toHaveLength(2);
+    }
+
+    // Duplicate scenario id across two shards throws loud error
+    writeFileSync(join(packs, 'packs', 'memory', 'k01-dup.yaml'), `schema: 1\nworld: memory\nscenarios:\n  - { id: K01, module: ${EXAMPLE} }\n`);
+    expect(() => loadSimWorldPack('memory', packs)).toThrow(/duplicated/u);
+
+    // Empty shard dir throws loud error
+    const emptyPacks = mkdtempSync(join(tmpdir(), 'sim-world-shard-empty-'));
+    roots.push(emptyPacks);
+    mkdirSync(join(emptyPacks, 'packs', 'supervisors'), { recursive: true });
+    expect(() => loadSimWorldPack('supervisors', emptyPacks)).toThrow(/empty/u);
+  });
 });

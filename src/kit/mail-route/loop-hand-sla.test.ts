@@ -20,12 +20,12 @@ const hand198743 = (block = 'blk-mwz45o10-1', reason = 'DEPENDENCY_WAIT', seat =
   body: `[✋ NEED HUMAN · ${seat}] 기존 수집기 시간 초과로 rc와 영수가 확보되지 않았으며, TC에 기존 원격 실행의 자료 복구 담당선 연결을 요청함(#198742). 중복 시험 금지 유지. · 원하는 것: 이 막힘을 풀 결정·입력 (답장하면 그대로 재개) · 선택지: 재개/중단/다른 방법`,
 });
 
-test('table: the built-in loopHands reads with no problems — GUARDIAN · 10 min · every reason to the hand\'s coordinator', () => {
+test('table: the built-in loopHands reads with no problems — GUARDIAN · 10 min · env reasons to TC · else coordinator', () => {
   const t = readHandRoutes([BUILTIN_HAND_ROUTES_FILE]);
   expect(t.problems).toEqual([]);
   expect([...t.loopHands.receivers]).toEqual(['GUARDIAN']);
   expect(t.loopHands.slaMs).toBe(600_000);
-  expect(t.loopHands.byReason).toEqual({});
+  expect(t.loopHands.byReason).toEqual({ TOOL_DENIED: 'TC', PROVIDER_ERROR: 'TC', APPROVAL_PENDING: 'TC' });
   expect(t.loopHands.otherwise).toBe('coordinator');
   // an invalid taker is dropped with a reason; a missing section = no receivers (nothing moves)
   const bad = handRoutesFrom({ version: 1, loopHands: { receivers: ['GUARDIAN'], byReason: { X: 'not an address!' } } });
@@ -99,5 +99,23 @@ test('no routed-from ref (✋ sent straight to GUARDIAN) → the ladder coordina
     expect(sweepLoopHandSla(s, { live: false, parentOf: (seat) => (seat === 'TC-H-POOL-3' ? 'TC' : 'OP') }).moved.map((m) => [m.msgId, m.to])).toEqual([[direct.id, 'TC']]);
     const custom = handRoutesFrom({ version: 1, loopHands: { receivers: ['GUARDIAN'], else: 'TC' } });
     expect(sweepLoopHandSla(s, { table: custom }).moved.map((m) => [m.msgId, m.to])).toEqual([[direct.id, 'TC']]);
+  } finally { s.close(); }
+});
+
+test('GUARDIAN-HAND-SLA-ENV (#199671/#199748 shape): direct env ✋ (TOOL_DENIED · PROVIDER_ERROR · APPROVAL_PENDING) with OP parent hands off to TC with 0 OP beacon cards', () => {
+  const s = store();
+  try {
+    const h1 = s.append({ ...hand198743('blk-199671', 'PROVIDER_ERROR', 'WK-01'), refs: ['block:blk-199671', 'seat:WK-01', 'reason:PROVIDER_ERROR'] });
+    const h2 = s.append({ ...hand198743('blk-199748', 'TOOL_DENIED', 'WK-02'), refs: ['block:blk-199748', 'seat:WK-02', 'reason:TOOL_DENIED'] });
+    const h3 = s.append({ ...hand198743('blk-appr', 'APPROVAL_PENDING', 'WK-03'), refs: ['block:blk-appr', 'seat:WK-03', 'reason:APPROVAL_PENDING'] });
+    back(s, h1.id, 11); back(s, h2.id, 12); back(s, h3.id, 13);
+    const r = sweepLoopHandSla(s, { parentOf: () => 'OP' });
+    expect(r.toBeacon).toEqual([]);
+    expect(r.moved.map((m) => [m.msgId, m.reason, m.to])).toEqual([
+      [h1.id, 'PROVIDER_ERROR', 'TC'],
+      [h2.id, 'TOOL_DENIED', 'TC'],
+      [h3.id, 'APPROVAL_PENDING', 'TC'],
+    ]);
+    for (const id of [h1.id, h2.id, h3.id]) expect(handClosedOn(s, readHandMail(s, id)!)).toBe('escalated');
   } finally { s.close(); }
 });

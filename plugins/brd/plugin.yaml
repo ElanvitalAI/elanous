@@ -1,0 +1,10 @@
+# Loop agent brd as a plugin (LOOP-AGENTS-AS-PLUGINS P3 · BRD-LOOP-AGENT). The ONE definition is the agent.yaml this points at —
+# the plugin id · name · version · description are compiled from its manifest (src/plugins/core/plugin-yaml.ts readLoopAgentRef) and
+# are never repeated here. Its body is the shared executor kind rights-turn.observe and its hands are the rights table
+# graphs/policies/brd.yaml#rights (no agent code in this package). Install (eln plugin add plugins/brd --yes) bundles the package
+# and its tick shim and registers the trigger; remove retires it.
+# plugin.json is GENERATED (bun scripts/plugins/generate-plugin-json.ts --plugin-dir plugins/brd).
+apiVersion: elanous.dev/plugin/v2
+loopAgent: ../../graphs/loop-agents/brd/agent.yaml
+trust: builtin
+capabilities: [proc:elanous]

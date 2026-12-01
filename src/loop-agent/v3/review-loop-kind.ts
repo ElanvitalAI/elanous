@@ -15,7 +15,7 @@
 // 세 얼굴: 관측 = <home>/review-loop.json (runs · overload streaks · retries · verdict rows · picks · KPI review_waiting) ⊕
 //          <home>/verdicts.jsonl ⊕ the tick report / 판단 근거 = review-mix.yaml ⊕ agent.yaml policies / 수복과 인계 = overload ×2 →
 //          the other half · no result in no_result_min → that run stopped (exact pid) and retried once · again → incident to the L0.
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
@@ -24,9 +24,13 @@ import { agentHome } from '../memory.js';
 import { pn } from '../policy-context.js';
 import type { ReviewDecision, Reviewer } from '../../kit/review-mix/index.js';
 import {
-  overloadedNow, pickReviewer, planReviewTick, readReviewLoopState, reviewLoopPolicy, reviewWaitsFromLedger, runKey, runState, triageReview,
+  judgeRequestWaits, mergeWaits, overloadedNow, pickReviewer, planReviewTick, readReviewLoopState, reviewLoopPolicy, reviewWaitsFromLedger, runKey, runState, triageReview,
   verdictClears, writeReviewLoopState, type ReviewLoopState, type ReviewResultView, type ReviewWait, type RunRow, type RunState, type Step, type VerdictRow,
 } from '../../kit/review-loop/index.js';
+import {
+  decideReviewFromAllocation,
+  readLlmAllocationLedger,
+} from '../../kit/llm-allocation/index.js';
 import { assignReview, recordReviewResult, requestReview, startReviewRun } from '../../kit/stage-ledger/review.js';
 import { liveReviewIo } from '../../kit/stage-ledger/review-live.js';
 
@@ -35,8 +39,16 @@ export const REVIEW_LOOP_KIND = 'review-loop.observe';
 export interface ReviewLoopDeps {
   /** The land graph ledger rows (tail is enough · null = unreadable). */
   landRows(): ReadonlyArray<Record<string, unknown>> | null;
-  /** The mix decision for a PR (kit/review-mix liveReviewDecision). */
-  decide(pr: number): ReviewDecision;
+  /** The mix decision for a PR (kit/review-mix liveReviewDecision) — `authorFamilies` = the author's model families (independence ·
+   *  JUD-KINGDOM-LOOP-TAKEOVER: the author's family never judges its own PR). */
+  decide(pr: number, authorFamilies?: readonly string[]): ReviewDecision;
+  /** JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests in the review ledger (kit/review-loop judgeRequestWaits) ·
+   *  absent = none (old deps). */
+  judgeRequests?(): ReviewWait[];
+  /** JUD-KINGDOM-LOOP-TAKEOVER: the PR author's model families (review-mix.yaml independence.author_signals over the head branch ·
+   *  commit messages) · [] = no signal (unknown author) · null = the lookup failed → that PR waits for the next tick (fail closed) ·
+   *  absent = independence not read (old deps). */
+  authorFamilies?(pr: number, head: string): readonly string[] | null;
   /** Free review slots now (cap − occupied) · null = cap unknown. */
   freeSlots(): number | null;
   /** The saved completed review of this exact head · null = none yet. */
@@ -44,7 +56,7 @@ export interface ReviewLoopDeps {
   alive(pid: number): boolean;
   logTail(path: string): string;
   /** Acquire one slot and start the review detached · the slot token and child pid, or why not. */
-  start(pr: number, head: string, reviewer: Reviewer, log: string): { ok: true; token: string | null; pid: number } | { ok: false; why: string };
+  start(pr: number, head: string, reviewer: Reviewer, log: string, opts?: { scope?: string; authorFamilies?: readonly string[] }): { ok: true; token: string | null; pid: number } | { ok: false; why: string };
   /** Release a slot (outcome recorded by the ledger). */
   release(token: string | null, outcome: Record<string, unknown>): void;
   /** Keep a running review's slot fresh (the ledger reclaims a holder silent for 15 min). */
@@ -61,6 +73,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   let st: ReviewLoopState = readReviewLoopState(home);
   let steps: Step[] = [];
   let waits: ReviewWait[] = [];
+  let authorFamiliesOf: (pr: number) => readonly string[] | undefined = () => undefined;
   const results = new Map<string, ReviewResultView | null>();
   const resultOf = (pr: number, head: string): ReviewResultView | null => {
     const k = runKey(pr, head);
@@ -72,13 +85,18 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const policy = reviewLoopPolicy(pn);
     st = readReviewLoopState(home); results.clear(); steps = [];
     const rows = deps.landRows();
-    if (!rows) return { kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음'], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
-    waits = reviewWaitsFromLedger(rows as Parameters<typeof reviewWaitsFromLedger>[0]);
+    // JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests (landed heads · scope security-4) join the same queue —
+    // read on their own: a land-ledger outage does not stop security judgments already in the review ledger
+    let judgeWaits: ReviewWait[] = [];
+    try { judgeWaits = deps.judgeRequests?.() ?? []; } catch { judgeWaits = []; }
+    if (!rows && !judgeWaits.length) return { kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음'], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
+    const landWaits = rows ? reviewWaitsFromLedger(rows as Parameters<typeof reviewWaitsFromLedger>[0]) : [];
+    waits = mergeWaits(landWaits, judgeWaits);
     // REVIEW-STAGE-ONE-LEDGER: record requested PR×head entries in the ONE review stage ledger (owner = REVIEW-LOOP).
     try {
       const rio = liveReviewIo(env.stateRoot);
       if (rio) {
-        for (const w of waits) requestReview(rio, { pr: w.pr, head: w.head, actor: env.card.address, via: 'review-loop', reason: 'land-graph review-required' }, ctx.now);
+        for (const w of landWaits) requestReview(rio, { pr: w.pr, head: w.head, actor: env.card.address, via: 'review-loop', reason: 'land-graph review-required' }, ctx.now);
       }
     } catch { /* ledger record never aborts observe */ }
     const runStates = new Map<string, RunState>();
@@ -89,18 +107,31 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     }
     const overloaded = overloadedNow(st, policy, ctx.now);
     const free = deps.freeSlots();
-    const plan = planReviewTick({ waits, state: st, runStates, hasResult: (pr, head) => resultOf(pr, head) !== null, free,
-      decide: pr => pickReviewer(deps.decide(pr), overloaded), policy });
+    // Independence: the author's families per PR×head · a failed lookup (null) holds that PR out of this tick (fail closed)
+    const familiesOf = new Map<number, readonly string[] | undefined>();
+    const unread: number[] = [];
+    for (const w of waits) {
+      if (familiesOf.has(w.pr)) continue;
+      let f: readonly string[] | null | undefined;
+      try { f = deps.authorFamilies ? deps.authorFamilies(w.pr, w.head) : undefined; } catch { f = null; }
+      if (f === null) unread.push(w.pr); else familiesOf.set(w.pr, f);
+    }
+    const families = (pr: number): readonly string[] | undefined => familiesOf.get(pr);
+    const planWaits = waits.filter(w => !unread.includes(w.pr));
+    const plan = planReviewTick({ waits: planWaits, state: st, runStates, hasResult: (pr, head) => resultOf(pr, head) !== null, free,
+      decide: pr => pickReviewer(deps.decide(pr, families(pr)), overloaded), policy });
+    if (unread.length) plan.lines.push(`작성자 계열 조회 실패 → 이번 틱 보류(독립성 fail closed): ${unread.map(n => `#${n}`).join(' ')}`);
+    authorFamiliesOf = families;
     steps = plan.steps;
     const running = [...runStates.values()].filter(s => s === 'running').length;
-    st.kpi = { review_waiting: plan.waiting, running, cap: free === null ? null : free + running };
+    st.kpi = { review_waiting: plan.waiting + unread.length, running, cap: free === null ? null : free + running };
     for (const inc of plan.incidents) st.incidents.push(inc.key.replace(/^review-loop:no-result:/u, ''));
     writeReviewLoopState(home, st);
     const subjects: Subject[] = steps.map(s => ({ id: s.target, kind: s.action, summary: s.why.slice(0, 160) }));
     return {
-      kpi: plan.waiting, subjects,
+      kpi: plan.waiting + unread.length, subjects,
       facts: [
-        `review-required ${waits.length} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${plan.waiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
+        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${plan.waiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
         ...plan.lines.slice(0, 8),
       ],
       ...(plan.incidents.length ? { incidents: plan.incidents.map(x => ({ key: x.key, owner: env.card.supervisor, detail: x.detail, severity: 'P2', refs: [x.key] })) } : {}),
@@ -119,11 +150,12 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         if (!s) return { ok: false, line: `${target}: 방금 판정의 리뷰가 아니다` };
         mkdirSync(join(home, 'runs'), { recursive: true });
         const log = join(home, 'runs', `${target.replace('@', '-')}-${ctx.now.getTime()}.log`);
-        const r = deps.start(s.pr, s.head, s.reviewer, log);
+        const fams = authorFamiliesOf(s.pr);
+        const r = deps.start(s.pr, s.head, s.reviewer, log, { ...(s.scope ? { scope: s.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}) });
         if (!r.ok) return { ok: true, line: `#${s.pr} 리뷰 시작 안 함 — ${r.why} (다음 틱)` };
         st = readReviewLoopState(home);
         const attempt = (st.retries[target] ?? 0) + 1;
-        st.runs.push({ pr: s.pr, head: s.head, reviewer: s.reviewer, token: r.token, pid: r.pid, startedAt: ctx.now.toISOString(), attempt, log });
+        st.runs.push({ pr: s.pr, head: s.head, reviewer: s.reviewer, token: r.token, pid: r.pid, startedAt: ctx.now.toISOString(), attempt, log, ...(s.scope ? { scope: s.scope } : {}) });
         st.picks.push({ at: ctx.now.toISOString(), pr: s.pr, reviewer: s.reviewer });
         writeReviewLoopState(home, st);
         // REVIEW-STAGE-ONE-LEDGER: record assigned → running in the ONE review stage ledger.
@@ -134,7 +166,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
             startReviewRun(rio, { pr: s.pr, head: s.head, actor: env.card.address, via: 'review-loop', reviewer: s.reviewer, engine: s.reviewer, slotToken: r.token, pid: r.pid, attempt }, ctx.now);
           }
         } catch { /* fail-soft */ }
-        return { ok: true, line: `#${s.pr} @${s.head.slice(0, 12)} 리뷰 시작 · reviewer=${s.reviewer} · pid ${r.pid}`, undo: `pid ${r.pid} 정지 ⊕ 슬롯 반납` };
+        return { ok: true, line: `#${s.pr} @${s.head.slice(0, 12)} ${s.scope ? `보안 판정(${s.scope}) ` : ''}리뷰 시작 · reviewer=${s.reviewer}${fams?.length ? ` · author=${fams.join('+')}` : ''} · pid ${r.pid}`, undo: `pid ${r.pid} 정지 ⊕ 슬롯 반납` };
       },
     },
     settle: {
@@ -189,7 +221,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       },
     },
     'waiver-card': {
-      describe: '리뷰어가 모두 막힘(Terra·Claude ACP 막힘 ⊕ grok 사용량 상한 이상) — 판정국 델타 waiver 카드 한 장을 L0(JUD)에 · PR head 당 1회',
+      describe: '리뷰어가 모두 막힘(Terra·Claude ACP 막힘 ⊕ grok 사용량 상한 이상) — 판정국 델타 waiver 카드 한 장을 L0(OP · JUD 탭 은퇴 12-01)에 · PR head 당 1회',
       run: (target): ActionResult => {
         const s = stepOf('waiver-card', target);
         if (!s) return { ok: false, line: `${target}: 방금 판정의 카드가 아니다` };
@@ -237,10 +269,25 @@ export function writeTriageFile(dir: string, pr: number, head: string, row: Verd
   } catch { return false; }
 }
 
-export function liveReviewLoopDeps(env: BodyEnv): ReviewLoopDeps {
+export interface ReviewLoopLiveIo {
+  resolveRepo?: () => { root: string | null; slug: string | null };
+  runGh?: (args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv }) => { ok: boolean; stdout: Buffer | string };
+  spawnReview?: (
+    args: readonly string[],
+    opts: { cwd?: string; detached: boolean; stdio: ['ignore', number, number]; env: NodeJS.ProcessEnv },
+  ) => { pid?: number; unref: () => void };
+}
+
+export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): ReviewLoopDeps {
   const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
   const { homedir } = require('node:os') as typeof import('node:os');
   const { ReviewSlotLedger } = require('../../agent-substrate/review-runner-guard.js') as typeof import('../../agent-substrate/review-runner-guard.js');
+  const resolveRepo = (): { root: string | null; slug: string | null } => {
+    if (io.resolveRepo) return io.resolveRepo();
+    const { resolveLandRepo } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
+    const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
+    return resolveLandRepo({ defaultRoot: HQ_REPO_DIR });
+  };
   const resultsDir = () => join(getElanousConfigDir(), 'review-results');
   const pidAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const capFile = process.env.ELANOUS_REVIEW_CAP_FILE ?? join(homedir(), 'elanous-hq/seat-state/K-EAST/tools/heavy-slot-review-cap.txt');
@@ -267,9 +314,69 @@ export function liveReviewLoopDeps(env: BodyEnv): ReviewLoopDeps {
         } finally { closeSync(fd); }
       } catch { return null; }
     },
-    decide(pr) {
+    decide(pr, authorFamilies) {
+      // RES-LLM-ALLOC-UNDER-GUARDIAN: read Guardian's allocation ledger first (0 autonomous selection).
+      const alloc = readLlmAllocationLedger(env.stateRoot, { consumer: 'REVIEW-LOOP', recordAudit: true });
+      if (alloc.ok) return decideReviewFromAllocation(alloc.snapshot, pr);
+      if (!alloc.missing) {
+        return {
+          pr,
+          primary: 'claude-acp',
+          reviewer: null,
+          order: [],
+          fallback: [],
+          blocked: { terra: alloc.error, 'claude-acp': alloc.error, 'gemini-acp': alloc.error, grok: alloc.error },
+          claudeAccount: null,
+          env: {},
+          slot: 0,
+          total: 1,
+          fingerprint: `reviewer=none · primary=claude-acp · mix=terra:0/claude-acp:50/gemini-acp:50 · slot=0/1 · pr=${pr}`,
+          line: `[llm-alloc] #${pr} fail-closed: ${alloc.error}`,
+        };
+      }
       const { liveReviewDecision } = require('../../kit/review-mix/live.js') as typeof import('../../kit/review-mix/live.js');
-      return liveReviewDecision(pr, { stateRoot: env.stateRoot });
+      return liveReviewDecision(pr, { stateRoot: env.stateRoot, ...(authorFamilies !== undefined ? { authorFamilies } : {}) });
+    },
+    judgeRequests() {
+      const rio = liveReviewIo(env.stateRoot);
+      if (!rio) return [];
+      const read = rio.store.read();
+      if (!read.ok) return [];
+      const { projectReviewLedger } = require('../../kit/stage-ledger/review.js') as typeof import('../../kit/stage-ledger/review.js');
+      return judgeRequestWaits(projectReviewLedger(read.rows));
+    },
+    authorFamilies(pr, head) {
+      // One `gh pr view` per PR×head (gh door), cached under the agent home — a later head (another hand's commits) is read again.
+      // A failed read or an unreadable policy = null → the loop holds that PR this tick (fail closed), never «unknown author».
+      const home = agentHome(env.stateRoot, env.card.id); const cacheFile = join(home, 'pr-authors.json');
+      const key = `${pr}@${head.slice(0, 12)}`;
+      let cache: Record<string, { branch: string; commits: string }> = {};
+      try { cache = JSON.parse(readFileSync(cacheFile, 'utf8')) as typeof cache; } catch { cache = {}; }
+      let src = cache[key];
+      if (!src) {
+        const { ghInvocation } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
+        const repo = resolveRepo();
+        const inv = ghInvocation(['pr', 'view', String(pr), '--json', 'headRefName,commits'], repo);
+        const ghOpts = {
+          ...(inv.cwd ? { cwd: inv.cwd } : {}),
+          ...(repo.slug ? { env: { ...process.env, GH_REPO: repo.slug } } : {}),
+        };
+        const r = io.runGh
+          ? io.runGh(inv.args, ghOpts)
+          : (require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js')).runGhCliWithResult(inv.args, ghOpts);
+        if (!r.ok) return null;
+        try {
+          const j = JSON.parse(String(r.stdout ?? '')) as { headRefName?: string; commits?: Array<{ messageHeadline?: string; messageBody?: string }> };
+          src = { branch: String(j.headRefName ?? ''), commits: (j.commits ?? []).map(c => `${c.messageHeadline ?? ''}\n${c.messageBody ?? ''}`).join('\n').slice(0, 20_000) };
+        } catch { return null; }
+        cache[key] = src;
+        try {
+          mkdirSync(home, { recursive: true }); const tmp = `${cacheFile}.${process.pid}.tmp`;
+          writeFileSync(tmp, JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-300)))); renameSync(tmp, cacheFile);
+        } catch { /* next tick re-reads */ }
+      }
+      const { authorFamilies, loadReviewMixPolicy } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
+      try { return authorFamilies(src, loadReviewMixPolicy()); } catch { return null; }
     },
     freeSlots() {
       const cap = capNow(); if (cap === null) return null;
@@ -280,7 +387,7 @@ export function liveReviewLoopDeps(env: BodyEnv): ReviewLoopDeps {
     result: (pr, head) => readReviewResultView(resultsDir(), pr, head),
     alive: pidAlive,
     logTail(path) { try { const t = readFileSync(path, 'utf8'); return t.slice(-4000); } catch { return ''; } },
-    start(pr, head, reviewer, log) {
+    start(pr, head, reviewer, log, opts) {
       const a = ledger().acquire({ pr: String(pr), head, seat: env.card.address, engine: reviewer });
       if (a.status !== 'acquired') return { ok: false, why: `slot ${a.status}` };
       const { loadReviewMixPolicy, reviewerModel } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
@@ -289,13 +396,27 @@ export function liveReviewLoopDeps(env: BodyEnv): ReviewLoopDeps {
       try {
         const policy = loadReviewMixPolicy();
         args = selfReviewArgsFor({ engine: policy.reviewers[reviewer].engine, model: reviewerModel(reviewer, policy) } as Parameters<typeof selfReviewArgsFor>[0]);
-        if (reviewer === 'claude-acp') extraEnv = { ...this.decide(pr).env };
+        if (reviewer === 'claude-acp') extraEnv = { ...this.decide(pr, opts?.authorFamilies).env };
+        // JUD-KINGDOM-LOOP-TAKEOVER: a security-only judgment carries the judge-standards instruction (security4.review_request.context)
+        if (opts?.scope === 'security-4') {
+          const { loadJudgeStandards } = require('../../kit/judge-standards/index.js') as typeof import('../../kit/judge-standards/index.js');
+          const ctxText = loadJudgeStandards().security4.reviewRequest?.context;
+          if (ctxText) args = [...args, '--context-text', ctxText];
+        }
       } catch (e) { ledger().release(a.token, { refused: String(e) }); return { ok: false, why: `reviewer args: ${e instanceof Error ? e.message : String(e)}` }; }
       if (args.some(x => /glm|z-?ai|zhipu/iu.test(x))) { ledger().release(a.token, { refused: 'forbidden reviewer' }); return { ok: false, why: 'forbidden reviewer (GLM)' }; }
       const fd = openSync(log, 'a');
       try {
-        const { spawnElanous } = require('../../instance/spawn-elanous.js') as typeof import('../../instance/spawn-elanous.js');
-        const child = spawnElanous(['self', 'review', String(pr), '--json', ...args], { detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, ...extraEnv, ELANOUS_REVIEW_SLOT_TOKEN: a.token } });
+        const repo = resolveRepo();
+        const spawnOpts = {
+          detached: true,
+          stdio: ['ignore', fd, fd] as ['ignore', number, number],
+          ...(repo.root ? { cwd: repo.root } : {}),
+          env: { ...process.env, ...extraEnv, ...(repo.slug ? { GH_REPO: repo.slug } : {}), ELANOUS_REVIEW_SLOT_TOKEN: a.token },
+        };
+        const child = io.spawnReview
+          ? io.spawnReview(['self', 'review', String(pr), '--json', ...args], spawnOpts)
+          : (require('../../instance/spawn-elanous.js') as typeof import('../../instance/spawn-elanous.js')).spawnElanous(['self', 'review', String(pr), '--json', ...args], spawnOpts);
         child.unref();
         if (!child.pid) { ledger().release(a.token, { refused: 'spawn failed' }); return { ok: false, why: 'spawn failed' }; }
         writeFileSync(`${log}.cmd`, `self review ${pr} --json ${args.join(' ')}\n`);

@@ -1,0 +1,64 @@
+# SHOWROOM-AS-TEMPLATE (0.4.9 P2) — Multi-model consensus workflow template plugin.
+# Uses ONLY core graph primitives: gate -> branches (per-model prompt) -> join -> cap:llm-judge / vote.
+# New graph/workflow kinds added: 0.
+schema: 1
+id: showroom-consensus
+name: Showroom Multi-Model Consensus Template
+version: 0.4.9
+entry: showroom-fanout
+coreKindsOnly:
+  - gate
+  - agent
+  - cap:llm-judge
+aggregators:
+  - first-finalize
+  - majority
+  - unanimous-or-escalate
+  - vote_with_reasoning
+nodes:
+  - nodeId: showroom-fanout
+    kind: gate
+    recipe: none
+    maxVisits: 1
+  - nodeId: lane-plan
+    kind: agent
+    recipe: prompt:model-lane
+    role: plan
+    maxVisits: 1
+  - nodeId: lane-build
+    kind: agent
+    recipe: prompt:model-lane
+    role: build
+    maxVisits: 1
+  - nodeId: lane-review
+    kind: agent
+    recipe: prompt:model-lane
+    role: review
+    maxVisits: 1
+  - nodeId: showroom-join
+    kind: gate
+    recipe: none
+    maxVisits: 1
+  - nodeId: showroom-judge
+    kind: agent
+    recipe: cap:llm-judge
+    maxVisits: 1
+edges:
+  - from: showroom-fanout
+    on: outcome
+    branches:
+      ok:
+        - lane-plan
+        - lane-build
+        - lane-review
+    join: showroom-join
+  - from: showroom-join
+    on: outcome
+    map:
+      ok: showroom-judge
+      fail: failed
+  - from: showroom-judge
+    on: outcome
+    map:
+      ok: done
+      fail: failed

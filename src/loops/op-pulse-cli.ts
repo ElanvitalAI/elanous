@@ -9,6 +9,7 @@
 //   burst status
 //   next [--json] [--snapshot f] [--save-snapshot f]   OP next-best-action plan from state — read only (the pulse does it)
 //   throughput [--json] [--snapshot f] [--save-snapshot f] [--execute]   lands/h · greens/h → binding constraint → lever
+//   fast [--for <dur>] [--stop] [--by s] [--why t]     THROUGHPUT-FAST-MODE window (kit/stage-slots/fast.ts) — status without flags
 //   dismiss <msgId> --why <line>                       a directive mail needs no cell (the planner stops asking)
 //   enforce --since <iso> [--promise] [--tui-progress] turn-end enforcement (called by the OP TUI)
 import type { Command } from 'commander';
@@ -98,6 +99,44 @@ export function registerPulseCommands(program: Command): void {
       const verdict = tc.decideThroughput(snap);
       const did = await tc.executeThroughput(verdict, o.execute && !o.snapshot ? live.liveThroughputActuators(roots) : null, o.execute && !o.snapshot ? 'live' : 'manual');
       console.log(o.json ? JSON.stringify({ verdict, did }) : tc.renderThroughputBlock(verdict, did));
+    });
+  // THROUGHPUT-FAST-MODE (대표 12-01 «사용자가 FAST 확장을 원하면 더 공격적으로»): a time-boxed window for the stage slot allocator.
+  pulse.command('fast').description('FAST window — lane room at the overload line · queue jump · no shrink unless a loss surge · ends by itself (graphs/policies/throughput-targets.yaml fast)')
+    .option('--for <dur>', 'window length (90m · 2h · 1h30m) — default fast.default_window_min · capped at fast.max_window_min')
+    .option('--stop', 'close the open window now').option('--by <seat>', 'who opens / closes it', 'OP').option('--why <text>', 'one line for the ledger', '')
+    .option('--json')
+    .action(async (o: { for?: string; stop?: boolean; by: string; why: string; json?: boolean }) => {
+      const f = await import('../kit/stage-slots/fast.js');
+      const { liveFastPolicy } = await import('../kit/stage-slots/live.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const root = elanousStateRoot(); const now = new Date();
+      if (o.stop) {
+        const closed = f.closeFast(root, 'stop', o.by.toUpperCase(), now);
+        const pl = await import('../kit/op-phase/live.js'); const ph = await import('../kit/op-phase/index.js');
+        const pp = pl.livePhasePolicy();
+        const cur = pl.liveActive(root, now.getTime()).active;
+        if (cur.fast) { const r = ph.decideSet({ phase: pp.defaultPhase, budgets: {}, by: o.by.toUpperCase(), why: o.why || 'eln pulse fast --stop' }, pp, pl.standingTargets(), pl.liveCaps(pp), now); if (r.ok) pl.appendRow(root, r.row); }
+        console.log(closed || cur.fast ? `FAST 닫음 (${o.by.toUpperCase()}) — 국면 ${pp.defaultPhase} · 보통 규칙으로 복귀` : 'FAST 창 없음');
+        return;
+      }
+      if (o.for === undefined && !o.why) {
+        const s = f.activeFast(f.readFastState(root), now.getTime()) ?? (await import('../kit/op-phase/live.js')).liveFastFromPhase(root, now.getTime());
+        if (o.json) { console.log(JSON.stringify({ fast: s, ledger: f.fastLedgerPath(root) })); return; }
+        console.log(s ? `FAST 열림 ~${s.until} (${s.by}${s.why ? ` · ${s.why}` : ''}) · 원장 ${f.fastLedgerPath(root)}` : `FAST 없음 · 열기: eln pulse fast --for 2h --why "<한 줄>"`);
+        return;
+      }
+      const forMin = o.for === undefined ? null : f.parseWindowMin(o.for);
+      if (o.for !== undefined && forMin === null) { console.error(`pulse fast: --for ${o.for} — use 90m · 2h · 1h30m`); process.exitCode = 2; return; }
+      // OP-PHASE-LEDGER: FAST is absorbed into the phase — opening FAST = `eln phase set ACCEL` (one desired row · every subscriber converges)
+      const ph = await import('../kit/op-phase/index.js');
+      const pl = await import('../kit/op-phase/live.js');
+      const policy = liveFastPolicy();
+      const pp = pl.livePhasePolicy();
+      const r = ph.decideSet({ phase: 'ACCEL', budgets: {}, untilMs: now.getTime() + (forMin ?? policy.defaultWindowMin) * 60_000, by: o.by.toUpperCase(), why: o.why || 'eln pulse fast' }, pp, pl.standingTargets(), pl.liveCaps(pp), now);
+      if (!r.ok) { console.error(`pulse fast → phase ACCEL 거부: ${r.error}`); if (r.row) pl.appendRow(root, r.row); process.exitCode = 1; return; }
+      pl.appendRow(root, r.row);
+      const line = `FAST = 국면 ACCEL ~${r.row.until} (${r.row.by})${r.clamped ? ' · 국면 상한으로 자름' : ''} · 다음 틱부터 감독자 수렴 · eln phase show`;
+      console.log(o.json ? JSON.stringify({ phase: r.row, line }) : line);
     });
   const burst = pulse.command('burst').description('Pressure-driven elastic mode (local first · front-to-back · anticipate)');
   burst.command('plan').option('--json').action(async (o: { json?: boolean }) => {

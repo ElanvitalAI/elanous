@@ -22,6 +22,10 @@ identity:
   address: TRAIN-MANAGER
   rank: supervisor
   soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+rights: { profile: coordinator }
 supervisor:
   duty: landing
 # v2 card fields that live only here — graphs/loop-agents/train-manager/goal.yaml is GENERATED from this file (eln loop agent gen train-manager)
@@ -70,6 +74,19 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   plan_llm_per_hour: 0
   retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
   cost_act: 0
+
+# OP-PHASE-LEDGER (대표 12-01 21:0x): the train follows the OP phase (graphs/policies/op-phase.yaml · `eln phase show`) — knobs = own
+# policy keys per phase (a phase not named = the policies: number) · the v3 tick runs with them (kit/op-phase overlay) and leaves one
+# observed ⊕ capacity row. FAST (lane room · queue jump) now opens with the phase (ACCEL · SURGE), not a separate window.
+phase:
+  knobs:
+    pins_active_max: { NORMAL: 4,   ACCEL: 6,  SURGE: 8,  MAINT: 2,   BUDGET-TIGHT: 4,   RECOVERY: 2 }    # RECOVERY: fewer lanes · the owner's fix first (desired.recovery)
+    pin_ttl_min:     { NORMAL: 120, ACCEL: 90, SURGE: 60, MAINT: 180, BUDGET-TIGHT: 120 }
+    cooldown_min:    { NORMAL: 30,  ACCEL: 15, SURGE: 10, MAINT: 60,  BUDGET-TIGHT: 30,  RECOVERY: 10 }
+  capacity:
+    rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', jsonl: true, path: [lands] }
+    room:       { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, cap] }
+    queue:      { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, kpi, waitP50] }
 kpis:
   - { name: hot_file_churn_refusals, at_most: $policies.hot_file_churn_refusals_max, unit: "건/60분" }
 done_when:
@@ -91,13 +108,22 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
     - "TC (L0 · landing)"
     - "같은 파일을 고치는 PR 주인"
 # supervises (LOOP-AGENT-DEMOTE · D18) — the land graph's throughput KPI is the train's (land-graph.yaml names
-# loop:train-manager@1 back). The land-steward package itself is demoted in the follow-up (landing path · after 0.3.40).
+# loop:train-manager@1 back). TRAIN-MANAGER-ABSORBS-LAND-STEWARD (대표 12-01 05:2x): the old land steward is absorbed — its body
+# (land-graph.tick ⊕ kpi-voice · lands · refusal terminal owner · finisher · cell link · aging) runs from the land card
+# graphs/loop-agents/train-manager/land-graph/agent.yaml (address TRAIN-MANAGER · channel loop:train-manager · memory home
+# loop-agents/land-steward) and is fired ONLY by the land-graph trigger; this agent's own tick (train-manager-agent) observes and
+# pins — it never runs the land body (one land tick at a time · the tick lock). Old address LAND-STEWARD → TRAIN-MANAGER.
 supervises:
   - { graph: land-graph, kpis: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next] }   # KPI-OWNERS: land-steward's four KPIs — one owner
   # PR-TRIAGE (대표 11-29 21:4x): the PR triage graph (graphs/triggers/pr-triage.yaml) — every open PR into one class and its action.
   # KPI values = land-graph/pr-triage.json `kpi` · maxima = graphs/policies/pr-aging.yaml triage.kpi (green_draft_prs_max 0 ·
   # inactive_prs_max 0 · open_prs_max) · a breach is the graph's own trigger to act (ready · pregate · incident · close).
   - { graph: pr-triage, kpis: [green_draft_prs, inactive_prs, open_prs] }
+  # REPAIR-LANE (대표 12-01 08:5x): landing-heal's repair node is the train's R — repeatedly refused / stale PRs brought onto main
+  # by policy (src/kit/smart-merge/policy.yaml repair_lane) · it serves the churn KPI (only what it cannot repair stays churn).
+  - { graph: landing-heal, kpis: [hot_file_churn_refusals] }
+  # REPAIR-THROUGHPUT ④: the repair lane's event entrance (graphs/triggers/landing-repair.yaml) — a new churn refusal repaired at once.
+  - { graph: landing-repair, kpis: [hot_file_churn_refusals] }
 wake:
   registered_as: train-manager-agent
   trigger:
@@ -153,3 +179,6 @@ budget:
 levels:
   start: live
   values: [live, L1, shadow, off]
+
+# LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
+space: SUP

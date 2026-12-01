@@ -37,11 +37,12 @@ const CORE_FILES: Array<[string, boolean]> = [
   // Durable seat mail and acknowledgement cursors must follow the standby; never include them in survival/cloud copies.
   ['msg/messages.db', false],
   ['scheduler/scheduler.db', false], ['task-cards/index.db', false], ['knowledge.db', false], ['memory/knowledge.db', false],
+  ['federation.yaml', true],
   ['config.json', false],
 ];
 const CORE_DIRS: Array<[string, boolean]> = [
   ['decisions', true], ['budget', false], ['seat-loop', false], ['seat-requests', false], ['test-diet', false],
-  ['consult-requests', false], ['outputs', false],
+  ['consult-requests', false], ['outputs', false], ['nexus', false], ['land', false], ['stage', false], ['seat-state', false],
   // HQ drill round-trip marker (runbook «되돌리기»): one line written on the new HQ must come back to the old one.
   ['hq-drill', false],
 ];

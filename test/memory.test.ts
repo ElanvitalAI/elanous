@@ -4,6 +4,8 @@ import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { elanousStateRoot } from '../src/autopilot/state-paths';
+import { memoryStoreBaseRoot } from '../src/seat-memory/memory-store';
 import {
   saveMemory, loadMemory, listMemories, deleteMemory, searchMemories,
   rebuildIndex, readIndex, buildMemoryInjection,
@@ -34,13 +36,21 @@ afterEach(() => {
 
 function memDir() { return join(root, 'elanous', 'memory'); }
 
-describe('memoryRoot environment precedence', () => {
-  test('ELANOUS_STATE_DIR wins, then XDG_DATA_HOME is the fallback', () => {
+describe('memoryRoot environment precedence (MEMORY-STORE-ONE-PER-SCOPE · E-1)', () => {
+  test('ELANOUS_STATE_DIR isolates the store; unstamped shell and stamped session share elanousStateRoot (never split to XDG)', () => {
     expect(memoryRoot()).toBe(memDir());
+    expect(memoryStoreBaseRoot()).toBe(memDir());
     const saved = process.env.ELANOUS_STATE_DIR;
     delete process.env.ELANOUS_STATE_DIR;
     try {
-      expect(memoryRoot()).toBe(join(root, 'xdg-data', 'elanous', 'memory'));
+      const shellRoot = memoryRoot();
+      const canonicalRoot = join(elanousStateRoot(), 'elanous', 'memory');
+      expect(shellRoot).toBe(canonicalRoot);
+      expect(shellRoot).not.toBe(join(root, 'xdg-data', 'elanous', 'memory'));
+      // Stamping ELANOUS_STATE_DIR with elanousStateRoot() (as els does for a seat session) yields the exact same path.
+      process.env.ELANOUS_STATE_DIR = elanousStateRoot();
+      expect(memoryRoot()).toBe(shellRoot);
+      expect(memoryStoreBaseRoot()).toBe(shellRoot);
     } finally {
       if (saved === undefined) delete process.env.ELANOUS_STATE_DIR;
       else process.env.ELANOUS_STATE_DIR = saved;

@@ -74,19 +74,25 @@ describe('node catalog declaration inspection', () => {
   });
 
   test('prefixed runner recipes and none are exempt', () => {
-    for (const recipe of ['cmd:run', 'approval:human', 'wf:workflow', 'none']) {
+    for (const recipe of ['cmd:run', 'approval:human', 'wf:workflow', 'handler:si-gate', 'none']) {
       expect(inspectRecipesAgainstCatalog(graph('gate', recipe), catalog)).toEqual([]);
     }
   });
 
-  test('implement-loop is parseable and legacy recipes remain a visible migration list', () => {
+  test('implement-loop is parseable and every node uses executable handler: or subgraph call: (0 legacy recipes)', () => {
     const source = readFileSync(join(import.meta.dir, '../../graphs/implement-loop.yaml'), 'utf8');
     const parsed = parseGraphTemplateYaml(source, 'implement-loop.yaml');
     expect(parsed.errors).toEqual([]);
     expect(parsed.template).toBeDefined();
     const issues = inspectRecipesAgainstCatalog(parsed.template!, catalog);
-    expect(issues.length).toBeGreaterThan(0);
-    expect(issues).toContainEqual({ nodeId: 'author', recipe: 'goal-author', problem: 'unknown-role' });
-    expect(issues).toContainEqual({ nodeId: 'implement', recipe: 'headless-goal-loop', problem: 'unknown-role' });
+    expect(issues).toEqual([]);
+    for (const node of parsed.template!.nodes) {
+      if (node.kind === 'subgraph') {
+        expect(node.call).toBeTruthy();
+        expect(node.recipe).toBe('none');
+      } else {
+        expect(node.recipe.startsWith('handler:')).toBe(true);
+      }
+    }
   });
 });

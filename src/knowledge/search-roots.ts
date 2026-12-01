@@ -9,12 +9,27 @@
 // 쓰는 곳: Grep/Glob 낡은-cwd 폴백(stale-cwd) · docs search CLI · DocsSearch 도구 · 캡슐 검색 묶음 · ref 그라운딩.
 // 인용: 결과 경로는 `repo:<id>/<relpath>` · `ref:<id>/<relpath>` · `custom:<id>/<relpath>` 로 적는다.
 
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { configuredLatestRepoRoots } from './docs-roots.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { debug } from '../debug/log.js';
+import { DEFAULT_REFERENCE_ROOTS } from '../agent/ref-grounding.js';
+
+// Non-public reference checkout names that must never be grounded or searched.
+const NON_PUBLIC_REF_NAME_RE = /^claude[-_]?code[-_]?(?:fork|src|source|leak|leaked)$/i;
+
+/** Returns true if a reference repository directory name is a non-public source copy. */
+export function isNonPublicRefName(name: string): boolean {
+  const last = name.trim().replace(/\/+$/, '').split('/').pop() ?? '';
+  return NON_PUBLIC_REF_NAME_RE.test(last);
+}
+
+/** Default multi-host reference root list (reuses single SSOT from ref-grounding). */
+export function defaultRefRootPaths(): readonly string[] {
+  return DEFAULT_REFERENCE_ROOTS;
+}
 
 export const SEARCH_SOURCE_TYPES = ['repo', 'ref'] as const;
 export type SearchSourceType = (typeof SEARCH_SOURCE_TYPES)[number];
@@ -217,8 +232,163 @@ export function citeSourcePath(absPath: string, sources: readonly ResolvedSearch
     if ((p === root || p.startsWith(root + sep)) && (!best || root.length > resolve(best.path).length)) best = s;
   }
   if (!best) return absPath;
-  const rel = relative(resolve(best.path), p);
+  const rel = relative(resolve(best.path), p).split(sep).join('/');
   return `${best.type}:${best.id}/${rel}`;
+}
+
+const GENERIC_REF_CONTAINER_ID_RE = /^ref(?:-\d+)?$/;
+
+/**
+ * Reference-aware citation formatter:
+ * - For container ref roots (e.g. `knowledge.refRoots` entries whose auto id is `ref` or `ref-N`),
+ *   cites child repository files as `ref:<repo>/<path>` instead of `ref:ref/<repo>/<path>`.
+ * - For explicitly named `ref` sources (e.g. `{ id: "up", type: "ref", path }`), preserves `ref:<id>/<path>`.
+ * - For `repo` / `custom` sources, matches `citeSourcePath`.
+ */
+export function citeRefSourcePath(absPath: string, sources: readonly ResolvedSearchSource[]): string {
+  const p = resolve(absPath);
+  let best: ResolvedSearchSource | undefined;
+  for (const s of sources) {
+    const root = resolve(s.path);
+    if ((p === root || p.startsWith(root + sep)) && (!best || root.length > resolve(best.path).length)) best = s;
+  }
+  if (!best) return absPath;
+  const rel = relative(resolve(best.path), p).split(sep).join('/');
+  if (best.type === 'ref' && GENERIC_REF_CONTAINER_ID_RE.test(best.id) && rel.length > 0) {
+    const parts = rel.split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      return `ref:${parts[0]}/${parts.slice(1).join('/')}`;
+    }
+  }
+  return `${best.type}:${best.id}/${rel}`;
+}
+
+/** Returns true if `absPath` sits inside a non-public reference repo under any of `refSources`. */
+export function isPathInNonPublicRef(absPath: string, refSources: readonly ResolvedSearchSource[]): boolean {
+  const p = resolve(absPath);
+  for (const s of refSources) {
+    if (s.type !== 'ref') continue;
+    const root = resolve(s.path);
+    if (p !== root && !p.startsWith(root + sep)) continue;
+    const rel = relative(root, p).split(sep).join('/');
+    const first = rel.split('/').filter(Boolean)[0];
+    if (first && isNonPublicRefName(first)) return true;
+    if (isNonPublicRefName(basename(root))) return true;
+  }
+  return false;
+}
+
+export interface ResolveRefRootsOpts extends SearchSourcesOpts {
+  /** Override default fallback reference roots when unconfigured (test seam). */
+  defaultRoots?: readonly string[];
+}
+
+export interface RefRootsResolution {
+  readonly sources: readonly ResolvedSearchSource[];
+  readonly available: readonly ResolvedSearchSource[];
+  readonly missing: readonly ResolvedSearchSource[];
+  readonly origin: SearchRootSource;
+  readonly usedDefault: boolean;
+}
+
+function isAccessibleDir(path: string, customExists?: (path: string) => boolean): boolean {
+  if (customExists) return customExists(path);
+  if (!existsSync(path)) return false;
+  try { return statSync(path).isDirectory(); } catch { return false; }
+}
+
+/**
+ * Multi-host ref-root resolver:
+ * - Reads configured `ref` sources (`ELANOUS_SOURCES` / `ELANOUS_REF_ROOTS` > `knowledge.sources` / `knowledge.refRoots`).
+ * - When none are configured, probes the default user reference root if present on this host.
+ * - Partitions configured roots into `available` (present on this host) and `missing` (absent on this host)
+ *   so multi-host configs degrade gracefully instead of failing searches.
+ */
+export function resolveRefSearchRoots(opts: ResolveRefRootsOpts = {}): RefRootsResolution {
+  const loaded = loadSearchSources(opts);
+  const configuredRef: ResolvedSearchSource[] = loaded.sources
+    .filter((s) => s.enabled !== false && s.type === 'ref')
+    .map((s) => ({
+      id: s.id,
+      type: s.type,
+      path: expandHomePath(s.path),
+      ...(s.label ? { label: s.label } : {}),
+      ...(s.include ? { include: s.include } : {}),
+      ...(s.exclude ? { exclude: s.exclude } : {}),
+    }));
+
+  if (configuredRef.length > 0) {
+    const available: ResolvedSearchSource[] = [];
+    const missing: ResolvedSearchSource[] = [];
+    for (const s of configuredRef) {
+      if (isAccessibleDir(s.path, opts.exists)) available.push(s);
+      else missing.push(s);
+    }
+    return { sources: configuredRef, available, missing, origin: loaded.origin, usedDefault: false };
+  }
+
+  const fallbackPaths = (opts.defaultRoots ?? defaultRefRootPaths()).map(expandHomePath);
+  const availableDefaults: ResolvedSearchSource[] = [];
+  fallbackPaths.forEach((p, idx) => {
+    if (isAccessibleDir(p, opts.exists)) {
+      availableDefaults.push({ id: idx === 0 ? 'ref' : `ref-${idx + 1}`, type: 'ref', path: p });
+    }
+  });
+  if (availableDefaults.length > 0) {
+    return {
+      sources: availableDefaults,
+      available: availableDefaults,
+      missing: [],
+      origin: 'none',
+      usedDefault: true,
+    };
+  }
+
+  return { sources: [], available: [], missing: [], origin: loaded.origin, usedDefault: false };
+}
+
+export interface RefRootHostStatus {
+  readonly id: string;
+  readonly path: string;
+  readonly available: boolean;
+  readonly repos: readonly string[];
+}
+
+export interface RefRootsAvailabilityReport {
+  readonly origin: SearchRootSource;
+  readonly usedDefault: boolean;
+  readonly availableCount: number;
+  readonly missingCount: number;
+  readonly roots: readonly RefRootHostStatus[];
+}
+
+/** Inspects multi-host availability of configured (or default user) reference roots and their public repos. */
+export function inspectRefRootsAvailability(opts: ResolveRefRootsOpts = {}): RefRootsAvailabilityReport {
+  const resolved = resolveRefSearchRoots(opts);
+  const availableSet = new Set(resolved.available.map((s) => s.path));
+  const roots: RefRootHostStatus[] = resolved.sources.map((s) => {
+    const available = availableSet.has(s.path);
+    const repos: string[] = [];
+    if (available) {
+      try {
+        for (const entry of readdirSync(s.path, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          if (entry.name.startsWith('.')) continue;
+          if (isNonPublicRefName(entry.name)) continue;
+          repos.push(entry.name);
+        }
+        repos.sort();
+      } catch { /* unreadable dir — report empty repo list */ }
+    }
+    return { id: s.id, path: s.path, available, repos };
+  });
+  return {
+    origin: resolved.origin,
+    usedDefault: resolved.usedDefault,
+    availableCount: resolved.available.length,
+    missingCount: resolved.missing.length,
+    roots,
+  };
 }
 
 // ── 옛 모양 호환(Grep/Glob 낡은-cwd · docs search CLI · ingest) ──

@@ -3,16 +3,21 @@
 #
 # lane_order — the land order the land graph walks (기차 매니저 · train-manager sub-loop agent):
 #   mode: train      the `train:` keys below (CODE-BODY-TO-KIND — the order is this YAML, not code)
-#   mode: pr-number  churn victims → PR number (src/land-graph/land-graph.ts landOrder — the body's own default)
-#   train.keys       each in turn: churn (most same-file churn refusals first · T3) · priority (a title matching
-#                    train.priority first · T9) · age (oldest first) · number (lowest PR number first)
-#   train.priority   case-insensitive pattern of a priority PR title (the crown mark is written escaped)
+#   mode: pr-number  (legacy name) the body's own landOrder: churn victims → wait since ready → unblocks (no PR number)
+#   train.keys       each in turn: priority (① roster P0 · crown directive — a title or label matching train.priority · T9) ·
+#                    ready (② GREEN receipt ⊕ review passed — the head has a land decision / a slot wait in the ledger) ·
+#                    wait (③ longest wait since that head became ready — never createdAt) · unblocks (④ most open PRs
+#                    waiting on it: «after: #N» body line · stacked on its branch) · churn (same-file churn refusals · T3) ·
+#                    age (oldest createdAt). Ties keep the input order.
+#                    ⛔ the PR number is NOT a key (대표 12-01 14:2x «PR 번호 순으로 막히는 건 잘못된 규칙» — #41278 GREEN
+#                    lost the 13:32 · 13:54 slots to lower numbers) — a pack naming `number` is refused.
+#   train.priority   case-insensitive pattern of a priority PR title / label (the crown mark is written escaped)
 #   pins:            optional explicit order inside one hot-file lane: [{ file: <path>, prs: [n, …] }] — the listed PRs keep
 #                    the slots they hold in the base order but take them in the pinned sequence (others are untouched).
 lane_order:
   mode: train
   train:
-    keys: [churn, priority, age, number]
+    keys: [priority, ready, wait, unblocks, churn]
     priority: '\u{1F451}|\bP0\b|crown'
   pins: []
 
@@ -34,9 +39,15 @@ incident:
   kpi_window_h: 24
   eln_op: OP
   coordinator_default: TC
+  # AUTHOR-RESOLVE (12-01): the refusal owner chain = PR body «작성:» → branch_owners → the PR's cell writer → its owner → this seat.
+  # Was coordinator_default (TC): 150 of 222 cases on 11-30/12-01 fell there — every hand branch matched no rule.
+  owner_fallback: DSP
   skip: [main-moved-overlap, head-moved, gh-error, tsc-timeout]
   branch_owners:
     - { match: '^(tc|op|ux|mk|jud|res|rel)-h-(cx|cc|pool)-(\d+)/', seat: '$1-H-$2-$3' }
+    # pool hands (AUTHOR-RESOLVE): hand-agy-3/… · hand-cc-1/… → HAND-AGY-3 · HAND-CC-1 · hand10/… · hand-06/… · hand10-x/… → HAND-10 · HAND-06
+    - { match: '^hand-?(agy|cc)-(\d+)/', seat: 'HAND-$1-$2' }
+    - { match: '^hand-?(\d+)(?:-[^/]*)?/', seat: 'HAND-$1' }
     - { match: '^res-infra/', seat: TC }          # RES-INFRA has no seat (guardian loop · no PR hands) — the PR fix is a TC hand's
     - { match: '^hand-tui', seat: OPC }
     - { match: '^ux/', seat: UX }

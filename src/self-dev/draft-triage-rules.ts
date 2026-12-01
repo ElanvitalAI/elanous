@@ -1,5 +1,7 @@
 import { CLAIM_IDLE_HOURS, PR_LABELS, STALLED_DRAFT_HOURS } from '../github/pr-labels.js';
 import { RELEASE_PATH_LABEL } from './release-path-guard.js';
+import { deadlineRule, judgePinWith } from '../kit/pin-liveness/index.js';
+import { draftPrSpec, type DraftPrFacts } from '../kit/pin-liveness/kinds.js';
 
 export function draftClaimComment(owner: string, at: Date, note?: string): string {
   return `🔧 처리 중 — owner ${owner} · ${at.toISOString()}${note?.trim() ? ` · ${note.trim()}` : ''}`;
@@ -7,6 +9,26 @@ export function draftClaimComment(owner: string, at: Date, note?: string): strin
 
 export function draftReleaseComment(at: Date, note?: string): string {
   return `🔧 처리 끝 — ${at.toISOString()}${note?.trim() ? ` · ${note.trim()}` : ''}`;
+}
+
+/**
+ * PIN-LIVENESS-ONE — the ONE «stalled draft» predicate (decideDraft's stale-unobserved · stale-ended-run · the sweep's
+ * harvest-expired), judged by the shared kit (kit/pin-liveness/kinds draftPrSpec) with the draft's own number
+ * (STALLED_DRAFT_HOURS → {@link deadlineRule}, inclusive).
+ * S: four call sites each wrote `Number.isFinite(h) && h >= STALLED_DRAFT_HOURS` — a private liveness rule beside the kit.
+ * C: the boundary must not move: stalled at exactly 24 h and after · not before · a non-finite idle (unobserved) is never stalled.
+ * Q: the callers hold idle HOURS (from updatedAt or createdAt, as each chose), not stamps — how does the kit judge them?
+ * A: the idle hours become one evidence stamp `idleHours` before a 0 clock (idle min = h·3.6e6/6e4 — both steps monotone and
+ *    exact at 24 h, so `≥ 1440 min` ⇔ `h ≥ 24`; the holders test pins the double just below 24) · non-finite = unknown =
+ *    not stalled · negative = idle 0 = not stalled.
+ * 세 얼굴: 관측 = the PinVerdict (state · idle min) / 판단 근거 = STALLED_DRAFT_HOURS ⊕ the caller's idle hours only /
+ *          수복과 인계 = the caller's existing triage (label stalled → close, under the close cap) — this helper only judges.
+ */
+export function draftStalled(idleHours: number): boolean {
+  if (!Number.isFinite(idleHours)) return false;
+  const idleMs = Math.min(idleHours * 3_600_000, Number.MAX_VALUE);
+  const pin: DraftPrFacts = { number: 0, updatedMs: 0, headCommitMs: null, claimActivityMs: null, merged: false, closed: false, ready: false };
+  return judgePinWith(pin, draftPrSpec, deadlineRule(STALLED_DRAFT_HOURS * 60), idleMs).state === 'suspect';
 }
 
 /** No timestamp is an observation gap, not an expired claim. */
@@ -353,12 +375,12 @@ export function decideDraft({ draft, runStatus, mergedTwins, openDrafts, ageHour
       && Date.parse(pr.mergedAt!) > Date.parse(draft.latestFileChanges![file]!)));
     return { action: 'close', reason: `superseded-by #${covering.map((pr) => pr.number).join(', #')} (all-files-landed)` };
   }
-  if (!runStatus) return Number.isFinite(ageHours) && ageHours >= STALLED_DRAFT_HOURS
+  if (!runStatus) return draftStalled(ageHours)
     ? { action: 'close', reason: 'stale-unobserved' }
     : { action: 'keep', reason: 'unobserved' };
-  if (runStatus === 'self-implement.result final') return Number.isFinite(ageHours) && ageHours >= STALLED_DRAFT_HOURS
+  if (runStatus === 'self-implement.result final') return draftStalled(ageHours)
     ? { action: 'close', reason: 'stale-ended-run (self-implement.result final; worktree is not live)' }
     : { action: 'keep', reason: 'recent (self-implement.result final; worktree is not live)' };
-  if (Number.isFinite(ageHours) && ageHours >= STALLED_DRAFT_HOURS) return { action: 'close', reason: 'stale-ended-run' };
+  if (draftStalled(ageHours)) return { action: 'close', reason: 'stale-ended-run' };
   return { action: 'keep', reason: 'recent' };
 }

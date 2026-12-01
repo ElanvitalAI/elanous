@@ -1,8 +1,10 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { runWorkflow, runWorkflowToCompletion } from './executor.js';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { workflowRun } from '../cli/workflow.js';
+import { runWorkflowViaGraph as runWorkflow, runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../graph-unify/wf-graph-native.js';
 import { validateWorkflow } from './schema.js';
 import { setWorkflowPin } from './pin-data.js';
 import { setElanousConfigDir, resetElanousConfigDir } from '../elanous-config-dir.js';
@@ -299,4 +301,32 @@ test('W8 must-fix: a node whose pre-dispatch step throws in the parallel path en
     expect(result.outputs.boom?.error).toContain('pin store unreadable');
     expect(result.events.at(-1)?.type).toBe('workflow_failed');
   } finally { spy.mockRestore(); }
+});
+
+test('WF-CALLERS-RETIRE: legacy executor.ts is deleted and elanous wf preserves exit codes', async () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  expect(existsSync(join(here, 'executor.ts'))).toBe(false);
+
+  const cfg = dir();
+  setElanousConfigDir(cfg);
+  const wfDir = join(cfg, 'workflows');
+  mkdirSync(wfDir, { recursive: true });
+  writeFileSync(join(wfDir, 'retire-ok.yaml'), [
+    'name: retire-ok',
+    'description: pass exit code check',
+    'nodes:',
+    '  - id: step',
+    '    bash: "echo retired-ok"',
+  ].join('\n'));
+  writeFileSync(join(wfDir, 'retire-fail.yaml'), [
+    'name: retire-fail',
+    'description: fail exit code check',
+    'nodes:',
+    '  - id: step',
+    '    bash: "exit 1"',
+  ].join('\n'));
+
+  expect(await workflowRun('retire-ok', '')).toBe(0);
+  expect(await workflowRun('retire-fail', '')).toBe(1);
+  expect(await workflowRun('retire-missing-workflow', '')).toBe(1);
 });

@@ -26,7 +26,7 @@ loop:
     behind the hourly target (graphs/policies/throughput-targets.yaml) with a queue → a lower up bar and a step sized by the
     queue · review wired (waiting = land holds on review-required · in flight = review slots · overload deaths ↓ · account
     bound = review-mix halves not blocked × per_reviewer_slots). Snapshot {stateRoot}/loop-agents/guardian/stage-slots.json
-    (KPI 착지 슬롯 대기 p50). Stages test · impl · release are declared and not wired yet. Live from registration: the sim
+    (per-stage wait p50 KPIs for all 5 stages: land · test · impl · review · release — all 5 stages live). Live from registration: the sim
     world scenes (STAGE-SLOTS) are the evidence.
   owner: OP # failure cards → OP; the allocator's write owner is loop:guardian (L0 OP · resource-supervision)
   trigger:

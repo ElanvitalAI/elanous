@@ -14,6 +14,28 @@ const WHEEL_ROUTES: readonly string[] = ['mouse-sgr', 'mouse-x10', 'arrows', 'ho
 const isWheelRoute = (value: unknown): value is WheelRoute => typeof value === 'string' && WHEEL_ROUTES.includes(value);
 export interface AttachFrame { readonly pane: string; readonly seq: number; readonly cols: number; readonly rows: number; readonly screen: string; /** Lines this frame is scrolled above the live bottom (0 = live). */ readonly back: number; /** ELS-WHEEL-SCROLLBACK (OP #136704): the pane tracks its own mouse on an alternate screen — a wheel there belongs to the pane program as bytes, not to the els scrollback (which is empty there). */ readonly wheelPassthrough?: boolean; /** ELS-WHEEL-HISTORY: where a wheel over the pane goes — absent = the els scrollback (host). */ readonly wheelRoute?: WheelRoute; /** ELS-OP-INPUT-FLICKER: false = another view owns the pane size (do not re-assert). */ readonly sizeOwner?: false }
 
+export interface AttachPtySnapshot {
+  readonly pane: string;
+  readonly cols: number;
+  readonly rows: number;
+  readonly screen: string;
+  readonly baseOffset: number;
+  readonly fromOffset: number;
+  readonly offset: number;
+  readonly truncated: boolean;
+  /** True when zero bytes arrived during async screen render; false when continuous output required a follow-up frame. */
+  readonly screenAligned?: boolean;
+  readonly bytes: Buffer;
+}
+
+export interface AttachPtyBytes {
+  readonly pane: string;
+  readonly seq: number;
+  readonly offset: number;
+  readonly endOffset: number;
+  readonly data: Buffer;
+}
+
 export interface AttachHandlers {
   readonly onFrame: (frame: AttachFrame) => void;
   /** The stream ended: the pane exited, the server went away, or the attach was refused (`exitCode` 1/2). */
@@ -22,6 +44,10 @@ export interface AttachHandlers {
   readonly onError?: (message: string) => void;
   /** Request from this pane's verified child to select another pane in this view. */
   readonly onFocus?: (pane: string, acknowledge: (accepted: boolean) => void) => void;
+  /** ELS-PTY-SNAPSHOT: initial snapshot frame (screen grid + raw bytes + exact byte offset). */
+  readonly onSnapshot?: (snapshot: AttachPtySnapshot) => void;
+  /** ELS-PTY-SNAPSHOT: ordered raw PTY byte chunk arriving strictly after the snapshot offset. */
+  readonly onBytes?: (chunk: AttachPtyBytes) => void;
 }
 
 export interface Attached {
@@ -46,7 +72,7 @@ function attachAuth(socketPath: string): string | undefined {
   catch { return owner; }
 }
 
-export function attachEls(socketPath: string, pane: string, size: { cols: number; rows: number }, handlers: AttachHandlers, opts?: { diff?: boolean }): Attached {
+export function attachEls(socketPath: string, pane: string, size: { cols: number; rows: number }, handlers: AttachHandlers, opts?: { diff?: boolean; byteStream?: boolean; afterOffset?: number }): Attached {
   let ended = false;
   const tooLong = elsSocketPathProblem(socketPath);
   // JUD-B must #107737: end 는 socket 선언 뒤에 정의한다 — tooLong 조기 반환 경로에는 socket 이 없어서, end 가
@@ -67,12 +93,13 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
   // so an `input`/`resize` called before `connect` can only follow it, never overtake it.
   // ELS-ATTACH-FRAME-DIFF (OP #127484 ③): `diff:true` asks the server for row diffs; the assembler below rebuilds the
   // full screen before the handlers see it, so the AttachHandlers contract (a full frame) never changes.
-  write({ op: 'attach', pane, cols: size.cols, rows: size.rows, ...(opts?.diff ? { diff: true } : {}), ...(handlers.onFocus ? { focusEvents: true } : {}) });
+  const wantsBytes = opts?.byteStream === true || handlers.onSnapshot !== undefined || handlers.onBytes !== undefined;
+  write({ op: 'attach', pane, frameAck: true, cols: size.cols, rows: size.rows, ...(opts?.diff ? { diff: true } : {}), ...(handlers.onFocus ? { focusEvents: true } : {}), ...(wantsBytes ? { byteStream: true } : {}), ...(typeof opts?.afterOffset === 'number' ? { afterOffset: opts.afterOffset } : {}) });
   // The row-diff assembler: the last full screen this attach assembled. A `frame` (always full) resets it; a
   // `frame-diff` patches the changed rows. Cleared on end — a re-attach starts from a server full frame again.
   let assembled: string[] | undefined;
   const lines = createLineDecoder((line) => {
-    let value: { type?: string; exitCode?: 0 | 1 | 2; message?: string } & Partial<AttachFrame> & { count?: unknown; lines?: unknown; id?: unknown };
+    let value: { type?: string; exitCode?: 0 | 1 | 2; message?: string } & Partial<AttachFrame> & { count?: unknown; lines?: unknown; id?: unknown; baseOffset?: unknown; fromOffset?: unknown; offset?: unknown; endOffset?: unknown; truncated?: unknown; screenAligned?: unknown; bytes?: unknown; data?: unknown };
     try { value = JSON.parse(line) as typeof value; } catch { end(1, 'els: malformed frame from the els server'); return; }
     // The door answers a refused attach with a plain result line (no `type`) and closes: that refusal is the end, with its own
     // words — left to the socket close it would read as «the server closed the connection», the signal views retry on.
@@ -83,6 +110,7 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
       // so a diff row index after a scroll → live return addresses the row the server means (JUD #127758).
       assembled = value.screen.replace(/^\[screen \d+x\d+ scrolled-back=\d+\]\n/, '').split('\n');
       handlers.onFrame({ pane: String(value.pane), seq: Number(value.seq), cols: Number(value.cols), rows: Number(value.rows), back: Number(value.back ?? 0), screen: value.screen, ...(value.wheelPassthrough === true ? { wheelPassthrough: true } : {}), ...(isWheelRoute(value.wheelRoute) ? { wheelRoute: value.wheelRoute } : {}), ...(value.sizeOwner === false ? { sizeOwner: false as const } : {}) });
+      write({ op: 'frame-ack', seq: value.seq });
     } else if (value.type === 'frame-diff') {
       const count = Number(value.count);
       const rows = Array.isArray(value.lines) ? value.lines : [];
@@ -94,6 +122,28 @@ export function attachEls(socketPath: string, pane: string, size: { cols: number
         if (Number.isInteger(i) && i >= 1 && i <= count && typeof t === 'string') assembled[i - 1] = t;
       }
       handlers.onFrame({ pane: String(value.pane), seq: Number(value.seq), cols: Number(value.cols), rows: Number(value.rows), back: Number(value.back ?? 0), screen: assembled.join('\n'), ...(value.wheelPassthrough === true ? { wheelPassthrough: true } : {}), ...(isWheelRoute(value.wheelRoute) ? { wheelRoute: value.wheelRoute } : {}), ...(value.sizeOwner === false ? { sizeOwner: false as const } : {}) });
+      write({ op: 'frame-ack', seq: value.seq });
+    } else if (value.type === 'pty-snapshot' && typeof value.bytes === 'string' && typeof value.screen === 'string') {
+      handlers.onSnapshot?.({
+        pane: String(value.pane),
+        cols: Number(value.cols),
+        rows: Number(value.rows),
+        screen: value.screen,
+        baseOffset: Number(value.baseOffset ?? 0),
+        fromOffset: Number(value.fromOffset ?? 0),
+        offset: Number(value.offset ?? 0),
+        truncated: value.truncated === true,
+        ...(typeof value.screenAligned === 'boolean' ? { screenAligned: value.screenAligned } : {}),
+        bytes: Buffer.from(value.bytes, 'base64'),
+      });
+    } else if (value.type === 'pty-bytes' && typeof value.data === 'string') {
+      handlers.onBytes?.({
+        pane: String(value.pane),
+        seq: Number(value.seq ?? 0),
+        offset: Number(value.offset ?? 0),
+        endOffset: Number(value.endOffset ?? 0),
+        data: Buffer.from(value.data, 'base64'),
+      });
     } else if (value.type === 'focus' && typeof value.pane === 'string' && typeof value.id === 'string') {
       const id = value.id;
       handlers.onFocus?.(value.pane, accepted => write({ op: 'focus-ack', id, accepted }));

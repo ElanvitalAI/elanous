@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIM-TIMELINE-VIEW-5SURFACE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SIM-TIMELINE-VIEW",
+      "reason": "Compares sim world watch timelines side-by-side across engines and seeds and verifies responsive ELS widget and PWA view models across all 5 surfaces (PWA desktop/mobile, Fold open/cover, ELS widget) across 5 seeds x legacy+graph"
+    }
+  }
+}

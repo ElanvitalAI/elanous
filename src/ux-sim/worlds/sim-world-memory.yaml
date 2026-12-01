@@ -5,6 +5,7 @@
 schema: 1
 world: memory
 scenarios:
+  - { id: ME6-CROWN-DIGEST-TO-BUS, module: src/ux-sim/sim-world/memory/crown-digest-to-bus.ts }
   - { id: M01, module: src/ux-sim/sim-world/memory/scenarios.ts }
   - { id: M02, module: src/ux-sim/sim-world/memory/scenarios.ts }
   - { id: M03, module: src/ux-sim/sim-world/memory/scenarios.ts }
@@ -25,6 +26,7 @@ scenarios:
   - { id: MEM-RECALL-JEV-LIVE, module: src/ux-sim/sim-world/memory/recall-jev-live.ts }
   - { id: MEM-RECALL-JEV-DOWN, module: src/ux-sim/sim-world/memory/recall-jev-live.ts }
   - { id: MEM-RECALL-LEGACY-SHADOW, module: src/ux-sim/sim-world/memory/recall-jev-live.ts }
+  - { id: MEM-RECALL-QUALITY-LIVE, module: src/ux-sim/sim-world/memory/recall-jev-live.ts }
   - { id: MC1-SAVE-RECALL, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC1-SAME-NAME-TWO-SCOPES, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC1-SECRET-REFUSED, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
@@ -40,6 +42,9 @@ scenarios:
   - { id: MC5-NO-USE-FLAG, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC5-NO-USE-KEEPS-STORE, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC5-NO-USE-NEXT-TASK, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
+  - { id: MC5-NO-USE-REPL, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
+  - { id: MC5-NO-USE-MISSION, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
+  - { id: MC5-NO-USE-HARNESS-CHILD, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC6-WRITE-FAIL, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC6-INDEX-WRITE-FAIL, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
   - { id: MC6-RECALL-FAIL-NOT-EMPTY, module: src/ux-sim/sim-world/memory/contract-scenarios.ts }
@@ -98,3 +103,13 @@ scenarios:
   - { id: CONTEXT-MEMORY-UPGRADE-CONTINUITY, module: src/ux-sim/sim-world/memory/context-memory-upgrade.ts }
   - { id: CONTEXT-MEMORY-UPGRADE-OP-EVAL-5, module: src/ux-sim/sim-world/memory/context-memory-upgrade.ts }
   - { id: CONTEXT-MEMORY-UPGRADE-FAULTS, module: src/ux-sim/sim-world/memory/context-memory-upgrade.ts }
+  - { id: SESSION-REHYDRATE-CONTINUITY, module: src/ux-sim/sim-world/memory/session-rehydrate.ts }
+  - { id: SESSION-REHYDRATE-FAULTS, module: src/ux-sim/sim-world/memory/session-rehydrate.ts }
+  - { id: MEMORY-STEWARD-LOOP-E4, module: src/ux-sim/sim-world/memory/memory-steward-loop.ts }
+  - { id: MEMORY-STEWARD-LOOP-FAULTS, module: src/ux-sim/sim-world/memory/memory-steward-loop.ts }
+  - { id: M13, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }
+  - { id: M14, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }
+  - { id: M15, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }
+  - { id: M16, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }
+  - { id: M17, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }
+  - { id: M18, module: src/ux-sim/sim-world/memory/lifecycle-devices.ts }

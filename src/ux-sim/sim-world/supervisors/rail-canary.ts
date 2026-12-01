@@ -71,7 +71,7 @@ function world(ctx: SimWorldScenarioContext, o: { badBuilds: readonly string[]; 
       return res(127, '', `unknown door ${line}`);
     },
     readFile(path) {
-      if (path.endsWith('land-steward/last-tick.json')) return { text: JSON.stringify({ at: new Date(clock - 4 * MIN).toISOString() }), mtimeMs: clock - 4 * MIN };
+      if (path.endsWith('land-graph/fired.json')) return { text: JSON.stringify({ at: new Date(clock - 4 * MIN).toISOString() }), mtimeMs: clock - 4 * MIN };
       if (path.endsWith('fed-state/snapshots/latest.json')) { const h = handsOf(elsBuild); return { text: JSON.stringify({ totals: { hands: { idle: h, holding: 0, working: 0, noPane: SEATS.length - h } } }), mtimeMs: clock - MIN }; }
       return null;
     },

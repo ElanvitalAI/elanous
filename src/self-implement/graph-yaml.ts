@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { HARNESS_CORE_KINDS, hasNodeKind } from '../graph-kinds/registry.js';
+import { HARNESS_CORE_KINDS, getNodeKind, hasNodeKind } from '../graph-kinds/registry.js';
 import { parseOverlayCondition } from './graph-overlay-condition.js';
 import { parseGraphMemoryDeclaration, type GraphMemoryDeclaration } from '../graph-runner/graph-memory.js';
 
@@ -138,7 +138,7 @@ export interface GraphSupervisorSpec {
   readonly ref: `loop:${string}@${number}`;
   readonly role: 'primary' | 'observer' | 'healer';
   readonly scope: 'run' | 'template';
-  readonly authority: readonly ('reroute' | 'add-node' | 'repair' | 'hitl' | 'cleanup'
+  readonly authority: readonly ('reroute' | 'rewire-edge' | 'add-node' | 'repair' | 'hitl' | 'cleanup'
     | 'skip-node' | 'gate-waiver' | 'regression-response' | 'emergency-release')[];
   readonly requires: readonly string[];
 }
@@ -158,6 +158,8 @@ export interface GraphTemplateSpec {
   readonly maxParallelNodes?: number;
   readonly entryNode: string;
   readonly terminalNodes: readonly string[];
+  /** Optional explicit done/failed classification for named terminal nodes in top-level graphs. */
+  readonly terminalStatus?: Readonly<Record<string, 'done' | 'failed'>>;
   readonly journeyStages?: readonly string[];
   /** 문서 전용 변경이면 gate 노드를 건너뛸 수 있다는 템플릿 정책. */
   readonly docsOnlyGateSkip?: boolean;
@@ -272,7 +274,7 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
           errors.push({ path: `${at}/role`, message: 'role 은 primary|observer|healer 이어야 한다' });
         if (value.scope !== undefined && value.scope !== 'run' && value.scope !== 'template')
           errors.push({ path: `${at}/scope`, message: 'scope 는 run|template 이어야 한다' });
-        const authorities = ['reroute', 'add-node', 'repair', 'hitl', 'cleanup',
+        const authorities = ['reroute', 'rewire-edge', 'add-node', 'repair', 'hitl', 'cleanup',
           'skip-node', 'gate-waiver', 'regression-response', 'emergency-release'];
         if (!Array.isArray(value.authority) || value.authority.length === 0 ||
             value.authority.some(item => typeof item !== 'string' || !authorities.includes(item)) ||
@@ -313,6 +315,23 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
 
   const terminalNodes = asArray(doc.terminal_nodes).filter((v): v is string => typeof v === 'string');
   if (terminalNodes.length === 0) errors.push({ path: `${label}/terminal_nodes`, message: 'terminal_nodes 가 비었다 — 끝날 수 없는 그래프다' });
+  let terminalStatus: Record<string, 'done' | 'failed'> | undefined;
+  if (doc.terminal_status !== undefined) {
+    if (!doc.terminal_status || typeof doc.terminal_status !== 'object' || Array.isArray(doc.terminal_status)) {
+      errors.push({ path: `${label}/terminal_status`, message: 'terminal_status 는 맵이어야 한다' });
+    } else {
+      terminalStatus = {};
+      for (const [nodeId, status] of Object.entries(doc.terminal_status as Record<string, unknown>)) {
+        if (!terminalNodes.includes(nodeId)) {
+          errors.push({ path: `${label}/terminal_status/${nodeId}`, message: `'${nodeId}' 는 terminal_nodes 에 없다` });
+        } else if (status !== 'done' && status !== 'failed') {
+          errors.push({ path: `${label}/terminal_status/${nodeId}`, message: "terminal_status 값은 'done' 또는 'failed' 여야 한다" });
+        } else {
+          terminalStatus[nodeId] = status;
+        }
+      }
+    }
+  }
   let allowance: GraphTemplateSpec['allowance'];
   if (doc.allowance !== undefined) {
     const value = doc.allowance as Record<string, unknown> | undefined;
@@ -398,8 +417,10 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
         else secrets = Object.fromEntries(entries as Array<[string, string]>);
       }
     }
-    if (secrets && !(kind === 'agent' && recipe.startsWith('cmd:')) && !recipe.startsWith('handler:') && kind !== 'capability')
-      errors.push({ path: `${at}/secrets`, message: 'secrets 는 실행 경계가 있는 cmd·handler·capability 노드에서만 선언할 수 있다' });
+    const registeredHarnessKind = getNodeKind('harness', kind);
+    const isDeclarativePluginTool = Boolean(registeredHarnessKind && !registeredHarnessKind.core && registeredHarnessKind.run);
+    if (secrets && !(kind === 'agent' && recipe.startsWith('cmd:')) && !recipe.startsWith('handler:') && kind !== 'capability' && !isDeclarativePluginTool)
+      errors.push({ path: `${at}/secrets`, message: 'secrets 는 실행 경계가 있는 cmd·handler·capability·플러그인 도구 노드에서만 선언할 수 있다' });
     if (n.journey_stage !== undefined && (typeof n.journey_stage !== 'string' || !n.journey_stage.trim()
       || (Array.isArray(journeyStages) && !journeyStages.includes(n.journey_stage)))) {
       errors.push({ path: `${at}/journey_stage`, message: typeof n.journey_stage === 'string' && n.journey_stage.trim()
@@ -868,7 +889,7 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
   if (errors.length > 0) return { errors, warnings };
   return {
     template: {
-      graphId: graphId!, version: version!, ...(maxParallelNodes === undefined ? {} : { maxParallelNodes }), entryNode: entryNode!, terminalNodes, nodes, edges,
+      graphId: graphId!, version: version!, ...(maxParallelNodes === undefined ? {} : { maxParallelNodes }), entryNode: entryNode!, terminalNodes, ...(terminalStatus ? { terminalStatus } : {}), nodes, edges,
       ...(doc.supervisors === undefined ? {} : { supervisors }),
       ...(unit ? { unit } : {}),
       ...(policy ? { policy } : {}),

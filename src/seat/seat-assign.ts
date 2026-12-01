@@ -178,7 +178,9 @@ export interface SeatAssignDeps {
    */
   readonly seatFit?: (seat: string, item: ChecklistItem) => AreaFit;
   /** ELN-OP-CROWN-MEMORY: the active CEO directive card this assignment contradicts → the refusal line (kit/crown-directive). Absent or a throw = no check. */
-  readonly directiveRefusal?: (q: { readonly seat: string; readonly cellId: string; readonly action: 'assign' }) => string | null;
+  readonly directiveRefusal?: (q: { readonly seat: string; readonly cellId: string; readonly action: 'assign'; readonly now?: Date }) => string | null;
+  /** MEMORY-DIRECTIVE-LATEST-WINS: latest-wins directive evaluation surfacing both refusals and superseded-card conflict lines. */
+  readonly directiveCheck?: (q: { readonly seat: string; readonly cellId: string; readonly action: 'assign'; readonly now?: Date }) => { readonly refusal: string | null; readonly conflictLine?: string | null } | null;
   /**
    * ASSIGN-SINGLE-WRITER-AT-DOOR (kit/work-pull writerHold): who already writes this cell, if anyone but `seat` — the writer
    * event's lease · an open `work block` the awaited seat has not answered · an open PR naming the cell from another seat.
@@ -246,7 +248,7 @@ export function writerLine(writer: AttributedWriter): string {
 }
 
 export function assignmentMailBody(input: { seat: string; item: ChecklistItem; version: string; due: Date; why?: string; paths: readonly string[];
-  writers: readonly AttributedWriter[]; writerCheck: string; pool: PreapprovedPool; actor: string; lendFrom?: string; modelLine?: string; areaLine?: string }): string {
+  writers: readonly AttributedWriter[]; writerCheck: string; pool: PreapprovedPool; actor: string; lendFrom?: string; modelLine?: string; areaLine?: string; directiveConflictLine?: string }): string {
   const done = input.item.doneCriterion?.trim() || `the cell title holds: ${input.item.title.slice(0, 120)}`;
   return [
     `[SEAT-ASSIGN] cell ${input.item.id} (${input.version}${input.item.priority ? ` · ${input.item.priority}` : ''}) → ${input.seat} · by ${input.actor}`,
@@ -254,6 +256,7 @@ export function assignmentMailBody(input: { seat: string; item: ChecklistItem; v
     `done-when: ${done.slice(0, 240)}`,
     `due: ${input.due.toISOString()} (${hhmm(input.due)}, +30m) — first PR or a blocked line by then`,
     ...(input.why?.trim() ? [`why: ${input.why.trim().slice(0, 200)}`] : []),
+    ...(input.directiveConflictLine ? [input.directiveConflictLine] : []),
     ...(input.areaLine ? [input.areaLine] : []),
     ...(input.modelLine ? [input.modelLine] : []),
     ...(input.lendFrom ? [`borrowed from the ${input.lendFrom} pool — you return to the pool when this cell is green/done or its PR lands`] : []),
@@ -364,10 +367,19 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
     }
     if (fit) areaLine = fit.ok ? `area match: ${fit.rule}` : `area match: none — forced by ${actor} past «${fit.reason.slice(0, 120)}»`;
   }
-  // ELN-OP-CROWN-MEMORY — an active CEO directive card that binds this seat and does not allow this cell refuses the assign
-  // (every caller · a human's --force passes it, logged). The line names the card, the words, the expiry and the seat's role.
+  // ELN-OP-CROWN-MEMORY · MEMORY-DIRECTIVE-LATEST-WINS — active CEO directive cards (latest wins; conflict surfaced on the result).
   let directive: string | null = null;
-  try { directive = deps.directiveRefusal?.({ seat, cellId: cell.item.id, action: 'assign' }) ?? null; } catch { directive = null; }
+  let directiveConflictLine: string | undefined;
+  try {
+    const query = { seat, cellId: cell.item.id, action: 'assign' as const, now: deps.now() };
+    if (deps.directiveCheck) {
+      const checked = deps.directiveCheck(query);
+      directive = checked?.refusal ?? null;
+      if (checked?.conflictLine) directiveConflictLine = checked.conflictLine;
+    } else {
+      directive = deps.directiveRefusal?.(query) ?? null;
+    }
+  } catch { directive = null; }
   if (directive && !input.force) {
     log('seat.assign.refused', { seat, cellId: cell.item.id, actor, code: 'crown-directive' });
     return { ok: false, code: 'crown-directive', reason: `seat assign: ${directive}` };
@@ -482,7 +494,7 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
   // MODEL-BY-DIFFICULTY: the hand's model is set before it starts (directive → its next turn); the tier rides in the mail.
   let model: { readonly line: string; readonly tier: string } | null = null;
   try { model = deps.modelFor?.(seat, cell.item, paths) ?? null; } catch (error) { log('seat.model-failed', { seat, cellId: cell.item.id, error: String(error).slice(0, 120) }); }
-  const body = assignmentMailBody({ seat, item: cell.item, version: cell.version, due, ...(input.why ? { why: input.why } : {}), paths, writers, writerCheck, pool, actor, ...(lend ? { lendFrom: lend.from } : {}), ...(model ? { modelLine: model.line } : {}), ...(areaLine ? { areaLine } : {}) });
+  const body = assignmentMailBody({ seat, item: cell.item, version: cell.version, due, ...(input.why ? { why: input.why } : {}), paths, writers, writerCheck, pool, actor, ...(lend ? { lendFrom: lend.from } : {}), ...(model ? { modelLine: model.line } : {}), ...(areaLine ? { areaLine } : {}), ...(directiveConflictLine ? { directiveConflictLine } : {}) });
   const mail = deps.post({ from: actor, to: seat, body, kind: SEAT_ASSIGN_MAIL_KIND, intent: 'request',
     doneWhen: cell.item.doneCriterion?.trim() || `cell ${cell.item.id}: a PR or a blocked line`, deadlineAt: due.toISOString(),
     refs: [`cell:${cell.item.id}`, ...(rateActor.startsWith('steward:') ? [rateActor] : [])] });
@@ -500,6 +512,7 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
   log('seat.assign', { seat, cellId: cell.item.id, version: cell.version, actor, ...(areaLine ? { area: areaLine } : {}), from: assigned.from, outcome: assigned.outcome, mailId: mail.id, wake, writers: writers.length, writerCheck, ...(opDirect ? { opDirect: opDirect.steward } : {}), ...(model ? { tier: model.tier } : {}) });
   const lines = [
     `✅ ${cell.item.id} → ${seat} (owner ${assigned.from ?? 'none'} → ${seat}${assigned.outcome === 'same' ? ', unchanged' : ''}) · mail #${mail.id} · due ${hhmm(due)} · wake ${wake}`,
+    ...(directiveConflictLine ? [directiveConflictLine] : []),
     `writers (${writerCheck}):`,
     ...(writers.length ? writers.map(writerLine) : ['- none']),
     ...(lend ? [`🤝 pool.lend ${seat}: ${lend.from} → ${lend.to} (${lend.via}) — returns to the pool when ${cell.item.id} is green/done or its PR lands`] : []),

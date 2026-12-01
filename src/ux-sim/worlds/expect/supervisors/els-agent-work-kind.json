@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-AGENT-WORK-KIND": {
+      "expect": "green",
+      "greenSince": "ELS-AGENT-WORK-KIND (this PR)",
+      "reason": "Fixed 8-item work kind vocabulary classified strictly from structured claim/mission kind and federation seat role (zero command-string regex guessing) and formatted in agents rows across 5 seeds on legacy+graph engines"
+    }
+  }
+}

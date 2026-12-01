@@ -26,3 +26,25 @@ pass_senders: [OP, COS, STEWARD-MAIL, CLAUDE-OP]
 agenda:
   senders: [AUD, SUPERVISOR-AUDITOR]
   keep_ref_prefixes: [sup-report]
+
+# OP-SIGNAL-OWNER-BATCH: unified liaison-map, routing, and 30-min OP wake policy.
+#   1) OP 4 responsibilities = org / kpi / message_structure / rnr (A=COS, subscription hand assign=DSP)
+#   2) Hand questions primary owners = TC / DSP / COS / JUDGE-BUTLER (missing owner falls back to COS)
+#   3) Only decisions unresolved >= 15 min escalate to OP, and only inside the 30-min batch (14 min = not escalated)
+#   4) Loop commitment/status -> context bus (0 OP mail); only CEO/P0 wakes OP immediately, non-urgent individual turns = 0
+signal_owner_batch:
+  owner_a: COS
+  subscription_hand_assign: DSP
+  op_responsibilities: [org, kpi, message_structure, rnr]
+  primary_question_owners: [TC, DSP, COS, JUDGE-BUTLER]
+  fallback_owner: COS
+  decision_escalate_after_min: 15
+  batch_window_min: 30
+  loop_bus_kinds: [commitment, status]
+  immediate_wake_reasons: [crown, p0]
+  kpi_targets:
+    op_inbound_per_hour_max: 10
+    mail_trigger_turn_ratio_max: 0.30
+  ceo_baselines:
+    op_inbound_per_hour: 33
+    mail_trigger_turn_ratio: 0.67

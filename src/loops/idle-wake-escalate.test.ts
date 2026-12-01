@@ -8,16 +8,16 @@ import { idleEscalation, nextWakeFromDir, parkRow, readIdleEscalatePolicy, seatD
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 // 출처: #40903 — the shipped escalate block of graphs/triggers/idle-with-work-wake.yaml, read back literally
-const yamlBlock = { claim_after_defers: 2, far_wake_min: 120, steward_answer_min: 15, stewards: ['hand-steward', 'STEWARD-MAIL'], claim_by: 'HAND-STEWARD', park_on: 'OP', max_parked: 2, ask_window_min: 240 };
+const yamlBlock = { claim_after_defers: 2, far_wake_min: 120, steward_answer_min: 15, stewards: ['dsp', 'cos'], claim_by: 'DSP', park_on: 'OP', max_parked: 2, ask_window_min: 240 };
 const now = Date.parse('2026-11-30T00:00:00Z');
 
 test('policy: the YAML block, upper-cased · a missing number or list = off', () => {
   // 출처: #40903 — the same shipped escalate block, camel-cased by readIdleEscalatePolicy
-  expect(readIdleEscalatePolicy(yamlBlock)).toEqual({ claimAfterDefers: 2, farWakeMin: 120, stewardAnswerMin: 15, stewards: ['HAND-STEWARD', 'STEWARD-MAIL'], claimBy: 'HAND-STEWARD', parkOn: 'OP', maxParked: 2, askWindowMin: 240 });
+  expect(readIdleEscalatePolicy(yamlBlock)).toEqual({ claimAfterDefers: 2, farWakeMin: 120, stewardAnswerMin: 15, stewards: ['DSP', 'COS'], claimBy: 'DSP', parkOn: 'OP', maxParked: 2, askWindowMin: 240 });
   expect(readIdleEscalatePolicy({ ...yamlBlock, max_parked: undefined })).toBeNull();
   expect(readIdleEscalatePolicy(undefined)).toBeNull();
   expect(readIdleEscalatePolicy({ ...yamlBlock, far_wake_min: 0 })).toBeNull();
-  expect(readIdleEscalatePolicy({ ...yamlBlock, stewards: 'HAND-STEWARD' })).toBeNull();
+  expect(readIdleEscalatePolicy({ ...yamlBlock, stewards: 'DSP' })).toBeNull();
 });
 
 test('deferrals: posted wakes in a row while a target · a line without the seat or a claim stops the count', () => {
@@ -44,9 +44,9 @@ test('escalation: missing party → return · silent steward / far wake → park
   expect(idleEscalation({ ...base, nextWakeMs: now + 170 * 60_000 }, p))
     .toEqual({ cause: 'far-wake', action: 'park', cells: ['CELL-1'], on: 'OP', why: 'next wake 02:50Z is 170 min away (≥ 120)' });
   expect(idleEscalation({ ...base, nextWakeMs: now + 119 * 60_000 }, p)).toBeNull();
-  expect(idleEscalation({ ...base, stewardSilent: { id: 7, to: 'HAND-STEWARD', ageMin: 16 } }, p))
-    .toEqual({ cause: 'steward-silent', action: 'park', cells: ['CELL-1'], on: 'HAND-STEWARD', mailId: 7, why: 'mail #7 to HAND-STEWARD unanswered 16 min (≥ 15)' });
-  expect(idleEscalation({ ...base, parked: 2, stewardSilent: { id: 7, to: 'HAND-STEWARD', ageMin: 16 } }, p)).toEqual({ refused: 'steward-silent: parked 2 + 1 > max_parked 2' });
+  expect(idleEscalation({ ...base, stewardSilent: { id: 7, to: 'DSP', ageMin: 16 } }, p))
+    .toEqual({ cause: 'steward-silent', action: 'park', cells: ['CELL-1'], on: 'DSP', mailId: 7, why: 'mail #7 to DSP unanswered 16 min (≥ 15)' });
+  expect(idleEscalation({ ...base, parked: 2, stewardSilent: { id: 7, to: 'DSP', ageMin: 16 } }, p)).toEqual({ refused: 'steward-silent: parked 2 + 1 > max_parked 2' });
   expect(idleEscalation({ ...base, defers: 5 }, p)).toBeNull();     // WIP on a live party: defers alone never park it
   expect(idleEscalation({ ...base, held: [], defers: 2 }, p)).toEqual({ cause: 'defers', action: 'claim', cells: [], on: '', why: '2 wakes in a row without a claim (≥ 2)' });
   expect(idleEscalation({ ...base, held: [], defers: 1 }, p)).toBeNull();
@@ -55,18 +55,33 @@ test('escalation: missing party → return · silent steward / far wake → park
 test('unanswered ask: to the stewards (≥ 15 · < 60 min) or to anyone · a reply_to from that recipient answers it', () => {
   const iso = (min: number) => new Date(now - min * 60_000).toISOString();
   const rows = [
-    { id: 1, sender: 'HAND-1', recipient: 'HAND-STEWARD', kind: 'coord', createdAt: iso(20), replyTo: null },
-    { id: 2, sender: 'HAND-2', recipient: 'HAND-STEWARD', kind: 'coord', createdAt: iso(20), replyTo: null },
-    { id: 3, sender: 'HAND-STEWARD', recipient: 'HAND-2', kind: 'reply', createdAt: iso(10), replyTo: 2 },
-    { id: 4, sender: 'HAND-3', recipient: 'HAND-STEWARD', kind: 'coord', createdAt: iso(10), replyTo: null },   // too young
-    { id: 5, sender: 'HAND-4', recipient: 'HAND-STEWARD', kind: 'info', createdAt: iso(20), replyTo: null },    // not a question
-    { id: 6, sender: 'HAND-5', recipient: 'HAND-STEWARD', kind: 'request', createdAt: iso(90), replyTo: null }, // too old
+    { id: 1, sender: 'HAND-1', recipient: 'DSP', kind: 'coord', createdAt: iso(20), replyTo: null },
+    { id: 2, sender: 'HAND-2', recipient: 'DSP', kind: 'coord', createdAt: iso(20), replyTo: null },
+    { id: 3, sender: 'DSP', recipient: 'HAND-2', kind: 'reply', createdAt: iso(10), replyTo: 2 },
+    { id: 4, sender: 'HAND-3', recipient: 'DSP', kind: 'coord', createdAt: iso(10), replyTo: null },   // too young
+    { id: 5, sender: 'HAND-4', recipient: 'DSP', kind: 'info', createdAt: iso(20), replyTo: null },    // not a question
+    { id: 6, sender: 'HAND-5', recipient: 'DSP', kind: 'request', createdAt: iso(90), replyTo: null }, // too old
     { id: 7, sender: 'HAND-5', recipient: 'TC', kind: 'request', createdAt: iso(90), replyTo: null },
   ];
-  const st = ['HAND-STEWARD'];
-  expect(unansweredAsk(rows, 'HAND-1', st, 15, 60, now)).toEqual({ id: 1, to: 'HAND-STEWARD', ageMin: 20 });
+  const st = ['DSP'];
+  expect(unansweredAsk(rows, 'HAND-1', st, 15, 60, now)).toEqual({ id: 1, to: 'DSP', ageMin: 20 });
   expect([2, 3, 4, 5].map(n => unansweredAsk(rows, `HAND-${n}`, st, 15, 60, now))).toEqual([null, null, null, null]);
   expect(unansweredAsk(rows, 'HAND-5', null, 0, 240, now)).toEqual({ id: 7, to: 'TC', ageMin: 90 });
+});
+
+test('DSP-RENAME: an ask to an old address (HAND-STEWARD) is answered by a reply from its current owner (DSP)', () => {
+  const iso = (min: number) => new Date(now - min * 60_000).toISOString();
+  const rows = [
+    { id: 1, sender: 'HAND-1', recipient: 'HAND-STEWARD', kind: 'coord', createdAt: iso(20), replyTo: null },
+    { id: 2, sender: 'HAND-2', recipient: 'HAND-STEWARD', kind: 'coord', createdAt: iso(20), replyTo: null },
+    { id: 3, sender: 'DSP', recipient: 'HAND-2', kind: 'reply', createdAt: iso(10), replyTo: 2 },
+    { id: 4, sender: 'HAND-3', recipient: 'DSP', kind: 'coord', createdAt: iso(20), replyTo: null },
+    { id: 5, sender: 'HAND-3', recipient: 'DSP', kind: 'reply', createdAt: iso(10), replyTo: 4 },   // a row that never reaches the hand is no answer
+  ];
+  const st = ['DSP', 'HAND-STEWARD'];
+  expect(unansweredAsk(rows, 'HAND-1', st, 15, 60, now)).toEqual({ id: 1, to: 'HAND-STEWARD', ageMin: 20 });
+  expect(unansweredAsk(rows, 'HAND-2', st, 15, 60, now)).toBeNull();
+  expect(unansweredAsk(rows, 'HAND-3', st, 15, 60, now)).toEqual({ id: 4, to: 'DSP', ageMin: 20 });
 });
 
 test('park row: a block row the hand keeps (park true · its ask as the reply anchor)', () => {

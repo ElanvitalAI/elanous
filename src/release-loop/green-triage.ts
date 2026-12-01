@@ -6,6 +6,8 @@ import type { ChecklistItem } from './checklist.js';
 import type { PrCellBinding } from '../land-graph/cell-link.js';
 import { bindingOf, boundPrs, liveBindingContext, readPrMetaCache, type BindingContext, type PrMetaIn } from '../land-graph/pr-binding.js';
 import { noFocusedStage, preexistingOnly } from '../land-graph/receipt-rules.js';
+import { loadJudgeStandards, strictRefusal, type EvidenceStandard } from '../kit/judge-standards/index.js';
+import { pregateGreenDir } from '../commitment/pregate-receipt-dir.js';
 import { freshButlerQueue, loadJudgeQueuePolicy, type ButlerQueueSnapshot, type QueueReason } from '../kit/judge-queue/index.js';
 
 /**
@@ -101,7 +103,13 @@ export interface GreenTriageSources {
   butlerQueueNote?: string | null;
   /** GREEN-TRIAGE-READY-SEMANTICS: optional receipt payload probe for judge candidates (pure/isolated or disk). */
   receiptProbe?: (pr: number, receiptPath: string, item: ChecklistItem) => GreenTriageReceiptProbe | null;
+  /** JUDGE-STANDARD-ONE-YAML: judge-standards.yaml evidence_standard — not_required gaps never fail · a refusal marker stands only
+   *  with a policy key (else «이의»). Absent → the older strict reading (every marker = independent-fail). */
+  evidenceStandard?: EvidenceStandard | null;
 }
+
+/** JUDGE-STANDARD-ONE-YAML: the live evidence standard — unreadable policy → null (the older strict reading, said nowhere silently: the butler reports it). */
+const liveEvidenceStandard = (): EvidenceStandard | null => { try { return loadJudgeStandards().evidence; } catch { return null; } };
 
 export const GREEN_TRIAGE_ROW_LIMIT = 20;
 export const PREGATE_GREEN_DIR = join(homedir(), 'elanous-hq/seat-state/RES/evidence/PREGATE-GREEN');
@@ -199,6 +207,8 @@ export function parseReceiptProbeFromFile(receiptFile: string, expectedHead?: st
     : null;
   const securityStatus = typeof obj.security === 'string' ? obj.security : null;
   const rawOutputMissing = obj.rawOutputMissing === true || focusedStep?.rawMissing === true;
+  const rawPrior = typeof obj.priorVerdict === 'string' ? obj.priorVerdict.trim().toLowerCase() : null;
+  const priorVerdict = rawPrior === 'fail' || rawPrior === 'partial' ? rawPrior : null;
   return {
     state: 'parsed',
     expectedHead: expectedHead ?? null,
@@ -209,6 +219,7 @@ export function parseReceiptProbeFromFile(receiptFile: string, expectedHead?: st
     focusedBaseline,
     securityStatus,
     rawOutputMissing,
+    ...(priorVerdict ? { priorVerdict } : {}),
   };
 }
 
@@ -218,8 +229,11 @@ export function createDiskReceiptProbe(
   expectedHeadForPr?: (pr: number) => string | null,
 ): (pr: number, receiptPath: string) => GreenTriageReceiptProbe {
   return (pr: number, receiptPath: string): GreenTriageReceiptProbe => {
-    const expectedHead = expectedHeadForPr ? expectedHeadForPr(pr) : null;
     const laneMatch = /PREGATE-GREEN\/([^/\s]+)/u.exec(receiptPath);
+    // The lane name `<pr>-<head12>-<host>` is the head the pregate claims to have run; with no better source it is the
+    // expected head, so a receipt.json naming another head (stale · copied) is a head-mismatch, never a same-head PASS.
+    const laneHead = laneMatch ? new RegExp(`^${pr}-([0-9a-f]{12})-`, 'u').exec(laneMatch[1]!)?.[1] ?? null : null;
+    const expectedHead = (expectedHeadForPr ? expectedHeadForPr(pr) : null) ?? laneHead;
     const file = laneMatch
       ? join(pregateGreenDir, laneMatch[1]!, 'receipt.json')
       : receiptPath.endsWith('.json') && existsSync(receiptPath)
@@ -249,20 +263,40 @@ export function assessGreenTriageReadiness(input: {
   readonly evidence: string;
   readonly receiptPath: string | null;
   readonly probe?: GreenTriageReceiptProbe | null;
+  /** JUDGE-STANDARD-ONE-YAML: the evidence standard (judge-standards.yaml) — absent = the older strict reading. */
+  readonly standard?: EvidenceStandard | null;
 }): { readonly readiness: GreenTriageReadiness; readonly detail: string } {
-  const { evidence, probe } = input;
+  const r = assessReadinessCore(input);
+  const notes = standardNotes(input);
+  return notes.length && (r.readiness === 'verified-pass' || r.readiness === 'preexisting-only') ? { ...r, detail: `${r.detail} · ${notes.join(' · ')}` } : r;
+}
+
+/** The «이의» / «FU» notes the evidence standard adds to a signable row (what it did NOT let refuse). */
+function standardNotes(input: { readonly evidence: string; readonly probe?: GreenTriageReceiptProbe | null; readonly standard?: EvidenceStandard | null }): string[] {
+  const std = input.standard; if (!std) return [];
+  const out: string[] = [];
+  if (input.probe?.rawOutputMissing === true) out.push('FU: raw-output-per-file (evidence_standard.not_required)');
+  if (detectEvidenceIndependentFail(input.evidence)) { const sr = strictRefusal(input.evidence, std); if (!sr.stands) out.push(`이의: 거절 근거키 ${sr.key ?? '없음'} (${sr.why}) → 판정 집사 이의 사건`); }
+  return out;
+}
+
+function assessReadinessCore(input: { readonly evidence: string; readonly receiptPath: string | null; readonly probe?: GreenTriageReceiptProbe | null; readonly standard?: EvidenceStandard | null }): { readonly readiness: GreenTriageReadiness; readonly detail: string } {
+  const { evidence, probe, standard } = input;
   if (probe?.priorVerdict === 'fail' || probe?.priorVerdict === 'partial') {
     return { readiness: 'independent-fail', detail: `prior independent ${probe.priorVerdict.toUpperCase()}` };
   }
-  if (probe?.rawOutputMissing === true) {
+  // JUDGE-STANDARD-ONE-YAML: «파일별 원출력» is evidence_standard.not_required — a FU note, never a refusal
+  if (probe?.rawOutputMissing === true && !standard) {
     return { readiness: 'independent-fail', detail: '원출력 결손 (raw output missing)' };
   }
   if (probe?.securityStatus && /\b(?:fail|failed|reject|rejected|veto)\b/iu.test(probe.securityStatus)) {
     return { readiness: 'independent-fail', detail: `security ${probe.securityStatus}` };
   }
   const evFail = detectEvidenceIndependentFail(evidence);
-  if (evFail) {
-    return { readiness: 'independent-fail', detail: `prior ${evFail} in evidence` };
+  // JUDGE-STANDARD-ONE-YAML: a refusal marker stands only with a policy key (evidence_standard.strict_refusal) — else the receipt decides
+  const keyed = evFail && standard ? strictRefusal(evidence, standard) : null;
+  if (evFail && (!standard || keyed?.stands)) {
+    return { readiness: 'independent-fail', detail: `prior ${evFail} in evidence${keyed?.stands ? ` (근거키 ${keyed.key})` : ''}` };
   }
   if (!probe || probe.state === 'path-only') {
     return { readiness: 'unverified', detail: 'path-only (receipt payload unverified)' };
@@ -318,7 +352,7 @@ export function triageGreen(version: string, items: readonly ChecklistItem[], so
     if (withReceipt && q?.lane === 'evidence') rows.evidence.push({ ...base, bucket: 'evidence', receipt: withReceipt.receipt, butlerReason: q.reason, reason: `#${withReceipt.pr} merged + receipt · butler: ${q.reason} — ${q.why.slice(0, 160)}` });
     else if (withReceipt) {
       const inspected = sources.receiptProbe
-        ? assessGreenTriageReadiness({ evidence, receiptPath: withReceipt.receipt, probe: sources.receiptProbe(withReceipt.pr, withReceipt.receipt!, item) })
+        ? assessGreenTriageReadiness({ evidence, receiptPath: withReceipt.receipt, probe: sources.receiptProbe(withReceipt.pr, withReceipt.receipt!, item), standard: sources.evidenceStandard ?? null })
         : null;
       rows.judge.push({
         ...base,
@@ -383,7 +417,9 @@ export interface GreenTriageReadDeps { gitLog?: () => string; greenLanes?: () =>
   /** JUD-LOOP-SIGN: the butler's last-tick.json (parsed) · default = the live one under the instance root. */
   butlerTick?: () => unknown;
   /** GREEN-TRIAGE-READY-SEMANTICS: optional receipt payload probe (absent = path-only candidate read). */
-  receiptProbe?: GreenTriageSources['receiptProbe'] }
+  receiptProbe?: GreenTriageSources['receiptProbe'];
+  /** JUDGE-STANDARD-ONE-YAML: override the live policy (undefined = live policy · null = strict mode). */
+  evidenceStandard?: EvidenceStandard | null }
 /** HQ canonical checkout — used when the current directory is not a full-history clone (a seat cwd, a shallow worker). */
 export const HQ_REPO_DIR = join(homedir(), 'elanous-hq/repo.git');
 
@@ -408,6 +444,14 @@ export function defaultGreenTriageGitLog(candidates: readonly string[] = [proces
   throw new Error(`git log origin/main 을 읽을 저장소가 없다 — ${errors.join(' · ') || candidates.join(' · ')}`);
 }
 
+/** GREEN-TRIAGE-READY-SEMANTICS — the sources every live door reads (the CLI · loops): the pregate GREEN lanes of ONE directory
+ *  (`ELANOUS_PREGATE_GREEN_DIR` → HQ root · see commitment/pregate-receipt-dir) and the receipt probe over the SAME directory, so
+ *  a judge candidate always carries its verified readiness — a door without the probe printed path-only candidates as «judge now». */
+export function readLiveGreenTriageSources(deps: GreenTriageReadDeps & { dir?: string } = {}): GreenTriageSources {
+  const dir = deps.dir ?? pregateGreenDir();
+  return readGreenTriageSources({ greenLanes: () => (existsSync(dir) ? readdirSync(dir) : []), receiptProbe: createDiskReceiptProbe(dir), ...deps });
+}
+
 /** Local, read-only sources: `git log origin/main` (full-history checkout) and the pregate GREEN lane directory. */
 export function readGreenTriageSources(deps: GreenTriageReadDeps = {}): GreenTriageSources {
   let history: GreenTriageSources['history'];
@@ -415,7 +459,8 @@ export function readGreenTriageSources(deps: GreenTriageReadDeps = {}): GreenTri
   const greenLanes = deps.greenLanes ?? (() => existsSync(PREGATE_GREEN_DIR) ? readdirSync(PREGATE_GREEN_DIR) : []);
   const binding = deps.binding ? deps.binding() : liveGreenTriageBinding();
   const queue = freshButlerQueue((deps.butlerTick ?? liveButlerTick)(), new Date(), loadJudgeQueuePolicy());
-  return { merged: parseMergeLog(log), greenLanes: greenLanes(), ...(history ? { history } : {}), ...(binding ? { binding } : {}), butlerQueue: queue.snapshot, butlerQueueNote: queue.note, ...(deps.receiptProbe ? { receiptProbe: deps.receiptProbe } : {}) };
+  const evidenceStandard = deps.evidenceStandard === undefined ? liveEvidenceStandard() : deps.evidenceStandard;
+  return { merged: parseMergeLog(log), greenLanes: greenLanes(), ...(history ? { history } : {}), ...(binding ? { binding } : {}), butlerQueue: queue.snapshot, butlerQueueNote: queue.note, ...(deps.receiptProbe ? { receiptProbe: deps.receiptProbe } : {}), evidenceStandard };
 }
 
 /** The judge butler's last tick (<instance>/loop-agents/judge-butler/last-tick.json) · unreadable → null. */

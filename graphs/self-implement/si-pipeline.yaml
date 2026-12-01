@@ -21,6 +21,20 @@ terminal_nodes:
   - worktree-completed
   - merged
   - merge-ready
+terminal_status:
+  merged: done
+  merge-ready: done
+  pr-opened: done
+  worktree-completed: done
+  no-changes: done
+  aborted: failed
+  timed-out: failed
+  soft-stopped: failed
+  parked: failed
+  review-blocked: failed
+  gate-failed: failed
+  merge-conflict: failed
+  pr-declined: failed
 nodes:
   - { node_id: implement, kind: agent, recipe: 'handler:si-implement', max_visits: 14 }
   - { node_id: gate, kind: gate, recipe: 'handler:si-gate', max_visits: 13 }

@@ -8,7 +8,7 @@ import type { Command } from 'commander';
 import type { LandDeps } from '../land-graph/land-graph.js';
 import { checkBusClaim } from '../cli/bus-cli.js';
 import { appendAudit } from '../kit/audit-ledger/index.js';
-import { fileMemory, loadCards, STEWARD_DEMOTERS, STEWARD_ID, STEWARD_LEVELS, STEWARD_SEAT, STEWARD_SUPERVISOR, stewardHome, type StewardLevel } from './memory.js';
+import { fileMemory, loadCards, STEWARD_CHANNEL, STEWARD_DEMOTERS, STEWARD_ID, STEWARD_LEVELS, STEWARD_SEAT, STEWARD_SUPERVISOR, stewardHome, type StewardLevel } from './memory.js';
 
 const out = (v: unknown, json: boolean, text: string) => console.log(json ? JSON.stringify(v) : text);
 const withRefs = (text: string, refs: readonly string[]) => (refs.length ? `${text}\n근거: ${refs.join(' ')}` : text);
@@ -33,16 +33,16 @@ export function verifyLevelCaller(by: string | undefined, probes: CallerProbes):
   return c;
 }
 
-/** Its own channel: a local line file (always) ⊕ els `loop:land-steward` when els is installed (10 s · fail-open). */
+/** Its channel: a local line file (always) ⊕ els `loop:train-manager` (absorbed · one channel with the train manager) when els is installed (10 s · fail-open). */
 export function channelPort(stateRoot: string): (line: string) => void {
   return line => {
     appendAudit(join(stewardHome(stateRoot), 'channel.jsonl'), 'land-steward.channel/1', { at: new Date().toISOString(), line });
-    try { spawnSync(process.env.ELS_BIN ?? 'els', ['channel', 'post', `loop:${STEWARD_ID}`, line], { timeout: 10_000, stdio: 'ignore' }); } catch { /* fail-open */ }
+    try { spawnSync(process.env.ELS_BIN ?? 'els', ['channel', 'post', STEWARD_CHANNEL, line], { timeout: 10_000, stdio: 'ignore' }); } catch { /* fail-open */ }
   };
 }
 
 export function registerStewardCommands(land: Command, deps: () => LandDeps): void {
-  const s = land.command('steward').description('착지 집사 (land-steward) — loop agent v2 over the land graph: train manager · finisher · cell link · KPI · voice (loop:land-steward)');
+  const s = land.command('steward').description('기차 매니저의 착지 몸 (absorbed land-steward · address TRAIN-MANAGER) — the land graph: lane order · finisher · cell link · KPI · voice (loop:train-manager)');
   s.command('tick').description('One wake: body tick (train order · terminal owner) → KPI → one channel line per breach (the land-graph trigger runs this · alias of the shared v3 door: the land-graph.tick kind runner)')
     .option('--json').action(async (o: { json?: boolean }) => {
       try {
@@ -103,7 +103,8 @@ export function registerStewardCommands(land: Command, deps: () => LandDeps): vo
         const line = (await Bun.stdin.text()).split('\n').map(l => l.trim()).find(Boolean) ?? '';
         const j = JSON.parse(line) as { text?: unknown; loop?: unknown };
         if (typeof j.text !== 'string') throw new Error('loop voice input needs {text}');
-        if (j.loop && j.loop !== STEWARD_ID) throw new Error(`this adapter is loop:${STEWARD_ID}, not loop:${String(j.loop)}`);
+        // absorbed: the adapter answers the old loop:land-steward and the train manager's loop:train-manager land questions
+        if (j.loop && j.loop !== STEWARD_ID && `loop:${String(j.loop)}` !== STEWARD_CHANNEL && j.loop !== STEWARD_CHANNEL) throw new Error(`this adapter is loop:${STEWARD_ID} / ${STEWARD_CHANNEL}, not loop:${String(j.loop)}`);
         const { answer } = await import('../land-graph/voice.js');
         const { landVoiceView } = await import('../loop-agent/v3/land-graph-kind.js');
         const d = deps(); const c = loadCards(); const a = answer(j.text, await landVoiceView(d, STEWARD_SEAT), { id: STEWARD_ID, l0: STEWARD_SUPERVISOR, soulText: c.soulText, knowhowText: c.knowhowText });
@@ -124,14 +125,14 @@ export function registerStewardCommands(land: Command, deps: () => LandDeps): vo
     });
 }
 
-/** Deduped mail to the L0 from the steward's own address (agent.yaml refusal · LOOP-AGENT-V3-YAML) — fail-open. */
+/** Deduped mail to the L0 from the land body's address (TRAIN-MANAGER · absorbed) (agent.yaml refusal · LOOP-AGENT-V3-YAML) — fail-open. */
 export function l0MailPort(): (key: string, to: string, body: string) => void {
   return (key, to, body) => {
     try {
       const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
       const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
       const store = m.openMsgStore(m.defaultMsgStorePath());
-      try { appendOnce(store, key, () => ({ from: 'LAND-STEWARD', to, body, kind: 'request', intent: 'decision', refs: [key.slice(0, 200)] })); } finally { store.close(); }
+      try { appendOnce(store, key, () => ({ from: STEWARD_SEAT, to, body, kind: 'request', intent: 'decision', refs: [key.slice(0, 200)] })); } finally { store.close(); }
     } catch { /* fail-open: the tick report carries `refused` */ }
   };
 }

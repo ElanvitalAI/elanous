@@ -16,23 +16,31 @@ apiVersion: elanous/loop-agent@3
 manifest:
   name: guardian
   version: 1.0.0
-  description: "세계 자원(호스트 · 감독자 · LLM 연료 · 자격 · 용량)이 늘 건강하게 있게 — 얇은 본체 1분 맥박 ⊕ 서브 7 · 본다 → 정상화 → 올림"
+  description: "세계 자원(호스트 · 감독자 · LLM 연료 · 자격 · 용량)이 늘 건강하게 있게 — 얇은 본체 1분 맥박 ⊕ 서브 8 · 본다 → 정상화 → 올림"
   requires:
     executor: loop-agent@3.2
     kits: [kpi, bus-post]
-    node_kinds: [guardian.pulse, gate, reflect, plan, learn-knowhow, retro, bus-post, resource-check, kpi-rollup]   # the last two = sub kinds (CODE-BODY-TO-KIND)
+    node_kinds: [guardian.pulse, gate, reflect, plan, learn-knowhow, retro, bus-post, resource-check, kpi-rollup, state-converge]   # the last three = sub kinds (CODE-BODY-TO-KIND · STATE-CONVERGE)
     facts: []
   provides:
     agent: guardian
-    kpis: [unnormalized_cases, host_load_per_cpu, orphans_over_2h, hand_utilization, hand_ready_per_idle, hand_first_turn_fail_rate, land_slot_wait_p50]
+    kpis: [unnormalized_cases, host_load_per_cpu, orphans_over_2h, hand_utilization, hand_ready_per_idle, hand_first_turn_fail_rate, land_slot_wait_p50, test_slot_wait_p50, impl_slot_wait_p50, review_slot_wait_p50, release_slot_wait_p50, host_baseline_drift]
     nodes: [guardian.pulse]   # tier ② — src/guardian-agent/pulse.ts runResidentPulse (+ its tests · guardian sims)
 identity:
   id: guardian
   address: GUARDIAN
   rank: super-loop-agent
   soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+rights: { profile: coordinator, also: [rights.yaml] }
+# GUARDIAN-CAPACITY-DOOR (대표 12-01 «요구사항을 던지면 늘려줘야 · 머신 현황도 알고 있어야»): a mail to GUARDIAN with a door ref
+# (res:status · res:gate:<n> · res:need · res:release:<host>) is executed in the same tick through the rights above and answered with
+# the receipt — no LLM turn (kit/mail-act-door · own-inbox.ts) · money = graphs/policies/res-budget.yaml (over → one OP card).
+doors: [graphs/policies/doors/resource.yaml]
 supervisor:
-  duty: resource-supervision   # L0 by duty = OP (org map: resource-supervision → OP · the RES seat has no reader since 11-25 · KPI-OWNERS 11-29) · 돈은 OP
+  duty: escalation-parent   # FEDERATION-YAML-1201 (대표 12-01 20:5x): L0 = OP — resource-supervision now names GUARDIAN itself (org map default), so it resolved to its own L0 · 돈 카드 = OP
   # CORE D18 — the graphs this agent supervises are the top-level `supervises:` (one place · lint checks the pair)
 # LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십»): the els space this agent is a member of — its `els ls` loop row and
 # its view tab (`els loop open guardian`) live there · absent = the space of the L0 seat. 감독 공간 SUP(loop-tabs.yaml 과 같은 공간) — L0 자리 GUARDIAN 은 루프 자리라 기본값이면 OP 로 올라간다.
@@ -108,12 +116,25 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   hand_first_turn_fail_max: 0.2   # opened hands with no first turn in lanes.hands.readback_min ÷ opened (24 h)
   # ── 단계 슬롯 (STAGE-SLOTS-BY-PRESSURE · graphs/triggers/stage-slots.yaml · the rule numbers are graphs/policies/stage-slots.yaml) ──
   land_slot_wait_p50_max: 2   # PRs waiting for a land slot per land tick, median over kpi_window_min (20:59: 19 waiting)
+  test_slot_wait_p50_max: 2   # PRs waiting for a pregate test slot, median over kpi_window_min
+  impl_slot_wait_p50_max: 4   # ready cells waiting for an impl hand slot, median over kpi_window_min
+  review_slot_wait_p50_max: 2 # PRs waiting for a review slot, median over kpi_window_min
+  release_slot_wait_p50_max: 1 # release trains waiting for a release slot, median over kpi_window_min
   # ── 탐지기 SLA (본다 → 정상화 → 이 안에 정상이 안 보이면 올림) ──
   supervisor_case_sla_min: 90   # an outcome bad this long after detection (reattach proposed) → the owner's card
   host_unreachable_sla_min: 30   # nothing in policy fixes a host that does not answer — the L0 after this grace
   overload_case_sla_min: 60   # route away ⊕ reap on the host — still over after this → the L0
   orphan_case_sla_min: 60   # exact-PID reap every macrophage spawn — orphans left after this → the L0
   fuel_stale_sla_min: 30   # refresh the usage snapshot — still stale after this → the L0
+  # ── 기준선관 (STATE-CONVERGE · 대표 12-01 «수호자 = 원격 머신 전체 새너타이징 · 행동권은 넓게») — what is desired = host-baseline.yaml ·
+  #    what the guardian may NOT do = rights.yaml (deny list) · the numbers only here
+  host_baseline_every_min: 60   # one sweep of self ⊕ every federation host (els/hosts.json)
+  host_baseline_ttl_min: 10
+  host_baseline_probe_timeout_sec: 20   # one ssh round trip (all items of a host in one call)
+  host_baseline_retry_min: 30   # one fix try per host × item per this window
+  host_baseline_card_every_h: 6   # one card (deny · no fix · fix failed) per host × item per this window
+  host_baseline_drift_max: 0   # KPI: items still off the baseline after the sweep (unreachable hosts are the probe detector, not drift)
+  host_baseline_case_sla_min: 60   # a drift / probe case not normal after this → the L0
   # ── 순찰대 · 우체국 (흡수 감독자 = 사다리 주인 · 수호자 = KPI 롤업 · 침묵한 감독자 = 트리거 레지스트리 몫) ──
   peer_silent_after_min: 30   # kpi_rollup (read only): an absorbed agent whose own tick is older than this (or errored) counts as «응답 없는 서브» — the registry refires it
   peer_stale_after_min: 10   # kpi_rollup: an install the rail watcher has not smoked for this long is a miss in the 레일 KPI (rail-watch's own trigger wakes it)
@@ -129,10 +150,26 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   plan_llm_per_hour: 0
   retro_every_h: 6   # retro (회고): journal ⊕ KPI window → what worked · what failed and why · one change to try
   cost_act: 0
+
+# OP-PHASE-LEDGER (대표 12-01 21:0x «'가속해 주세요' … 국면이 바뀌어야 · OP 가 조율»): the guardian follows the OP phase
+# (graphs/policies/op-phase.yaml · `eln phase show`). knobs = this agent's own policy keys, one value per phase (a phase not named
+# = the policies: number above) — gp() returns the value in force (kit/op-phase · fail-open). NORMAL = the policies: numbers.
+# capacity = what the shared kit records at the end of every pulse (`eln phase capacity`). GUARDIAN also signs RES-PLANNER's
+# resource plans (budget veto) on the same pulse — COS plans these knobs only up to the newest signed plan.
+phase:
+  knobs:
+    scale_headroom:     { NORMAL: 0.6, ACCEL: 0.75, SURGE: 0.9, MAINT: 0.4, BUDGET-TIGHT: 0.5 }   # a host takes new hands below this load/ncpu
+    scale_ratio:        { NORMAL: 2,   ACCEL: 1.5,  SURGE: 1,   MAINT: 4,   BUDGET-TIGHT: 3,   RECOVERY: 4 }   # ready ÷ idle hands → remote hand proposal · RECOVERY: no new hands into a failing cause
+    proposal_every_min: { NORMAL: 60,  ACCEL: 30,   SURGE: 15,  MAINT: 120, BUDGET-TIGHT: 120 }
+  capacity:
+    room:    { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, lane, open], sum: room }   # remote land lane room
+    ceiling: { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, cap] }
+    queue:   { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, review, kpi, waitP50] }
 kpis:   # the first is the one the retro and the v3 reflection read (본다 → 정상화: every case closed or with its owner)
   - { name: unnormalized_cases, at_most: $policies.unnormalized_cases_max, unit: "건" }
   - { name: host_load_per_cpu, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
   - { name: orphans_over_2h, at_most: $policies.orphans_over_2h_max, unit: "개" }
+  - { name: host_baseline_drift, at_most: $policies.host_baseline_drift_max, unit: "항목" }   # STATE-CONVERGE 기준선관
   # GUARDIAN-KPI-FROM: the one KPI `eln loop agent list|status` and the supervisor-auditor read (src/loop-agent/v3/listed.ts) — the
   # seven sub KPI rows the pulse rolls up into its own snapshot, counted where the sub missed its KPI (ok null = 모름, not counted)
   - { name: subs_kpi_breached, at_most: $policies.subs_kpi_breached_max, unit: "서브", from: { file: last-pulse.json, path: kpi, where: { ok: false } } }
@@ -140,8 +177,12 @@ kpis:   # the first is the one the retro and the v3 reflection read (본다 → 
   - { name: hand_utilization, at_least: $policies.hand_utilization_min, unit: "비율", from: { file: hand-pool.json, path: kpi.utilization } }
   - { name: hand_ready_per_idle, at_most: $policies.hand_ready_per_idle_max, unit: "칸/손", from: { file: hand-pool.json, path: kpi.readyPerIdleHand } }
   - { name: hand_first_turn_fail_rate, at_most: $policies.hand_first_turn_fail_max, unit: "비율", from: { file: hand-pool.json, path: kpi.firstTurnFailRate } }
-  # STAGE-SLOTS-BY-PRESSURE — the stage slot graph's snapshot (src/kit/stage-slots/live.ts writeStageSlotsSnapshot)
+  # STAGE-SLOTS-BY-PRESSURE — the stage slot graph's snapshot (src/kit/stage-slots/live.ts writeStageSlotsSnapshot · all 5 stages live)
   - { name: land_slot_wait_p50, at_most: $policies.land_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.land.kpi.waitP50 } }
+  - { name: test_slot_wait_p50, at_most: $policies.test_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.test.kpi.waitP50 } }
+  - { name: impl_slot_wait_p50, at_most: $policies.impl_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.impl.kpi.waitP50 } }
+  - { name: review_slot_wait_p50, at_most: $policies.review_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.review.kpi.waitP50 } }
+  - { name: release_slot_wait_p50, at_most: $policies.release_slot_wait_p50_max, unit: "건", from: { file: stage-slots.json, path: stages.release.kpi.waitP50 } }
   # BURST-READY — the res-burst-lease snapshot (src/res-graphs/res-nodes.ts window-done · kpi_file) · a failed ready run = one incident (kit/incident)
   - { name: burst_hosts_ready, at_least: $policies.burst_hosts_ready_min, unit: "호스트", from: { file: burst-ready.json, path: ready } }
 done_when:
@@ -170,12 +211,14 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
 # for each; every graph names loop:guardian@1 back in its supervisors: (lint checks the pair). The KPI values are read by the
 # subs' kpi_rollup (patrol · post) from each graph's own goal file — one owner per outcome.
 supervises:
+  # OP-PHASE-LEDGER C안 (대표 12-01 21:5x): 자원 계획관 RES-PLANNER — capacity 이동평균 ⊕ 예산 → resource-plan 행 · 서명은 이 pulse (graphs/triggers/res-planner.yaml)
+  - { graph: res-planner, kpis: [] }
   - { graph: watchers-check-agent, kpis: [missing_heartbeats] }        # 맥박(pulse) sub · was the loop agent watchers-check
   - { graph: silence-watch-agent, kpis: [unanswered_mail_past_sla] }   # 우체국(post) sub · was the loop agent silence-watch
   - { graph: macrophage-agent, kpis: [orphans_over_2h] }               # 대식세포(macrophage) sub · was the loop agent macrophage
   - { graph: fed-analyst-agent, kpis: [analysis_age_min] }             # 연방 맥박 · was the loop agent fed-analyst
-  - { graph: hand-pool, kpis: [hand_utilization, hand_ready_per_idle, hand_first_turn_fail_rate] }   # 손 풀 (HAND-POOL-LEDGER-SCALE · 수요 신호 = hand-steward)
-  - { graph: stage-slots, kpis: [land_slot_wait_p50] }   # 단계 슬롯 (STAGE-SLOTS-BY-PRESSURE · 착지 슬롯 ⊕ 원격 착지 레인 · 신호 = land graph)
+  - { graph: hand-pool, kpis: [hand_utilization, hand_ready_per_idle, hand_first_turn_fail_rate] }   # 손 풀 (HAND-POOL-LEDGER-SCALE · 수요 신호 = dsp)
+  - { graph: stage-slots, kpis: [land_slot_wait_p50, test_slot_wait_p50, impl_slot_wait_p50, review_slot_wait_p50, release_slot_wait_p50] }   # 단계 슬롯 (STAGE-SLOTS-BY-PRESSURE · 5단계 모두 live)
   # ── KPI-OWNERS (대표 11-29 16:2x) — every live detector names one owner; this supervisor keeps these (each graph names loop:guardian@1 back) ──
   # OP-CHIEF-OF-STAFF (11-30): steward-mail is a loop agent now (graphs/loop-agents/steward-mail) — it keeps op_wakes_per_hour ·
   # block_auto_answer_share itself (KPI-OWNERS · a from_agent shim is owned by its agent); OP mail SLA stays here (cond-watch-sweep).
@@ -183,7 +226,13 @@ supervises:
   - { graph: decision-bus, kpis: [unanswered_mail_past_sla] }        # 우체국(post) · 결정 → HQ 버스 포인터 · 미읽음 카드
   - { graph: rail-watch, kpis: [subs_kpi_breached] }                 # 우체국(post) sub absorbs: rail-watch (레일 회귀 즉시 카드)
   - { graph: gh-mirror, kpis: [subs_kpi_breached] }                  # 연료(fuel) · GitHub 예산 · 미러
+  - { graph: gh-budget-forecast, kpis: [subs_kpi_breached] }         # 연료(fuel) · GitHub API 예산 예측 고갈 (TRIGGER-PREDICATES-V2)
   - { graph: mirror-fresh-mismatch, kpis: [subs_kpi_breached] }      # 연료(fuel) · 미러 신선도
+  # ── PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — remaining absent·mismatch consumers migrated off cron/launchd ──
+  - { graph: loop-status-notify-absent, kpis: [missing_heartbeats] } # 연방 맥박 · loop status --notify(승인 대기·MK)
+  - { graph: feed-sync-absent, kpis: [subs_kpi_breached] }           # 연료(fuel) · feed-sync 부재 감시
+  - { graph: queue-mirror-mismatch, kpis: [subs_kpi_breached] }      # 우체국(post) · queue-mirror 불일치 감시
+  - { graph: hq-input-sync-mismatch, kpis: [subs_kpi_breached] }     # 연료(fuel) · hq-input-sync 불일치 감시
   - { graph: op-bulletin, kpis: [missing_heartbeats] }               # 연방 맥박 · 30분 공보
   - { graph: op-pulse, kpis: [missing_heartbeats] }                  # 연방 맥박 · OP 구조 박동
   - { graph: op-silence-absent, kpis: [missing_heartbeats] }         # 연방 맥박 · eln OP 침묵
@@ -193,8 +242,10 @@ supervises:
   - { graph: outcome-kpi-breach-unacted, kpis: [hand_ready_per_idle] }        # 손 풀 · KPI 위반 중 행동 없음 (⑥)
   - { graph: release-traffic, kpis: [host_load_per_cpu] }            # 임대관(lease) sub absorbs: release-traffic
   - { graph: res-burst-lease, kpis: [host_load_per_cpu, burst_hosts_ready] }   # 임대관(lease) sub absorbs: res-burst-lease · 유료 버스트 호스트 준비 상태
+  - { graph: vm-roster, kpis: [host_load_per_cpu] }                 # 임대관(lease) · CLOUD-VM-ROSTER — 임대 없는/만료/유휴 클라우드 VM 정지 ⊕ «클라우드 오늘 $N»
   - { graph: world-sweep, kpis: [unnormalized_cases] }               # 세계 원장 스윕
   - { graph: res-patrol, file: ops/res-patrol.yaml, kpis: [unnormalized_cases] }   # RES 순찰 (RES 자리 없음 → 수호자 · 카드 OP)
+  - { graph: hq-unhealthy, kpis: [unnormalized_cases] }   # HQ-MAINT-EVENT-TRIGGER (hq.unhealthy · scope host · 감독 GUARDIAN)
 wake:
   registered_as: guardian
   owner: OP   # the registry's exception card (no tick / goal missed) — sub-coordinator rank = OP 직속
@@ -243,7 +294,9 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: redeliver, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: reroute, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: rail-revert-proposal, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
-subs:   # 서브 루프 에이전트 7 (FEDERATION-ORG §2 · GUARDIAN §2) — spawned by the body per event / cadence, never resident
+  - { id: host-converge, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: baseline-card }   # STATE-CONVERGE: sense → fix (rights.yaml deny list · backup · ledger) → re-sense
+  - { id: baseline-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }   # only a denied change (money · security · irreversible) · no fix declared · fix failed
+subs:   # 서브 루프 에이전트 8 (+ 기준선관 STATE-CONVERGE 12-01) (FEDERATION-ORG §2 · GUARDIAN §2) — spawned by the body per event / cadence, never resident
   - id: pulse
     name: 맥박
     duty: 관측·건강 · doctor
@@ -671,6 +724,37 @@ subs:   # 서브 루프 에이전트 7 (FEDERATION-ORG §2 · GUARDIAN §2) — 
         normal: "the installed rail's smokes pass after every rail"
         normalize: [rail-revert-proposal]
         escalate: { to: l0 }
+  - id: host-baseline
+    name: 기준선관
+    duty: 연방 전 호스트(본부 ⊕ els/hosts.json) 설정 기준선 — 환경 변수 · launchd · els 서버 · codex 미러 · 어긋나면 스스로 수렴
+    absorbs: [manual-remote-host-sanitize]   # 12-01 원격 호스트 요청 3건(#255109·#255136·#255157)이 OP 로 올라가던 손 작업
+    actions: [host-converge, baseline-card]
+    policies: [host_baseline_every_min, host_baseline_ttl_min, host_baseline_probe_timeout_sec, host_baseline_retry_min, host_baseline_card_every_h, host_baseline_drift_max, host_baseline_case_sla_min]
+    kpi: { text: "기준선 어긋남 0 (미응답 호스트는 사건 · 어긋남 아님)", name: host_baseline_drift, at_most: $policies.host_baseline_drift_max }
+    every_min: $policies.host_baseline_every_min
+    ttl_min: $policies.host_baseline_ttl_min
+    events: []
+    node: pulse
+    kind: state-converge
+    state_converge:   # the generic kind (src/loop-agent/v3/state-converge.ts) — a new baseline line = one item in host-baseline.yaml, code 0
+      spec: host-baseline.yaml
+      rights: rights.yaml
+      action: host-converge
+      card_action: baseline-card
+      card_to: OP   # no fix declared · fix failed (L0) — a denied change goes to rights.yaml's decider
+      probe_timeout_sec: $policies.host_baseline_probe_timeout_sec
+      retry_min: $policies.host_baseline_retry_min
+      card_every_h: $policies.host_baseline_card_every_h
+    detectors:
+      - id: baseline-drift
+        normal: "every item of host-baseline.yaml holds on self and every federation host that answers — or converged this sweep (a plist change waits for the next restart)"
+        normalize: [host-converge]
+        out_of_policy: "a change the rights deny list catches (money · security · irreversible) · an item without a fix · a fix that did not hold on re-sense"
+        escalate: { to: l0, sla_min: $policies.host_baseline_case_sla_min }
+      - id: baseline-probe
+        normal: "every federation host answers the one-call baseline probe (ssh BatchMode)"
+        normalize: []
+        escalate: { to: l0, sla_min: $policies.host_baseline_case_sla_min }
 bus:   # CONTEXT-BUS-FEDERATION ③ — the 30-min «[수호자 · 30분]» status digest goes to the bus · proposals and escalations are requests = mail
   notices: [status]
 voice:   # tier ③ — one LLM turn only when spoken to (eln loop agent guardian voice · loop:guardian · mail GUARDIAN)

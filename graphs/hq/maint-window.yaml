@@ -1,0 +1,67 @@
+graph_id: hq-maint-window
+loop:
+  title: Daily HQ Maintenance Window
+  owner: GUARDIAN
+  description: >-
+    Daily planned HQ maintenance window (HQ-DAILY-MAINT-WINDOW · reuses HQ-MOVE-AS-GRAPH):
+    avoids release/cut windows per graphs/policies/hq-maint-window.yaml, promotes standby
+    (promote --partial --planned), cleans merged/orphan worktrees (guarding open PRs & active runs)
+    and git refs (remote prune · gc · stale branches), and hands the HQ lease back to the primary HQ host.
+  trigger:
+    cron: '30 14 * * *'
+    events: [manual]
+version: 1
+entry_node: window-guard
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: window-guard
+    kind: gate
+    recipe: handler:hq-maint-window-guard
+    max_visits: 1
+  - node_id: promote-planned
+    kind: gate
+    recipe: handler:hq-maint-promote-planned
+    max_visits: 1
+  - node_id: maint-worktrees
+    kind: gate
+    recipe: handler:hq-maint-worktrees
+    max_visits: 1
+  - node_id: maint-git-refs
+    kind: gate
+    recipe: handler:hq-maint-git-refs
+    max_visits: 1
+  - node_id: handback-primary
+    kind: gate
+    recipe: handler:hq-maint-handback
+    max_visits: 1
+  - node_id: handback-after-fail
+    kind: gate
+    recipe: handler:hq-maint-handback
+    max_visits: 1
+  - node_id: done
+    kind: gate
+    recipe: none
+    max_visits: 1
+  - node_id: failed
+    kind: gate
+    recipe: none
+    max_visits: 1
+edges:
+  - from: window-guard
+    on: outcome
+    map: { ok: promote-planned, skip: done, fail: failed }
+  - from: promote-planned
+    on: outcome
+    map: { ok: maint-worktrees, fail: failed }
+  - from: maint-worktrees
+    on: outcome
+    map: { ok: maint-git-refs, fail: handback-after-fail }
+  - from: maint-git-refs
+    on: outcome
+    map: { ok: handback-primary, fail: handback-after-fail }
+  - from: handback-primary
+    on: outcome
+    map: { ok: done, fail: failed }
+  - from: handback-after-fail
+    on: outcome
+    map: { ok: failed, fail: failed }

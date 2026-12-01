@@ -15,6 +15,7 @@ import { taPodDeadlineSeconds } from '../../task-agent/work-order.js';
 import { issuePodCodexLease, ownerPodLeaseTransport, type PodLeaseTransport } from './pod-codex-lease.js';
 import { resolveCodexCredentialOwnerHost } from '../../nexus/config/secrets/cred-owner.js';
 import { podSkillsDigest, readSkillEnvFiles, resolvePodSkills } from './pod-skills.js';
+import { buildPodJobManifest } from './pod-job-spec.js';
 import { emitPodLifecycle, parseSiTaskDepsSkipped, parseSiTaskPodStages, siTaskPodK8sTiming, siTaskPodLifecycleEvent, siTaskPodStageShell } from './pod-lifecycle-stages.js';
 import { podSourceScript, type PodSource } from './pod-source-receive.js';
 import { podImageDigestGate, requestedImageDigest, verifyPodImageDigest, type PodImageDigestVerdict } from './pod-image-digest-check.js';
@@ -1494,66 +1495,77 @@ if [ "$found" -eq 0 ]; then echo ELANOUS_RUN_LEDGER_NONE; fi`,
     ...(o.resultMarkerLine ? [o.resultMarkerLine] : []),
     'exit $rc',
   ].join('\n');
-  return {
-    apiVersion: 'batch/v1',
-    kind: 'Job',
-    metadata: { name: o.name, namespace: o.namespace, labels: { 'elanous.substrate': 'pod', 'elanous.job': o.name, ...podRunLabels(o), ...(o.workIdentity ? podWorkLabels(o.workIdentity) : {}), ...(o.zai || o.zaiFallback ? { [ZAI_POD_EGRESS_LABEL]: 'true' } : {}), ...o.provenance?.labels },
-      ...((o.execution || o.hostLeaseAdmitted || o.provenance || o.configSnapshotHash) ? { annotations: { ...o.provenance?.annotations, ...(o.configSnapshotHash ? { 'elanous.config-snapshot-sha256': o.configSnapshotHash } : {}), ...(o.execution ? { [POD_EXECUTION_KEY_ANNOTATION]: o.execution.key, [POD_ATTEMPT_ANNOTATION]: String(o.execution.attempt) } : {}), ...(o.hostLeaseAdmitted ? { [POD_HOST_LEASE_ANNOTATION]: 'true' } : {}) } } : {}) },
-    spec: {
-      backoffLimit: 0,
-      ttlSecondsAfterFinished: POD_JOB_TTL_AFTER_FINISHED_SECONDS,
-      activeDeadlineSeconds: o.deadlineSeconds,
-      template: {
-        // ⭐ Pod 라벨 — local 팔만 `elanous.egress/local-llm` 을 단다. docker/h1/policy-local-llm.yaml 이 그 라벨에만 호스트 LLM 포트 «하나»를 연다.
-        metadata: { labels: { 'elanous.job': o.name, ...podRunLabels(o), ...(o.workIdentity ? podWorkLabels(o.workIdentity) : {}), ...(o.armEnv?.ELANOUS_LLM_PROVIDER === 'local' ? { 'elanous.egress/local-llm': 'true' } : {}), ...(o.bedrock ? { [BEDROCK_POD_EGRESS_LABEL]: 'true' } : {}), ...(o.zai || o.zaiFallback ? { [ZAI_POD_EGRESS_LABEL]: 'true' } : {}), ...o.provenance?.labels }, ...(o.provenance ? { annotations: o.provenance.annotations } : {}) },
-        spec: {
-          restartPolicy: 'Never',
-          securityContext: { runAsUser: 1000, fsGroup: 1000 },
-          initContainers: [{ name: 'isolation-gate', image: o.image, imagePullPolicy: o.imagePullPolicy ?? 'Never', command: ['bash', '-c'], args: [GATE] }],
-          containers: [{
-            name: 'child', image: o.image, imagePullPolicy: o.imagePullPolicy ?? 'Never',
-            // 📏 09-25: 6Gi 는 빠듯했다 — 자식이 6,127Mi 에 붙어 OOMKilled(137) → 12Gi.
-            // 📏 09-27: 12Gi 에서도 OOMKilled 셋(구현 노드 도중) — 같은 골을 16Gi 로 다시 쏘니 끝까지 갔다(#20930) → 기본 16Gi.
-            //   요청은 실측 피크별로 고르고 상한은 독립적으로 유지한다. ELANOUS_POD_MEMORY 로 상한 조정.
-            resources: { requests: { ...POD_CHILD_REQUESTS, memory: o.memoryRequest ?? POD_CHILD_REQUESTS.memory }, limits: { memory: o.memoryLimit ?? POD_MEMORY_DEFAULT, cpu: '4' } },
-            command: ['bash', '-c'], args: [script],
-            env: [
-              ...(o.runId ? [{ name: 'ELANOUS_RUN_ID', value: o.runId }] : []),
-              ...(o.parentRunId ? [{ name: 'ELANOUS_PARENT_RUN_ID', value: o.parentRunId }] : []),
-              ...(o.workIdentity?.taskCard ? [{ name: 'ELANOUS_TASK_CARD_ID', value: o.workIdentity.taskCard }] : []),
-              ...(o.boundPrNumber && Number.isSafeInteger(o.boundPrNumber) && o.boundPrNumber > 0
-                ? [{ name: 'ELANOUS_TASK_BOUND_PR', value: String(o.boundPrNumber) }] : []),
-              ...(o.workIdentity?.slotId ? [{ name: 'ELANOUS_POD_SLOT_ID', value: o.workIdentity.slotId }] : []),
-              { name: 'ELANOUS_SUBSTRATE', value: 'pod' },
-              { name: 'ELANOUS_CODEX_QUOTA_POLICY', value: 'within-quota' },
-              // POD-INPLACE-WORKTREE: explicit host opt-in only; one Job runs one implementation child.
-              { name: 'ELANOUS_POD_SINGLE_CHILD', value: '1' },
-              { name: 'ELANOUS_POD_INPLACE_WORKTREE', value: process.env.ELANOUS_POD_INPLACE_WORKTREE === '1' ? '1' : '0' },
-              ...Object.entries(controlInboxEnv(POD_CONTROL_INBOX_DIR)).map(([name, value]) => ({ name, value })),
-              // ⭐ 런 출처(🅣 RFC run-origin §A3 · #20457/#20468 칸 이름) — Pod 는 자기 elanous_id 를 쓰지 않고 «띄운 감독기»의 hostId 를 물려받는다.
-              { name: 'ELANOUS_POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } },
-              { name: 'ELANOUS_NODE_NAME', valueFrom: { fieldRef: { fieldPath: 'spec.nodeName' } } },
-              { name: 'ELANOUS_POD_NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } },
-              ...(o.hostId ? [{ name: 'ELANOUS_HOST_ID', value: o.hostId }] : []),
-              ...(o.imageCommit ? [{ name: 'ELANOUS_IMAGE_COMMIT', value: o.imageCommit }] : []),
-              // POD-LAUNCH-PROVENANCE — the child knows who launched it, why and when (ELANOUS_POD_<key> · no secrets).
-              ...(o.provenance?.env ?? []),
-              // ⭐ 런 계약(graph-run-contract.ts) — 이 칸이 «실제로» Pod 이고, 부모가 정한 계약도 Pod 다. 안의 그래프가 노드마다 대조한다.
-              { name: ACTUAL_SUBSTRATE_ENV, value: 'pod' }, { name: RUN_CONTRACT_ENV, value: carryRunContract({ substrate: 'pod' }) },
-              ...Object.entries(o.armEnv ?? {}).filter(([name]) => name !== 'ELANOUS_CODEX_QUOTA_POLICY' && !(o.codexLease && ['ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME', 'CODEX_HOME', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH'].includes(name))).map(([name, value]) => ({ name, value })),
-              // Growth admission is host-validated control state, never a caller-provided Secret env.
-              ...o.passEnv.filter((key) => key !== 'ELANOUS_CODEX_QUOTA_POLICY' && key !== 'ELANOUS_GRAPH_GROWTH_SCOPE' && !(o.codexLease && ['ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME', 'CODEX_HOME', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH'].includes(key)))
-                .map((key) => ({ name: key, valueFrom: { secretKeyRef: { name: `${o.name}-creds`, key: `env-${key}` } } })),
-              ...(o.bedrock ? bedrockPodEnv(o.bedrock) : []),
-              ...(o.zai || o.zaiFallback ? zaiPodEnv(o.zai ?? o.zaiFallback!) : []),
-            ],
-            volumeMounts: [{ name: 'creds', mountPath: '/creds', readOnly: true }, ...(o.hostMirror ? [{ name: 'host-mirror', mountPath: '/host-mirror', readOnly: true }] : [])],
-          }],
-          volumes: [{ name: 'creds', secret: { secretName: `${o.name}-creds`, defaultMode: 0o400 } }, ...(o.hostMirror ? [{ name: 'host-mirror', hostPath: { path: o.hostMirror, type: 'Directory' } }] : [])],
-        },
-      },
+  const jobAnnotations = (o.execution || o.hostLeaseAdmitted || o.provenance || o.configSnapshotHash)
+    ? {
+      ...o.provenance?.annotations,
+      ...(o.configSnapshotHash ? { 'elanous.config-snapshot-sha256': o.configSnapshotHash } : {}),
+      ...(o.execution ? { [POD_EXECUTION_KEY_ANNOTATION]: o.execution.key, [POD_ATTEMPT_ANNOTATION]: String(o.execution.attempt) } : {}),
+      ...(o.hostLeaseAdmitted ? { [POD_HOST_LEASE_ANNOTATION]: 'true' } : {}),
+    }
+    : undefined;
+  return buildPodJobManifest({
+    name: o.name,
+    namespace: o.namespace,
+    jobLabels: {
+      ...podRunLabels(o),
+      ...(o.workIdentity ? podWorkLabels(o.workIdentity) : {}),
+      ...(o.zai || o.zaiFallback ? { [ZAI_POD_EGRESS_LABEL]: 'true' } : {}),
+      ...o.provenance?.labels,
     },
-  };
+    ...(jobAnnotations ? { jobAnnotations } : {}),
+    ttlSecondsAfterFinished: POD_JOB_TTL_AFTER_FINISHED_SECONDS,
+    activeDeadlineSeconds: o.deadlineSeconds,
+    // ⭐ Pod 라벨 — local 팔만 `elanous.egress/local-llm` 을 단다. docker/h1/policy-local-llm.yaml 이 그 라벨에만 호스트 LLM 포트 «하나»를 연다.
+    podLabels: {
+      ...podRunLabels(o),
+      ...(o.workIdentity ? podWorkLabels(o.workIdentity) : {}),
+      ...(o.armEnv?.ELANOUS_LLM_PROVIDER === 'local' ? { 'elanous.egress/local-llm': 'true' } : {}),
+      ...(o.bedrock ? { [BEDROCK_POD_EGRESS_LABEL]: 'true' } : {}),
+      ...(o.zai || o.zaiFallback ? { [ZAI_POD_EGRESS_LABEL]: 'true' } : {}),
+      ...o.provenance?.labels,
+    },
+    ...(o.provenance ? { podAnnotations: o.provenance.annotations } : {}),
+    initContainers: [{ name: 'isolation-gate', image: o.image, imagePullPolicy: o.imagePullPolicy ?? 'Never', command: ['bash', '-c'], args: [GATE] }],
+    image: o.image,
+    imagePullPolicy: o.imagePullPolicy ?? 'Never',
+    // 📏 09-25: 6Gi 는 빠듯했다 — 자식이 6,127Mi 에 붙어 OOMKilled(137) → 12Gi.
+    // 📏 09-27: 12Gi 에서도 OOMKilled 셋(구현 노드 도중) — 같은 골을 16Gi 로 다시 쏘니 끝까지 갔다(#20930) → 기본 16Gi.
+    //   요청은 실측 피크별로 고르고 상한은 독립적으로 유지한다. ELANOUS_POD_MEMORY 로 상한 조정.
+    resources: { requests: { ...POD_CHILD_REQUESTS, memory: o.memoryRequest ?? POD_CHILD_REQUESTS.memory }, limits: { memory: o.memoryLimit ?? POD_MEMORY_DEFAULT, cpu: '4' } },
+    script,
+    env: [
+      ...(o.runId ? [{ name: 'ELANOUS_RUN_ID', value: o.runId }] : []),
+      ...(o.parentRunId ? [{ name: 'ELANOUS_PARENT_RUN_ID', value: o.parentRunId }] : []),
+      ...(o.workIdentity?.taskCard ? [{ name: 'ELANOUS_TASK_CARD_ID', value: o.workIdentity.taskCard }] : []),
+      ...(o.boundPrNumber && Number.isSafeInteger(o.boundPrNumber) && o.boundPrNumber > 0
+        ? [{ name: 'ELANOUS_TASK_BOUND_PR', value: String(o.boundPrNumber) }] : []),
+      ...(o.workIdentity?.slotId ? [{ name: 'ELANOUS_POD_SLOT_ID', value: o.workIdentity.slotId }] : []),
+      { name: 'ELANOUS_SUBSTRATE', value: 'pod' },
+      { name: 'ELANOUS_CODEX_QUOTA_POLICY', value: 'within-quota' },
+      // POD-INPLACE-WORKTREE: explicit host opt-in only; one Job runs one implementation child.
+      { name: 'ELANOUS_POD_SINGLE_CHILD', value: '1' },
+      { name: 'ELANOUS_POD_INPLACE_WORKTREE', value: process.env.ELANOUS_POD_INPLACE_WORKTREE === '1' ? '1' : '0' },
+      ...Object.entries(controlInboxEnv(POD_CONTROL_INBOX_DIR)).map(([name, value]) => ({ name, value })),
+      // ⭐ 런 출처(🅣 RFC run-origin §A3 · #20457/#20468 칸 이름) — Pod 는 자기 elanous_id 를 쓰지 않고 «띄운 감독기»의 hostId 를 물려받는다.
+      { name: 'ELANOUS_POD_NAME', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } },
+      { name: 'ELANOUS_NODE_NAME', valueFrom: { fieldRef: { fieldPath: 'spec.nodeName' } } },
+      { name: 'ELANOUS_POD_NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } },
+      ...(o.hostId ? [{ name: 'ELANOUS_HOST_ID', value: o.hostId }] : []),
+      ...(o.imageCommit ? [{ name: 'ELANOUS_IMAGE_COMMIT', value: o.imageCommit }] : []),
+      // POD-LAUNCH-PROVENANCE — the child knows who launched it, why and when (ELANOUS_POD_<key> · no secrets).
+      ...(o.provenance?.env ?? []),
+      // ⭐ 런 계약(graph-run-contract.ts) — 이 칸이 «실제로» Pod 이고, 부모가 정한 계약도 Pod 다. 안의 그래프가 노드마다 대조한다.
+      { name: ACTUAL_SUBSTRATE_ENV, value: 'pod' }, { name: RUN_CONTRACT_ENV, value: carryRunContract({ substrate: 'pod' }) },
+      ...Object.entries(o.armEnv ?? {}).filter(([name]) => name !== 'ELANOUS_CODEX_QUOTA_POLICY' && !(o.codexLease && ['ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME', 'CODEX_HOME', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH'].includes(name))).map(([name, value]) => ({ name, value })),
+      // Growth admission is host-validated control state, never a caller-provided Secret env.
+      ...o.passEnv.filter((key) => key !== 'ELANOUS_CODEX_QUOTA_POLICY' && key !== 'ELANOUS_GRAPH_GROWTH_SCOPE' && !(o.codexLease && ['ELANOUS_CODEX_ACCOUNT', 'ELANOUS_CODEX_ACCOUNT_HOME', 'CODEX_HOME', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH'].includes(key)))
+        .map((key) => ({ name: key, valueFrom: { secretKeyRef: { name: `${o.name}-creds`, key: `env-${key}` } } })),
+      ...(o.bedrock ? bedrockPodEnv(o.bedrock) : []),
+      ...(o.zai || o.zaiFallback ? zaiPodEnv(o.zai ?? o.zaiFallback!) : []),
+    ],
+    volumeMounts: [{ name: 'creds', mountPath: '/creds', readOnly: true }, ...(o.hostMirror ? [{ name: 'host-mirror', mountPath: '/host-mirror', readOnly: true }] : [])],
+    volumes: [{ name: 'creds', secret: { secretName: `${o.name}-creds`, defaultMode: 0o400 } }, ...(o.hostMirror ? [{ name: 'host-mirror', hostPath: { path: o.hostMirror, type: 'Directory' } }] : [])],
+  });
 }
 
 async function waitForRunningPod(kubectl: Kubectl, namespace: string, job: string, sleep: (ms: number) => Promise<void>): Promise<string | null> {

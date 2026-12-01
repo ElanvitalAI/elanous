@@ -140,22 +140,135 @@ export const cellMatches = (pattern: string, cellId: string): boolean => (patter
 
 export interface DirectiveQuery { readonly seat: string; readonly cellId: string; readonly action: string }
 
+export interface DirectiveConflict {
+  readonly winnerId: string;
+  readonly supersededId: string;
+  readonly winnerVerdict: 'allow' | 'refuse';
+  readonly supersededVerdict: 'allow' | 'refuse';
+  readonly line: string;
+}
+
+export interface DirectiveEvaluation {
+  readonly refusal: string | null;
+  readonly winner: DirectiveCard | null;
+  readonly conflicts: readonly DirectiveConflict[];
+  readonly conflictLine: string | null;
+}
+
+function patternSpecificity(card: DirectiveCard, cellId: string): number {
+  let best = 0;
+  for (const pattern of [...card.only, ...card.never]) {
+    if (!cellMatches(pattern, cellId)) continue;
+    const score = pattern.endsWith('*') ? pattern.length - 1 : 1_000 + pattern.length;
+    if (score > best) best = score;
+  }
+  return best;
+}
+
+/**
+ * Pure (MEMORY-DIRECTIVE-LATEST-WINS · E-10): evaluate active directive cards for `(seat, cellId, action)`.
+ * Latest `recordedAt` wins; ties break by seat/cell specificity, then append order.
+ * Past cards are never deleted; when an older active card disagrees with the winner, the conflict is surfaced.
+ */
+export function evaluateDirective(
+  cards: readonly DirectiveCard[],
+  q: DirectiveQuery,
+  nowMs: number,
+  role?: (seat: string) => string | null,
+): DirectiveEvaluation {
+  const candidates: Array<{
+    readonly card: DirectiveCard;
+    readonly bound: string;
+    readonly verdict: 'allow' | 'refuse';
+    readonly denied: boolean;
+    readonly recordedMs: number;
+    readonly seatSpec: number;
+    readonly patternSpec: number;
+    readonly index: number;
+  }> = [];
+
+  const targetSeat = q.seat.toUpperCase();
+  for (const [index, card] of cards.entries()) {
+    if (!isActive(card, nowMs) || !card.actions.includes(q.action)) continue;
+    const exact = card.seats.find((s) => s.toUpperCase() === targetSeat);
+    const bound = exact ?? card.seats.find((s) => seatBound(s, q.seat));
+    if (!bound) continue;
+    const denied = card.never.some((p) => cellMatches(p, q.cellId));
+    const outside = card.only.length > 0 && !card.only.some((p) => cellMatches(p, q.cellId));
+    const verdict: 'allow' | 'refuse' = denied || outside ? 'refuse' : 'allow';
+    const parsedTime = Date.parse(card.recordedAt);
+    candidates.push({
+      card,
+      bound,
+      verdict,
+      denied,
+      recordedMs: Number.isFinite(parsedTime) ? parsedTime : 0,
+      seatSpec: exact ? 1 : 0,
+      patternSpec: patternSpecificity(card, q.cellId),
+      index,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return { refusal: null, winner: null, conflicts: [], conflictLine: null };
+  }
+
+  candidates.sort((a, b) =>
+    (b.recordedMs - a.recordedMs)
+    || (b.seatSpec - a.seatSpec)
+    || (b.patternSpec - a.patternSpec)
+    || (b.index - a.index));
+
+  const winner = candidates[0]!;
+  const conflicts: DirectiveConflict[] = [];
+  for (const older of candidates.slice(1)) {
+    if (older.verdict === winner.verdict) continue;
+    conflicts.push({
+      winnerId: winner.card.id,
+      supersededId: older.card.id,
+      winnerVerdict: winner.verdict,
+      supersededVerdict: older.verdict,
+      line: `최신 ${winner.card.id} («${clip(winner.card.quote, 80)}») — 옛 카드 ${older.card.id} 와 충돌 · 대체됨`,
+    });
+  }
+
+  const conflictLine = conflicts.length > 0
+    ? `⚠ ${CROWN} 지시 충돌: 최신 ${winner.card.id} «${clip(winner.card.quote, 80)}» 이(가) 옛 카드 ${conflicts.map((c) => c.supersededId).join(', ')} 와 충돌 · 대체됨`
+    : null;
+
+  if (conflictLine) {
+    log('conflict', {
+      seat: q.seat,
+      cell: q.cellId,
+      action: q.action,
+      winner: winner.card.id,
+      superseded: conflicts.map((c) => c.supersededId),
+      verdict: winner.verdict,
+    });
+  }
+
+  if (winner.verdict === 'allow') {
+    return { refusal: null, winner: winner.card, conflicts, conflictLine };
+  }
+
+  let roleLine: string | null = null;
+  try { roleLine = role?.(winner.bound) ?? null; } catch { roleLine = null; }
+  const why = winner.denied
+    ? `${q.cellId} 는 ${winner.bound} 에게 금지(${winner.card.never.join(',')})`
+    : `${q.cellId} 는 ${winner.bound} 의 허용 칸(${winner.card.only.join(',')}) 밖`;
+  log('refused', { card: winner.card.id, seat: q.seat, cell: q.cellId, action: q.action });
+  const baseRefusal = `${CROWN} 지시 ${winner.card.id} «${clip(winner.card.quote, 160)}» (범위 ${winner.card.scope} · 만료 ${winner.card.expiresAt}) — ${why}${roleLine ? ` · 자리 역할: ${roleLine}` : ''} · ${q.action} 거절 — 다른 자리로 · 지시가 끝나면(만료·새 지시) 다시`;
+  return {
+    refusal: conflictLine ? `${baseRefusal} · ${conflictLine}` : baseRefusal,
+    winner: winner.card,
+    conflicts,
+    conflictLine,
+  };
+}
+
 /** Pure: the refusal line, or null. `role(seat)` = the seat's role line (YAML-SEAT-ROLES when it lands · ROLE.md today). */
 export function directiveRefusal(cards: readonly DirectiveCard[], q: DirectiveQuery, nowMs: number, role?: (seat: string) => string | null): string | null {
-  for (const c of cards) {
-    if (!isActive(c, nowMs) || !c.actions.includes(q.action)) continue;
-    const bound = c.seats.find((s) => seatBound(s, q.seat));
-    if (!bound) continue;
-    const denied = c.never.some((p) => cellMatches(p, q.cellId));
-    const outside = c.only.length > 0 && !c.only.some((p) => cellMatches(p, q.cellId));
-    if (!denied && !outside) continue;
-    let roleLine: string | null = null;
-    try { roleLine = role?.(bound) ?? null; } catch { roleLine = null; }
-    const why = denied ? `${q.cellId} 는 ${bound} 에게 금지(${c.never.join(',')})` : `${q.cellId} 는 ${bound} 의 허용 칸(${c.only.join(',')}) 밖`;
-    log('refused', { card: c.id, seat: q.seat, cell: q.cellId, action: q.action });
-    return `${CROWN} 지시 ${c.id} «${clip(c.quote, 160)}» (범위 ${c.scope} · 만료 ${c.expiresAt}) — ${why}${roleLine ? ` · 자리 역할: ${roleLine}` : ''} · ${q.action} 거절 — 다른 자리로 · 지시가 끝나면(만료·새 지시) 다시`;
-  }
-  return null;
+  return evaluateDirective(cards, q, nowMs, role).refusal;
 }
 
 /** The seat's role line: the first prose line of `<seatState>/<SEAT>/<role file>` (headings, quotes and lists skipped). */
@@ -240,15 +353,25 @@ export function noteDirective(stateRoot: string, input: { source: string; quote:
   } catch (error) { log('note-failed', { source: input.source, error: String(error).slice(0, 160) }); return null; }
 }
 
-/** Live check for an action door (seat assign · checklist owner): cards at the state root ⊕ the seat's ROLE.md line. Fail-open. */
-export function liveDirectiveRefusal(q: DirectiveQuery, deps: { stateRoot: string; seatState: string; now?: Date }): string | null {
+/** Live check for an action door (seat assign · checklist owner): latest-wins evaluation + conflict notice. Fail-open. */
+export function liveDirectiveCheck(q: DirectiveQuery, deps: { stateRoot: string; seatState: string; now?: Date }): DirectiveEvaluation {
   try {
     const p = loadCrownDirectivePolicy();
-    if (!p.guardedActions.includes(q.action)) return null;
-    return directiveRefusal(readDirectiveCards(deps.stateRoot), q, (deps.now ?? new Date()).getTime(), (seat) => roleSummary(deps.seatState, seat, p));
-  } catch (error) { log('check-failed', { seat: q.seat, cell: q.cellId, error: String(error).slice(0, 160) }); return null; }
+    if (!p.guardedActions.includes(q.action)) return { refusal: null, winner: null, conflicts: [], conflictLine: null };
+    return evaluateDirective(readDirectiveCards(deps.stateRoot), q, (deps.now ?? new Date()).getTime(), (seat) => roleSummary(deps.seatState, seat, p));
+  } catch (error) {
+    log('check-failed', { seat: q.seat, cell: q.cellId, error: String(error).slice(0, 160) });
+    return { refusal: null, winner: null, conflicts: [], conflictLine: null };
+  }
+}
+
+/** Live check for an action door (seat assign · checklist owner): cards at the state root ⊕ the seat's ROLE.md line. Fail-open. */
+export function liveDirectiveRefusal(q: DirectiveQuery, deps: { stateRoot: string; seatState: string; now?: Date }): string | null {
+  return liveDirectiveCheck(q, deps).refusal;
 }
 
 function log(event: string, data: Record<string, unknown>): void {
   try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('crown-directive', event, data); } catch { /* fail-open */ }
 }
+
+export * from './backfill.js';

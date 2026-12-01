@@ -10,3 +10,4 @@ scenarios:
   - { id: RUNSHELL-PR1-READ-PRESERVATION, module: src/ux-sim/sim-world/toolbatch/runshell-pr1-preservation.ts }
   - { id: RUNSHELL-PR2-UNAPPROVED-INGRESS, module: src/ux-sim/sim-world/toolbatch/runshell-pr2-ingress-prep.ts }
   - { id: RUNSHELL-DEFAULT-OP-30M, module: src/ux-sim/sim-world/toolbatch/default-checks.ts }
+  - { id: DISPATCH-REGISTRY-ONE, module: src/ux-sim/sim-world/toolbatch/dispatch-registry-one.ts }

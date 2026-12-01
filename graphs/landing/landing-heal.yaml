@@ -1,14 +1,34 @@
+# REPAIR-LANE (대표 12-01 08:5x «기존에 수리 레인을 뒀었다 · 새너타이징하고 그 내용 고민해 달라» · 09:0x «그림자 없이 바로 실가동»):
+# the `repair` node is the land line's repair lane — R of the train manager (A of landing). Repeatedly refused (≥ 2 on the head) ·
+# PR-triage class c · stale-base PRs → merge main in an isolated worktree (kit/smart-merge · registry merge) → policy resolutions
+# (generated files · retired deletions · version keys) → generators → receipt rule (#41109: own diff same → receipt stands · own
+# files changed → their focused tests) → plain push with `Repair-Lane: landing-heal` · semantic → the writer's rework case (no
+# writer → DSP) · 3 failed repairs on a head → unrepairable (the land graph skips it). Policy = src/kit/smart-merge/policy.yaml
+# repair_lane · ledger <stateRoot>/land-graph/repair-lane.jsonl · board «수리 레인 대기 N · 오늘 수리 N · 수리 불가 N».
 graph_id: landing-heal
+version: 1
+# D18: the land line's A (train-manager) owns this graph; the repair lane is its R (its KPI: hot-file churn refusals).
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: 착지·치유
-  description: 하니스 PR의 must-fix와 착지 뒤 검증 필요성을 관측한다
+  root: 판정국
+  managed_by: trigger-registry
+  description: 수리 레인(반복 거절·stale-base PR 을 main 에 맞춰 수리 push) ⊕ 하니스 PR의 must-fix와 착지 뒤 검증 필요성 관측
+  owner: TC # org duty «landing» — failure cards (goal deadline) go here
   trigger:
-    cron: '*/30 * * * *'
-    events: [card]
-version: 1
-entry_node: collect
+    cron: '*/10 * * * *'   # REPAIR-THROUGHPUT (대표 12-01 10:2x): */30 → */10 · a new churn refusal does not wait — graphs/triggers/landing-repair.yaml
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/land-graph/repair-lane.json'
+  failure:
+    goal_deadline_min: 70 # REPAIR-THROUGHPUT: the repair node may run up to 60 min (12 repairs · 6 at once)
+    max_attempts: 2
+    backoff_sec: [120]
+entry_node: repair
 terminal_nodes: [done, failed]
 nodes:
+  - { node_id: repair, kind: agent, recipe: 'cmd:repair', max_visits: 1 }
   - { node_id: collect, kind: observe, recipe: 'cmd:collect', max_visits: 1 }
   - { node_id: must-fix-match, kind: judge, recipe: 'cmd:must-fix-match', max_visits: 1 }
   - { node_id: verify-needed, kind: observe, recipe: 'cmd:verify-needed', max_visits: 1 }
@@ -17,6 +37,8 @@ nodes:
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
+  # a repair-lane failure never stops the observation half
+  - { from: repair, on: outcome, map: { ok: collect, fail: collect, error: collect } }
   - { from: collect, on: outcome, map: { ok: must-fix-match, fail: failed } }
   - { from: must-fix-match, on: outcome, map: { ok: verify-needed, fail: failed } }
   - { from: verify-needed, on: outcome, map: { ok: clean-checkout, fail: failed } }

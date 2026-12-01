@@ -1,16 +1,18 @@
 // LLM-ACCOUNT-POLICY-YAML sim (seeds 1–5) — the pack, the live overlay, overrides as ledger facts and the ONE decision.
 // Expectations are literals (rule 11): account names, ranks and phase names are spelled here, not imported from the product.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { lintPack, loadLlmAccountPack, resetLlmAccountPackCache } from './llm-accounts.js';
 import { decideLlmAccounts, decidedCodexQuotaPolicy, decidedCreditAccounts, decidedFallbackChain, decidedRotationThresholds, explainLines, judgeConsumers, llmAccountDecision, resetAppliedBeats, resetLlmDecisionCache } from './llm-decide.js';
 import { clearOverride, setOverride } from './llm-override.js';
 import { recordLlmPolicyEvent } from '../../resource-ledger/resource-ledger.js';
 import { parse } from 'yaml';
+import { llmAccountsViewYaml } from './llm-pack.js';
 
-const REPO_PACK = resolve(import.meta.dir, '../../../graphs/policies/llm-accounts.yaml');
+// LLM-ROUTING-POLICY-PACK: the repo pack = graphs/policies/llm/ — its llm-accounts view as one scratch file
+const REPO_PACK_TEXT = (): string => llmAccountsViewYaml();
 let dir = '';
 const saved: Record<string, string | undefined> = {};
 const ENV = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_CODEX_QUOTA_POLICY', 'ELANOUS_STATE_DIR'] as const;
@@ -29,7 +31,7 @@ function state(phase: string, levels: Record<string, string>, at = new Date().to
 beforeEach(() => {
   for (const k of ENV) saved[k] = process.env[k];
   dir = mkdtempSync(join(tmpdir(), 'llm-pack-sim-'));
-  copyFileSync(REPO_PACK, join(dir, 'pack.yaml'));
+  writeFileSync(join(dir, 'pack.yaml'), REPO_PACK_TEXT());
   process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'pack.yaml');
   process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(dir, 'overlay.yaml');
   process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
@@ -55,12 +57,12 @@ describe('pack — lint and the live values of 11-27', () => {
     expect(codex.accounts.third!.credits).toBe(false);
     expect(codex.accounts.default!.credits).toBe(true);
     expect([codex.accounts.team!.capPercent, codex.accounts.third!.capPercent, codex.accounts.default!.capPercent]).toEqual([100, 100, 100]);
-    expect(l.pack!.providers.grok!.weeklyCapPercent).toBe(70);
+    expect(l.pack!.providers.grok!.weeklyCapPercent).toBe(80); // CEO 12-01 23:2x «grok 은 80% 이상 못씁니다»
     expect(l.pack!.fallback).toEqual(['codex-credits', 'openrouter']);
     expect(l.pack!.phases.map(p => p.name)).toEqual(['maintenance', 'fallback-openrouter', 'credits-default', 'subscription-tight']);
   });
   test('unknown fields and bad values are errors, never silent defaults', () => {
-    const raw = parse(require('node:fs').readFileSync(REPO_PACK, 'utf8'));
+    const raw = parse(REPO_PACK_TEXT());
     raw.providers['openai-codex'].accounts.team.credit = true;
     raw.providers['openai-codex'].accounts.third.subscription_cap_percent = 140;
     raw.levels.watermarks.L1 = { below: 30, exit_at: 20 };
@@ -94,7 +96,7 @@ describe('pack — lint and the live values of 11-27', () => {
     }
   });
   test('a missing or broken repo pack never activates policy — even with a complete, valid overlay', () => {
-    writeFileSync(join(dir, 'overlay.yaml'), readFileSync(REPO_PACK, 'utf8'));
+    writeFileSync(join(dir, 'overlay.yaml'), REPO_PACK_TEXT());
     process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'absent.yaml');
     resetLlmAccountPackCache();
     let l = loadLlmAccountPack();
@@ -109,7 +111,7 @@ describe('pack — lint and the live values of 11-27', () => {
     expect(decidedCreditAccounts('openai-codex')).toBeUndefined();
   });
   test('exit_at must not rise with the level (lint)', () => {
-    const raw = parse(readFileSync(REPO_PACK, 'utf8'));
+    const raw = parse(REPO_PACK_TEXT());
     raw.levels.watermarks.L2 = { below: 10, exit_at: 40 };
     expect(lintPack(raw).errors).toContain('levels.watermarks: exit_at must not rise with the level (L1.exit_at ≥ L2.exit_at ≥ L3.exit_at)');
   });
@@ -432,14 +434,14 @@ describe('credit mix as YAML — every provider · until_reset · credit_order �
     expect(text).toContain('openrouter:default · level L0 · credit level L0 · no subscription window (prepaid)');
   });
   test('lint names the vocabulary: credits true|false|until_reset · credit_order · uses', () => {
-    const raw = parse(readFileSync(REPO_PACK, 'utf8'));
+    const raw = parse(REPO_PACK_TEXT());
     raw.providers['openai-codex'].accounts.team.credits = 'maybe';
     raw.providers['openai-codex'].credit_order = 'random';
     raw.providers.zai.accounts['plan-5h'].uses = { deploy: false };
     const e = lintPack(raw).errors;
     expect(e).toContain('providers.openai-codex.accounts.team.credits must be true|false|until_reset');
     expect(e).toContain('providers.openai-codex.credit_order must be by_balance_desc|listed');
-    expect(e).toContain('unknown field providers.zai.accounts.plan-5h.uses.deploy (implementation|review|judge|chat)');
+    expect(e).toContain('unknown field providers.zai.accounts.plan-5h.uses.deploy (implementation|review|judge|chat|authoring)');
   });
 });
 

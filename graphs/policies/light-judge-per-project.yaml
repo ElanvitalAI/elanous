@@ -1,0 +1,29 @@
+schema: 1
+policy_id: light-judge-per-project
+badge:
+  verified_id: verified
+  verified_label: "검증 완료"
+  unverified_id: unverified
+  unverified_label: "미검증"
+criteria:
+  require_same_head: true
+  require_receipt_sha256: true
+  allowed_receipt_statuses:
+    - GREEN
+    - LIGHT_PASS_NOT_FULL_GATE
+    - PASS
+  min_sim_scenarios_passed: 1
+  max_sim_regressions: 0
+  max_sim_malformed: 0
+  required_sim_engines:
+    - legacy
+    - graph
+  require_zero_security_blockers: true
+auto_merge:
+  enabled: true
+  require_verified_badge: true
+  forbid_merge_on_head_drift: true
+  blocked_paths_require_human:
+    - src/oauth/
+    - graphs/policies/security
+    - .github/workflows/

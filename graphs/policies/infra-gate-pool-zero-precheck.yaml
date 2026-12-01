@@ -1,0 +1,10 @@
+# INFRA-GATE-POOL-ZERO-PRECHECK declarative policy (0.4.12)
+# Measure actual residual Pods on a gate host via kubectl before entering gate (never trust podTarget=0).
+schema: 1
+maxAllowedResidualPods: 0
+kubectlTimeoutMs: 15000
+failClosedOnProbeError: true
+blockingPhases:
+  - Running
+  - Pending
+  - Unknown

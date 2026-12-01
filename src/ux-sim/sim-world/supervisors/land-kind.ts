@@ -9,7 +9,7 @@
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLedger, type PrInfo } from '../../../land-graph/land-graph.js';
-import { parseLandPolicy } from '../../../land-graph/lane-order.js';
+import { landPolicyPath, parseLandPolicy } from '../../../land-graph/lane-order.js';
 import { landGraphAgentTick, loadAgentCards, type TickMemory } from '../../../loop-agent/v3/land-graph-kind.js';
 import { cardsDir, fileMemory, loadCards, STEWARD_ID, STEWARD_SEAT, STEWARD_SUPERVISOR } from '../../../land-steward/memory.js';
 import { copyPkg, deps, hx, MIN, NOW, orgFile, type World } from '../graph/loop-agent-v3.js';
@@ -50,10 +50,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const base = await runP('p-base', copyPkg(ctx.universeRoot, 'p-base'));
       const low = await runP('p-low', copyPkg(ctx.universeRoot, 'p-low', y => y.replace('lands_per_hour_min: 10', 'lands_per_hour_min: 2')));
       const words = await runP('p-words', copyPkg(ctx.universeRoot, 'p-words', y => y.replace('breach: "착지 {value}/h < {target} (준비 {kpi.ready} · 슬롯 대기 {kpi.waitingForSlot})"', 'breach: "시간당 착지 {value}건 — 목표 {target}건"')));
-      const wantBase = [`[착지 집사 · KPI] 착지 ${past}/h < 10 (준비 0 · 슬롯 대기 0)`, '[착지 집사 · KPI] 착지 가능 0% < 50% (0/2)'];
+      const wantBase = [`[기차 매니저 · 착지 KPI] 착지 ${past}/h < 10 (준비 0 · 슬롯 대기 0)`, '[기차 매니저 · 착지 KPI] 착지 가능 0% < 50% (0/2)'];
       if (JSON.stringify(base.lines) !== JSON.stringify(wantBase)) return fail('P-baseline', JSON.stringify(base.lines));
-      if (JSON.stringify(low.lines) !== JSON.stringify(['[착지 집사 · KPI] 착지 가능 0% < 50% (0/2)'])) return fail('P-threshold-ignored', JSON.stringify(low.lines));
-      if (JSON.stringify(words.lines) !== JSON.stringify([`[착지 집사 · KPI] 시간당 착지 ${past}건 — 목표 10건`, '[착지 집사 · KPI] 착지 가능 0% < 50% (0/2)'])) return fail('P-text-ignored', JSON.stringify(words.lines));
+      if (JSON.stringify(low.lines) !== JSON.stringify(['[기차 매니저 · 착지 KPI] 착지 가능 0% < 50% (0/2)'])) return fail('P-threshold-ignored', JSON.stringify(low.lines));
+      if (JSON.stringify(words.lines) !== JSON.stringify([`[기차 매니저 · 착지 KPI] 시간당 착지 ${past}건 — 목표 10건`, '[기차 매니저 · 착지 KPI] 착지 가능 0% < 50% (0/2)'])) return fail('P-text-ignored', JSON.stringify(words.lines));
       // ── O · train keys in policies.yaml only (crown first → oldest first · number only)
       const ow = quietWorld(ctx.seed, [{ n: 42011, ageMin: 30 }, { n: 42012, ageMin: 90 }, { n: 42013, title: 'P0 hotfix', ageMin: 10 }], 0);
       const order = async (tag: string, pack: string) => {
@@ -61,7 +61,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const r = await landGraphAgentTick(deps(s, ow, org, []), { memory: fileMemory(s), channel: () => {}, policy: parseLandPolicy(pack) }, loadCards(), NAMES);
         return r.decisions.map(d => d.pr - ctx.seed * 10);
       };
-      const shipped = await order('o-train', readFileSync(join(cardsDir(), 'policies.yaml'), 'utf8'));
+      const shipped = await order('o-train', readFileSync(landPolicyPath(), 'utf8'));
       const numbers = await order('o-number', 'lane_order:\n  mode: train\n  train: { keys: [number] }\n  pins: []\n');
       if (JSON.stringify(shipped) !== '[42013,42012,42011]') return fail('O-shipped-train', JSON.stringify(shipped));
       if (JSON.stringify(numbers) !== '[42011,42012,42013]') return fail('O-keys-ignored', JSON.stringify(numbers));
@@ -70,12 +70,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       for (const f of ['soul.md', 'knowhow.md']) cpSync(join(cardsDir(), f), join(pkg, f));
       const other = readFileSync(join(cardsDir(), 'agent.yaml'), 'utf8')
         .replace('  name: land-steward\n', '  name: queue-keeper\n').replace('  agent: land-steward\n', '  agent: queue-keeper\n')
-        .replace('  id: land-steward\n  address: LAND-STEWARD\n', '  id: queue-keeper\n  address: QUEUE-KEEPER\n')
+        .replace(/  id: land-steward\n  address: TRAIN-MANAGER[^\n]*\n/u, '  id: queue-keeper\n  address: QUEUE-KEEPER\n')
         .replace('  duty: landing ', '  duty: veto ')
         .replace('lands_per_hour_min: 10 ', 'lands_per_hour_min: 1 ')
         .replace('landable_ratio_min: 0.5 ', 'landable_ratio_min: 0.9 ')
         .replace('breach: "착지 가능 {value|pct} < {target|pct} ({kpi.ready}/{kpi.judged})"', 'breach: "대기열 준비율 {value|pct} (목표 {target|pct})"')
-        .replace('line: "[착지 집사 · KPI] {breach} · {time}Z · eln land steward status"', 'line: "[queue-keeper] {breach} · {time}Z"')
+        .replace('line: "[기차 매니저 · 착지 KPI] {breach} · {time}Z · eln land steward status"', 'line: "[queue-keeper] {breach} · {time}Z"')
         .replace('  registered_as: land-graph ', '  registered_as: queue-keeper ');
       writeFileSync(join(pkg, 'agent.yaml'), other);
       const rc = loadAgentCards(pkg, 'queue-keeper');

@@ -11,10 +11,10 @@ function seeded(seed: number): () => number {
 }
 
 test('the scene list is literal', () => {
-  expect(simWorldScenarios.map(s => s.id)).toEqual(['REVIEW-MIX-SPLIT', 'REVIEW-MIX-BLOCKED', 'REVIEW-MIX-CLAUDE-POOL']);
+  expect(simWorldScenarios.map(s => s.id)).toEqual(['REVIEW-MIX-SPLIT', 'REVIEW-MIX-BLOCKED', 'REVIEW-MIX-CLAUDE-POOL', 'REVIEW-MIX-GEMINI-ACP']);
 });
 
-for (const [i, id] of ['REVIEW-MIX-SPLIT', 'REVIEW-MIX-BLOCKED', 'REVIEW-MIX-CLAUDE-POOL'].entries()) {
+for (const [i, id] of ['REVIEW-MIX-SPLIT', 'REVIEW-MIX-BLOCKED', 'REVIEW-MIX-CLAUDE-POOL', 'REVIEW-MIX-GEMINI-ACP'].entries()) {
   test(`${id} · seeds 1–5 × legacy/graph green`, async () => {
     const out: string[] = [];
     for (const engine of ['legacy', 'graph'] as const) for (const seed of [1, 2, 3, 4, 5]) {

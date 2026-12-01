@@ -15,6 +15,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join, resolve } from 'node:path';
 import { cardsRoot, listCards } from '../../../loop-agent/card.js';
 import { listedAgents } from '../../../loop-agent/v3/listed.js';
+import { cardsDir as landCardsDir } from '../../../land-steward/memory.js';
 import { KIND_DOORS, KIND_RUNNERS, greensInWindow } from '../../../loop-agent/v3/kind-runners.js';
 import { readTriggerDecl } from '../../../loops/trigger-registry.js';
 import { loopHomeSeat } from '../../../els/loop-agents.js';
@@ -40,15 +41,19 @@ function scene(universeRoot: string, seed: number) {
   mkdirSync(join(state, 'loop-agents', 'guardian'), { recursive: true });
   writeFileSync(join(state, 'loop-agents', 'guardian', 'last-pulse.json'), JSON.stringify(GUARDIAN_PULSE));
   writeFileSync(join(state, 'loop-agents', 'guardian', 'hand-pool.json'), JSON.stringify(HAND_POOL));
-  const skip = new Set(listCards(cardsRoot(REPO)).cards.map(c => c.id));
-  const L = listedAgents({ cardsRoot: cardsRoot(REPO), stateRoot: state, skip });
+  // TRAIN-MANAGER-ABSORBS-LAND-STEWARD (12-01): the land card is no top-level package in the repo any more (train-manager/land-graph);
+  // the generic listing of a land-graph.tick agent is checked on an install copy that carries it as a package of its own.
+  const cards = mkdtempSync(join(universeRoot, `vl-${seed}-cards-`));
+  cpSync(cardsRoot(REPO), cards, { recursive: true }); cpSync(landCardsDir(), join(cards, 'land-steward'), { recursive: true });
+  const skip = new Set(listCards(cards).cards.map(c => c.id));
+  const L = listedAgents({ cardsRoot: cards, stateRoot: state, skip });
   rmSync(join(state, 'loop-agents', 'land-steward', 'last-tick.json'));
   rmSync(join(state, 'loop-agents', 'guardian', 'last-pulse.json'));
   rmSync(join(state, 'loop-agents', 'guardian', 'hand-pool.json'));
-  const U = listedAgents({ cardsRoot: cardsRoot(REPO), stateRoot: state, skip });
+  const U = listedAgents({ cardsRoot: cards, stateRoot: state, skip });
   // F — a package copy whose first KPI has a broken path
   const tmp = mkdtempSync(join(universeRoot, `vl-${seed}-pkg-`));
-  for (const id of ['judge-butler', 'land-steward']) cpSync(join(cardsRoot(REPO), id), join(tmp, id), { recursive: true });
+  cpSync(join(cardsRoot(REPO), 'judge-butler'), join(tmp, 'judge-butler'), { recursive: true }); cpSync(landCardsDir(), join(tmp, 'land-steward'), { recursive: true });
   const y = join(tmp, 'judge-butler', 'agent.yaml');
   writeFileSync(y, readFileSync(y, 'utf8').replace('from: kpi.greensLastHour', 'from: kpi..greens'));
   const F = listedAgents({ cardsRoot: tmp, stateRoot: state, skip: new Set() });
@@ -95,8 +100,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         // G — guardian KPI from its pulse snapshot (BURST-READY 11-29: no burst-ready.json in this world → that one KPI reads «모름» ·
         // (OP-CHIEF-OF-STAFF 11-30: op_wakes_per_hour · block_auto_answer_share moved to the steward-mail agent)
         const gd = o.guardian!; const gu = o.guardianUnread!;
-        if (gd.body !== 'guardian.pulse' || gd.kpi !== 'subs_kpi_breached 2 서브 (목표 ≤ 0) 위반 · hand_utilization 0.42 비율 (목표 ≥ 0.5) 위반 · hand_ready_per_idle 3.5 칸/손 (목표 ≤ 2) 위반 · hand_first_turn_fail_rate 0 비율 (목표 ≤ 0.2) 충족 · land_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · burst_hosts_ready ? 호스트 (목표 ≥ 1) 모름' || gd.kpiOk !== false || gd.lastTickAt !== '2026-11-28T10:18:06.860Z') return fail('G-guardian-kpi', `seed ${seed}: «${gd.kpi}» ${String(gd.kpiOk)} ${gd.lastTickAt}`);
-        if (gu.kpi !== 'subs_kpi_breached ? 서브 (목표 ≤ 0) 모름 · hand_utilization ? 비율 (목표 ≥ 0.5) 모름 · hand_ready_per_idle ? 칸/손 (목표 ≤ 2) 모름 · hand_first_turn_fail_rate ? 비율 (목표 ≤ 0.2) 모름 · land_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · burst_hosts_ready ? 호스트 (목표 ≥ 1) 모름' || gu.kpiOk !== null || gu.lastTickAt !== null) return fail('G-guardian-unread', `seed ${seed}: «${gu.kpi}» ${String(gu.kpiOk)} ${gu.lastTickAt}`);
+        if (gd.body !== 'guardian.pulse' || gd.kpi !== 'subs_kpi_breached 2 서브 (목표 ≤ 0) 위반 · hand_utilization 0.42 비율 (목표 ≥ 0.5) 위반 · hand_ready_per_idle 3.5 칸/손 (목표 ≤ 2) 위반 · hand_first_turn_fail_rate 0 비율 (목표 ≤ 0.2) 충족 · land_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · test_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · impl_slot_wait_p50 ? 건 (목표 ≤ 4) 모름 · review_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · release_slot_wait_p50 ? 건 (목표 ≤ 1) 모름 · burst_hosts_ready ? 호스트 (목표 ≥ 1) 모름' || gd.kpiOk !== false || gd.lastTickAt !== '2026-11-28T10:18:06.860Z') return fail('G-guardian-kpi', `seed ${seed}: «${gd.kpi}» ${String(gd.kpiOk)} ${gd.lastTickAt}`);
+        if (gu.kpi !== 'subs_kpi_breached ? 서브 (목표 ≤ 0) 모름 · hand_utilization ? 비율 (목표 ≥ 0.5) 모름 · hand_ready_per_idle ? 칸/손 (목표 ≤ 2) 모름 · hand_first_turn_fail_rate ? 비율 (목표 ≤ 0.2) 모름 · land_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · test_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · impl_slot_wait_p50 ? 건 (목표 ≤ 4) 모름 · review_slot_wait_p50 ? 건 (목표 ≤ 2) 모름 · release_slot_wait_p50 ? 건 (목표 ≤ 1) 모름 · burst_hosts_ready ? 호스트 (목표 ≥ 1) 모름' || gu.kpiOk !== null || gu.lastTickAt !== null) return fail('G-guardian-unread', `seed ${seed}: «${gu.kpi}» ${String(gu.kpiOk)} ${gu.lastTickAt}`);
         // F — broken from:
         if (JSON.stringify(o.refused.listed) !== '["land-steward"]' || JSON.stringify(o.refused.errors) !== '["judge-butler/agent.yaml refused: kpis[0].from must be a dotted field path into the tick file (e.g. kpi.landsLastHour)"]') return fail('F-refused', `seed ${seed}: ${JSON.stringify(o.refused)}`);
         // T — trigger from agent.yaml

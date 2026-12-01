@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SMART-MERGE-TRIAGE-C-LADDER": {
+      "expect": "green",
+      "greenSince": "2026-12-01 SMART-MERGE-TRIAGE-C-WIRE",
+      "reason": "Class-c triage rows (merge-conflict, stale-base-revert) run kit/smart-merge refresh + deletionLines before author escalation: resolved rows enter pregate queue with 0 incidents, intentional deletions auto-append to PR body, failed row opens exactly 1 incident via caseFor, class-c count drops 3->1 (5 seeds x legacy+graph)"
+    }
+  }
+}

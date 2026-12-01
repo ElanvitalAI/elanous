@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREDICTIVE-PREFETCH": {
+      "expect": "green",
+      "greenSince": "2026-12-01 PREDICTIVE-PREFETCH (this PR)",
+      "reason": "Speculative next-cell prefetch prepares context bundles before hand completion, reduces start latency on prediction hits, cleanly discards mispredictions under YAML cost caps, and meets hitRate KPI >= 0.6 across 5 seeds on legacy+graph engines"
+    }
+  }
+}

@@ -26,22 +26,27 @@ describe('steward space on the A/B world', () => {
     // Real matching happened: idle hands got cells or judge work, receipt-less PRs got a pregate slot.
     const matched = Object.values(out).reduce((n, s) => n + (s.counts.assign ?? 0) + (s.counts['judge-assign'] ?? 0) + (s.counts.wake ?? 0), 0);
     const dispatched = Object.values(out).reduce((n, s) => n + (s.counts.dispatch ?? 0), 0);
-    // 출처: #40086 — seed 20261125 world at :55 measured assign 4 · judge 2 · dispatch 1; WAKE-OWNER ⊕ PULL default (11-25
-    // 16:4x · 17:1x): the three TC hands idle on their own cells are woken there and the free TC hand is nudged to pull
-    // (wake 4); no P0/demo cell is left for HQ to push (assign 0).
-    expect(matched).toBe(6);
-    expect([out.TC?.counts.wake, out.OP?.counts.assign ?? 0, out.JUD?.counts['judge-assign']]).toEqual([4, 0, 2]);
+    // 출처: #40086(seed 20261125 :55) + STEWARD-HQ-LIVE-ALIGN(graphs/policies/steward-hq.yaml live.idle_min=2 · roster_stall_exempt=true:
+    // TC 유휴 소유자 3 wake + 자유 손 1 보드 칸 assign) + JUD-HAND-DISCOVERY(유휴 판정 손 2명이 전체 판정 배치 8건 수령) + #40884(live-only).
+    expect(matched).toBe(12);
+    expect([out.TC?.counts.wake ?? 0, out.TC?.counts.assign ?? 0, out.OP?.counts.assign ?? 0, out.JUD?.counts['judge-assign'] ?? 0]).toEqual([3, 1, 0, 8]);
     // 출처: #40086 — same measurement
     expect(dispatched).toBe(1);
   });
 
-  test('a hand that just went idle (status.since 2 min) is not «free» even if its last event is old', () => {
+  test('a hand that just went idle (status.since < live.idle_min = 2 min) is not «free» even if its last event is old', () => {
     const world = buildWorld(SEED);
     const snap = snapshotFromWorld(world, 55 * 60);
     const idle = snap.seats.filter((s) => s.activity === 'idle').map((s) => s.seat);
-    const fresh = Object.fromEntries(idle.map((seat) => [seat, snap.nowMs - 2 * 60_000]));
-    const out = runSpaceTick(sourcesFromSnapshot(snap, fresh), snap.nowMs);
-    expect(Object.values(out).reduce((n, s) => n + (s.counts.assign ?? 0) + (s.counts['judge-assign'] ?? 0), 0)).toBe(0);
-    expect(Object.values(out).reduce((n, s) => n + (s.counts.escalate ?? 0), 0)).toBe(0);
+    // 출처: graphs/policies/steward-hq.yaml live.idle_min=2 — 1분(< 2분)은 free 아님(0 배정), 2분(≥ 2분)은 자유 TC 손 1건 배정.
+    const underThreshold = Object.fromEntries(idle.map((seat) => [seat, snap.nowMs - 60_000]));
+    const outUnder = runSpaceTick(sourcesFromSnapshot(snap, underThreshold), snap.nowMs);
+    expect(Object.values(outUnder).reduce((n, s) => n + (s.counts.assign ?? 0) + (s.counts['judge-assign'] ?? 0), 0)).toBe(0);
+    expect(Object.values(outUnder).reduce((n, s) => n + (s.counts.escalate ?? 0), 0)).toBe(0);
+
+    const atThreshold = Object.fromEntries(idle.map((seat) => [seat, snap.nowMs - 2 * 60_000]));
+    const outAt = runSpaceTick(sourcesFromSnapshot(snap, atThreshold), snap.nowMs);
+    expect(Object.values(outAt).reduce((n, s) => n + (s.counts.assign ?? 0) + (s.counts['judge-assign'] ?? 0), 0)).toBe(1);
+    expect(Object.values(outAt).reduce((n, s) => n + (s.counts.escalate ?? 0), 0)).toBe(0);
   });
 });

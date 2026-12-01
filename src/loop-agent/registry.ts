@@ -52,7 +52,9 @@ export async function loadBodyForKind(kind: string, env: BodyEnv): Promise<Agent
 }
 
 /** Bespoke v2 agents with their own doors (they share the memory home and the knowhow/lesson/memory subcommands). */
-export const BESPOKE_AGENTS: Readonly<Record<string, string>> = { 'judge-butler': 'eln loop butler status|tick|voice', 'land-steward': 'eln land steward status|tick|voice' };
+// TRAIN-MANAGER-ABSORBS-LAND-STEWARD (12-01): land-steward is no longer an agent — its body is the train manager's land card
+// (graphs/loop-agents/train-manager/land-graph · door `eln land steward status|tick|voice` stays as the land body's alias).
+export const BESPOKE_AGENTS: Readonly<Record<string, string>> = { 'judge-butler': 'eln loop butler status|tick|voice' };
 
 /** ELS-LOOP-AGENT-CHAT: loop agents whose voice is their own door (argv after the eln program). `eln loop agent <id> voice`
  *  handles the chat intents (기억해 · 정책 · 팩 · 승인 · 왜 실패) itself and hands every other line to this door. */
@@ -62,15 +64,17 @@ export const VOICE_DOORS: Readonly<Record<string, readonly string[]>> = {
 };
 
 // SUPERVISOR-REVIVE-1127 — the supervisors' bodies (src/loop-agent/bodies/<id>.ts · each exports createBody(env)).
-export const SUPERVISOR_BODIES = ['run-supervisor', 'run-doctor', 'autopsy', 'macrophage', 'watchers-check', 'silence-watch', 'train-manager', 'release-rocket', 'hand-steward', 'fed-analyst'] as const;
-for (const id of SUPERVISOR_BODIES) registerBody(id, async () => ((await import(`./bodies/${id}.js`)) as { createBody: BodyFactory }).createBody);
+export const SUPERVISOR_BODIES = ['run-supervisor', 'run-doctor', 'autopsy', 'macrophage', 'watchers-check', 'silence-watch', 'train-manager', 'release-rocket', 'dsp', 'fed-analyst'] as const;
+// DSP-RENAME: the DSP body keeps its file name (bodies/hand-steward.ts) — PLUGIN-FIRST ratchet baseline · FU PLUGIN-FIRST-RENAME.
+const BODY_FILE: Readonly<Record<string, string>> = { dsp: 'hand-steward' };
+for (const id of SUPERVISOR_BODIES) registerBody(id, async () => ((await import(`./bodies/${BODY_FILE[id] ?? id}.js`)) as { createBody: BodyFactory }).createBody);
 
 // SUPERVISOR-AUDITOR-LOOP — shared executor kinds that carry a whole body (agent.yaml instances only · src/loop-agent/v3/<kind>.ts).
 registerKindBody('fleet-audit.observe', async () => ((await import('./v3/fleet-audit-kind.js')) as { createFleetAuditBody: BodyFactory }).createFleetAuditBody);
 // RAIL-CANARY-AUTO-ROLLBACK — measure a build swap · roll back once per sha (agent.yaml ⊕ graphs/policies/<pack>.yaml · src/loop-agent/v3/canary-kind.ts).
 registerKindBody('canary.check', async () => ((await import('./v3/canary-kind.js')) as { createCanaryBody: BodyFactory }).createCanaryBody);
 // HAND-TAB-NORMALIZE / TA-LAND-NORMALIZE (대표 11-30 05:2x «책임소재 … 액션이 없지 않도록») — graph bodies on shared kinds:
-// hand tab health (kit/tab-health · owner loop:hand-steward) · TA run → landed rate (kit/ta-land · owner loop:run-doctor).
+// hand tab health (kit/tab-health · owner loop:dsp) · TA run → landed rate (kit/ta-land · owner loop:run-doctor).
 registerKindBody('tab-health.observe', async () => ((await import('./v3/tab-health-kind.js')) as { createTabHealthBody: BodyFactory }).createTabHealthBody);
 registerKindBody('ta-land.observe', async () => ((await import('./v3/ta-land-kind.js')) as { createTaLandBody: BodyFactory }).createTaLandBody);
 // ORG-CHANGE-ALWAYS-TO-OP (대표 11-30 11:0x «보직 변경 등은 OP 가 무조건 알게») — 보직·배치 변경 → OP card ⊕ bus ⊕ pinned memory card
@@ -88,3 +92,10 @@ registerKindBody('review-loop.observe', async () => ((await import('./v3/review-
 // QA-LEDGER-3H-RETRO (대표 11-30 09:3x «질문은 체계 전체의 신호 · 4시간마다 Bloom 4·5 회고») — the question ledger's retro as ONE shared kind
 // (graphs/triggers/qa-retro.yaml · owner loop:steward-mail = COS · graphs/policies/qa-retro.yaml · src/loop-agent/v3/qa-retro-kind.ts).
 registerKindBody('qa-retro.observe', async () => ((await import('./v3/qa-retro-kind.js')) as { createQaRetroBody: BodyFactory }).createQaRetroBody);
+// MEMORY-STEWARD-LOOP (0.4.2 P0) — out-of-turn sleep-time memory consolidation & canary recall verification
+// (graphs/loop-agents/memory-steward · graphs/policies/memory-steward.yaml · src/loop-agent/v3/memory-steward-kind.ts).
+registerKindBody('memory-steward.observe', async () => ((await import('./v3/memory-steward-kind.js')) as { createMemoryStewardBody: BodyFactory }).createMemoryStewardBody);
+// BRD-LOOP-AGENT (대표 12-01 11:3x «BRD 도 루프 에이전트 · 실행에 제약이 없도록») — a coordinator seat as a loop: one situation KPI ⊕ a
+// declared rights table (deny list = L0 card) that the KPI turn and the voice pick from (graphs/loop-agents/brd · graphs/policies/brd.yaml ·
+// src/loop-agent/v3/rights-turn-kind.ts ⊕ kit/agent-rights).
+registerKindBody('rights-turn.observe', async () => ((await import('./v3/rights-turn-kind.js')) as { createRightsTurnBody: BodyFactory }).createRightsTurnBody);

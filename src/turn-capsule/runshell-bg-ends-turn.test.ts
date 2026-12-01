@@ -196,7 +196,7 @@ describe('RUNSHELL-BG-ENDS-TURN ① urgent steer detaches the foreground wait', 
     s.dispose();
   });
 
-  test('another session\'s steer and a preempt before the spawn change nothing', async () => {
+  test('another session\'s steer before and after spawn changes nothing', async () => {
     const clock = virtualClock();
     const s = seat('rs-other');
     const q = new TaskNotificationQueue(mkdtempSync(join(tmpdir(), 'rs-oth-')));
@@ -209,12 +209,31 @@ describe('RUNSHELL-BG-ENDS-TURN ① urgent steer detaches the foreground wait', 
       policy: shellCapsulePolicy(undefined, () => undefined), queue: q, log: () => {},
       now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
     });
-    signalShellPreempt('rs-other'); // approval wait: not launched yet
+    signalShellPreempt('someone-else'); // approval wait: not launched yet
     spawn();
     signalShellPreempt('someone-else');
     await clock.advance(5_000);
     expect(await pending).toEqual({ output: 'OUT-5', exitCode: 0 });
     expect(s.frames).toEqual([]);
+    s.dispose();
+  });
+
+  test('same session steer before spawn aborts the approval and creates no capsule', async () => {
+    const clock = virtualClock();
+    const s = seat('rs-before-spawn');
+    const q = new TaskNotificationQueue(mkdtempSync(join(tmpdir(), 'rs-before-')));
+    let signal: AbortSignal | undefined;
+    const call = { ...fakeCommand(clock, 5_000, 'OUT-5'),
+      start: (s: AbortSignal | undefined) => { signal = s; return new Promise<FakeResult>(() => {}); } };
+    const pending = runShellCapsule(call, {
+      policy: shellCapsulePolicy(undefined, () => undefined), queue: q, log: () => {},
+      now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+    });
+    signalShellPreempt('rs-before-spawn');
+    expect(signal?.aborted).toBe(true);
+    await expect(pending).rejects.toThrow('RunShell deferred before spawn for steer');
+    expect(s.frames).toEqual([]);
+    expect(q.drain()).toEqual([]);
     s.dispose();
   });
 

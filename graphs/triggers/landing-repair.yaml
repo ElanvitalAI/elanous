@@ -1,0 +1,36 @@
+# REPAIR-THROUGHPUT ④ (대표 12-01 10:2x «틱을 올리고 처리 속도를 올릴 방안을 같이»): the repair lane's EVENT entrance. The land graph rewrites
+# {stateRoot}/land-graph/repair-wake.json once per NEW churn refusal PR·head (src/land-graph/land-graph.ts appendLedger · the same head
+# re-recorded never rewrites it); this condition fires the repair run at once instead of waiting for landing-heal's */10 clock. The run
+# puts the woken PR·head first (after roster P0) — same lock (repair-lane.lock), same ledger and the same rules as the clock run, so a
+# woken PR is repaired once (a repaired head leaves the queue · a tick holding the lock → this fire is skipped, the clock takes it).
+graph_id: landing-repair
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 수리 레인 · 이벤트 입구
+  root: 판정국
+  managed_by: trigger-registry
+  description: 착지 거절(churn)이 새로 생기면 그 PR 을 먼저 수리 — landing-heal(*/10)의 repair 노드와 같은 run · 같은 잠금
+  owner: TC # org duty «landing»
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/land-graph/repair-wake.json' }] }
+      cooldown_min: 1
+      max_wait_min: 1440
+      on_max_wait: fire
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/land-graph/repair-lane.json'
+  failure:
+    goal_deadline_min: 70
+    max_attempts: 1
+    backoff_sec: [120]
+entry_node: repair
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: repair, kind: agent, recipe: 'cmd:land-repair-run', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: repair, on: outcome, map: { ok: done, fail: failed, error: failed } }

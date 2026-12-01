@@ -1,7 +1,22 @@
 /** TURN-CAPSULE-EVENTS contract — literal expectations (rule 11: never derived from the product constants). */
 import { describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import * as contract from './contract.js';
 import { canTurnTransition, compareTurnEvents, type TurnEvent, type TurnState } from './contract.js';
+
+const REPO_SRC = resolve(import.meta.dir, '..');
+const FORBIDDEN_SWITCH_RE = /\b(capsuleStageEnabled|capsuleStageOn|capsuleMode|capsuleStages|ELANOUS_TURN_CAPSULE_STAGES)\b/u;
+
+function walkProdTs(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkProdTs(full));
+    else if (entry.isFile() && /\.tsx?$/u.test(entry.name) && !/\.test\.tsx?$/u.test(entry.name)) out.push(full);
+  }
+  return out;
+}
 
 const ev = (id: string, source: TurnEvent['source'], arrivedAt: number): TurnEvent => ({ id, source, dedupeKey: id, arrivedAt, text: id });
 
@@ -20,6 +35,10 @@ describe('TURN-CAPSULE-EVENTS contract', () => {
     for (const name of ['capsuleModeEnabled', 'capsuleStageEnabled', 'flagOffCapsulePolicy', 'CAPSULE_MODE_ENV', 'CAPSULE_STAGES_ENV', 'CAPSULE_STAGES']) {
       expect(name in contract).toBe(false);
     }
+    const hits = walkProdTs(REPO_SRC)
+      .filter((file) => FORBIDDEN_SWITCH_RE.test(readFileSync(file, 'utf8')))
+      .map((file) => relative(REPO_SRC, file));
+    expect(hits).toEqual([]);
   });
   test('v1.1 turn transitions: idle→reserved→running→closing→idle, reserved→idle; nothing else', () => {
     const states: TurnState[] = ['idle', 'reserved', 'running', 'closing'];

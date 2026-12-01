@@ -1,0 +1,51 @@
+schema: 1
+playbook_id: fed-krw-seed
+title: "Fed Policy Shock to USD/KRW & KR Foreign Flow"
+graph_ref: playbook-general
+execution_mode: paper-only
+live_order_allowed: false
+disclaimer: "투자 권유 아님 — 정보 제공 및 모의 검증 목적의 플레이북 출력입니다."
+forbidden_capabilities:
+  - order:submit
+  - order:live
+  - broker:order
+  - trade:execute
+exits:
+  - confirming
+  - diverging
+  - inconclusive
+thresholds:
+  confirming_min_ratio: 0.67
+  diverging_min_ratio: 0.67
+  min_observed_links: 2
+causal_chain:
+  - link_id: fed-to-us2y
+    from: policy:fomc-rate
+    to: macro:us2y
+    expected_direction: up
+    min_delta: 0.25
+    eta_days: 1
+    weight: 1.0
+  - link_id: us2y-to-usdkrw
+    from: macro:us2y
+    to: currency:USDKRW
+    expected_direction: up
+    min_delta: 20.0
+    eta_days: 2
+    weight: 1.2
+  - link_id: usdkrw-to-kr-flow
+    from: currency:USDKRW
+    to: macro:kr-foreign-flow
+    expected_direction: down
+    min_delta: 500.0
+    eta_days: 3
+    weight: 1.0
+outputs:
+  card:
+    format: summary-card-v1
+    include_chain_trace: true
+  paper:
+    mode: paper-only
+    require_hitl: true
+    default_instrument: KRW-HEDGE-PAPER
+    max_notional_krw: 10000000

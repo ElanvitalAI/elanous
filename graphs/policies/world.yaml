@@ -1,0 +1,9 @@
+# ACTOR-DESIRED-STATE-CONTROL — policy of the nexus world desired-state ledger (src/nexus/world/converge.ts):
+# `eln world converge` · `eln world receipt`. Read by name; change a value here, not in TS.
+# A malformed or missing pack is loud (throws), never silently defaulted.
+version: 1
+convergence:
+  # desired → observed must close within this window — the cell's done-when is «5분 안» (20 탭 5분 안 수렴 영수).
+  # An observed older than the window after desired counts «late» in the receipt (not converged) — a policy
+  # knob, so it lives here (YAML-first), not as a TS constant.
+  window_min: 5

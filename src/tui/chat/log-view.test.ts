@@ -47,7 +47,8 @@ test('ordinary user-authored Context prose and similar headings stay visible', (
   const nearMiss = 'Context:\nDashboard mode: browse\n\nQuestion: keep this whole message too';
   const quotedStatus = 'Context:\nDashboard mode: browse\n\nRecent status output:\nmy own notes\n\nQuestion: keep this whole message and mention ✓ resumed local session: abc123';
   for (const content of [ordinary, nearMiss, quotedStatus]) {
-    const lines = logViewLines([{ role: 'user', content, ts: '2026-11-12T00:00:00Z' }], 110).join('\n');
+    // Opened row (PERSON-UTTERANCE-FOLD folds a person's turn past 5 lines; the open row shows all of it).
+    const lines = logViewLines([{ role: 'user', content, ts: '2026-11-12T00:00:00Z' }], 110, new Set([0])).join('\n');
     expect(lines).toContain('❯ Context:');
     expect(lines).toContain('Question: keep this whole message');
   }

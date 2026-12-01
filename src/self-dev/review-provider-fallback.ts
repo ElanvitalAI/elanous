@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { claudeBackend, resolveBackendSpawn } from '../agent-mission/driver.js';
 import { checkClaudeSubscription } from '../agent-mission/claude-subscription.js';
 import { getAcpBackend, type AcpBackendSpec } from '../acp/backend-registry.js';
+import { resolveAcpBinPath, type AcpBinResolution } from '../acp/client.js';
 import type { SubscriptionReviewerSpec } from '../user-config/types.js';
 import { debug } from '../debug/log.js';
 
@@ -78,11 +79,17 @@ export function parseTeamclaudeStatusJson(stdout: string): TeamclaudeSubscriptio
   return { subscribed: true, usedPercent: Math.max(...(all as number[])), reason: 'max-active-account' };
 }
 
+export type AcpBinBlockedKind = 'binary-missing' | 'binary-not-executable';
+
 export interface SubscriptionReviewerDeps {
   /** Returns measured Claude subscription usage; unknown usage fails closed. */
   usedPercent?: () => number | undefined;
   checkSubscription?: (env: Record<string, string>) => boolean;
   runStatus?: (command: string, args: string[], env: Record<string, string>) => { status: number | null; stdout?: string | Buffer | null };
+  /** ACP-BIN-RESOLVE: injectable binary resolver (defaults to `resolveAcpBinPath`). */
+  resolveBin?: (spec: AcpBackendSpec, env: Readonly<Record<string, string | undefined>>) => AcpBinResolution;
+  /** Working directory for `node_modules/.bin` lookup. */
+  cwd?: string;
 }
 
 /**
@@ -143,14 +150,28 @@ export function resolveTeamclaudeReviewRoute(
   }
 }
 
-/** Guard the ACP review before spawning. An unmeasured quota never authorizes subscription use. */
+/** Guard the ACP review before spawning. An unmeasured quota or missing/non-executable binary fails closed as blocked. */
 export function subscriptionReviewerAvailability(
   spec: SubscriptionReviewerSpec,
   cap: number,
   env: NodeJS.ProcessEnv = process.env,
   deps: SubscriptionReviewerDeps = {},
-): { spawn?: ReturnType<typeof subscriptionReviewerSpawn>; reason?: string } {
+): {
+  spawn?: ReturnType<typeof subscriptionReviewerSpawn> & { resolvedCommand?: string; binResolution?: AcpBinResolution };
+  blocked?: AcpBinBlockedKind;
+  reason?: string;
+} {
   const spawn = subscriptionReviewerSpawn(spec, env);
+  const bin = deps.resolveBin
+    ? deps.resolveBin(spawn.backendSpec, spawn.env)
+    : resolveAcpBinPath(spawn.backendSpec, { env: spawn.env, cwd: deps.cwd });
+  if (!bin.ok) {
+    const blocked: AcpBinBlockedKind = bin.status === 'binary-not-executable' || bin.status === 'configured-not-executable'
+      ? 'binary-not-executable'
+      : 'binary-missing';
+    debug.log('self-dev.reviewer', 'acp-bin-blocked', { backend: spawn.backendSpec.id, blocked, status: bin.status });
+    return { blocked, reason: `blocked(${blocked}): ${bin.detail ?? spawn.command}` };
+  }
   const executor = spec.executor ?? 'cct';
   const runStatus = deps.runStatus ?? ((command: string, args: string[], cleanEnv: Record<string, string>) =>
     spawnSync(command, args, { env: { ...cleanEnv, NODE_ENV: process.env.NODE_ENV }, encoding: 'utf8', timeout: 5_000 }));
@@ -195,18 +216,18 @@ export function subscriptionReviewerAvailability(
     const used = usedPercent();
     if (!Number.isFinite(cap) || cap < 0 || cap > 100 || used === undefined
       || !Number.isFinite(used) || used < 0 || used >= cap) return { reason: `Claude subscription usage unavailable or at harness cap (${cap}%)` };
-    if (executor === 'cc') return { spawn };
+    if (executor === 'cc') return { spawn: { ...spawn, resolvedCommand: bin.path, binResolution: bin } };
     const proxy = runStatus('teamclaude', ['env', '--no-mitm'], spawn.env);
     const baseUrl = proxy.status === 0 ? parseTeamclaudeBaseUrl(String(proxy.stdout ?? '')) : undefined;
     debug.log('self-dev.reviewer', 'proxy-base-url', { found: baseUrl !== undefined, exit: proxy.status });
     if (!baseUrl) return { reason: 'cct proxy base URL unavailable' };
-    return { spawn: subscriptionReviewerSpawn(spec, env, baseUrl) };
+    return { spawn: { ...subscriptionReviewerSpawn(spec, env, baseUrl), resolvedCommand: bin.path, binResolution: bin } };
   } catch {
     return { reason: `${executor} subscription check failed` };
   }
 }
 
-/** Keep a single notice attached to the actual default review result. */
+/** Keep a single notice attached to the actual default review result; never treat an unreviewed empty fallback as success. */
 export async function runSubscriptionReviewer(
   spec: SubscriptionReviewerSpec | undefined,
   cap: number,
@@ -218,6 +239,7 @@ export async function runSubscriptionReviewer(
 ): Promise<string> {
   if (!spec) return defaultReview(prompt);
   const availability = subscriptionReviewerAvailability(spec, cap, env, deps);
+  let acpFailureReason: string | undefined;
   if (availability.spawn) {
     try {
       const text = await acpReview(prompt, availability.spawn);
@@ -227,16 +249,28 @@ export async function runSubscriptionReviewer(
       // ACP failure is not a completed review; the worst case stays the default reviewer.
       // Only a reason code: the raw message may carry account or proxy details.
       const message = e instanceof Error ? e.message : String(e);
-      debug.log('self-dev.reviewer', 'acp-review-failed', {
-        reason: /handshake timeout/i.test(message) ? 'acp-handshake-timeout' : 'acp-error' });
+      const classified = classifyReviewProviderFailure(message);
+      if (classified === 'binary-missing' || classified === 'binary-not-executable') {
+        acpFailureReason = `blocked(${classified}): ACP binary unavailable`;
+        debug.log('self-dev.reviewer', 'acp-review-failed', { reason: classified });
+      } else {
+        debug.log('self-dev.reviewer', 'acp-review-failed', {
+          reason: /handshake timeout/i.test(message) ? 'acp-handshake-timeout' : 'acp-error' });
+      }
     }
   }
-  const reason = availability.reason ?? 'ACP review failed';
-  return `${await defaultReview(prompt)}\n[reviewer fallback: ${reason}; default reviewer used]`;
+  const reason = availability.reason ?? acpFailureReason ?? 'ACP review failed';
+  const fallbackText = await defaultReview(prompt);
+  if (!fallbackText.trim()) {
+    throw new Error(`review blocked (${reason}): fallback reviewer returned empty review`);
+  }
+  return `${fallbackText}\n[reviewer fallback: ${reason}; default reviewer used]`;
 }
 
 export type ReviewFailureReason =
   | 'credentials-unavailable'
+  | 'binary-missing'
+  | 'binary-not-executable'
   | 'overloaded'
   | 'rate-limited'
   | 'server-error'
@@ -245,11 +279,20 @@ export type ReviewFailureReason =
   | 'unknown-model-provider'
   | 'other';
 
-export type ReviewFallbackReason = Extract<ReviewFailureReason, 'credentials-unavailable' | 'overloaded' | 'rate-limited' | 'server-error' | 'timeout'>;
+export type ReviewFallbackReason = Extract<ReviewFailureReason, 'credentials-unavailable' | 'binary-missing' | 'binary-not-executable' | 'overloaded' | 'rate-limited' | 'server-error' | 'timeout'>;
 
 /** 실패 사유는 집계 가능한 유한 값으로 남긴다. */
 export function classifyReviewProviderFailure(message: string): ReviewFailureReason {
   const m = message.toLowerCase();
+  // ACP-BIN-RESOLVE: distinguish missing binary vs non-executable binary as explicit blocked reasons.
+  if (m.includes('binary-not-executable')
+    || m.includes('configured-not-executable')
+    || /\beacces\b/.test(m)
+    || /(?:acp|binary|command).{0,40}not\s+executable/.test(m)
+    || /spawn.{0,40}permission\s+denied/.test(m)) return 'binary-not-executable';
+  if (m.includes('binary-missing')
+    || m.includes('configured-missing')
+    || (/\benoent\b/.test(m) && /(?:acp|spawn|claude-agent-acp|binary)/.test(m))) return 'binary-missing';
   // Credential absence is provider-local: move to the next configured provider, then let the caller
   // preserve its current artifact if every configured provider is keyless.
   if ((m.includes('unavailable') && /(api[\s_-]*key|credentials?)/.test(m))
@@ -266,7 +309,13 @@ export function classifyReviewProviderFailure(message: string): ReviewFailureRea
 }
 
 function isReviewFallbackReason(reason: ReviewFailureReason): reason is ReviewFallbackReason {
-  return reason === 'credentials-unavailable' || reason === 'overloaded' || reason === 'rate-limited' || reason === 'server-error' || reason === 'timeout';
+  return reason === 'credentials-unavailable'
+    || reason === 'binary-missing'
+    || reason === 'binary-not-executable'
+    || reason === 'overloaded'
+    || reason === 'rate-limited'
+    || reason === 'server-error'
+    || reason === 'timeout';
 }
 
 export interface ReviewProviderAttempt {
@@ -282,7 +331,7 @@ export interface ReviewProviderCandidateSkip {
   readonly label: string;
   readonly model: string;
   readonly provider?: string;
-  readonly why: 'model-unknown' | 'provider-mismatch' | 'provider-unresolved' | 'provider-not-allowed' | 'no-credential' | 'availability-check-failed' | 'quota-threshold' | 'quota-unmeasured';
+  readonly why: 'model-unknown' | 'provider-mismatch' | 'provider-unresolved' | 'provider-not-allowed' | 'no-credential' | 'availability-check-failed' | 'quota-threshold' | 'quota-unmeasured' | 'binary-missing' | 'binary-not-executable';
 }
 
 export interface ReviewProviderAttemptPlan {

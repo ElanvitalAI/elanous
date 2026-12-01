@@ -20,6 +20,7 @@ import { debug } from '../../debug/log.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import type { FeedbackEnvelope } from '../../feedback/envelope.js';
 import { handleMcpRequest } from '../../mcp/server.js';
+import type { McpServerTriggerContext } from '../../mcp/mcp-trigger.js';
 import { canonicalSeatId } from '../../msg/msg-store.js';
 import { listNativeToolsForHost, type NativeToolCatalogEntry } from '../../native-tool-catalog.js';
 import { getToolRuntime, listToolRuntimes } from '../../tool-runtime/registry.js';
@@ -49,6 +50,8 @@ interface McpHttpRequestContext {
   automaticProgressDetection?: boolean;
   /** Test-only catalog injection; production reads the MCP host catalog. */
   mcpToolCatalog?: readonly NativeToolCatalogEntry[];
+  /** Inbound MCP graph trigger config; PAT identity is bound from the authenticated gateway/bearer transport. */
+  mcpTrigger?: Omit<McpServerTriggerContext, 'patName' | 'patToken'>;
 }
 
 type McpHttpAccessDecision =
@@ -302,8 +305,23 @@ export async function handleMcpHttpPost(
 
   const progress = isProgressStreamOptIn(req, rpc, context);
   const authenticatedSeat = boundMcpSeat(req, access.scope);
+  const bearer = extractBearerCredential(req.headers.get('authorization'));
+  const gatewayPatHeader = bearer && req.headers.get('x-forwarded-for') === 'mcp-gateway'
+    ? req.headers.get('x-elanous-mcp-pat')?.trim()
+    : undefined;
+  const gatewayPatName = gatewayPatHeader && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(gatewayPatHeader)
+    ? gatewayPatHeader
+    : undefined;
+  const mcpTrigger: McpServerTriggerContext | undefined = context.mcpTrigger
+    ? {
+        ...context.mcpTrigger,
+        ...(gatewayPatName ? { patName: gatewayPatName } : {}),
+        ...(!gatewayPatName && bearer && context.mcpTrigger.patRoot ? { patToken: bearer } : {}),
+      }
+    : undefined;
   const mcpContext = { surface: 'mcp' as const, origin: 'mcp-http' as const, tokenScope: access.scope,
-    ...(authenticatedSeat ? { authenticatedSeat } : {}) };
+    ...(authenticatedSeat ? { authenticatedSeat } : {}),
+    ...(mcpTrigger ? { mcpTrigger } : {}) };
   if (!isNotification && progress.stream) {
     logMcpResponseMode('sse', progress);
     return sseProgressResponse(async (send) => {

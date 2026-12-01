@@ -120,7 +120,7 @@ export interface ShellRequest {
   maxOutputBytes?: number;    // default 262_144 (256 KiB)
   /** If a foreground (inline/modal) command runs longer than this,
    *  the runner auto-flips it to 'bg' and returns a
-   *  { backgroundTaskId } result. Default 15_000 (claude-code). Set
+   *  { backgroundTaskId } result. Default = the shell budget (graphs/policies/background-budget.yaml). Set
    *  null / Infinity to disable. */
   backgroundAfterMs?: number | null;
 
@@ -332,7 +332,7 @@ export interface ShellPostureEvent {
 export type ShellPostureSubscriber = (event: ShellPostureEvent) => void;
 
 export interface ShellRegistry {
-  register(handle: ShellHandle): void;
+  register(handle: ShellHandle, opts?: { capsuleOwnsBackground?: boolean }): void;
   unregister(id: string): void;
   get(id: string): ShellHandle | null;
   list(filter?: ShellListFilter): ShellHandle[];
@@ -412,7 +412,8 @@ export const DEFAULT_TIMEOUTS: Record<Exclude<ShellMode, 'auto'>, number> = {
 
 export const DEFAULT_MAX_OUTPUT_BYTES = 262_144;       // 256 KiB head+tail
 export const DEFAULT_QUIET_IDLE_MS = 1500;
-export const DEFAULT_BACKGROUND_AFTER_MS = 15_000;     // claude-code ASSISTANT_BLOCKING_BUDGET_MS
+// The shell registry and the capsule use the same default foreground budget.
+export { SHELL_SYNC_CAP_MS as DEFAULT_BACKGROUND_AFTER_MS } from '../turn-capsule/contract.js';
 
 /** Chord bytes that an 'output-only' VW pane MUST still forward.
  *  §7#6: "특별 조합 키 인터럽트만 허용". Anything else is swallowed. */

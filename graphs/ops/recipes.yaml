@@ -7,7 +7,7 @@ deploy-pages-dry:
 publish-approval:
   approval: "공개 발행을 승인하시겠습니까?"
 secret-exposure-scan:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/secret-exposure-scan.ts"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/guard/secret-exposure-scan.ts"'
   timeout_ms: 120000
 guardian-shadow:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" guardian tick'
@@ -46,3 +46,11 @@ resource-heartbeat-collect:
 res-patrol:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" res patrol --json'
   timeout_ms: 240000 # Five-minute cadence; cloud inventory and the 30-minute credential read are the slow parts.
+# OPS-SCRIPTS-TO-GRAPHS — the ONE generic step node of every ops graph (graphs/ops/{rail,direct-land,codex-mirror}.yaml): the node's
+# input is the step (run · builtin) · src/kit/ops-work/step.ts enforces its own per-step timeout_ms; this is the outer bound.
+ops-step:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/step.ts"'
+  timeout_ms: 1900000 # longest step = rail install 30 min (rail-now.sh multi-host ssh 800 s per host, in parallel) + margin
+ops-script-census:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/census.ts"'
+  timeout_ms: 120000 # crontab -l · plutil per LaunchAgent · one ps · ≤ max_per_tick incident raises

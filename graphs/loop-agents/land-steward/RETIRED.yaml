@@ -1,0 +1,16 @@
+# 착지 집사 (land-steward) — 흡수 기록 (TRAIN-MANAGER-ABSORBS-LAND-STEWARD · 대표 12-01 05:2x «조직개편 마무리»).
+# 감독자 은퇴 금지(대표 11-27): 은퇴가 아니라 기차 매니저 안으로 흡수. 이 폴더에는 agent.yaml 이 없다 → 에이전트 목록에 나오지 않는다.
+# 남는 것 = 착지 몸이 읽는 정책 팩(policies.yaml · gate-tier.yaml · cell-auto.yaml) — 경로는 그대로(착지 몸 · 시뮬 · 판정이 읽는다).
+absorbed:
+  at: 2026-12-01
+  into: train-manager                                        # R&R 착지 A = TRAIN-MANAGER (graphs/policies/liaison-map.yaml rnr)
+  card: graphs/loop-agents/train-manager/land-graph/agent.yaml   # 착지 몸(land-graph.tick ⊕ kpi-voice)의 숫자·문구 · 정체성은 TRAIN-MANAGER
+  why: "eln OP 11-30 21시 회고 «다음 정비» 2 — 착지 집사의 기능·메모리·미완 실행을 기차 매니저에 인계 · 중복 틱 0"
+  moved:
+    body: "land-graph.tick ⊕ kpi-voice — 트리거 graphs/triggers/land-graph.yaml (주인 loop:train-manager@1) · 문 eln land steward tick (별칭)"
+    kpis: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next]   # train-manager agent.yaml supervises: land-graph
+    channel: loop:train-manager
+    address: { old: LAND-STEWARD, forward: TRAIN-MANAGER }  # src/kit/mail-door/addresses.yaml · src/loop-agent/seats.ts
+    memory: "<stateRoot>/loop-agents/land-steward/ 그대로 (상태 집 연속성 · 목표 파일 · KPI 롤업 · 판 감사)"
+    tick_age: "rail-canary land-tick-age = 착지 그래프 실발사 시각 <stateRoot>/land-graph/fired.json (LAND-STEWARD-TICK-RECORD)"
+  operator: "착지 뒤 eln OP 가 ~/.elanous/federation.yaml loops 에서 land-steward 를 내리고 federation up"

@@ -1,0 +1,14 @@
+# MEMBER-BYOK-KEYS (내부 문서 `ENTERPRISE-SPACE` D8 · §3j · §7)
+# Operational bounds for member-owned AI service keys (BYOK) and server AI proxy.
+version: 1
+# Upstream verification & AI proxy HTTP timeout (ms) — matches higgsfield-backend.ts.
+proxyTimeoutMs: 30000
+# Maximum JSON body bytes accepted on BYOK register and AI proxy HTTP routes.
+maxJsonBodyBytes: 1048576
+# Maximum characters accepted for a single provider API key or key identifier.
+maxSecretChars: 4096
+# Maximum characters accepted for a member's human-readable key label.
+maxLabelChars: 64
+# Default and ceiling page size for member BYOK audit queries.
+defaultAuditRows: 50
+maxAuditRows: 200

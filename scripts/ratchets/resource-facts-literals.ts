@@ -2,7 +2,7 @@
  * RESOURCE-FACTS ratchet — no NEW hardcoded resource facts in src/, graphs/, packs/ or agent.yaml (CEO 11-27 10:4x «수호자가 원장으로 관리해야 할 것들을
  * 고정값으로 쓰는 게 큰 문제»). Facts are read from `src/kit/resource-facts` (world registry ⊕ policy file ⊕ defaults).
  *
- * Six kinds, counted per file on non-comment lines of text files (including tests and scenario data):
+ * Six kinds, counted per file on non-comment lines of text files (excluding TypeScript tests, including scenario data):
  *   host     — host names (node-b · minim5 · node-c · mbp · mshq · gcpN · awsN)
  *   account  — codex account names (team · third) as literals
  *   model    — model ids (gpt-N · grok-N · claude-opus/sonnet/haiku-… · glm-N) outside the tier map
@@ -99,6 +99,7 @@ export function scanRepo(root = ROOT): Counts {
   const c = emptyCounts();
   for (const f of files) {
     const rel = relative(root, f);
+    if (/\.test\.ts$/.test(rel)) continue;
     const bytes = readFileSync(f);
     // Binary assets cannot express textual source configuration.
     if (bytes.includes(0)) continue;

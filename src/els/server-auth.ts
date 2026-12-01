@@ -404,7 +404,12 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
   // A server-minted OP pane may attempt registration only with a runtime claim;
   // registerSeatRuntime independently verifies the actual OS ancestry and publishes its token.
   if (request.op === 'seat-set') {
-    return ownerRoles.has(role) || (role.kind === 'op' && request.seat === 'OP' && request.runtime != null)
+    // TRUST-RELAX (대표 11-23 ⊕ 12-01 11:2x «els 컨트롤도 못하는 OP 가 말이 안 된다» · live 11:07 els-pane:pa13aa4fc seat-set denied ×3):
+    // registering the OP seat is not destructive — the server-minted OP pane (with or without a runtime claim) and the same-uid
+    // local operator (outsider: the socket is 0600, same uid only) may do it. A runtime claim is still verified by
+    // registerSeatRuntime; a hand or another seat's peer stays refused. Only `OP` is a registrable seat (PaneRegistry.registerSeat).
+    // ELS-CLAUDE-OP-MASTER (대표 12-01 13:0x): the peer the server verified as OP (eln OP's runtime · the Claude OP session) too.
+    return ownerRoles.has(role) || (request.seat === 'OP' && (role.kind === 'op' || role.kind === 'outsider' || (role.kind === 'peer' && role.seat === 'OP')))
       ? { allow: true }
       : { allow: false, reason: `els: seat-set denied — only the server owner may register the OP seat (${role.kind === 'hand' ? `hand seat ${role.seat}` : role.kind === 'peer' ? `peer seat ${role.seat}` : role.kind === 'op' ? `OP pane ${role.pane}` : role.note})` };
   }

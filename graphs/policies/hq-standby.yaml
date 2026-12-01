@@ -1,0 +1,62 @@
+# HQ-STANDBY-MSB1 — warm standby & tier-2 emergency cloud HQ failover policy.
+# Reader: src/hq/standby-policy.ts (one reader). Change policy values here, not in TS.
+# Concrete host names live in federation.yaml (hq.authorityLocation · hq.address · hq.standby · hosts), never here.
+version: 1
+
+# Guardian heartbeat silence threshold before declaring primary HQ unreachable (seconds).
+silence_threshold_sec: 300
+
+# Target continuous replication interval (RPO) and failover completion window (RTO), in seconds.
+rpo_target_sec: 600
+rto_target_sec: 300
+
+# Promotion authorization gate: default requires explicit approval card from OP or CROWN.
+# Flip enabled: true here to allow policy-authorized automatic tier-1 promotion on silence.
+auto_promote:
+  enabled: false
+  require_approval_from:
+    - OP
+    - CROWN
+  approval_ttl_sec: 1800
+  tier2_auto_promote: false
+
+# Canonical HQ state replicated continuously to the warm standby host.
+replication:
+  artifacts:
+    - msg/messages.db
+    - release/features.sqlite
+    - release/checklist
+    - land/ledger
+    - stage/ledger
+    - nexus/ledger
+    - memory/knowledge.db
+    - seat-state
+    - federation.yaml
+  # Secrets mirror host-to-host through the keykeeper only — never in cloud survival copies.
+  secrets_mirror_mode: keykeeper-host-to-host
+  same_build_required: true
+  standby_services:
+    - els
+    - nexus
+
+# Tiered failover targets: tier-1 warm standby first, tier-2 emergency cloud VM via golden image.
+tiers:
+  tier1_warm_standby:
+    kind: warm-standby
+    verify_before_promote: true
+  tier2_cloud_vm:
+    kind: cloud-vm
+    require_golden_image_pin: true
+    same_procedure: true
+
+# Failback policy when the original primary host returns healthy.
+failback:
+  reverse_replicate_before_cutover: true
+  fence_demoted_host: true
+  verify_zero_loss: true
+
+# Remote hand reconnection policy: HQ address is always resolved from federation.yaml.
+remote_hands:
+  hq_address_source: federation.yaml
+  auto_reconnect: true
+  reconnect_backoff_sec: 5

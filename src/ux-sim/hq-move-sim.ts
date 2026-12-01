@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hqFenceDecision, hqLease } from '../hq/hq.js';
 import { hqMovePlan } from '../hq/move-plan.js';
-import { promoteHq, type PromoteRunner } from '../hq/promote.js';
+import { checkPromotionMirror, promoteHq, type PromoteRunner } from '../hq/promote.js';
 import { reallocatePoolsThroughRunner, transferHq } from '../hq/transfer.js';
 import { fileLeaseStore, parseLease, serializeLease, type LeaseStore } from '../hq/lease.js';
 import { activeResourcePools, declareResourcePool, readResourceLedger, reassignResourcePools } from '../resource-ledger/resource-ledger.js';
@@ -54,41 +55,22 @@ function sourcePools(): MachinePoolDeclaration[] {
   })) });
 }
 
-interface TierFixture { generation: string; manifestSha256: string; entries: number }
-interface StandbyFixture {
+const wallSeconds = () => Number(spawnSync('date', ['+%s'], { encoding: 'utf8' }).stdout.trim());
+
+interface MirrorFixture {
   targetHome: string;
   sourceResourceLedger: string;
-  tiers: TierFixture[];
+  mirror: string;
   sourceState: { ledger: string[]; worktree: string[]; mail: string[] };
-  partialCopyFile: string;
 }
 
-function writeTier(root: string, tier: 'core' | 'big', files: Record<string, string | Buffer>, createdAt: string): TierFixture {
-  const generation = GENERATION;
-  const directory = join(root, tier, generation);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const entries = Object.entries(files).map(([path, content]) => {
-    const absolute = join(directory, path);
-    mkdirSync(join(absolute, '..'), { recursive: true, mode: 0o700 });
-    writeFileSync(absolute, content, { mode: 0o600 });
-    const data = typeof content === 'string' ? Buffer.from(content) : content;
-    const sha256 = createHash('sha256').update(data).digest('hex');
-    return { path, bytes: data.byteLength, sha256, kind: 'file' };
-  });
-  const manifest = { generation, tier, createdAt, source: 'simulated-standby-volume', host: SOURCE_ALIAS, entries };
-  const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
-  writeFileSync(join(directory, 'MANIFEST.json'), manifestText, { mode: 0o600 });
-  writeFileSync(join(directory, 'SHA256SUMS'), `${entries.map((entry) => `${entry.sha256}  ${entry.path}`).join('\n')}\n`, { mode: 0o600 });
-  symlinkSync(generation, join(root, tier, 'latest'));
-  return { generation, manifestSha256: createHash('sha256').update(manifestText).digest('hex'), entries: entries.length };
-}
-
-function createStandbyFixture(root: string, clock: SimClock): StandbyFixture {
+/** node-b's ~/.elanous-hqstate-mirror as hq-survival-backup.sh apply_mirror leaves it: real SQLite, a stamp, a federation.yaml. */
+function createMirrorFixture(root: string, clock: SimClock): MirrorFixture {
   const targetHome = join(root, 'hosts', TARGET_ALIAS);
-  const standby = join(targetHome, '.elanous-standby');
+  const mirror = join(targetHome, '.elanous-hqstate-mirror');
   const sourceResourceLedger = join(root, 'source', 'resource-ledger', 'events.jsonl');
   mkdirSync(join(targetHome, '.elanous-hqcfg'), { recursive: true, mode: 0o700 });
-  mkdirSync(standby, { recursive: true, mode: 0o700 });
+  mkdirSync(mirror, { recursive: true, mode: 0o700 });
   writeFileSync(join(targetHome, '.elanous-hqcfg', 'config.json'), `${JSON.stringify({ hq: { hostName: TARGET } })}\n`, { mode: 0o600 });
   for (const pool of sourcePools()) declareResourcePool(pool, new Date(clock.now()), sourceResourceLedger);
 
@@ -97,19 +79,28 @@ function createStandbyFixture(root: string, clock: SimClock): StandbyFixture {
   const msgStore = openMsgStore(sourceMail);
   msgStore.post({ from: 'OPT', to: 'OP', kind: 'report', body: 'pending-op-reply' });
   msgStore.close();
-  const worktreePath = 'worktrees/OPT-SIM-HQ-MOVE/HEAD';
+  const features = new Database(join(root, 'source', 'features.sqlite'));
+  features.run('create table features (id text primary key)');
+  features.run("insert into features values ('SIM-HQ-MOVE')");
+  features.close();
   const files: Record<string, string | Buffer> = {
-    'release/features.sqlite': 'simulated-release-features',
+    'release/features.sqlite': readFileSync(join(root, 'source', 'features.sqlite')),
     'config.json': `${JSON.stringify({ tools: { selfImplement: { worktreeRoot: join(targetHome, '.elanous-hqstate', 'worktrees') } } })}\n`,
-    [worktreePath]: 'branch:opt/sim-hq-move\n',
+    'worktrees/OPT-SIM-HQ-MOVE/HEAD': 'branch:opt/sim-hq-move\n',
     'msg/messages.db': readFileSync(sourceMail),
     'resource-ledger/events.jsonl': readFileSync(sourceResourceLedger, 'utf8'),
+    'federation.yaml': 'version: 1\n',
+    // The runbook's Python reads the host wall clock, not the simulated one.
+    '.mirror-applied': `${wallSeconds()} ${GENERATION}\n`,
   };
-  const createdAt = new Date(clock.now()).toISOString();
-  const core = writeTier(standby, 'core', files, createdAt);
-  const big = writeTier(standby, 'big', { 'knowledge.db': 'simulated-knowledge' }, createdAt);
-  return { targetHome, sourceResourceLedger, tiers: [core, big], sourceState,
-    partialCopyFile: join(standby, 'core', GENERATION, 'worktrees', 'OPT-SIM-HQ-MOVE', 'HEAD') };
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(mirror, path, '..'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(mirror, path), content, { mode: 0o600 });
+  }
+  // The freshness check lints federation.yaml through the installed CLI; the isolated host carries a passing stand-in.
+  mkdirSync(join(targetHome, 'bin'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(targetHome, 'bin', 'elanous'), '#!/bin/sh\ncase "$*" in "federation lint --file "*) exit 0;; esac\nexit 9\n', { mode: 0o700 });
+  return { targetHome, sourceResourceLedger, mirror, sourceState };
 }
 
 function pythonBody(command: string): string | null {
@@ -129,8 +120,12 @@ function pythonEnv(command: string): Record<string, string> {
   return env;
 }
 
-function promotionRunner(store: LeaseStore, fault: HqMoveFault, fixture: StandbyFixture, copied: { ok: boolean }, runtime: HqMoveRuntime): PromoteRunner {
-  const tier = (name: 'core' | 'big') => fixture.tiers.find((entry, index) => (index === 0 ? 'core' : 'big') === name)!;
+function promotionRunner(store: LeaseStore, fault: HqMoveFault, fixture: MirrorFixture, copied: { ok: boolean }, runtime: HqMoveRuntime): PromoteRunner {
+  const python = (script: string) => {
+    const body = pythonBody(script);
+    if (!body) return { status: 2, stdout: '', stderr: 'promotion Python body missing' };
+    return runtime.runPython(body, fixture.targetHome, { ...pythonEnv(script), PATH: `${join(fixture.targetHome, 'bin')}:${process.env.PATH ?? '/usr/bin:/bin'}` });
+  };
   return {
     lease: () => {
       const now = store.read().now;
@@ -145,21 +140,13 @@ function promotionRunner(store: LeaseStore, fault: HqMoveFault, fixture: Standby
       if (script.includes('index.html present')) return { status: 0, stdout: 'index.html present', stderr: '' };
       if (script.includes('codex mcp list')) return { status: 0, stdout: 'MCP entries=3', stderr: '' };
       if (script.includes('hq promote --help')) return { status: 0, stdout: `host=${TARGET}`, stderr: '' };
-      if (script.includes('verifyStandby')) {
-        const checks = ['core', 'big'].map((name) => {
-          const artifact = tier(name as 'core' | 'big');
-          return { tier: name, generation: artifact.generation, manifestSha256: artifact.manifestSha256,
-            checked: artifact.entries, entries: artifact.entries };
-        });
-        return { status: 0, stdout: JSON.stringify({ ok: true, tiers: checks }), stderr: '' };
-      }
-      if (script.includes('shutil.copy2')) {
-        if (fault === 'partial-copy') writeFileSync(fixture.partialCopyFile, '{injected post-verification source change}\n', { mode: 0o600 });
-        const body = pythonBody(script);
-        if (!body) return { status: 2, stdout: '', stderr: 'promotion copy Python body missing' };
-        const result = runtime.runPython(body, fixture.targetHome, pythonEnv(script));
+      if (script.includes('HQ_PROMOTE_MAX_AGE_SECONDS=')) return python(script);
+      if (script.includes('HQ_PROMOTE_MIRROR_TAG=')) {
+        // A mirror replaced mid-promotion (apply_mirror always rewrites the stamp) must be refused.
+        if (fault === 'partial-copy') writeFileSync(join(fixture.mirror, '.mirror-applied'), `${wallSeconds()} sim-replaced\n`, { mode: 0o600 });
+        const result = python(script);
         copied.ok = result.status === 0 && /promotion files=\d+ bytes=\d+B/.test(result.stdout);
-        return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+        return result;
       }
       if (script.includes("config['hq'] = hq")) {
         const body = pythonBody(script);
@@ -200,7 +187,7 @@ export function runHqMoveSimulation(root: string, fault: HqMoveFault = 'none', r
   }
   const sourceDeps = leaseDeps(store, root, SOURCE, runtime.clock);
   const targetDeps = leaseDeps(store, root, TARGET, runtime.clock);
-  const fixture = createStandbyFixture(root, runtime.clock);
+  const fixture = createMirrorFixture(root, runtime.clock);
   const targetResourceLedger = join(fixture.targetHome, '.elanous-hqstate', 'resource-ledger', 'events.jsonl');
   const cron = '*/10 * * * * elanous hq heartbeat\n* * * * * elanous hq fence --role cron -- echo ok\n';
   const plan = hqMovePlan('node-b', {
@@ -246,7 +233,8 @@ export function runHqMoveSimulation(root: string, fault: HqMoveFault = 'none', r
     return { status: 2, stdout: '', stderr: `unexpected simulated SSH command: ${command.slice(0, 80)}` };
   };
   const transfer = transferHq('promote', true, {
-    store, run, confirm: () => true,
+    store, run, confirm: () => true, home: SOURCE_ALIAS,
+    mirrorCheck: (host) => checkPromotionMirror(host, promotionRunner(store, fault, fixture, { ok: false }, runtime)),
     promote: (host) => promoteHq(host, true, promotionRunner(store, fault, fixture, copied, runtime)),
     reallocatePools: (from, to) => fault === 'stale-pool' ? null : reallocatePoolsThroughRunner(from, to, (host, command) => {
       const match = command.match(/--from-host '([^']+)' --to-host '([^']+)'/);

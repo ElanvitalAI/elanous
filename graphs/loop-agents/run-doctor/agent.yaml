@@ -15,15 +15,20 @@ manifest:
     facts: []
   provides:
     agent: run-doctor
-    kpis: [re_success_ratio]
+    kpis: [re_success_ratio, hand_stall_p50_min, stalled_hands_over_10m]
     nodes: [run-doctor.observe]   # tier ② — src/loop-agent/bodies/run-doctor.ts (+ its tests · sim world supervisors)
 identity:
   id: run-doctor
   address: RUN-DOCTOR
   rank: supervisor
   soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+# RUN-DOCTOR-HAND-STALL-OWNER: the hand-stall table (deny: approve-destructive · type-into-approval) on top of the profile.
+rights: { profile: coordinator, also: [graphs/policies/hand-stall.yaml#rights] }
 supervisor:
-  duty: landing
+  duty: escalation-parent   # FEDERATION-YAML-1201 (대표 12-01 18:5x «런닥터 상으로»): L0 = OP — landing resolves to TRAIN-MANAGER (a sibling loop)
 # v2 card fields that live only here — graphs/loop-agents/run-doctor/goal.yaml is GENERATED from this file (eln loop agent gen run-doctor)
 card:
   name: 런 닥터
@@ -33,21 +38,30 @@ card:
     - 기반 RED 는 작성자 탓이 아니다 — 다른 호스트로 바로 한 번(L5).
     - main 도 실패하는 시험은 착지를 막지 않는다 — 이름 대조만(OPS-RULES 11-27 ④).
     - 수리는 head 당 한 번 — 두 번째는 사람·구조의 몫.
-  subject: RED pregate(RES evidence/PREGATE-RED) · 실패한 TA/그래프 런(run-ledger stop·run-status failed) · tsc 시간초과
+  subject: RED pregate(RES evidence/PREGATE-RED) · 실패한 TA/그래프 런(run-ledger stop·run-status failed) · tsc 시간초과 · 멈춘 손(kit/hand-stall)
   actions:
     - diagnose
     - retry-other-host
+    - overlap-notice
     - retry-loop
     - card-loop-owner
+    # RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 17:xx «손이 멈춰 있는 것은 누가 확인? 런닥터 · 의무 추가») — graphs/policies/hand-stall.yaml
+    - safe-approve
+    - retarget-hand
+    - deadline-card
+    - escalate-stall
   wake_events:
     - RED pregate 생김(PREGATE-RED 새 폴더)
     - 런 실패(run-ledger stop·run-status failed)
     - changed-tsc exit 124
+    - 멈춘 손(승인 창 · 외부 결정 · 판정/착지/pregate 대기 · 무출력) — max_wait 로 5분마다 본다
   voice_role: coordinator
   fallback_seat: TC
 goal: "실패→재성공 비율을 0.5 이상으로 — 진단 카드 ⊕ 기반 실패 자동 재실행 1회"
 policies:   # tier ① — the only numbers (the body reads them through pv() · change behaviour here, not in code)
   re_success_ratio_min: 0.5
+  hand_stall_p50_min_max: 10
+  stalled_hands_over_10m_max: 0
   max_per_tick: 4
   cooldown_min: 30
   escalate_after_min: 120
@@ -75,6 +89,8 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   cost_act: 0
 kpis:
   - { name: re_success_ratio, at_least: $policies.re_success_ratio_min, unit: "비율" }
+  - { name: hand_stall_p50_min, at_most: $policies.hand_stall_p50_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: p50Min } }
+  - { name: stalled_hands_over_10m, at_most: $policies.stalled_hands_over_10m_max, unit: "손", from: { file: hand-stall-kpi.json, path: over10 } }
 done_when:
   - "24h 창의 RED PR 중 절반 이상이 뒤에 PREGATE-GREEN"
   - "창 안 모든 실패에 진단 카드가 있다"
@@ -83,6 +99,8 @@ never_auto: &never
   - "같은 head 두 번째 재실행"
   - "허용 밖 호스트(aws1·VM) 배정"
   - "게이트 기준 완화"
+  - "파괴·비밀·노출 명령 승인(hand-stall.yaml safe_approval 밖)"
+  - "승인 창에 키 입력"
 soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice load it · aliases = one definition with the card
   purpose: *purpose
   values: *values
@@ -104,7 +122,7 @@ wake:
     condition:
       predicate: {"kind":"state-changed","parts":[{"file":"{seatState}/RES/evidence/PREGATE-RED"},{"file":"{stateRoot}/run-ledger"}]}
       cooldown_min: 2
-      max_wait_min: 30
+      max_wait_min: 5   # RUN-DOCTOR-HAND-STALL-OWNER: a hand on an approval window must not wait 30 min for the next look
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }   # the registry's goal deadline · attempts · backoff (was graphs/triggers/run-doctor-agent.yaml)
 body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)
@@ -130,6 +148,11 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
 actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: diagnose, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, default: true }
   - { id: retry-other-host, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, fallback: diagnose }
+  - { id: overlap-notice, channel: mail, target: receiver, serves: [re_success_ratio], cost: $policies.cost_act }
+  - { id: safe-approve, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, fallback: deadline-card }
+  - { id: retarget-hand, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act, fallback: deadline-card }
+  - { id: deadline-card, channel: mail, target: receiver, serves: [re_success_ratio], cost: $policies.cost_act }
+  - { id: escalate-stall, channel: mail, target: receiver, serves: [re_success_ratio], cost: $policies.cost_act }
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget
   channel: loop:run-doctor
   speak_on: [kpi-breach, kpi-recovered, subject-lost]
@@ -142,3 +165,6 @@ budget:
 levels:
   start: live
   values: [live, L1, shadow, off]
+
+# LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
+space: SUP

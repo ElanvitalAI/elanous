@@ -16,7 +16,7 @@
 #
 # DSP-DISPATCHER (대표 11-30 10:0x «디스패처 좋은 개념»): one ✋ ladder by SHAPE — a technical ✋ (design · rule · run state · auth ·
 #    test policy) → TC, the technical first responder · an assignment / blocked-on-work ✋ (which cell next · no ready cell · a
-#    claim collision · told to wait · return a cell · an assignment it did not expect) → DSP, the one assigner (was HAND-STEWARD).
+#    claim collision · told to wait · return a cell · an assignment it did not expect) → DSP, the one assigner.
 #    TC no longer assigns hands — it answers «how to build it right» only (graphs/policies/dispatch.yaml boundaries).
 #
 # This file is the routing policy: change it here, not in TypeScript. An override at `<state>/msg/hand-routes.yaml`
@@ -54,6 +54,11 @@ roots:
   # 13 ✋ were this one family — a fixed answer, not a coordinator's question).
   auto-continue:   { owner: DSP }
   design-decision: { owner: keep }
+  # QA-RETRO-FIXED-ANSWERS (AUTHOR-RESOLVE PR · qa retro 12-01 05·09): the ✋ families whose answer is a fixed rule go to the chief of
+  # staff, which answers them from graphs/policies/steward-mail-queue.yaml (dependency-wait · owner-unknown) at once. 4 h before:
+  # DEPENDENCY_WAIT 109 (94 % the same outcome «resolve» · TC wrote 75 of them by hand) · OWNER_UNKNOWN 3 (TC · resolve 100 %).
+  # A ✋ that names a cause (writer-handover · worktree-path …) still takes its cause's root first.
+  fixed-answer:    { owner: COS }
 
 # Structured codes decide first (no text rules · standing rule 11-20): the ✋'s `cause:` ref, then its `reason:` code.
 causes:
@@ -66,7 +71,8 @@ causes:
   plan-limit:      auto-continue
 reasons:
   HUMAN_DECISION:   design-decision
-  OWNER_UNKNOWN:    wip-handoff
+  OWNER_UNKNOWN:    fixed-answer   # was wip-handoff (TC): the answer is «who writes it» = eln work who · DSP assigns (steward-mail-queue owner-unknown)
+  DEPENDENCY_WAIT:  fixed-answer   # was unrouted (Jev → TC): steward-mail-queue dependency-wait
   # TOOL_DENIED is not a code for env any more: «panel access denied» (#204425) is a coordinator's rights question, a dead
   # tool/host is a resource one — the classifier tells them apart, and unclear stays with the coordinator.
   PROVIDER_ERROR:   env
@@ -74,7 +80,13 @@ reasons:
 
 # Reason codes that are only a default: Jev may refine the root from the line. 2130 replay: hands sent
 # HUMAN_DECISION for «plan-limit» and for an approval-policy ask — neither is a coordinator's design call.
-refineReasons: [HUMAN_DECISION]
+refineReasons: [HUMAN_DECISION, DEPENDENCY_WAIT]
+# AUTHOR-RESOLVE (12-01): a refinable reason whose own root already answers these classifier roots keeps its root. DEPENDENCY_WAIT
+# read as writer handover / run state / a coordinator's call went to TC, which answered 75 of 109 in 4 h with one sentence (now
+# steward-mail-queue dependency-wait · a real «how/where» goes to TC as a question mail) — a broken resource (env), a verdict
+# (jud-verdict), a HOLD, an assignment (dispatch) or a cell scope still leave for their owners.
+refineKeep:
+  DEPENDENCY_WAIT: [wip-handoff, design-decision]
 
 # An unstructured line asks Jev (Typesafe System One — the decision model, 대표 22:1x) ONE multi-choice question over these
 # words and gets a probability per word. `means` is Jev's whole guide — widen it with the words hands really write (2130
@@ -121,12 +133,20 @@ dormant:
     RES-INFRA: GUARDIAN
     REL: OP
     ORCHESTRATOR: OP
-    REVIEW-2: JUD
-    JUD-2: JUD
+    # JUDGE-BUTLER-RIGHTS (대표 12-01 «판정국 탭 0 · JUD 앞 막힘 0»): the judge seats' mail goes to the judge butler (it now accepts
+    # handoffs · moves cells · HOLDs · re-reviews · returns — graphs/policies/judge-standards.yaml#rights). A live JUD tab still wins (probe).
+    REVIEW-2: JUDGE-BUTLER
+    JUD-2: JUDGE-BUTLER
+    JUD: JUDGE-BUTLER
+    JUD-3: JUDGE-BUTLER
+    JUD-B: JUDGE-BUTLER
+    JUD-C: JUDGE-BUTLER
+    REVIEW-1: JUDGE-BUTLER
   # when the first reader IS the sender, the next one in line (never back to the sender).
   alternates:
     GUARDIAN: [OP]
     JUD: [OP]
+    JUDGE-BUTLER: [OP]
     OP: []
   # resource addresses: a live RES-INFRA reads RES mail before the guardian does.
   resourceAddresses: [RES, RES-INFRA]
@@ -151,8 +171,14 @@ dormant:
 # with its judgment; a chain that already passed COS stays with OP's beacon card — the Claude OP is off the ladder.
 hqNext: COS
 
+# GUARDIAN-HAND-SLA-ENV (0.4.5 P1 · 11-28 03:0x #199671 42m · #199748 32m): environment ✋ reasons
+# (TOOL_DENIED · PROVIDER_ERROR · APPROVAL_PENDING) that GUARDIAN could not close from its own facts
+# must hand off to an awake owner (TC) past SLA instead of falling through coordinator → OP beacon card.
 loopHands:
   receivers: [GUARDIAN]
   slaMinutes: 10
-  byReason: {}
+  byReason:
+    TOOL_DENIED: TC
+    PROVIDER_ERROR: TC
+    APPROVAL_PENDING: TC
   else: coordinator

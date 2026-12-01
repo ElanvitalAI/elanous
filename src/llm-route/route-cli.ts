@@ -44,6 +44,7 @@ export function registerRouteCommands(usage: Command): void {
 /** self review arguments for a route (engine → reviewer flags). */
 export function selfReviewArgsFor(def: RouteDef): string[] {
   if (def.engine === 'claude-acp') return ['--acp', '--acp-backend', 'claude', '--acp-model', def.model];
+  if (def.engine === 'gemini-acp') return ['--acp', '--acp-backend', 'agy', '--acp-model', def.model];
   return ['--model', def.model];
 }
 

@@ -17,7 +17,9 @@ async function fixture() {
     const html = `<html>${version}<script src="/_next/app.js"></script></html>`;
     const js = `document.body.dataset.version='${version}'`;
     mkdirSync(assets, { recursive: true });
+    mkdirSync(join(directory, 'term'), { recursive: true });
     writeFileSync(join(directory, 'index.html'), html);
+    writeFileSync(join(directory, 'term', 'index.html'), `<html>${version}-term</html>`);
     writeFileSync(join(assets, 'app.js'), js);
   };
   page(source, 'A');
@@ -75,8 +77,9 @@ test('stopped migration leaves a symlinked complete generation and rejects a sec
   const out = join(root, 'out');
   const linkedAssets = join(root, 'legacy-assets');
   try {
-    mkdirSync(out, { recursive: true });
+    mkdirSync(join(out, 'term'), { recursive: true });
     writeFileSync(join(out, 'index.html'), '<html>legacy</html>');
+    writeFileSync(join(out, 'term', 'index.html'), '<html>legacy-term</html>');
     mkdirSync(linkedAssets);
     writeFileSync(join(linkedAssets, 'legacy.js'), 'legacy');
     symlinkSync(linkedAssets, join(out, '_next'), 'dir');
@@ -97,8 +100,9 @@ test('stopped migration resumes after process death between legacy backup and po
   const root = mkdtempSync(join(tmpdir(), 'pwa-migration-recovery-'));
   const out = join(root, 'out');
   try {
-    mkdirSync(out, { recursive: true });
+    mkdirSync(join(out, 'term'), { recursive: true });
     writeFileSync(join(out, 'index.html'), '<html>legacy</html>');
+    writeFileSync(join(out, 'term', 'index.html'), '<html>legacy-term</html>');
     mkdirSync(join(out, '_next'));
     writeFileSync(join(out, '_next', 'legacy.js'), 'legacy');
     const script = `import {migrateStoppedOut} from ${JSON.stringify(join(import.meta.dir, 'static-generation.ts'))}; migrateStoppedOut(${JSON.stringify(out)},()=>process.exit(72));`;

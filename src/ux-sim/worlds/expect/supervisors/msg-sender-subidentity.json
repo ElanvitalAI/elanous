@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MSG-SENDER-SUBIDENTITY": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Loop/helper sender sub-identities stay distinct from primary tabs, filter cleanly in OP inbox views, and preserve P0/alert safety bypass"
+    }
+  }
+}

@@ -5,7 +5,7 @@
 //   프로세스 밖에서 명령을 돌릴 뿐 이 TUI 의 다음 턴을 못 연다.
 // ⭐ 이 모듈은 TUI 프로세스 «안» 타이머다: 모델이 «HH:MM» 또는 «N초 뒤»(반복 가능)를 예약하면, 그 시각에
 //   H2 내부 턴 문(`startTurnIfIdle` · origin 'scheduled')으로 이 TUI 에 한 턴을 청한다. 문은 새로 짓지 않는다.
-// ⛔ 입력칸 버퍼·`injectKey`·`hostControl.submit`·pty 주입 0(대표 비침투) — 거부 사유는 H2 가 낸다.
+// ⛔ 입력칸 버퍼·`injectKey`·`hostControl.submit`·pty 주입 0(CEO 비침투) — 거부 사유는 H2 가 낸다.
 // ⛔ 조각 1 범위: 프로세스 안 타이머뿐 — TUI 가 재기동되면 예약은 사라진다(영속·재기동 복원은 후속).
 //
 // 규칙(grok-build scheduler 꼴): 최소 60초 · TUI 당 예약 상한 5 · 반복 7일 만료 · 직전 회차가 아직 돌면 건너뜀 ·
@@ -24,9 +24,11 @@
 //   ② 한 턴(같은 턴 id · H2 `lastTurnId`) 안 schedule·cancel 합계가 `WAKEUP_MAX_CALLS_PER_TURN` 을 넘으면
 //   거부 ⊕ debug.log('tui.wakeup','loop-capped',{turnId,count}).
 
+import type { Database } from 'bun:sqlite';
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
+import { reapSessionTriggers, registerSessionTrigger, retireSessionTrigger, sessionTriggerGraphId } from '../../loops/session-triggers.js';
 import type { LLMToolDef } from '../../plugins/core/types.js';
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../../chat/internal-turn-contract.js';
 import type { TextInputInternalTurnYieldPort } from '../../chat/index.js';
@@ -261,6 +263,9 @@ export interface WakeupSchedulerDeps {
   /** WAKE-FOLD-IDEMPOTENT ③ — append a notice to the next turn's inbox (a queued notice rides the next turn even while
    *  the seat is busy). true = accepted. Absent = the old path (keep re-trying through the door). */
   deliverQueued?: (text: string, meta: { ids: string[]; count: number }) => boolean;
+  /** SESSION-OWNED-TRIGGERS: store wakeups as `owner: session:<id>` rows in `graph-trigger-registry.db` and reap on dispose. */
+  registryDb?: Database;
+  sessionId?: string;
 }
 
 export type ScheduleWakeupRequest = {
@@ -435,6 +440,9 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
       log('tui.wakeup', 'persist-save-failed', { error: String(error), action: 'cancel', id });
       return { ok: false, error: `예약을 저장하지 못해 취소하지 않았다: ${error instanceof Error ? error.message : String(error)}` };
     }
+    if (deps.registryDb && deps.sessionId) {
+      retireSessionTrigger(deps.registryDb, sessionTriggerGraphId('wakeup', deps.sessionId, id), 'wakeup-cancelled', new Date(now()));
+    }
     queuedForTurnEnd.delete(id);
 	    log('tui.wakeup', 'cancelled', { id });
 	    return { ok: true };
@@ -443,6 +451,20 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
   const arm = (entry: WakeupEntry): void => {
     const prev = timers.get(entry.id);
     if (prev !== undefined) clearTimer(prev);
+    if (deps.registryDb && deps.sessionId) {
+      registerSessionTrigger(deps.registryDb, {
+        sessionId: deps.sessionId,
+        triggerId: entry.id,
+        kind: 'wakeup',
+        prompt: formatWakeupPrompt(entry),
+        dueAtMs: entry.dueAt,
+        ...(entry.repeatMs !== undefined ? { intervalMs: entry.repeatMs } : {}),
+        ...(entry.expiresAt !== undefined ? { expiresAtMs: entry.expiresAt } : {}),
+        idleRequired: true,
+        now: new Date(now()),
+      });
+      if (!deps.setTimer) return;
+    }
     timers.set(entry.id, setTimer(() => fire(entry.id), Math.max(0, entry.dueAt - now())));
   };
 
@@ -451,6 +473,9 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
     if (handle !== undefined) clearTimer(handle);
     timers.delete(id);
     entries.delete(id);
+    if (deps.registryDb && deps.sessionId) {
+      retireSessionTrigger(deps.registryDb, sessionTriggerGraphId('wakeup', deps.sessionId, id), 'wakeup-dropped', new Date(now()));
+    }
     queuedForTurnEnd.delete(id); // 예약이 끝났다(발화·만료·실패) — 대기 큐에 두 번 남지 않는다
     persistBestEffort();
   };
@@ -733,6 +758,18 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
       entries.set(entry.id, entry);
     }
     const t = now();
+    let droppedFiredIds: string[] = [];
+    let droppedStaleIds: string[] = [];
+    // TURN-FIELD-BUG-2: never re-arm or re-fire a persisted one-shot wakeup that already fired (`fireCount > 0`).
+    if (!writeRefused) {
+      const alreadyFired = [...entries.values()].filter(e => !e.repeatMs && e.fireCount > 0);
+      for (const e of alreadyFired) entries.delete(e.id);
+      if (alreadyFired.length > 0) {
+        discarded += alreadyFired.length;
+        droppedFiredIds = alreadyFired.map(e => e.id);
+        log('tui.wakeup', 'restore-dropped-fired', { count: alreadyFired.length, ids: droppedFiredIds });
+      }
+    }
     // RAIL30 ④ (11-25 JUD 16:5x 가 00:01·05:23 깨움을 재생) — 2 h 넘게 지난 일회성은 재기동에서 되살리지 않는다.
     // 그 사이 세상이 바뀌었다: 한 줄 «dropped n stale wakes» 만 남기고 버린다(반복 예약은 advance 가 다음 회차로 잇는다).
     if (!writeRefused) {
@@ -740,7 +777,8 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
       for (const e of dropped) entries.delete(e.id);
       if (dropped.length > 0) {
         discarded += dropped.length;
-        log('tui.wakeup', 'restore-dropped-stale', { count: dropped.length, ids: dropped.map(e => e.id), oldestLateSec: Math.round((t - Math.min(...dropped.map(e => e.dueAt))) / 1000) });
+        droppedStaleIds = dropped.map(e => e.id);
+        log('tui.wakeup', 'restore-dropped-stale', { count: dropped.length, ids: droppedStaleIds, oldestLateSec: Math.round((t - Math.min(...dropped.map(e => e.dueAt))) / 1000) });
         deps.notify?.(`⏰ dropped ${dropped.length} stale wakes (overdue > 2 h at restart): ${dropped.slice(0, 3).map(e => `${e.id}@${formatWakeupClock(e.dueAt)}`).join(' · ')}${dropped.length > 3 ? ' · …' : ''}`);
       }
     }
@@ -767,6 +805,19 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
     }
     if (discarded > 0 || foldedOnRestore) persistBestEffort();
     if (restored > 0) log('tui.wakeup', 'restored', { count: restored, owner: process.pid });
+    if (loaded.length > 0) {
+      try {
+        turnLifeLog('turn-life:wakeup-restore', {
+          source: 'schedule-wakeup',
+          origin: 'src/skills/tools/schedule-wakeup.ts:restoreFromPersist',
+          ...(deps.sessionId ? { sessionId: deps.sessionId, eventId: deps.sessionId } : {}),
+          loaded: loaded.length,
+          restored,
+          droppedFired: droppedFiredIds.length,
+          droppedStale: droppedStaleIds.length,
+        });
+      } catch { /* observability is fail-open */ }
+    }
   };
   restoreFromPersist();
 
@@ -948,6 +999,9 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
       for (const handle of timers.values()) clearTimer(handle);
       timers.clear();
       queuedForTurnEnd.clear();
+      if (deps.registryDb && deps.sessionId) {
+        reapSessionTriggers(deps.registryDb, deps.sessionId, new Date(now()), 'session-ended');
+      }
     },
     wrapPort(port: TextInputInternalTurnYieldPort): TextInputInternalTurnYieldPort {
       // attach 를 먼저 이어준 뒤 배출한다 — 마운트 «중»에 물러남을 청하지 않게 배출 본체는 0ms 미룬다

@@ -1,0 +1,359 @@
+// kit/gate-desk — GATE-DESK (게이트 접수처 · 수호자 산하 · LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`).
+//
+// S: the judge butler ran its own evidence (E4 · sim scenes) inside its tick and WAITED on it — 12-01 06:44Z..10:30Z every tick
+//    hit the 600 s recipe cap. Nine execution paths (pregate · land preflight · train gate · repair · E4 · scenes · release ·
+//    review · capsules) each pick hosts, wait and write receipts their own way; none has a job id, a status or a dedupe.
+// C: a requester must never wait on a heavy run; two requests for the same thing must be one run; the capacity is the
+//    guardian's (room per lane · HQ never); a crashed runner or a vanished host must surface as «lost», never as a silent hang.
+// Q: what is the smallest shared shape every requester can submit to and collect from?
+// A: a file ledger (schema 1 · one JSON per job keyed by launchKey · an append-only events.jsonl) and four verbs — submit ·
+//    status · collect · cancel — plus the desk's own reap ⊕ plan (pure). Kinds come from graphs/policies/job-kinds.yaml.
+//    2b moves the ledger to the nexus (cell GATE-DESK-LEDGER-NEXUS) and wraps the dispatch in a v4 loop agent with the
+//    guardian scale contract; the file shape below is that contract.
+//
+// 세 얼굴: 관측 = <stateRoot>/gate-desk/{jobs/<key>.json · events.jsonl · last-dispatch.json} · `eln job status` / 판단 근거 =
+//   job-kinds.yaml ⊕ the guardian's room / 수복과 인계 = reap → lost (runner gone · past timeout) → the requester re-submits once
+//   (max_attempts) · a requester's second attempt that fails again is its own case (the butler: one line to the cell owner).
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+
+export const GATE_DESK_SCHEMA = 1;
+export const GATE_DESK_ACTOR = 'gate-desk';
+export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'lost' | 'cancelled';
+export const TERMINAL: ReadonlySet<JobStatus> = new Set(['done', 'failed', 'lost', 'cancelled']);
+
+export interface JobKind {
+  readonly id: string;
+  readonly dedupe: readonly string[];
+  readonly lane: string;
+  readonly slots: number;
+  readonly timeoutMin: number;
+  readonly priority: number;
+  readonly minShare: number;
+  readonly retryAfterMin: number;
+  readonly maxAttempts: number;
+  /** The run's door only reaches hosts of the nexus host registry (e4-evidence) — the room is narrowed to those. */
+  readonly hostRegistry: boolean;
+  /** false = a declared seat whose executor has not landed — submit is refused with the reason (never queued to fail). */
+  readonly wired: boolean;
+}
+export interface DeskPolicy { readonly lostGraceMin: number; readonly keepDoneMin: number; readonly submitPerTickMax: number }
+export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
+
+export interface JobResult { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string }
+export interface Job {
+  readonly schema: number;
+  readonly key: string;
+  readonly kind: string;
+  readonly by: string;
+  readonly params: Readonly<Record<string, string>>;
+  readonly status: JobStatus;
+  readonly attempt: number;
+  readonly submittedAt: string;
+  readonly queuedAt: string;
+  readonly updatedAt: string;
+  readonly host?: string;
+  readonly runner?: { readonly host: string; readonly pid: number | null };
+  readonly startedAt?: string;
+  readonly endedAt?: string;
+  readonly result?: JobResult;
+}
+
+// ── kinds (YAML) ─────────────────────────────────────────────────────────────────────────────────────────────────────
+const posInt = (v: unknown, at: string): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`job-kinds.yaml: ${at} must be a non-negative number`);
+  return v;
+};
+/** Parse graphs/policies/job-kinds.yaml — a malformed pack throws (no silent default). */
+export function parseJobKinds(text: string): JobKinds {
+  const doc = parseYaml(text) as Record<string, unknown> | null;
+  if (!doc || doc.version !== 1 || !doc.kinds || typeof doc.kinds !== 'object') throw new Error('job-kinds.yaml: version 1 with kinds: required');
+  const kinds = new Map<string, JobKind>();
+  for (const [id, raw] of Object.entries(doc.kinds as Record<string, Record<string, unknown>>)) {
+    if (!/^[a-z][a-z0-9-]*$/u.test(id)) throw new Error(`job-kinds.yaml: kind id ${id} is not [a-z0-9-]`);
+    const dedupe = raw.dedupe;
+    if (!Array.isArray(dedupe) || !dedupe.length || !dedupe.every((d) => typeof d === 'string')) throw new Error(`job-kinds.yaml: ${id}.dedupe must list param names`);
+    if (typeof raw.lane !== 'string' || !raw.lane) throw new Error(`job-kinds.yaml: ${id}.lane required`);
+    kinds.set(id, { id, dedupe, lane: raw.lane, slots: Math.max(1, posInt(raw.slots, `${id}.slots`)), timeoutMin: posInt(raw.timeout_min, `${id}.timeout_min`),
+      priority: posInt(raw.priority, `${id}.priority`), minShare: posInt(raw.min_share, `${id}.min_share`), retryAfterMin: posInt(raw.retry_after_min, `${id}.retry_after_min`),
+      maxAttempts: Math.max(1, posInt(raw.max_attempts, `${id}.max_attempts`)), hostRegistry: raw.host_registry === true, wired: raw.wired !== false });
+  }
+  const d = (doc.desk ?? {}) as Record<string, unknown>;
+  return { kinds, desk: { lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max') } };
+}
+
+const stable = (v: unknown): string => {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+  return `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}`;
+};
+/** launchKey = <kind>-<sha256(kind ⊕ the dedupe params)[0..16]> — the same request is the same job, across processes and restarts. */
+export function launchKey(kind: JobKind, params: Readonly<Record<string, string>>): string {
+  const picked: Record<string, string> = {};
+  for (const name of kind.dedupe) {
+    const v = params[name];
+    if (typeof v !== 'string' || !v) throw new Error(`job ${kind.id}: param ${name} is required (dedupe)`);
+    picked[name] = v;
+  }
+  return `${kind.id}-${createHash('sha256').update(`${kind.id}\0${stable(picked)}`).digest('hex').slice(0, 16)}`;
+}
+
+// ── store (file ledger · schema 1) ─────────────────────────────────────────────────────────────────────────────────────
+export interface DeskStore {
+  readonly root: string;
+  read(key: string): Job | null;
+  write(job: Job): void;
+  list(): Job[];
+  remove(key: string): void;
+  event(row: Record<string, unknown>): void;
+  collected(by: string): Record<string, number>;
+  setCollected(by: string, marks: Record<string, number>): void;
+  /** One mutation at a time per key (O_EXCL lock file · a holder dead for > 30 s is broken). */
+  withLock<T>(key: string, fn: () => T): T;
+}
+const SAFE = /^[A-Za-z0-9._-]+$/u;
+export function fileDeskStore(root: string, nowMs: () => number = Date.now): DeskStore {
+  const jobs = join(root, 'jobs'); const locks = join(root, 'locks'); const coll = join(root, 'collected');
+  const ensure = (d: string) => { mkdirSync(d, { recursive: true }); };
+  const atomic = (path: string, text: string) => { const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, path); };
+  const safe = (k: string) => { if (!SAFE.test(k)) throw new Error(`gate-desk: unsafe key ${k}`); return k; };
+  return {
+    root,
+    read(key) { try { return JSON.parse(readFileSync(join(jobs, `${safe(key)}.json`), 'utf8')) as Job; } catch { return null; } },
+    write(job) { ensure(jobs); atomic(join(jobs, `${safe(job.key)}.json`), JSON.stringify(job, null, 1)); },
+    list() {
+      if (!existsSync(jobs)) return [];
+      const out: Job[] = [];
+      for (const f of readdirSync(jobs)) {
+        if (!f.endsWith('.json')) continue;
+        try { out.push(JSON.parse(readFileSync(join(jobs, f), 'utf8')) as Job); } catch { /* a half-written file is skipped (atomic writes make it rare) */ }
+      }
+      return out.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt) || a.key.localeCompare(b.key));
+    },
+    remove(key) { rmSync(join(jobs, `${safe(key)}.json`), { force: true }); rmSync(join(root, 'receipts', safe(key)), { recursive: true, force: true }); },
+    event(row) { ensure(root); appendFileSync(join(root, 'events.jsonl'), `${JSON.stringify({ schema: GATE_DESK_SCHEMA, at: new Date(nowMs()).toISOString(), ...row })}\n`); },
+    collected(by) { try { return JSON.parse(readFileSync(join(coll, `${safe(by)}.json`), 'utf8')) as Record<string, number>; } catch { return {}; } },
+    setCollected(by, marks) { ensure(coll); atomic(join(coll, `${safe(by)}.json`), JSON.stringify(marks)); },
+    withLock(key, fn) {
+      ensure(locks);
+      const path = join(locks, `${safe(key)}.lock`);
+      for (let i = 0; ; i++) {
+        try { writeFileSync(path, JSON.stringify({ pid: process.pid, at: nowMs() }), { flag: 'wx' }); break; }
+        catch {
+          let stale = false;
+          try { const h = JSON.parse(readFileSync(path, 'utf8')) as { at: number }; stale = nowMs() - h.at > 30_000; } catch { stale = true; } // not-policy: lock break age (a crashed holder)
+          if (stale) { rmSync(path, { force: true }); continue; }
+          if (i > 2000) throw new Error(`gate-desk: lock ${key} busy`);
+          Bun.sleepSync(5);
+        }
+      }
+      try { return fn(); } finally { rmSync(path, { force: true }); }
+    },
+  };
+}
+
+// ── verbs ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+const iso = (ms: number) => new Date(ms).toISOString();
+const minutes = (n: number) => n * 60_000; // not-policy: unit conversion
+
+export interface SubmitOutcome { readonly job: Job; readonly reused: boolean; readonly requeued: boolean }
+/** Submit (idempotent by launchKey): an open job → that job · a done rc 0 job → its receipt · a done rc ≠ 0 job → again after
+ *  retry_after_min · lost / failed (timeout · infra) → again while attempt < max_attempts · cancelled → again. */
+export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, nowMs: number): SubmitOutcome {
+  const kind = kinds.kinds.get(input.kind);
+  if (!kind) throw new Error(`job kind ${input.kind} is not declared in graphs/policies/job-kinds.yaml`);
+  if (!kind.wired) throw new Error(`job kind ${input.kind} is declared but its executor is not wired yet (graphs/policies/job-kinds.yaml wired: false)`);
+  if (!SAFE.test(input.by)) throw new Error(`job submit: by ${input.by} is not a safe address`);
+  const key = launchKey(kind, input.params);
+  return store.withLock(key, () => {
+    const cur = store.read(key);
+    const now = iso(nowMs);
+    if (cur && !TERMINAL.has(cur.status)) return { job: cur, reused: true, requeued: false };
+    if (cur) {
+      const ended = Date.parse(cur.endedAt ?? cur.updatedAt);
+      const again = cur.status === 'cancelled'
+        || ((cur.status === 'lost' || cur.status === 'failed') && cur.attempt < kind.maxAttempts)
+        || (cur.status === 'done' && cur.result?.rc !== 0 && nowMs - ended >= minutes(kind.retryAfterMin));
+      if (!again) return { job: cur, reused: true, requeued: false };
+      const attempt = cur.status === 'done' ? cur.attempt : cur.attempt + 1;
+      const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now };
+      store.write(next); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status });
+      return { job: next, reused: false, requeued: true };
+    }
+    const job: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt: 1, submittedAt: now, queuedAt: now, updatedAt: now };
+    store.write(job); store.event({ ev: 'submitted', key, kind: kind.id, by: input.by });
+    return { job, reused: false, requeued: false };
+  });
+}
+
+/** Terminal jobs of `by` not yet collected at their attempt → marked collected (per requester · a second collector gets none). */
+export function collect(store: DeskStore, by: string): Job[] {
+  return store.withLock(`collect-${by}`, () => {
+    const marks = { ...store.collected(by) };
+    const out: Job[] = [];
+    for (const j of store.list()) {
+      if (j.by !== by || !TERMINAL.has(j.status) || marks[j.key] === j.attempt) continue;
+      marks[j.key] = j.attempt; out.push(j);
+    }
+    if (out.length) store.setCollected(by, marks);
+    return out;
+  });
+}
+
+export function cancel(store: DeskStore, key: string, nowMs: number, kill?: (pid: number) => void): Job | null {
+  return store.withLock(key, () => {
+    const cur = store.read(key);
+    if (!cur || TERMINAL.has(cur.status)) return cur;
+    if (cur.status === 'running' && cur.runner?.pid && kill) { try { kill(cur.runner.pid); } catch { /* already gone */ } }
+    const next: Job = { ...cur, status: 'cancelled', updatedAt: iso(nowMs), endedAt: iso(nowMs) };
+    store.write(next); store.event({ ev: 'cancelled', key });
+    return next;
+  });
+}
+
+/** Runner side: the run ended — done with its rc, or failed with why (timeout · infra · busy). Only the attempt it ran. */
+export function finish(store: DeskStore, key: string, attempt: number, result: JobResult & { failed?: boolean }, nowMs: number): Job | null {
+  return store.withLock(key, () => {
+    const cur = store.read(key);
+    if (!cur || cur.attempt !== attempt || cur.status !== 'running') return cur; // reaped (lost) or cancelled meanwhile — the late result is dropped
+    const { failed, ...res } = result;
+    const next: Job = { ...cur, status: failed ? 'failed' : 'done', result: res, updatedAt: iso(nowMs), endedAt: iso(nowMs) };
+    store.write(next); store.event({ ev: next.status, key, rc: res.rc, ...(res.why ? { why: res.why } : {}), host: cur.host });
+    return next;
+  });
+}
+/** Busy host (the remote slot was taken first): back to the queue, same attempt — not a failure. */
+export function requeueBusy(store: DeskStore, key: string, attempt: number, why: string, nowMs: number): void {
+  store.withLock(key, () => {
+    const cur = store.read(key);
+    if (!cur || cur.attempt !== attempt || cur.status !== 'running') return;
+    const { host: _h, runner: _r, startedAt: _s, ...rest } = cur;
+    store.write({ ...rest, status: 'queued', updatedAt: iso(nowMs) }); store.event({ ev: 'busy', key, host: cur.host, why });
+  });
+}
+
+// ── desk: reap ⊕ plan ⊕ launch ⊕ gc ─────────────────────────────────────────────────────────────────────────────────
+export interface RoomHost { readonly host: string; readonly free: number }
+export interface DeskDeps {
+  readonly nowMs: number;
+  readonly runnerHost: string;
+  /** Is the runner process still alive? (same runner host only — another host's runner is judged by time alone) */
+  alive(pid: number): boolean;
+  kill(pid: number): void;
+  /** The guardian's room for a lane (route purpose) — hosts with free slots · HQ never · unreadable → []. */
+  room(lane: string): readonly RoomHost[];
+  /** Hosts of the nexus host registry (kinds with host_registry: true run only there) — absent = no narrowing. */
+  registryHosts?(): ReadonlySet<string>;
+  /** Start the runner for one job (detached · never awaited) → its pid. */
+  launch(job: Job): number | null;
+}
+export interface DispatchReport {
+  readonly at: string;
+  readonly reaped: Array<{ key: string; why: string }>;
+  readonly launched: Array<{ key: string; kind: string; host: string }>;
+  readonly queued: Record<string, { count: number; oldestMin: number }>;
+  readonly running: number;
+  readonly room: Record<string, number>;
+  readonly removed: number;
+}
+
+/** One desk pass: reap lost runs → plan launches inside the room (priority · min_share · age) → launch detached → gc. */
+export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps): DispatchReport {
+  const now = deps.nowMs;
+  const reaped: DispatchReport['reaped'] = [];
+  // ① reap
+  for (const j of store.list()) {
+    if (j.status !== 'running') continue;
+    const kind = kinds.kinds.get(j.kind);
+    const started = Date.parse(j.startedAt ?? j.updatedAt);
+    const over = kind ? now - started > minutes(kind.timeoutMin + kinds.desk.lostGraceMin) : true;
+    const gone = j.runner?.host === deps.runnerHost && j.runner.pid !== null && !deps.alive(j.runner.pid);
+    if (!over && !gone) continue;
+    const why = gone ? `runner pid ${j.runner?.pid} gone` : `past timeout ${kind?.timeoutMin ?? '?'}m + grace`;
+    store.withLock(j.key, () => {
+      const cur = store.read(j.key);
+      if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
+      if (over && cur.runner?.pid && cur.runner.host === deps.runnerHost && deps.alive(cur.runner.pid)) { try { deps.kill(cur.runner.pid); } catch { /* gone */ } }
+      store.write({ ...cur, status: 'lost', result: { rc: null, why }, updatedAt: iso(now), endedAt: iso(now) });
+      store.event({ ev: 'lost', key: j.key, why, host: cur.host });
+    });
+    reaped.push({ key: j.key, why });
+  }
+  // ② plan
+  const all = store.list();
+  const running = all.filter((j) => j.status === 'running');
+  const queued = all.filter((j) => j.status === 'queued');
+  const lanes = [...new Set(queued.map((j) => kinds.kinds.get(j.kind)?.lane).filter((l): l is string => !!l))];
+  const free = new Map<string, Map<string, number>>(); // lane → host → free slots (minus the desk's own running there)
+  const roomTotal: Record<string, number> = {};
+  for (const lane of lanes) {
+    const m = new Map<string, number>();
+    for (const h of deps.room(lane)) {
+      const mine = running.filter((r) => r.host === h.host).reduce((s, r) => s + (kinds.kinds.get(r.kind)?.slots ?? 1), 0);
+      m.set(h.host, Math.max(0, h.free - mine));
+    }
+    free.set(lane, m); roomTotal[lane] = [...m.values()].reduce((a, b) => a + b, 0);
+  }
+  const registry = deps.registryHosts?.() ?? null;
+  const take = (job: Job): string | null => {
+    const kind = kinds.kinds.get(job.kind)!;
+    const m = free.get(kind.lane);
+    if (!m) return null;
+    const reg = kind.hostRegistry ? registry : null;
+    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && (!reg || reg.has(h))).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+    if (!best) return null;
+    m.set(best[0], best[1] - kind.slots);
+    return best[0];
+  };
+  const byAge = (a: Job, b: Job) => a.queuedAt.localeCompare(b.queuedAt) || a.key.localeCompare(b.key);
+  const order: Job[] = [];
+  const kindsQueued = [...new Set(queued.map((j) => j.kind))].filter((k) => kinds.kinds.has(k))
+    .sort((a, b) => kinds.kinds.get(a)!.priority - kinds.kinds.get(b)!.priority || a.localeCompare(b));
+  // min_share first (priority order), then everything by priority → age
+  const picked = new Set<string>();
+  for (const k of kindsQueued) for (const j of queued.filter((q) => q.kind === k).sort(byAge).slice(0, kinds.kinds.get(k)!.minShare)) { order.push(j); picked.add(j.key); }
+  for (const j of [...queued].sort((a, b) => (kinds.kinds.get(a.kind)?.priority ?? 99) - (kinds.kinds.get(b.kind)?.priority ?? 99) || byAge(a, b))) if (!picked.has(j.key)) order.push(j);
+  const launched: DispatchReport['launched'] = [];
+  for (const j of order) {
+    if (!kinds.kinds.has(j.kind)) continue;
+    const host = take(j);
+    if (!host) continue;
+    const ok = store.withLock(j.key, () => {
+      const cur = store.read(j.key);
+      if (!cur || cur.status !== 'queued' || cur.attempt !== j.attempt) return false;
+      store.write({ ...cur, status: 'running', host, runner: { host: deps.runnerHost, pid: null }, startedAt: iso(now), updatedAt: iso(now) });
+      return true;
+    });
+    if (!ok) continue;
+    let pid: number | null = null;
+    try { pid = deps.launch({ ...j, status: 'running', host }); } catch { pid = null; }
+    store.withLock(j.key, () => {
+      const cur = store.read(j.key);
+      if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
+      if (pid === null) { store.write({ ...cur, status: 'failed', result: { rc: null, why: 'launch failed' }, updatedAt: iso(now), endedAt: iso(now) }); store.event({ ev: 'failed', key: j.key, why: 'launch failed' }); return; }
+      store.write({ ...cur, runner: { host: deps.runnerHost, pid } });
+    });
+    store.event({ ev: 'launched', key: j.key, kind: j.kind, host, pid, attempt: j.attempt });
+    launched.push({ key: j.key, kind: j.kind, host });
+  }
+  // ③ gc — collected terminal jobs older than keep_done_min (their receipts with them)
+  let removed = 0;
+  const collectedBy = new Map<string, Record<string, number>>();
+  for (const j of store.list()) {
+    if (!TERMINAL.has(j.status)) continue;
+    if (now - Date.parse(j.endedAt ?? j.updatedAt) < minutes(kinds.desk.keepDoneMin)) continue;
+    if (!collectedBy.has(j.by)) collectedBy.set(j.by, store.collected(j.by));
+    if (collectedBy.get(j.by)![j.key] !== j.attempt) continue;
+    store.remove(j.key); removed++;
+  }
+  const after = store.list();
+  const q: DispatchReport['queued'] = {};
+  for (const j of after.filter((x) => x.status === 'queued')) {
+    const age = (now - Date.parse(j.queuedAt)) / 60_000; // not-policy: unit conversion
+    const row = q[j.kind] ?? { count: 0, oldestMin: 0 };
+    q[j.kind] = { count: row.count + 1, oldestMin: Math.max(row.oldestMin, Math.round(age * 10) / 10) };
+  }
+  return { at: iso(now), reaped, launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed };
+}

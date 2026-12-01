@@ -766,8 +766,8 @@ describe('TA-POD-REVIEW-PROVIDER-ALLOW — per-role provider chains', () => {
   }
 
   const table: Array<[string, Parameters<typeof resolveRoleProviderChain>[0], Parameters<typeof resolveRoleProviderChain>[1], string[], Array<[string, string]>]> = [
-    ['review · all available · grok 69% → Terra, grok, luna', 'review', { isAvailable: ALL, grokQuota: grokAt(69) }, [TERRA, GROK, QWEN], []],
-    ['review · grok at 70% → grok skipped', 'review', { isAvailable: ALL, grokQuota: grokAt(70) }, [TERRA, QWEN], [[GROK, 'grok-usage-at-or-above-70']]],
+    ['review · all available · grok 79% → Terra, grok, luna', 'review', { isAvailable: ALL, grokQuota: grokAt(79) }, [TERRA, GROK, QWEN], []],
+    ['review · grok at 80% (CEO 12-01 23:2x cut) → grok skipped', 'review', { isAvailable: ALL, grokQuota: grokAt(80) }, [TERRA, QWEN], [[GROK, 'grok-usage-at-or-above-70']]],
     ['review · grok unmeasured → fails closed, grok skipped', 'review', { isAvailable: ALL, grokQuota: grokAt(null) }, [TERRA, QWEN], [[GROK, 'grok-usage-unmeasured']]],
     ['review · no codex credential → grok then luna', 'review', { isAvailable: only('grok', 'openrouter'), grokQuota: grokAt(10) }, [GROK, QWEN], [[TERRA, 'no-credential']]],
     ['judgement · codex only → Terra', 'judgement', { isAvailable: only('openai-codex'), grokQuota: grokAt(10) }, [TERRA], [[GROK, 'no-credential'], [QWEN, 'no-credential']]],
@@ -789,7 +789,7 @@ describe('TA-POD-REVIEW-PROVIDER-ALLOW — per-role provider chains', () => {
   test('review · nothing usable → exhausted reason names the role and every candidate, with an event', () => {
     const { events, off } = captureChainEvents();
     try {
-      const r = resolveRoleProviderChain('review', { config: { llm: {} }, isAvailable: only(), grokQuota: grokAt(70) });
+      const r = resolveRoleProviderChain('review', { config: { llm: {} }, isAvailable: only(), grokQuota: grokAt(80) });
       expect(r.candidates).toEqual([]);
       expect(r.exhaustedReason).toBe('role-chain-exhausted: review: openai-codex(gpt-6.1-terra)=no-credential, grok(grok-4.7)=grok-usage-at-or-above-70, openrouter(openrouter/openai/gpt-6-luna)=no-credential');
       expect(events.map((e) => [e.event, e.data.role])).toEqual([['exhausted', 'review']]);
@@ -941,5 +941,149 @@ describe('TA-POD-REVIEW-PROVIDER-ALLOW — per-role provider chains', () => {
       clearLaunchRoleLlmOverrides();
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+});
+
+describe('ACP-BIN-RESOLVE — blocked binary classification, safe reviewer fallback, and fail-closed exhaustion', () => {
+  const cct = { provider: 'claude-acp' as const, executor: 'cct' as const };
+  const proxyEnv = 'export ANTHROPIC_BASE_URL="http://localhost:3456"\n';
+  const baseEnv = { PATH: '/nonexistent-empty-bin', NODE_ENV: 'test' };
+
+  test('uses installed node_modules/.bin binary when absent from PATH', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-fallback-nm-'));
+    try {
+      const nmBin = join(root, 'node_modules', '.bin');
+      mkdirSync(nmBin, { recursive: true });
+      const binPath = join(nmBin, 'claude-agent-acp');
+      writeFileSync(binPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const runStatus = (_c: string, args: string[]) => args[0] === 'env'
+        ? { status: 0, stdout: proxyEnv }
+        : { status: 0, stdout: JSON.stringify({ currentAccount: 'a', accounts: [{ name: 'a', type: 'oauth', status: 'active', disabled: false, quota: { unified5h: 0.2, unified7d: 0.1 } }] }) };
+
+      const avail = subscriptionReviewerAvailability(cct, 60, baseEnv, { runStatus, cwd: root });
+      expect(avail.blocked).toBeUndefined();
+      expect(avail.spawn?.resolvedCommand).toBe(binPath);
+      expect(avail.spawn?.binResolution).toMatchObject({ ok: true, status: 'installed-node-modules', path: binPath });
+
+      let usedAcp = false;
+      let usedDefault = false;
+      const result = await runSubscriptionReviewer(
+        cct, 60, 'review',
+        async () => { usedDefault = true; return 'VERDICT: PASS'; },
+        async () => { usedAcp = true; return 'VERDICT: PASS\nMUST-FIX:\n'; },
+        baseEnv,
+        { runStatus, cwd: root },
+      );
+      expect(usedAcp).toBe(true);
+      expect(usedDefault).toBe(false);
+      expect(result).toContain('VERDICT: PASS');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('distinguishes missing vs non-executable as blocked and transitions to approved fallback reviewer', async () => {
+    const missingAvail = subscriptionReviewerAvailability(cct, 60, baseEnv, {
+      checkSubscription: () => true,
+      usedPercent: () => 10,
+      resolveBin: () => ({ ok: false, path: 'claude-agent-acp', status: 'binary-missing', reason: 'default', detail: 'missing in node_modules and PATH' }),
+    });
+    expect(missingAvail.spawn).toBeUndefined();
+    expect(missingAvail.blocked).toBe('binary-missing');
+    expect(missingAvail.reason).toContain('blocked(binary-missing)');
+
+    const nonExecAvail = subscriptionReviewerAvailability(cct, 60, baseEnv, {
+      checkSubscription: () => true,
+      usedPercent: () => 10,
+      resolveBin: () => ({ ok: false, path: 'claude-agent-acp', status: 'binary-not-executable', reason: 'default', detail: 'chmod 0644 not executable' }),
+    });
+    expect(nonExecAvail.spawn).toBeUndefined();
+    expect(nonExecAvail.blocked).toBe('binary-not-executable');
+    expect(nonExecAvail.reason).toContain('blocked(binary-not-executable)');
+
+    let acpCalls = 0;
+    const fallbackOnMissing = await runSubscriptionReviewer(
+      cct, 60, 'review',
+      async () => 'VERDICT: PASS\nMUST-FIX:\n',
+      async () => { acpCalls += 1; return 'NEVER'; },
+      baseEnv,
+      {
+        checkSubscription: () => true,
+        usedPercent: () => 10,
+        resolveBin: () => ({ ok: false, path: 'claude-agent-acp', status: 'binary-missing', reason: 'default', detail: 'not installed' }),
+      },
+    );
+    expect(acpCalls).toBe(0);
+    expect(fallbackOnMissing).toContain('[reviewer fallback: blocked(binary-missing)');
+
+    const fallbackOnNonExec = await runSubscriptionReviewer(
+      cct, 60, 'review',
+      async () => 'VERDICT: WARN\nMUST-FIX:\n',
+      async () => { acpCalls += 1; return 'NEVER'; },
+      baseEnv,
+      {
+        checkSubscription: () => true,
+        usedPercent: () => 10,
+        resolveBin: () => ({ ok: false, path: 'claude-agent-acp', status: 'binary-not-executable', reason: 'default', detail: 'permission denied' }),
+      },
+    );
+    expect(acpCalls).toBe(0);
+    expect(fallbackOnNonExec).toContain('[reviewer fallback: blocked(binary-not-executable)');
+  });
+
+  test('fails closed and never treats unreviewed output as success when all alternatives fail or return empty', async () => {
+    const blockedDeps = {
+      checkSubscription: () => true,
+      usedPercent: () => 10,
+      resolveBin: () => ({ ok: false, path: 'claude-agent-acp', status: 'binary-missing' as const, reason: 'default' as const, detail: 'missing' }),
+    };
+    await expect(runSubscriptionReviewer(
+      cct, 60, 'review',
+      async () => '   ',
+      async () => 'NEVER',
+      baseEnv,
+      blockedDeps,
+    )).rejects.toThrow('review blocked (blocked(binary-missing)');
+
+    await expect(runSubscriptionReviewer(
+      cct, 60, 'review',
+      async () => { throw new Error('fallback provider unavailable'); },
+      async () => 'NEVER',
+      baseEnv,
+      blockedDeps,
+    )).rejects.toThrow('fallback provider unavailable');
+  });
+
+  test('classifyReviewProviderFailure and runReviewWithFallback classify missing vs non-executable and switch cleanly', async () => {
+    expect(classifyReviewProviderFailure('ACP_BIN_BLOCKED(binary-missing): claude-agent-acp not found')).toBe('binary-missing');
+    expect(classifyReviewProviderFailure('acp spawn failed: spawn claude-agent-acp ENOENT')).toBe('binary-missing');
+    expect(classifyReviewProviderFailure('ACP_BIN_BLOCKED(binary-not-executable): chmod 0644')).toBe('binary-not-executable');
+    expect(classifyReviewProviderFailure('acp spawn failed: spawn claude-agent-acp EACCES')).toBe('binary-not-executable');
+
+    const attempts = [
+      { ...C, label: 'primary-acp' },
+      { ...B, label: 'fallback-grok' },
+    ];
+    const events: Array<{ event: string; afterReason?: string }> = [];
+    const switched = await runReviewWithFallback(
+      attempts,
+      async (attempt) => {
+        if (attempt.label === 'primary-acp') throw new Error('ACP_BIN_BLOCKED(binary-not-executable): not executable');
+        return 'VERDICT: PASS';
+      },
+      (event, data) => { events.push({ event, afterReason: data.afterReason }); },
+    );
+    expect(switched.used.label).toBe('fallback-grok');
+    expect(switched.text).toBe('VERDICT: PASS');
+    expect(events.some(e => e.event === 'fallback' && e.afterReason === 'binary-not-executable')).toBe(true);
+
+    // Exhausted when fallback also fails -> throws (never unreviewed PASS).
+    await expect(runReviewWithFallback(
+      attempts,
+      async (attempt) => {
+        if (attempt.label === 'primary-acp') throw new Error('ACP_BIN_BLOCKED(binary-missing): missing');
+        throw new Error('Grok unavailable: credentials unavailable');
+      },
+    )).rejects.toThrow('credentials unavailable');
   });
 });

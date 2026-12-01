@@ -29,6 +29,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { ensureHostId } from '../platform/host-id.js';
+import { resolveTaskMemoryMode, TASK_MEMORY_ENV, type TaskMemoryMode } from '../seat-memory/seat-memory-layers.js';
 
 /** 하니스 공간 종류 — 어떤 자율 실행이 이 격리 공간을 열었나. */
 export type HarnessSpaceKind = 'self-implement' | 'dev-harness' | 'solve-mission' | 'dev-hold';
@@ -94,6 +95,11 @@ export function harnessBoundaryResponsesEnv(executionId: string): Record<string,
 export function harnessBoundaryEnv(worktreeAbsPath: string): Record<string, string> {
   const p = (worktreeAbsPath || '').trim();
   return p ? { [HARNESS_BOUNDARY_ENV]: resolve(p) } : {};
+}
+
+/** MEMORY-NO-USE-WIRING — propagate per-task memory opt-out (`ELANOUS_TASK_MEMORY=off`) into harness child processes. */
+export function harnessTaskMemoryEnv(memory?: TaskMemoryMode | boolean | null, parentEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return resolveTaskMemoryMode(memory, parentEnv) === 'off' ? { [TASK_MEMORY_ENV]: 'off' } : {};
 }
 
 /** 현 프로세스에 실린 명시 쓰기 경계 절대경로(스포너가 심음). 없으면 ''. 순수 reader. */

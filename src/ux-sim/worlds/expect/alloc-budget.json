@@ -35,6 +35,11 @@
       "expect": "green",
       "greenSince": "2026-11-27 ALLOCATION-BUDGET sim (this PR)",
       "reason": "identity chain seat->capsule->ta-card, inferred purposes, KST hour, usage from llm-proxy-call rows, wall-clock cpu-min, reconcile drift alert"
+    },
+    "alloc-budget/ALLOC-TRAFFIC-HOST-LIVENESS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RELEASE-TRAFFIC-HOST-LIVENESS (this PR)",
+      "reason": "offline paid absorb host receives 0 slots while local fallback cascades across healthy retryHosts and restores baseline cleanly upon host recovery (5 seeds · legacy+graph)"
     }
   }
 }

@@ -52,7 +52,7 @@ test('server ② — a committed ledger write wakes the listing badge (event, no
     if (!('server' in boot)) throw new Error(`boot refused: ${boot.message}`);
     const core = boot.core;
     const store = openMsgStore(ledger);                                      // another process' writer, the way `eln msg` opens it
-    const pane = (JSON.parse(core.newPane({ ws: 'w', cwd: join(dir, 'seats', 'SEAT-EH', 'w'), command: ['/bin/sh'] }).message) as { pane: string }).pane;
+    const pane = (JSON.parse(core.newPane({ ws: 'w', cwd: join(dir, 'seats', 'SEAT-EH', 'w'), command: ['eln'] }).message) as { pane: string }).pane;
     const badge = (): { count: number; oldestCreatedAt: string | null } | null =>
       (JSON.parse(core.list().message) as { panes: Array<{ pane: string; unreadMail: { count: number; oldestCreatedAt: string | null } | null }> })
         .panes.find((row) => row.pane === pane)!.unreadMail;

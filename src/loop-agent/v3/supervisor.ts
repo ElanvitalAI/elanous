@@ -8,7 +8,7 @@ import { goalYamlParity } from './card-gen.js';
 import type { AgentCard } from '../card.js';
 import { cardsRoot } from '../card.js';
 import { tickAgent, type AgentBody, type AgentPorts, type ShellSmart, type TickGraph, type TickReport, type TickStep } from '../runtime.js';
-import { lintAgentDir, refusalReport, supervisorSeat, type AgentSoul, type CompiledAgent, type LintResult } from './agent-yaml.js';
+import { lintAgentDir, refusalReport, supervisorSeat, type AgentMemoryConfig, type AgentSoul, type CompiledAgent, type LintResult } from './agent-yaml.js';
 import { smartConfig } from './smart.js';
 import { nodeKind } from './node-kinds.js';
 
@@ -27,7 +27,7 @@ export function lintSupervisor(id: string, root = cardsRoot(), opts: { parity?: 
 export function graphOf(c: CompiledAgent): TickGraph {
   return {
     entry: c.body.entry, terminal: c.body.terminal,
-    nodes: c.body.nodes.map(n => ({ node_id: n.node_id, step: (nodeKind(n.kind)?.step ?? 'gate') as TickStep | 'gate', ...(n.max_visits !== undefined ? { max_visits: n.max_visits } : {}) })),
+    nodes: c.body.nodes.map(n => ({ node_id: n.node_id, step: (nodeKind(n.kind)?.step ?? 'gate') as TickStep | 'gate', kind: n.kind, ...(n.max_visits !== undefined ? { max_visits: n.max_visits } : {}) })),
     edges: c.body.edges.map(e => ({ from: e.from, map: e.map })),
   };
 }
@@ -46,7 +46,7 @@ export function cardFromCompiled(card: AgentCard, c: CompiledAgent, orgPath?: st
     rights: { ...card.rights, maxPerTick: num(p, 'max_per_tick', card.rights.maxPerTick), cooldownMin: num(p, 'cooldown_min', card.rights.cooldownMin) },
     escalateAfterMin: num(p, 'escalate_after_min', card.escalateAfterMin),
     heartbeatEveryMin: num(p, 'heartbeat_every_min', card.heartbeatEveryMin),
-    voice: { ...card.voice, perHourMax: c.voice.perHourMax },
+    voice: { ...card.voice, perHourMax: c.voice.perHourMax, model: c.voice.model ?? card.voice.model ?? null },
     startLevel: c.levels.start === 'shadow' || c.levels.start === 'L1' ? c.levels.start : 'live',
     policies: c.policies,
     ...(c.authority ? { authority: c.authority } : {}),
@@ -57,6 +57,8 @@ export interface SupervisorDef {
   readonly card: AgentCard; readonly graph?: TickGraph; readonly policies?: Readonly<Record<string, number>>; readonly refused?: { key: string; to: string; body: string };
   /** LOOP-AGENT-V3-SMART-2: the hook nodes the shell runs (null = the agent.yaml declares none) · the soul block voice loads. */
   readonly smart?: ShellSmart | null; readonly soul?: AgentSoul;
+  /** LOOP-AGENT-MEMORY v3.4: 5-layer memory contract declared under agent.yaml memory:. */
+  readonly memory?: AgentMemoryConfig | null;
 }
 
 /** What `eln loop agent <id> tick|voice` runs: the agent.yaml when present and clean, else the v2 card (+ a refusal card). */
@@ -65,15 +67,28 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
   if (!r.present) return { card };
   if (!r.ok || !r.compiled) return { card, refused: refusalReport(card.id, r.errors, card.supervisor) };
   const cfg = smartConfig(r.compiled);
-  return { card: cardFromCompiled(card, r.compiled, orgPath), graph: graphOf(r.compiled), policies: r.compiled.policies, smart: cfg ? { cfg } : null, soul: r.compiled.soul };
+  return {
+    card: cardFromCompiled(card, r.compiled, orgPath),
+    graph: graphOf(r.compiled),
+    policies: r.compiled.policies,
+    smart: cfg ? { cfg } : null,
+    soul: r.compiled.soul,
+    memory: r.compiled.memory ?? null,
+  };
 }
 
 /** The tick entry the trigger runs (`eln loop agent <id> tick`): resolve the definition → a refused agent.yaml posts its one
  *  deduped L0 card through the runtime's post port → tick (v3 graph ⊕ policies when clean, else the v2 card). The CLI and
  *  the sims call this one function, so «one L0 card on refusal» is proven on the real path (Terra #40447 r2). */
-export async function supervisorTick(card: AgentCard, body: AgentBody, ports: AgentPorts, now: Date, root = cardsRoot(), orgPath?: string): Promise<{ def: SupervisorDef; report: TickReport }> {
+export async function supervisorTick(card: AgentCard, body: AgentBody, ports: AgentPorts, now: Date, root = cardsRoot(), orgPath?: string, nodeRunners?: Readonly<Record<string, import('../runtime.js').TickNodeRunner>>): Promise<{ def: SupervisorDef; report: TickReport }> {
   const def = supervisorDef(card, root, orgPath);
   if (def.refused) ports.post(def.refused.key, def.refused.to, def.refused.body, 'request');
-  const report = await tickAgent(def.card, body, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(def.policies ? { policies: def.policies } : {}), ...(def.smart ? { smart: def.smart } : {}) });
+  // OP-PHASE-LEDGER: a subscriber (agent.yaml `phase:`) ticks with its phase knobs overlaid and leaves one observed ⊕ capacity row
+  // (kit/op-phase · fail-open: a non-subscriber or any error = its own policies, no row). Sims pass their own root → off.
+  const phase = def.policies && root === cardsRoot() && process.env.ELANOUS_PHASE_OFF !== '1'
+    ? (require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js')).phaseTickBegin(def.card.address || card.id, def.policies, { now }) : null;
+  const policies = phase?.sub ? phase.policies : def.policies;
+  const report = await tickAgent(def.card, body, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}) });
+  phase?.finish();
   return { def, report };
 }

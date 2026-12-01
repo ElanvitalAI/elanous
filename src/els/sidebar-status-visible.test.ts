@@ -1,6 +1,6 @@
 // ELS-SIDEBAR-STATUS-VISIBLE (OP #134199 · 정정 #134203/#134208/#134220/#134227 · 15:00 P0) — 리터럴 회귀:
 // 상태 마크 = 색 이모지 세트(🟢🟡⚪🔴⏸ · done ✅), 조율자 ⭐(🎼 아님), agoText 영어,
-// 스페이스 줄에는 동작 상태 없음, 아래 칸 «agents grouped» 2단 행·상태순 정렬.
+// 스페이스 줄에는 동작 상태 없음, 아래 칸 «agents grouped» 2단 행·저널 순서(상태는 마크).
 import { expect, test } from 'bun:test';
 import { agoText, childSummary, STATUS } from './status-vocab.js';
 import { layoutSpaceList, type SpaceTabRow } from './space-tabs-view.js';
@@ -29,7 +29,7 @@ test('agoText reads in English (OP #134199 ③) and childSummary uses the icon m
 const row = (ws: string, pane: string, title: string, state: string, extra: Partial<SpaceTabRow> = {}): SpaceTabRow =>
   ({ workspace: `name-${ws}`, wsId: ws, pane, title, state, ...extra });
 
-test('sidebar: space lines carry no status mark, the coordinator is ⭐, and the agents panel below sorts working before blocked', () => {
+test('sidebar: space lines carry no status mark, coordinator is ⭐, and agent rows follow space + journal order', () => {
   const rows = [row('w1', 'p1', 'build', 'working'), row('w1', 'p2', 'old', 'idle'), row('w2', 'p3', 'review', 'blocked', { role: 'coordinator' })];
   const lines = layoutSpaceList(rows, 'p1', 28, 20).lines.map(plain);
   const spaceLine = lines.find((line) => line.includes('NAME-W1'));

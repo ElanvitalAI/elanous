@@ -1,0 +1,18 @@
+# MSG-THREAD-AUTO (0.4.7 P1 · OP/claude):
+# Automatic request <-> reply thread binding using structured fields ONLY (never body regex).
+# Matching criteria: same counterparty (original.sender == reply.to && original.recipient == reply.from),
+# overlapping structured ref (cell: / pr:), within window_ms.
+version: 1
+
+window_ms: 14400000
+
+request_intents:
+  - request
+  - decision
+
+structured_ref_prefixes:
+  - "cell:"
+  - "pr:"
+
+require_same_counterparty: true
+auto_assign_request_correlation: true

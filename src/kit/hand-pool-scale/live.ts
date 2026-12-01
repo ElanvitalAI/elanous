@@ -89,7 +89,7 @@ export function writeHandPoolSnapshot(tick: PoolTick, extra: { stage: string; ac
   } catch { return false; }
 }
 
-/** The hand steward's demand signal row (signal only — the guardian's scale decides). Fail-open. */
+/** DSP's demand signal row (signal only — the guardian's scale decides). Fail-open. */
 export function recordDemandSignal(s: { ready: number; idle: number; hands: number }, path?: string): boolean {
-  return recordFact({ type: 'hand', state: 'demand', ready: s.ready, idle: s.idle, hands: s.hands, source: 'hand-steward' }, path);
+  return recordFact({ type: 'hand', state: 'demand', ready: s.ready, idle: s.idle, hands: s.hands, source: 'dsp' }, path);
 }

@@ -1,12 +1,17 @@
 #!/bin/zsh
 # res-actuator.sh <step> <host> <leaseId> — the ONE seam through which the RES graphs touch a machine
 # (src/res-graphs/res-nodes.ts · RES-READY-POOL-RESERVATION). Sims/test universe set ELANOUS_RES_ACTUATOR to a fake.
-#   start|stop  → OP/tools/cloud-vm.sh (writes the cloud cost ledger on start and stop)
+#   start|stop  → OP/tools/cloud-vm.sh --apply (cloud-vm.sh defaults to a dry run · writes the cloud cost ledger on start and stop)
 #   sanitize    → ssh: stale /tmp pregate dirs · git worktree prune · disk ≥ 15% free · MemAvailable ≥ 4 GiB (no kill)
 #   catchup     → RES/tools/rail-catchup.py (accepts the graph-issued permit RES/graph-state/rail-permits/<host>.json)
 #   auth        → OP/tools/codex-mirror-push.sh <host> when present, else verify ~/.codex/auth.json on the host
 #   smoke       → RES/tools/pregate.py <PR> --light --host <host> (PR = $ELANOUS_RES_SMOKE_PR or newest open non-draft PR)
 #   inflight    → count of running pregate workers on the host (prints an integer)
+#   map         → cloud-vm.sh map (the host table · CLOUD-VM-ROSTER)
+#   roster      → raw running-VM rows from the cloud CLIs: «provider\tname\tstatus\ttype» · a failed provider prints «#probe-failed\t<p>»
+#                 (no judgement here — src/res-graphs/vm-roster.ts judges by graphs/policies/vm-roster.yaml)
+#   signal      → ssh: /proc/loadavg · nproc · process-name counts (the work signal)
+#   roster-stop → cloud-vm.sh stop --apply (meter ledger · refuses PROTECT) · $3 = the roster reason tag
 #   image       → TODO actuator (golden image snapshot) — exits 3 until an image API is wired
 set -u
 export PATH=$HOME/.bun/bin:$HOME/.local/bin:$HOME/.local/share/elanous/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -14,8 +19,8 @@ step=${1:?step}; host=${2:?host}; lease=${3:-manual}
 SS=${ELANOUS_SEAT_STATE:-$HOME/elanous-hq/seat-state}
 ssh_() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" "$@"; }
 case $step in
-  start) exec "$SS/OP/tools/cloud-vm.sh" start "$host" --reason "res lease $lease" --source res-graph ;;
-  stop)  exec "$SS/OP/tools/cloud-vm.sh" stop "$host" --reason "res lease $lease end" --source res-graph ;;
+  start) exec "$SS/OP/tools/cloud-vm.sh" start "$host" --apply --reason "res lease $lease" --source res-graph ;;
+  stop)  exec "$SS/OP/tools/cloud-vm.sh" stop "$host" --apply --reason "res lease $lease end" --source res-graph ;;
   sanitize)
     for i in {1..30}; do ssh_ true 2>/dev/null && break; sleep 10; done   # late boot: ssh up to 5 min
     ssh_ 'set -e
@@ -35,6 +40,21 @@ case $step in
     [ -n "$pr" ] || { echo "no smoke PR" >&2; exit 2; }
     exec python3 "$SS/RES/tools/pregate.py" "$pr" --light --host "$host" ;;
   inflight) ssh_ 'ps -eo args | grep -c "[h]eavy-slot.py --class review"' 2>/dev/null || echo 0 ;;
+  map) exec "$SS/OP/tools/cloud-vm.sh" map ;;
+  roster)
+    setopt pipefail   # a failed cloud CLI must surface as #probe-failed, not as awk exit 0
+    GPROJ=${ELANOUS_GCP_PROJECT:-pearlplaygroud}; GSA=${ELANOUS_GCP_SA:-elanous-ops-automation@$GPROJ.iam.gserviceaccount.com}
+    AWSR=${ELANOUS_AWS_REGION:-ap-northeast-2}; AZRG=${ELANOUS_AZ_RG:-RG-ELANOUS-PROOF}; bad=0
+    gcloud compute instances list --project "$GPROJ" --impersonate-service-account="$GSA" --format='value(name,status,machineType.basename())' 2>/dev/null \
+      | awk -F'\t' 'NF>=2{printf "gcp\t%s\t%s\t%s\n",$1,tolower($2),$3}' || { print "#probe-failed\tgcp"; bad=$((bad+1)); }
+    aws ec2 describe-instances --region "$AWSR" --filters Name=instance-state-name,Values=pending,running,stopping \
+      --query 'Reservations[].Instances[].[Tags[?Key==`Name`].Value|[0],State.Name,InstanceType,InstanceId]' --output text 2>/dev/null \
+      | awk -F'\t' 'NF>=3{n=($1=="None"||$1=="")?$4:$1; printf "aws\t%s\t%s\t%s\n",n,$2,$3}' || { print "#probe-failed\taws"; bad=$((bad+1)); }
+    az vm list -d -g "$AZRG" --query '[].[name,powerState,hardwareProfile.vmSize]' -o tsv 2>/dev/null \
+      | awk -F'\t' 'NF>=2{s=($2 ~ /running$/)?"running":(($2 ~ /stopped$/)?"stopped(billing)":"deallocated"); printf "azure\t%s\t%s\t%s\n",$1,s,$3}' || { print "#probe-failed\tazure"; bad=$((bad+1)); }
+    [ $bad -lt 3 ] ;;
+  signal) ssh_ 'cat /proc/loadavg; nproc; ps -eo comm= | sort | uniq -c' ;;
+  roster-stop) exec "$SS/OP/tools/cloud-vm.sh" stop "$host" --apply --reason "$lease" --source vm-roster-graph ;;
   image) echo "image actuator not wired (TODO: AMI/GCE image snapshot)" >&2; exit 3 ;;
   *) echo "unknown step $step" >&2; exit 2 ;;
 esac

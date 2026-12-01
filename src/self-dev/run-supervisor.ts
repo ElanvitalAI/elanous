@@ -24,6 +24,10 @@ import {
   classifyMustFixRound, inferMustFixEvidence, judgeMustFixScope, proposeMustFixSplit,
   type MustFixRoundClassification, type MustFixRoundObservation, type MustFixScope, type MustFixScopeJudgement, type MustFixSplitProposal,
 } from '../self-implement/review-mustfix-class.js';
+import {
+  lintStage, loadPrinciplesPolicy, principlesPolicyProblemLines, principlesSplitCriteria,
+  type CellOrigin, type DoneProof, type OwnerAnswer, type PrincipleFinding, type PrinciplesPolicy,
+} from '../kit/principles-lint/index.js';
 
 export interface SupervisorRound {
   round: number;
@@ -171,6 +175,53 @@ export interface SupervisorDecision {
   oscillation?: { taskIds: string[]; helper: 'review-oscillation'; signature: string; repairGoals?: Record<string, string>; heldTaskIds?: string[] };
   pendingDecision?: 'attempt-care-escalation';
   selfHeal?: { reason: SelfHealReason; attempt: 1; taskIds: string[]; repairGoals?: Record<string, string> };
+  /** PRINCIPLES-LINT-ONE-MIGRATE ⑤: stage `split` findings from the single `lintPrinciples` checker. */
+  principlesFindings?: readonly PrincipleFinding[];
+  /** PRINCIPLES-LINT-ONE-MIGRATE ⑤: stage `split` evidence lines (findings + policy read failures). */
+  principlesLines?: readonly string[];
+}
+
+export interface SupervisorSplitPieceInput {
+  readonly id: string;
+  readonly feature?: string;
+  readonly kind?: string;
+  readonly dispatchKind?: string;
+  readonly doneProof?: DoneProof;
+  readonly owner?: string;
+  readonly origin?: CellOrigin;
+}
+
+/**
+ * PRINCIPLES-LINT-ONE-MIGRATE ⑤: validate every split/remainder piece at stage `split` through the single
+ * `lintPrinciples` checker (`lintStage`). Policy read failures are surfaced deterministically even on empty input.
+ */
+export function lintSupervisorSplitPieces(
+  pieces: readonly SupervisorSplitPieceInput[],
+  opts: { readonly parentId?: string; readonly policy?: PrinciplesPolicy; readonly now?: Date; readonly ownerAnswer?: OwnerAnswer } = {},
+): { readonly findings: readonly PrincipleFinding[]; readonly policyProblems: readonly string[]; readonly lines: readonly string[] } {
+  const policy = opts.policy ?? loadPrinciplesPolicy();
+  const now = opts.now ?? new Date();
+  if (pieces.length === 0) {
+    const policyProblems = [...policy.problems];
+    const lines = principlesPolicyProblemLines('split', opts.parentId ?? 'split', policy);
+    return { findings: [], policyProblems, lines };
+  }
+  const findings: PrincipleFinding[] = [];
+  const lines: string[] = [];
+  for (const piece of pieces) {
+    const r = lintStage('split', {
+      subject: 'cell',
+      id: piece.id,
+      ...(piece.kind ? { kind: piece.kind } : {}),
+      ...(piece.dispatchKind ? { dispatchKind: piece.dispatchKind } : {}),
+      ...(piece.doneProof ? { doneProof: piece.doneProof } : {}),
+      ...(piece.owner ? { owner: piece.owner } : {}),
+      ...(piece.origin ? { origin: piece.origin } : {}),
+    }, policy, { now, ...(opts.ownerAnswer ? { ownerAnswer: opts.ownerAnswer } : {}) });
+    findings.push(...r.findings);
+    lines.push(...r.lines);
+  }
+  return { findings, policyProblems: [...policy.problems], lines: [...new Set(lines)] };
 }
 
 /**
@@ -573,11 +624,24 @@ type DecideNextRunInput = {
   decompositionExecution?: boolean;
   /** Chart context available to the outer-supervisor judgment; pulled from this same run only. */
   runChart?: readonly { device: string; stopKey: string; observed: string; verdict: string; action: string; handoff: string | null; why: string; readStopKeys: readonly string[] }[];
+  /** PRINCIPLES-LINT-ONE-MIGRATE ⑤: optional policy/clock/ownerAnswer overrides for stage `split` linting. */
+  principlesPolicy?: PrinciplesPolicy;
+  now?: Date;
+  ownerAnswer?: OwnerAnswer;
 };
 
 function decideNextRunCore(input: DecideNextRunInput): SupervisorDecision {
+  const principlesPolicy = input.principlesPolicy ?? loadPrinciplesPolicy();
+  const minSplitPieces = principlesSplitCriteria(principlesPolicy).minSplitPieces;
   const history = [...(input.history ?? [])];
   const reauthor = reauthorObservation(input.results, history);
+  const reauthorPrinciples = reauthor
+    ? lintSupervisorSplitPieces([{
+        id: reauthor.prescription.followUp.goalId,
+        feature: reauthor.prescription.followUp.feature,
+        origin: { by: 'generator', generator: 'run-supervisor', purpose: 'edge-fu' },
+      }], { parentId: reauthor.prescription.followUp.goalId, policy: principlesPolicy, now: input.now, ownerAnswer: input.ownerAnswer })
+    : undefined;
   const results = reauthorMustFixes(input.results, reauthor);
   const maxRounds = input.limits?.maxRounds ?? DEFAULT_MAX_ROUNDS;
   const stallRounds = input.limits?.stallRounds ?? DEFAULT_STALL_ROUNDS;
@@ -645,6 +709,8 @@ function decideNextRunCore(input: DecideNextRunInput): SupervisorDecision {
     deliverableMergeCompleteness,
     reviewMustFixTrend,
     ...(reauthor ? { reauthor } : {}),
+    ...(reauthorPrinciples?.findings.length ? { principlesFindings: reauthorPrinciples.findings } : {}),
+    ...(reauthorPrinciples?.lines.length ? { principlesLines: reauthorPrinciples.lines } : {}),
     rerunnable: t.rerunnable,
     reworkable: t.reworkable,
     decomposable: t.decomposable,
@@ -854,12 +920,20 @@ function decideNextRunCore(input: DecideNextRunInput): SupervisorDecision {
     if (stalled) {
       const decomposableResult = results.find((result) =>
         t.decomposable.includes(result.taskId)
-        && (result.decomposeProposal?.pieces?.length ?? 0) >= 2,
+        && (result.decomposeProposal?.pieces?.length ?? 0) >= minSplitPieces,
       );
       const pieces = decomposableResult?.decomposeProposal?.pieces;
-      if (decomposableResult && pieces && pieces.length >= 2) {
+      if (decomposableResult && pieces && pieces.length >= minSplitPieces) {
+        const splitLint = lintSupervisorSplitPieces(
+          pieces.map((piece) => ({ id: piece.id, feature: piece.feature })),
+          { parentId: decomposableResult.taskId, policy: principlesPolicy, now: input.now, ownerAnswer: input.ownerAnswer },
+        );
+        const mergedFindings = [...(base.principlesFindings ?? []), ...splitLint.findings];
+        const mergedLines = [...new Set([...(base.principlesLines ?? []), ...splitLint.lines])];
         return {
           ...base,
+          ...(mergedFindings.length ? { principlesFindings: mergedFindings } : {}),
+          ...(mergedLines.length ? { principlesLines: mergedLines } : {}),
           action: 'stop',
           stopReason: 'decomposable-no-progress',
           why: withGoalPlanRevisionObservation(`${stallRounds}라운드 연속 제자리지만 분해 제안이 있다 — ${decomposableResult.feature}을(를) 조각 ${pieces.length}개로: ${pieces.map((piece) => piece.feature).join(' · ')} · ${rubricSplitLine(pieces.map((piece) => piece.feature))}`),

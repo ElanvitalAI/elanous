@@ -31,7 +31,7 @@ export const DEFAULT_WARM_POOL_QUOTAS: Readonly<Record<string, Readonly<Partial<
  *  CEO 11-27 10:0x: Claude ACP when healthy · 11-27 (OP «unblock today»): grok at once when every Terra route is unavailable. */
 export const DEFAULT_REVIEW: ReviewPolicy = {
   primary: 'terra', fallback: 'grok', fallbackAfterFailures: 2, fallbackMaxUsedPercent: 70, forbidden: ['glm'],
-  also: ['claude'], fallbackWhenPrimaryUnavailable: true,
+  also: ['claude', 'gemini'], fallbackWhenPrimaryUnavailable: true,
 };
 
 /** LLM-ROUTE-BY-GUARDIAN routes × uses (CEO 11-27 10:0x «정책 문제 · 고정값이 문제»). Review is derived from DEFAULT_REVIEW.
@@ -46,9 +46,15 @@ export const DEFAULT_LLM: LlmRouting = {
     'luna-team': { provider: 'codex', accounts: ['team'], engine: 'luna', model: 'gpt-6-luna', cost: 'subscription', env: { ELANOUS_CODEX_ACCOUNT: 'team' }, owner: 'GUARDIAN' },
     'luna-third': { provider: 'codex', accounts: ['third'], engine: 'luna', model: 'gpt-6-luna', cost: 'subscription', env: { ELANOUS_CODEX_ACCOUNT: 'third' }, owner: 'GUARDIAN' },
     'claude-acp': { provider: 'claude', accounts: ['default'], engine: 'claude-acp', model: 'opus', cost: 'subscription', owner: 'OP' },
+    // Gemini over agy acp (Antigravity CLI · personal login · the GEMINI quota group) — the ACP model is always explicit.
+    'gemini-acp': { provider: 'agy', accounts: ['default'], engine: 'gemini-acp', model: 'gemini-4-neon-high', cost: 'subscription', owner: 'OP' },
     'grok': { provider: 'grok', accounts: ['default'], engine: 'grok', model: 'grok-4.7', cost: 'subscription', owner: 'GUARDIAN' },
     'glm-plan': { provider: 'zai', accounts: ['plan-5h', 'plan-week'], engine: 'glm', model: 'glm-5.3', cost: 'subscription', owner: 'GUARDIAN' },
     'glm-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'glm', model: 'z-ai/glm-5.3', cost: 'credits', owner: 'GUARDIAN' },
+    // LOOP-VOICE-GRADES (대표 12-01 11:5x): the top loop-voice grade's third step — OpenRouter credits ($3/$15 per M · checked by OP).
+    'gemini-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'gemini', model: 'google/gemini-4-neon', cost: 'credits', owner: 'GUARDIAN' },
+    // LLM-COST-DOWN (CEO 12-01 23:1x «glm 구독과 grok 구독 그리고 luna openrouter 로 분산»): the base loop-voice grade's first step.
+    'luna-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'luna', model: 'openai/gpt-6-luna', cost: 'credits', owner: 'GUARDIAN' },
   },
   uses: {
     'compaction': { order: ['glm-plan', 'glm-openrouter', 'luna-default', 'luna-team', 'luna-third', 'terra-default'], pick: 'cheapest' },
@@ -63,7 +69,7 @@ export const DEFAULT_LLM: LlmRouting = {
 export const DEFAULT_CAPS: Caps = {
   accountCap: 0.95,
   fuelLow: 0.9,
-  grokWeeklyExhaustedPercent: 70,
+  grokWeeklyExhaustedPercent: 80, // CEO 12-01 23:2x «grok 은 80% 이상 못씁니다» (accounts.yaml grok weekly_cap_percent 80)
   claudeSwitchPercent: 85,
   codexDefaultCapPercent: 95,
 };
@@ -75,7 +81,31 @@ export const DEFAULT_ACCOUNT_NAMES: Readonly<Record<string, readonly string[]>> 
 /** Named expiries. `review-auto-chain` = the OP review auto-chain window (was END=2026-11-21 in the script). */
 export const DEFAULT_EXPIRIES: Readonly<Record<string, string>> = {
   'review-auto-chain': '2026-11-21T23:59:59+09:00',
+  'harness-legacy-idle-event-wake': '2026-12-10',
+  'harness-legacy-progress-frame': '2026-12-10',
 };
 
 /** tsc-timeout re-run order (land.graph.retryHosts default). */
 export const DEFAULT_RETRY_HOSTS: readonly string[] = ['node-b', 'minim5', 'mbp'];
+
+/** The ops seat-state folder under the home directory (moved crontab lines' `{seatState}` · `$ELANOUS_SEAT_STATE` overrides). */
+export const DEFAULT_SEAT_STATE_SEGMENTS: readonly string[] = ['elanous-hq', 'seat-state'];
+
+/** Last-resort protected-host lease fallback (relocated from src/guardian/host-lease-policy.ts into resource-facts defaults). */
+export function defaultHostLeaseFallback(): {
+  readonly alternatives: readonly ['mshq', 'node-c', 'aws1', 'gcp2'];
+  readonly rules: ReadonlyArray<{
+    readonly host: string;
+    readonly matchKey: 'consumer' | 'purpose';
+    readonly matchValue: string;
+    readonly denyReason: 'exclusive-lease-conflict' | 'host-purpose-restricted';
+  }>;
+} {
+  return {
+    alternatives: ['mshq', 'node-c', 'aws1', 'gcp2'] as const,
+    rules: [
+      { host: 'gcp1', matchKey: 'consumer', matchValue: 'TSC-DIET', denyReason: 'exclusive-lease-conflict' },
+      { host: 'node-b', matchKey: 'purpose', matchValue: 'release-cut-gate', denyReason: 'host-purpose-restricted' },
+    ],
+  };
+}

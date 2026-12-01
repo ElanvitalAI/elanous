@@ -16,6 +16,9 @@ import type { ReleaseOpEvent } from '../release-loop/op-channel.js';
 import type { MsgStore } from '../msg/msg-store.js';
 import type { GraphMemoryIdentity } from './graph-memory.js';
 import type { GraphMemoryBinding } from './graph-memory-port.js';
+import type { ResumeBlockedSummary, ResumePrecheckOptions, ResumePrecheckRecord } from './resume-precheck.js';
+import type { GraphToolNodeDeps } from './tool-node.js';
+import type { KgsPackBindingDeps, KgsPackBindingReceipt } from './kgs-pack-binding.js';
 
 export type GraphGrowthScope = 'harness' | 'task-agent';
 /** Authenticated host policy; this is never read from graph input or model output. */
@@ -74,6 +77,8 @@ export interface GraphRunState {
     invalidatedByEvent?: string;
     failure?: { errorCode: string; message: string; stage: string }; decidedBy?: string; decidedAt?: string;
     startedAt?: string; endedAt?: string; seconds?: number;
+    /** GRAPH-KGS-PACK-RUNNER-BINDING-FU: per-node KGS pack binding receipt (allowed version · cardId · select/exclude reasons). */
+    packBinding?: KgsPackBindingReceipt;
     waiver?: { reason: string; at: string; approvedBy?: string; introducedIds?: string[]; ownerWaived?: boolean; /** RELEASE-WAIVE-UNMEASURED — why the waived gate had no verdict. */ unmeasured?: string; /** RECUT-GATE-WAIVE — the earlier owner-accepted sweep this waiver inherits, with the unmeasured extra diff. */ carriedSweep?: { runId: string; version: string; cut: string; tip: string; commits: string[]; priorWaiverReason: string; priorWaiverAt?: string; source: string }; original: { exit: number | null; output?: unknown; error?: string } } }>;
   /** The node now running and when it started; cleared when its record is written. */
   currentNode?: { nodeId: string; executionId?: string; startedAt: string;
@@ -115,6 +120,10 @@ export interface GraphRunState {
   /** Subscriber-proposed event vocabulary and direct edges, durable across run resume. */
   adaptiveGraphVocabulary?: string[];
   adaptiveGraphEdges?: Array<{ from: string; to: string; triggerEvent: string; rationale: string; eventId: string; subscriberId: string }>;
+  /** ARG-EFFECT-SKIP-REWIRE (cap L2 · run-scoped): skipped nodes with rationale and impact scope. */
+  adaptiveSkippedNodes?: Array<{ nodeId: string; bypassTo: string; rationale: string; impactScope: string[]; eventId: string; subscriberId: string }>;
+  /** ARG-EFFECT-SKIP-REWIRE (cap L2 · run-scoped): rewired edge target replacements. */
+  adaptiveRewiredEdges?: Array<{ from: string; on: string; previousTo: string; to: string; rationale: string; eventId: string; subscriberId: string }>;
   /** Durable MRTR handoff emitted by a high-risk ARG open proposal. */
   argInputRequests?: Array<{ eventId: string; resultType: 'input_required';
     requestState: Readonly<Record<string, string | number>>;
@@ -154,6 +163,14 @@ export interface GraphRunState {
   /** The declared edge selected for each completed source visit. */
   healTransitions?: Array<{ edgeRef: string; kind: string; from: string; visit: number; to: string }>;
   resume?: { from: string; visitId?: string; at: string; previousStatus: GraphRunState['status']; graph?: 'snapshot' | 'current'; budgetReset?: { reason: string; at: string; priorExecuted: number; resumedPrefixExecuted: number; priorUnitCalls: number; resumedPrefixUnitCalls: number } };
+  /** RUN-RESUME-PRECHECK — pinned board/release edition at run start for pre-resume drift checks. */
+  boardEdition?: { version?: string; commit?: string };
+  /** RUN-RESUME-PRECHECK — durable event ledger sequence cursor verified by the last allowed precheck. */
+  resumePrecheckCursor?: number;
+  /** RUN-RESUME-PRECHECK — audit trail of pre-resume rechecks (external events · board drift · ledger presence). */
+  resumePrechecks?: ResumePrecheckRecord[];
+  /** RUN-RESUME-PRECHECK — latest pre-resume block summary (event ID · block kind · real owner · deadline). */
+  resumeBlocked?: ResumeBlockedSummary;
   /** GRAPH-RECIPE-PIN-FU — resume refusals from graph/recipes edition drift,
    *  recorded in the run ledger before any node effect executes. */
   sourcePinRefusals?: Array<{ at: string; reason: string; graphSha: string; recipesSha: string; pinnedGraphSha: string; pinnedRecipesSha: string }>;
@@ -165,6 +182,8 @@ export interface GraphRunState {
     edition?: { beforeGraphHash?: string; afterGraphHash: string; addedNode: string; kind: string } }>;
   /** GATE-HOST-EXECUTOR — every explicit input change a resume made (what was set and what it replaced), oldest first. */
   inputOverrides?: Array<GateExecutorOverride | GatePodPoolOverride | GateShardRerouteOverride>;
+  /** GRAPH-KGS-PACK-RUNNER-BINDING-FU — run-level receipt of every KGS pack binding evaluation (selected & excluded provenance). */
+  packBindings?: KgsPackBindingReceipt[];
   executed: number;
   dryRun: boolean;
   statePath: string;
@@ -248,6 +267,10 @@ export interface GraphRunOptions {
   branchWaiverParentRunId?: string;
   /** Optional per-run Bloom edge policy hook. */
   researchEdgeDecisionRegistry?: ResearchEdgeDecisionRegistry;
+  /** RUN-RESUME-PRECHECK — board/release edition pinned at run start for pre-resume drift verification. */
+  boardEdition?: { version?: string; commit?: string };
+  /** RUN-RESUME-PRECHECK — pre-resume external event ledger, board drift, and prerequisite policy options. */
+  resumePrecheck?: ResumePrecheckOptions;
   deps?: {
     root?: string;
     /** Trusted caller's ARG feedback universe; release operations default to prod. */
@@ -292,10 +315,14 @@ export interface GraphRunOptions {
     inProcessHandlers?: InProcessHandlerRegistry;
     /** Generic provider bindings for the closed `cap:<name>` capability vocabulary. */
     capabilityProviders?: GraphCapabilityProviders;
+    /** Executor ports, egress allowlist, and secret resolver for declarative plugin tool nodes. */
+    toolNode?: GraphToolNodeDeps;
     /** Authenticated caller identity for scoped graph memory; graph input cannot supply this. */
     memoryIdentity?: GraphMemoryIdentity;
     /** Storage port + authenticated tenant for handler-requested memory (GRAPH-MEMORY-SCOPES port). */
     memory?: GraphMemoryBinding;
+    /** GRAPH-KGS-PACK-RUNNER-BINDING-FU: KGS pack loader & allowlist for decision/judge nodes. */
+    kgsPackBinding?: KgsPackBindingDeps;
     /** Host UI data callback; never serves as owner identity or human approval. */
     askUserForPreconditions?: (input: { readonly graphId: string; readonly runId: string;
       readonly nodeId: string; readonly missingKeys: readonly string[];

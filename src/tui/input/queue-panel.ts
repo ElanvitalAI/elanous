@@ -2,6 +2,9 @@ import type { Key } from '../../tui.js';
 import type { InlinePanelSpec } from './inline-panel.js';
 import type { NextTuiQueueItem } from '../core/queue.js';
 import { C } from '../../tui.js';
+import { foldPersonLines } from '../chat/person-fold.js';
+import { userTurnBandEnabled } from '../chat/log-view.js';
+import { userTurnFgSgr } from '../chat/turn-band-theme.js';
 
 /**
  * ELN-QUEUE-ITEM-CONTROLS (IMPL-TASK-QUEUE-1117 · contract 내부 문서 `ELN-STEER-AND-TOOL-WATCHDOG` §6).
@@ -76,8 +79,13 @@ export function queueWaitRows(items: readonly QueuePanelItem[], compact: boolean
     : `사람 대기 ${waiting.length}개 · ${waitedSeconds}s · 다음 도구 경계에서 합류 · Ctrl+Enter 지금 끼어들기`];
   // 출처: OP #127947 대기 발화 표시 — 화면 여유 기준: 넓은 화면 최대 3행, 좁은 화면(compact) 2행.
   const max = compact ? 2 : 3;
-  rows.push(...waiting.slice(0, max).map((item, index) =>
-    `대기 ${index + 1}/${waiting.length} · 나: ${item.text.replace(/\n/g, '⏎')}`));
+  // PERSON-UTTERANCE-FOLD (대표 12-01): each waiting utterance shows its first lines as written (continuation indented) and
+  // «… +N줄» for the rest — the same rule as the transcript row; ↑ panel → v reads the whole text.
+  rows.push(...waiting.slice(0, max).flatMap((item, index) => {
+    const folded = foldPersonLines(item.text);
+    return [...folded.lines, ...(folded.more === null ? [] : [folded.more])]
+      .map((line, at) => (at === 0 ? `대기 ${index + 1}/${waiting.length} · 나: ${line}` : `  ${line}`));
+  }));
   if (waiting.length > max) rows.push(`대기 외 ${waiting.length - max}건 · ↑ 패널에서 전문`);
   return rows;
 }
@@ -209,5 +217,9 @@ export function queuePanelMove(items: readonly QueuePanelItem[], selected: numbe
  * Machine waits (notices · mail) keep their own dim surfaces.
  */
 export function paintQueueWaitRow(row: string): string {
-  return row.startsWith('사람 대기') ? C.bold(row) : C.accent(row);
+  if (row.startsWith('사람 대기')) return C.bold(row);
+  // PERSON-UTTERANCE-COLOR (대표 12-01): a waiting person's words take the person's foreground token (turn-band-theme) —
+  // the same colour as the active turn's text, without its band (waiting ≠ joined); the «대기 외» count stays accent.
+  if (row.startsWith('대기 외') || !userTurnBandEnabled()) return C.accent(row);
+  return `\x1b[${userTurnFgSgr()}m${row}\x1b[0m`;
 }

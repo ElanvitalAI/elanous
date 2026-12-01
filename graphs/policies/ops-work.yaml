@@ -1,0 +1,70 @@
+# OPS-WORK · 운영 작업 원장 꼴 (대표 12-01 12:5x «스크립트는 그래프 러너로 바꿔주세요» · «하나씩 인지될 때마다 바꾸고 · 원장 등록은 어떻게
+# 해야 잘 쓰일지 · 누가 관리하고 소속은 어떻게»). 설계 = 내부 문서 `OPS-SCRIPTS-TO-GRAPHS` · 읽는 곳 = src/kit/ops-work.
+#
+# S: 운영 스크립트 239개(seat-state/*/tools · OP 만 190)가 셸로 돈다. 레일·직권 착지·미러는 관측(로그 1바이트)·재개·행동권·이사가 안 됐다.
+# C: «누가 주인인가 · 언제 쓰나 · 무엇을 대체했나 · 언제 지우나» 가 스크립트 머리 주석에만 있었고, 원장에 없는 실행을 아무도 몰랐다.
+# Q: 운영 작업 하나하나를 원장(트리거 레지스트리)에 주인과 함께 올리고, 원장 밖 실행을 «이상» 으로 보려면?
+# A: 그래프 머리 `ops:` 블록(owner · purpose · replaces · effect · expires · supervisor? · arg?) ⊕ 이 파일(검사 규칙 · 단계 원장 ·
+#    미등록 탐지 규칙). 숫자·경로 꼴·주인 분류는 여기만 — TypeScript 는 모양만 안다.
+schema: ops-work/1
+
+# 머리 블록 검사(lint) — owner 는 연락 지도(graphs/policies/liaison-map.yaml) actors 의 키여야 한다.
+header:
+  required: [owner, purpose]
+  # supervisor 는 선택(대표 13:0x «반드시 지정하지 않아도 된다 · 다이나믹 대응이 필요하다면»). 없으면 arg 블록도 없어야 한다(실행만 · 구조 변경 0).
+  supervisor_kinds: [loop]
+  # expires 가 지난 머리 = 정리 대상(lint 경고 · 지우지 않는다).
+  expires_format: date   # YYYY-MM-DD
+
+# 범용 단계 노드(cmd:ops-step) — 노드 input 의 run 을 셸로 돌리고 전문을 원장에 남긴다(1바이트 로그 결함 제거).
+step:
+  ledger_dir: '{stateRoot}/ops-graphs'
+  output_tail_bytes: 65536       # 원장 한 행에 남기는 stdout/stderr 꼬리(각각) — 런 상태 파일에는 러너가 전문을 둔다
+  default_timeout_ms: 600000
+  lock_dir: '{stateRoot}/ops-graphs/locks'
+  lock_stale_min: 120            # 잠금 주인 pid 가 죽었거나 이보다 오래된 잠금은 넘겨받는다
+  # 그래프 input 값 꼴 — 셸에 넣지 않고 OPS_IN_<KEY> 환경 변수로만 넘긴다(인젝션 0).
+  input_patterns:
+    pr: '^[0-9]{1,7}$'
+    head40: '^[0-9a-f]{40}$'
+    text: '^[^\x00\n]{1,600}$'
+    path: '^[A-Za-z0-9_./~-]{1,512}$'
+    label: '^[A-Za-z0-9_.-]{1,64}$'
+    actor: '^[A-Za-z0-9:_.-]{1,64}$'
+
+# ARG 구조 변경 상한(GRAPH-CAP-ENFORCE · effectiveCap = min(부모, 그래프, 노드)) — 변경 종류 → 요구 등급 · 처분.
+arg:
+  changes:
+    retry-edge:   { level: 1, disposition: apply }     # 같은 노드로 되돌아가는 재시도 간선 — 감독자가 실행 중 적용
+    bypass-edge:  { level: 2, disposition: apply }     # 실패를 다른 기존 노드로 우회
+    param:        { level: 1, disposition: apply }     # 노드 파라미터(timeout_ms 등 허용 키만) 조정
+    add-node:     { level: 3, disposition: propose }   # 노드 추가 = 제안 후 승인(주인 카드)
+    remove-node:  { level: 3, disposition: propose }
+  param_keys: [timeout_ms]
+  effect_window_runs: 3          # Bloom 5 — 적용한 변경 뒤 이만큼의 런에서 효과가 없으면 되돌림 제안
+  ledger: '{stateRoot}/ops-graphs/arg-changes.jsonl'
+
+# 미등록 운영 스크립트 탐지(«인지될 때마다» · 세계 원장 원칙: 미등록 실행 = 이상).
+census:
+  # 운영 스크립트로 보는 경로 꼴 — crontab 줄 · launchd ProgramArguments · ps 명령 줄에서 찾는다.
+  script_pattern: '(?:~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/[^\s''"]*seat-state/[A-Za-z0-9_-]+/tools/[A-Za-z0-9_.-]+\.(?:sh|py|ts|mjs)'
+  # 원장에 있는 것 = graphs/ops · graphs/triggers · {seatState}/OPS/triggers 의 ops.replaces ⊕ 아래 허용 목록.
+  extra_roots: ['{seatState}/OPS/triggers']
+  allow: []                      # 원장 밖이어도 이상이 아닌 경로(사유와 함께) — 비워 둔다
+  incident:
+    key_prefix: 'unregistered-ops-script:'
+    owner: GUARDIAN
+    severity: P2
+    max_per_tick: 5              # 한 틱에 여는 사건 상한 — 나머지는 다음 틱(사건 원장 flood 가드와 별개로 먼저 접는다)
+  # 소속(제안 주인) — 스크립트 이름의 첫 일치 규칙. 수호자 카드는 이 주인에게 «1단계 host-schedule-run 으로 감싸 등록» 을 권한다.
+  owners:
+    - { match: '(^|/)(rail|update-all|els-refresh|latest-refresh|install)', owner: RELEASE-ROCKET }
+    - { match: '(land|merge|train|waiver|preflight|isolation|pregate)', owner: TRAIN-MANAGER }
+    - { match: '(mirror|codex|grok|cred|auth|host|vm|cloud|tmp-gc|wt-hygiene|sanitize|res-|machine|ssh|heartbeat|backup|standby)', owner: GUARDIAN }
+    - { match: '(msg|mail|inbox|nudge|wake|notify|telegram|tg-|bulletin|signal)', owner: COS }
+    - { match: '(assign|dispatch|claim|hand-|seat-|tab-|pane)', owner: DSP }
+    - { match: '(board|checklist|cell|roster|cut|release-|schedule)', owner: BRD }
+    - { match: '(judge|jud|review|verdict|hold)', owner: JUDGE-BUTLER }
+    - { match: '(memory|recall|knowhow)', owner: MEMORY-STEWARD }
+    - { match: '(hq-|move|transfer|fence)', owner: OP }
+  owner_default: OP

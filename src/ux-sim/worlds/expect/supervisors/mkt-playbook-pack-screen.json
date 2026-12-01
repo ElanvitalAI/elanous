@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-PLAYBOOK-PACK-SCREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-PLAYBOOK-PACK-SCREEN",
+      "reason": "Pure-YAML playbook screen pack (0 code files) installs market-war-room@1 and @2 side-by-side with 6 composites and projects cleanly to both els and PWA"
+    }
+  }
+}

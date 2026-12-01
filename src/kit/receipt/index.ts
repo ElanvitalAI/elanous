@@ -1,0 +1,355 @@
+// kit/receipt — RECEIPT-KIT-ONE (0.4.3 P2 · single reader/writer for pregate, judgment, and land receipts).
+// Consolidates duplicated PREGATE-GREEN / PREGATE-RED receipt scanning and JSON parsing across:
+//   - land-graph (`src/cli/land-graph-cli.ts`)
+//   - judge-butler (`src/judge-butler/live.ts` via landDeps.receipt)
+//   - throughput-controller (`src/loops/throughput-controller-live.ts`)
+//   - steward space sources (`src/steward/space/sources.ts`)
+//   - feature-overlap (`src/kit/feature-overlap/live.ts`)
+//   - run-lifecycle-shared (`src/loop-agent/bodies/run-lifecycle-shared.ts`)
+//
+// 세 얼굴:
+//   관측 = typed PregateReceipt · PregateSummaryRow · RecentPregateReceipt · JSONL receipt rows
+//   판단 근거 = single receipt.json / SUMMARY.json schema validation (fail-closed null on malformed/mismatched PR)
+//   수복과 인계 = atomic writePregateReceipt + appendReceiptRow for isolated test universes & live writers
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { Receipt } from '../../land-graph/land-graph.js';
+
+export type PregateLane = 'PREGATE-GREEN' | 'PREGATE-RED';
+
+export interface PregateStepRow {
+  readonly name: string;
+  readonly exit: number | null;
+}
+
+export interface PregateReceipt extends Receipt {
+  readonly pr?: number;
+  readonly status?: string;
+  readonly tscExit?: number | null;
+  readonly mtimeMs?: number;
+}
+
+export interface PregateLaneSummary {
+  readonly id: string;
+  readonly dir: string;
+  readonly pr: number | null;
+  readonly head: string;
+  readonly host: string;
+  readonly at: number;
+  readonly status: string;
+  readonly mode: string | null;
+  readonly minutes: number | null;
+  readonly stages: readonly string[];
+}
+
+export interface RecentPregateReceipt {
+  readonly dir: string;
+  readonly name: string;
+  readonly pr: number;
+  readonly head: string;
+  readonly head12: string;
+  readonly host: string;
+  readonly status: string;
+  readonly atMs: number;
+  readonly tscExit: number | null;
+  readonly hasTscStep: boolean;
+  readonly unreadable: boolean;
+}
+
+interface RawPregateReceipt {
+  pr?: unknown;
+  head?: unknown;
+  host?: unknown;
+  status?: unknown;
+  focused?: unknown;
+  rawDir?: unknown;
+  steps?: unknown;
+  rawSha256?: unknown;
+  grade?: unknown;
+  focusedBaseline?: unknown;
+  failure?: unknown;
+  patchId?: unknown;
+}
+
+const pregateDirPattern = /^(\d+|x)-([0-9a-f]{6,40})-([a-z0-9._-]+?)(?:-(\d{6}))?$/iu;
+const sha40Pattern = /^[0-9a-f]{40}$/u;
+const head12Len = 12; // 출처: 내부 문서 `YAML-SYSTEM` §3 (12-hex pregate receipt dir prefix)
+
+/** `<seatState>/RES/evidence` */
+export function pregateEvidenceDir(seatState: string): string {
+  return join(seatState, 'RES', 'evidence');
+}
+
+/** `<seatState>/RES/evidence/<PREGATE-GREEN|PREGATE-RED>` */
+export function pregateLaneDir(lane: PregateLane, seatState: string): string {
+  return join(pregateEvidenceDir(seatState), lane);
+}
+
+/** Validate a pregate A244 focusedBaseline object `{ mine, onMain, newFailures[] }`. */
+function parseFocusedBaseline(v: unknown): { focusedBaseline?: NonNullable<Receipt['focusedBaseline']> } {
+  if (!v || typeof v !== 'object') return {};
+  const o = v as Record<string, unknown>;
+  if (typeof o.mine !== 'number' || typeof o.onMain !== 'number' || !Array.isArray(o.newFailures)) return {};
+  return { focusedBaseline: { mine: o.mine, onMain: o.onMain, newFailures: o.newFailures.map(String) } };
+}
+
+/** Read and validate a single pregate receipt directory (`<dir>/receipt.json`). Returns null when unreadable or PR mismatches. */
+export function readPregateReceipt(
+  dir: string,
+  opts: { red?: boolean; expectedPr?: number; defaultHost?: string } = {},
+): PregateReceipt | null {
+  try {
+    const file = join(dir, 'receipt.json');
+    const r = JSON.parse(readFileSync(file, 'utf8')) as RawPregateReceipt;
+    if (typeof r.head !== 'string' || (opts.expectedPr !== undefined && r.pr !== opts.expectedPr)) return null;
+    const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];
+    const focusedStep = steps.find(x => x && x.name === 'focused');
+    const tscStep = steps.find(x => x && typeof x.name === 'string' && /tsc/u.test(x.name));
+    const sha = r.rawSha256 && typeof r.rawSha256 === 'object'
+      ? (r.rawSha256 as Record<string, unknown>)['focused.raw']
+      : undefined;
+    let mtimeMs: number | undefined;
+    try { mtimeMs = statSync(file).mtimeMs; } catch { mtimeMs = undefined; }
+    return {
+      dir,
+      head: r.head,
+      host: typeof r.host === 'string' && r.host ? r.host : (opts.defaultHost ?? ''),
+      focused: Array.isArray(r.focused) ? r.focused.filter((x): x is string => typeof x === 'string') : [],
+      rawDir: typeof r.rawDir === 'string' ? r.rawDir : '',
+      focusedExit: focusedStep && typeof focusedStep.exit === 'number' ? focusedStep.exit : null,
+      ...(typeof r.pr === 'number' ? { pr: r.pr } : {}),
+      ...(typeof r.status === 'string' ? { status: r.status } : {}),
+      ...(tscStep ? { tscExit: typeof tscStep.exit === 'number' ? tscStep.exit : null } : {}),
+      ...(mtimeMs !== undefined ? { mtimeMs } : {}),
+      ...(typeof sha === 'string' ? { focusedSha: sha } : {}),
+      ...(typeof r.grade === 'string' ? { grade: r.grade } : {}),
+      ...parseFocusedBaseline(r.focusedBaseline),
+      ...(typeof r.patchId === 'string' && sha40Pattern.test(r.patchId) ? { patchId: r.patchId } : {}),
+      ...(opts.red ? {
+        red: {
+          failed: steps
+            .filter(x => x && typeof x.name === 'string' && typeof x.exit === 'number' && x.exit !== 0)
+            .map(x => ({ name: x.name as string, exit: x.exit as number })),
+          ...(typeof r.failure === 'string' ? { failure: r.failure } : {}),
+        },
+      } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** List all receipt directory paths matching `<pr>-*` under one lane. */
+export function listPregateReceiptDirs(pr: number, lane: PregateLane, seatState: string): string[] {
+  const root = pregateLaneDir(lane, seatState);
+  if (!existsSync(root)) return [];
+  return readdirSync(root).filter(n => n.startsWith(`${pr}-`)).map(n => join(root, n));
+}
+
+/** Index all receipt directory paths in one lane by PR number (one readdir per call). */
+export function indexPregateReceiptDirs(seatState: string, lane: PregateLane): Map<number, string[]> {
+  const root = pregateLaneDir(lane, seatState);
+  const out = new Map<number, string[]>();
+  if (!existsSync(root)) return out;
+  for (const name of readdirSync(root)) {
+    const pr = Number(name.split('-')[0]);
+    if (Number.isInteger(pr) && pr > 0) {
+      out.set(pr, [...(out.get(pr) ?? []), join(root, name)]);
+    }
+  }
+  return out;
+}
+
+/** Return the newest same-head pregate receipt for `(pr, head)` from a lane root (or explicit dir list). */
+export function findSameHeadPregateReceipt(
+  seatState: string,
+  pr: number,
+  head: string,
+  opts: { lane?: PregateLane; defaultHost?: string } = {},
+): PregateReceipt | null {
+  const lane = opts.lane ?? 'PREGATE-GREEN';
+  const dirs = listPregateReceiptDirs(pr, lane, seatState)
+    .filter(d => d.split('/').pop()!.startsWith(`${pr}-${head.slice(0, head12Len)}-`))
+    .map(d => {
+      try { return { d, m: statSync(join(d, 'receipt.json')).mtimeMs }; }
+      catch { return { d, m: 0 }; }
+    })
+    .sort((a, b) => b.m - a.m);
+  for (const item of dirs) {
+    const receipt = readPregateReceipt(item.d, {
+      red: lane === 'PREGATE-RED',
+      expectedPr: pr,
+      ...(opts.defaultHost !== undefined ? { defaultHost: opts.defaultHost } : {}),
+    });
+    if (receipt && receipt.head === head) return receipt;
+  }
+  return null;
+}
+
+/** Same-head PREGATE-RED receipts ordered newest first. */
+export function readPregateRedReceipts(
+  dirs: readonly string[],
+  head: string,
+  pr?: number,
+  defaultHost?: string,
+): PregateReceipt[] {
+  const prefix = `-${head.slice(0, head12Len)}-`;
+  return dirs
+    .filter(d => d.split('/').pop()!.includes(prefix) && existsSync(join(d, 'receipt.json')))
+    .map(d => {
+      try { return { d, m: statSync(join(d, 'receipt.json')).mtimeMs }; }
+      catch { return { d, m: 0 }; }
+    })
+    .sort((a, b) => b.m - a.m)
+    .map(x => readPregateReceipt(x.d, {
+      red: true,
+      ...(pr !== undefined ? { expectedPr: pr } : {}),
+      ...(defaultHost !== undefined ? { defaultHost } : {}),
+    }))
+    .filter((r): r is PregateReceipt => !!r && r.head === head);
+}
+
+/** SUMMARY.json (fallback receipt.json) status of a same-head GREEN receipt naming `pr` and `head`. */
+export function readPregateGreenStatus(
+  dirs: readonly string[],
+  pr: number,
+  head: string,
+  defaultHost?: string,
+): string | null {
+  const prefix = `${pr}-${head.slice(0, head12Len)}-`;
+  for (const d of dirs) {
+    if (!d.split('/').pop()!.startsWith(prefix)) continue;
+    const r = readPregateReceipt(d, {
+      expectedPr: pr,
+      ...(defaultHost !== undefined ? { defaultHost } : {}),
+    });
+    if (!r || r.head !== head) continue;
+    for (const f of ['SUMMARY.json', 'receipt.json']) {
+      try {
+        const st = (JSON.parse(readFileSync(join(d, f), 'utf8')) as { status?: unknown }).status;
+        if (typeof st === 'string' && st) return st;
+      } catch { /* next file */ }
+    }
+  }
+  return null;
+}
+
+/** Scan one pregate lane directory for recent receipts within `maxAgeMs` (used by throughput controller & steward sources). */
+export function scanRecentPregateReceipts(
+  laneDir: string,
+  opts: { nowMs: number; maxAgeMs: number; includeUnreadable?: boolean },
+): RecentPregateReceipt[] {
+  if (!existsSync(laneDir)) return [];
+  const out: RecentPregateReceipt[] = [];
+  for (const name of readdirSync(laneDir)) {
+    const m = pregateDirPattern.exec(name);
+    const dir = join(laneDir, name);
+    const file = join(dir, 'receipt.json');
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(file).mtimeMs;
+    } catch {
+      if (opts.includeUnreadable && m && m[1] !== 'x') {
+        out.push({
+          dir, name, pr: Number(m[1]), head: m[2]!, head12: m[2]!.slice(0, head12Len),
+          host: m[3]!, status: 'unreadable', atMs: 0, tscExit: null, hasTscStep: false, unreadable: true,
+        });
+      }
+      continue;
+    }
+    if (opts.nowMs - mtimeMs > opts.maxAgeMs) continue;
+    try {
+      const r = JSON.parse(readFileSync(file, 'utf8')) as RawPregateReceipt;
+      const pr = typeof r.pr === 'number' ? r.pr : (m && m[1] !== 'x' ? Number(m[1]) : NaN);
+      if (!Number.isInteger(pr) || pr <= 0) continue;
+      const head = typeof r.head === 'string' ? r.head : (m?.[2] ?? '');
+      const head12 = (m?.[2] ?? head).slice(0, head12Len);
+      const host = typeof r.host === 'string' && r.host ? r.host : (m?.[3] ?? '?');
+      const status = typeof r.status === 'string' && r.status ? r.status : 'unknown';
+      const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];
+      const tsc = steps.find(s => s && typeof s.name === 'string' && /tsc/u.test(s.name));
+      out.push({
+        dir, name, pr, head, head12, host, status, atMs: mtimeMs,
+        tscExit: tsc && typeof tsc.exit === 'number' ? tsc.exit : null,
+        hasTscStep: Boolean(tsc),
+        unreadable: false,
+      });
+    } catch {
+      if (opts.includeUnreadable && m && m[1] !== 'x') {
+        out.push({
+          dir, name, pr: Number(m[1]), head: m[2]!, head12: m[2]!.slice(0, head12Len),
+          host: m[3]!, status: 'unreadable', atMs: 0, tscExit: null, hasTscStep: false, unreadable: true,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Scan one pregate lane directory for deduplicated SUMMARY.json rows since `sinceMs`. Returns null when unreadable. */
+export function scanPregateLaneSummaries(laneDir: string, sinceMs: number): PregateLaneSummary[] | null {
+  let names: string[];
+  try { names = readdirSync(laneDir); } catch { return null; }
+  const byId = new Map<string, PregateLaneSummary>();
+  for (const name of names) {
+    const m = pregateDirPattern.exec(name);
+    if (!m) continue;
+    const dir = join(laneDir, name);
+    let at: number;
+    try { at = statSync(dir).mtimeMs; } catch { continue; }
+    if (at < sinceMs) continue;
+    const id = `${m[1]}-${m[2]}-${m[3]}`;
+    const prev = byId.get(id);
+    if (prev && prev.at >= at) continue;
+    let j: Record<string, unknown> = {};
+    try { j = JSON.parse(readFileSync(join(dir, 'SUMMARY.json'), 'utf8')) as Record<string, unknown>; } catch { /* dir without SUMMARY */ }
+    byId.set(id, {
+      id,
+      dir,
+      pr: m[1] === 'x' ? null : Number(m[1]),
+      head: typeof j.head === 'string' ? j.head : m[2]!,
+      host: typeof j.host === 'string' ? j.host : m[3]!,
+      at,
+      status: typeof j.status === 'string' ? j.status : '?',
+      mode: typeof j.mode === 'string' ? j.mode : null,
+      minutes: typeof j.minutes === 'number' ? j.minutes : null,
+      stages: Array.isArray(j.stages) ? j.stages.filter((s): s is string => typeof s === 'string') : [],
+    });
+  }
+  return [...byId.values()].sort((a, b) => b.at - a.at);
+}
+
+/** Atomic write of a pregate receipt directory (`receipt.json` + optional `SUMMARY.json`). */
+export function writePregateReceipt(
+  dir: string,
+  payload: Record<string, unknown>,
+  summary?: Record<string, unknown>,
+): string {
+  mkdirSync(dir, { recursive: true });
+  const writeAtomic = (file: string, data: Record<string, unknown>) => {
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+    renameSync(tmp, file);
+  };
+  const receiptPath = join(dir, 'receipt.json');
+  writeAtomic(receiptPath, payload);
+  if (summary) writeAtomic(join(dir, 'SUMMARY.json'), summary);
+  return receiptPath;
+}
+
+/** Append one judgment/land receipt row as JSONL. */
+export function appendReceiptRow(ledgerPath: string, row: Record<string, unknown>): void {
+  mkdirSync(dirname(ledgerPath), { recursive: true });
+  appendFileSync(ledgerPath, `${JSON.stringify(row)}\n`);
+}
+
+/** Read JSONL judgment/land receipt rows (skips malformed trailing lines fail-safely). */
+export function readReceiptRows<T = Record<string, unknown>>(ledgerPath: string): T[] {
+  if (!existsSync(ledgerPath)) return [];
+  const out: T[] = [];
+  for (const line of readFileSync(ledgerPath, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try { out.push(JSON.parse(line) as T); } catch { /* ignore partial line */ }
+  }
+  return out;
+}

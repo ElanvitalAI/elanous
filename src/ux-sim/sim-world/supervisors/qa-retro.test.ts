@@ -17,7 +17,7 @@ const ctxFor = (id: string, engine: string, events: Array<{ kind: string; data: 
     random: () => 0.5, device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
 };
 
-const IDS = ['QA-RETRO-60', 'QA-RETRO-QUIET', 'QA-RETRO-DAILY'];
+const IDS = ['QA-RETRO-60', 'QA-RETRO-APPLY', 'QA-RETRO-OP-DUE', 'QA-RETRO-QUIET', 'QA-RETRO-DAILY'];
 test('QA-RETRO scenes are the pack rows', () => {
   expect(simWorldScenarios.map(s => s.id)).toEqual(IDS);
 });

@@ -1,0 +1,10 @@
+component: attractiveness-gauge@1
+props:
+  asset: { type: string, required: true }
+  horizon: { type: string, default: 6-tier }
+body:
+  - box:
+      chrome: { family: card, title: "Attractiveness · {asset}" }
+      children:
+        - gauge: { bind: "ind:attractiveness/{asset}/score", label: "{asset}" }
+        - text: { bind: "ind:attractiveness/{asset}/tiers", value: "model={horizon}" }

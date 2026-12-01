@@ -1510,6 +1510,28 @@ def main_merge(row, base):
     diagnostics = (p.stdout or '') + '\n' + (p.stderr or '')
     files = conflict_files_from_output(diagnostics)
     if status == 'conflict':
+        # SMART-MERGE-RESYNC-UNIFY: try kit/smart-merge (`eln land smart-merge`) first before autopsy-queue.
+        # A successful refresh changes the PR head: never gate the stale row/head; rediscover on next tick.
+        try:
+            refresh = subprocess.run(['eln', 'land', 'smart-merge', str(row.pr),
+                                      '--head', row.head, '--json'], cwd=REPO,
+                                     capture_output=True, text=True, timeout=300)
+            try:
+                result = json.loads(refresh.stdout or '{}')
+            except (ValueError, TypeError):
+                result = {}
+            if (refresh.returncode == 0 and isinstance(result, dict)
+                    and result.get('result') in ('merged', 'rebuilt')
+                    and result.get('pushed') is True
+                    and isinstance(result.get('newHead'), str)
+                    and re.fullmatch(r'[0-9a-fA-F]{40,64}', result['newHead'])
+                    and result['newHead'].lower() != row.head.lower()):
+                log(f'smart-merge refreshed #{row.pr} head={row.head[:12]} '
+                    f'newHead={result["newHead"][:12]}; rediscover next tick')
+                return False
+            log(f'smart-merge did not refresh #{row.pr} rc={refresh.returncode}; falling back to autopsy')
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log(f'smart-merge unavailable #{row.pr}: {type(exc).__name__}; falling back to autopsy')
         record_candidate_exclusion(row, base, reason, 'autopsy-queue', files)
     else:
         record_candidate_exclusion(row, base, reason,

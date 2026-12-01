@@ -19,6 +19,13 @@ import { registerStandaloneLogSink } from '../domains/standalone-log-sink.js';
 import { addAndInstallNode } from '../plugins/maker/node-install.js';
 import { readClaudePackageLedger } from '../plugins/adapters/claude-package.js';
 import { loadPluginManifestFromDir } from '../plugins/core/manifest.js';
+import {
+  buildPluginCard,
+  buildPluginProofBundle,
+  runPluginSelfTest,
+  verifyPluginPackage,
+} from '../plugins/core/plugin-inspect-verify.js';
+import { PluginTrustStore } from '../plugins/core/trust-store.js';
 import { listNodeKinds } from '../graph-kinds/registry.js';
 import { completePluginGroundingInstall, preparePluginGroundingInstall, type GroundablePlugin } from '../plugins/install/plugin-grounding.js';
 
@@ -367,6 +374,18 @@ export function registerPluginCommands(program: Command): void {
         process.exitCode = 1;
       }
     });
+  plugin.command('try <id>').description('Verify, install, and activate a plugin in an isolated 3-step sandbox')
+    .action(async (id: string) => {
+      try {
+        const { formatPluginTryReport, tryPluginFirstRun } = await import('../plugins/install/plugin-try.js');
+        const result = await tryPluginFirstRun(id);
+        console.log(formatPluginTryReport(result));
+        if (!result.ok) process.exitCode = 1;
+      } catch (error) {
+        console.error(`plugin try failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+    });
   plugin.command('remove <name>').description('Remove installed plugin versions')
     .action((name: string) => {
       try {
@@ -375,6 +394,89 @@ export function registerPluginCommands(program: Command): void {
         console.log(`Removed ${count} installation(s) of ${name}`);
       } catch {
         console.error('plugin remove failed');
+        process.exitCode = 1;
+      }
+    });
+
+  const resolvePluginTarget = (target: string): { dir: string; market: string; installedAt?: string } => {
+    if (existsSync(target)) return { dir: target, market: 'local' };
+    const installed = listInstalledPlugins(elanousStateRoot()).find((item) => item.name === target);
+    if (!installed) throw new Error(`plugin not found: ${target}`);
+    return { dir: installed.path, market: installed.market, installedAt: installed.installedAt };
+  };
+
+  plugin.command('inspect <target>').description('Show the plugin card and proof bundle for an installed plugin or local directory')
+    .option('--json', 'Print plugin card and proof bundle as JSON')
+    .action((target: string, opts: { json?: boolean }) => {
+      try {
+        const resolved = resolvePluginTarget(target);
+        const inspectOpts = {
+          market: resolved.market,
+          installedAt: resolved.installedAt,
+          trustStore: new PluginTrustStore(),
+          trustedKeys: keys(),
+        };
+        const card = buildPluginCard(resolved.dir, inspectOpts);
+        const proof = buildPluginProofBundle(resolved.dir, inspectOpts);
+        if (opts.json) stdout.write(JSON.stringify({ card, proof }) + '\n');
+        else {
+          console.log(`${card.name}@${card.version} (${card.id}) — publisher: ${card.registrar.publisher} · market: ${card.registrar.market}`);
+          console.log(`  trust: ${card.trust.trusted ? 'trusted' : 'untrusted'} (${card.trust.scope}) · scan: ${card.trust.scanLevel} · sig: ${card.signature.status}`);
+          console.log(`  permissions: ${card.permissions.map((p) => p.scope.length ? `${p.kind}(${p.scope.join(',')})` : p.kind).join(', ') || 'none'}`);
+          console.log(`  triggers: ${card.triggers.activationEvents.join(', ') || 'none'}`);
+          console.log(`  integrity: sha256:${proof.integrity.digest.slice(0, 16)}… · sbom files: ${proof.sbom.fileCount}`);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (opts.json) stdout.write(JSON.stringify({ error: message }) + '\n');
+        else console.error(`plugin inspect failed: ${message}`);
+        process.exitCode = 1;
+      }
+    });
+
+  plugin.command('verify <target>').description('Verify declared permissions against code usage, static scan, signature, and sandbox dry-run')
+    .option('--require-signature', 'Fail unless a trusted Ed25519 signature verifies')
+    .option('--json', 'Print verification result as JSON')
+    .action((target: string, opts: { requireSignature?: boolean; json?: boolean }) => {
+      try {
+        const resolved = resolvePluginTarget(target);
+        const result = verifyPluginPackage(resolved.dir, {
+          market: resolved.market,
+          installedAt: resolved.installedAt,
+          trustStore: new PluginTrustStore(),
+          trustedKeys: keys(),
+          requireSignature: opts.requireSignature,
+        });
+        if (opts.json) stdout.write(JSON.stringify(result) + '\n');
+        else {
+          console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.pluginId}@${result.version} · dry-run=${result.sandboxDryRun.ok ? 'ok' : 'denied'} · undeclared=${result.undeclaredUses.length}`);
+          for (const reason of result.reasons) console.error(`  - ${reason}`);
+        }
+        if (!result.ok) process.exitCode = 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (opts.json) stdout.write(JSON.stringify({ ok: false, error: message }) + '\n');
+        else console.error(`plugin verify failed: ${message}`);
+        process.exitCode = 1;
+      }
+    });
+
+  plugin.command('self-test <target>').description('Run capability demonstration self-tests for a plugin')
+    .option('--json', 'Print self-test result as JSON')
+    .action(async (target: string, opts: { json?: boolean }) => {
+      try {
+        const resolved = resolvePluginTarget(target);
+        const result = await runPluginSelfTest(resolved.dir);
+        if (opts.json) stdout.write(JSON.stringify(result) + '\n');
+        else {
+          console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.pluginId}@${result.version} (${result.passed}/${result.cases.length} passed)`);
+          for (const c of result.cases) console.log(`  [${c.ok ? 'ok' : 'fail'}] ${c.id} (${c.capability}): ${c.detail}`);
+        }
+        if (!result.ok) process.exitCode = 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (opts.json) stdout.write(JSON.stringify({ ok: false, error: message }) + '\n');
+        else console.error(`plugin self-test failed: ${message}`);
         process.exitCode = 1;
       }
     });

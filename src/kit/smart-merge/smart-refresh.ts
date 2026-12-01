@@ -64,6 +64,13 @@ export interface SmartRefreshInput {
   llmCap?: LlmCap;
   /** Both features' context (kit/feature-map block) for the LLM prompt and the card. */
   feature?: { block: string };
+  /** REPAIR-LANE (landing-heal): policy resolutions after the structural ladder, before the LLM step (repair-lane.ts). */
+  extraResolve?: (git: GitRun, worktree: string, remaining: FileConflict[]) => LadderResult;
+  /** REPAIR-LANE: in the worktree at the merged head, before the revert guard and the push — regenerate · fix · receipt
+   *  check. ok → the (maybe amended) head to push · not ok → `error` with the why, nothing pushed. */
+  beforePush?: (git: GitRun, worktree: string, o: { head: string; main: string; newHead: string }) => { ok: true; newHead: string } | { ok: false; why: string };
+  /** One more trailer line on the commit the smart-merge writes (REPAIR-LANE: `Repair-Lane: landing-heal`). */
+  trailer?: string;
 }
 
 /** The sentinel the LLM answers when the two features' done-when require the same behaviour differently. */
@@ -215,7 +222,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
     const w = mk(wt);
     const resolved: LadderResult['resolved'] = [];
     // `Smart-Merge:` trailer — the review guard and humans read which ladder steps produced this commit.
-    const trailer = (how: RefreshMethod) => `${SMART_MERGE_TRAILER}: ${how}${parents.length ? ` · parents ${parentLabel}` : ''}${resolved.length ? ` · ${[...new Set(resolved.map(x => x.rule))].join('+')}` : ''}`;
+    const trailer = (how: RefreshMethod) => `${SMART_MERGE_TRAILER}: ${how}${parents.length ? ` · parents ${parentLabel}` : ''}${resolved.length ? ` · ${[...new Set(resolved.map(x => x.rule))].join('+')}` : ''}${o.trailer ? `\n${o.trailer}` : ''}`;
     // Resolve one stop: rerere already ran; structural; then (async drivers only) the LLM step.
     function* settleStop(what: string, gitOut: string): Generator<Step, SmartRefreshResult | null, LadderResult> {
       // (a) rerere already replayed recorded resolutions inside the merge / cherry-pick (autoUpdate staged them).
@@ -223,6 +230,8 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
       const s = runLadderSync(w, wt);
       resolved.push(...s.resolved);
       let left = s.remaining;
+      // policy resolutions read stage 3 as main — true only for a main merge (a rebuild cherry-picks the PR onto main: stages swap)
+      if (left.length && o.extraResolve && method === 'merge') { const x = o.extraResolve(w, wt, left); resolved.push(...x.resolved); left = x.remaining; }
       if (left.length) {
         const l = yield { need: 'llm', method, remaining: left, worktree: wt, git: w };
         resolved.push(...l.resolved); left = l.remaining;
@@ -285,6 +294,11 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
       const c = sha(w(['rev-parse', 'HEAD']));
       if (!c) return { result: 'error', why: 'merge head unreadable' };
       newHead = c;
+    }
+    if (o.beforePush) {
+      const b = o.beforePush(w, wt, { head, main, newHead });
+      if (!b.ok) return { result: 'error', why: b.why };
+      newHead = b.newHead;
     }
     const ownBase = method === 'rebuild' ? null : sha(repo(['merge-base', main, head]));
     if (method === 'merge' && !ownBase) return { result: 'error', why: 'own merge-base unreadable' };

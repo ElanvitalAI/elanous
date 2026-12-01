@@ -47,8 +47,13 @@ addresses:
   # identity.address · `loop:steward-mail` → COS). STEWARD-MAIL is its old address — old mail, scripts and code that still post
   # there reach COS. The agent id and trigger id stay `steward-mail` (registry · KPI files · memory home).
   STEWARD-MAIL: { forward: COS, guide: "STEWARD-MAIL 은 옛 주소다 — OP 비서실장은 COS(--to COS · loop:steward-mail)" }
-  # DSP-DISPATCHER (CEO 11-30 10:0x «디스패처 좋은 개념»): the hand steward became DSP (배정자) — the ONE owner of «who · when · which
-  # cell» for every worker kind (graphs/loop-agents/hand-steward identity.address · `loop:hand-steward` → DSP · graphs/policies/
-  # dispatch.yaml). HAND-STEWARD is its old address — old mail, scripts and code that still post there reach DSP. The agent id,
-  # trigger id and KPI files stay `hand-steward`.
-  HAND-STEWARD: { forward: DSP, guide: "HAND-STEWARD 는 옛 주소다 — 배정자는 DSP(--to DSP · loop:hand-steward)" }
+  # DSP-DISPATCHER (CEO 11-30 10:0x «디스패처 좋은 개념») · DSP-RENAME (CEO 12-01 10:5x «바로 처분»): DSP (배정자) is the ONE owner of
+  # «who · when · which cell» for every worker kind (graphs/loop-agents/dsp · `loop:dsp` → DSP · graphs/policies/dispatch.yaml).
+  # This row is the ONLY place the old name lives: old mail and ledger rows read through it (system sender trust · DSP's unread
+  # backlog · stewards' unanswered asks · stage-ledger actors — kit/mail-door/addresses.ts oldAddressesOf / currentAddressOf) and a
+  # post that still names it reaches DSP. Nothing writes it.
+  HAND-STEWARD: { forward: DSP, guide: "HAND-STEWARD 는 옛 주소다 — 배정자는 DSP(--to DSP · loop:dsp)" }
+  # TRAIN-MANAGER-ABSORBS-LAND-STEWARD (CEO 12-01 05:2x «조직개편 마무리»): the land steward was absorbed into the train manager (R&R 착지 A ·
+  # graphs/loop-agents/land-steward/RETIRED.yaml). LAND-STEWARD is its old address — old mail, scripts and ledgers that still post there
+  # reach TRAIN-MANAGER. The land body's state home stays loop-agents/land-steward (goal file · KPI rollups).
+  LAND-STEWARD: { forward: TRAIN-MANAGER, guide: "LAND-STEWARD 는 옛 주소다 — 착지 집사는 기차 매니저 안으로 흡수됐다 · 착지 주인은 TRAIN-MANAGER(--to TRAIN-MANAGER · loop:train-manager · eln land steward status)" }

@@ -31,9 +31,9 @@ const COLUMNS = 100;
 const ROWS = 30;
 
 const plain = (line: string) => line.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
-const frameOf = (displayed: readonly SerializedMessage[]) => renderNextTuiLogFrame({
+const frameOf = (displayed: readonly SerializedMessage[], expanded: ReadonlySet<number> = new Set<number>()) => renderNextTuiLogFrame({
   messages: displayed, columns: COLUMNS, rows: ROWS, header: ['elanous'], footer: ['─'], promptLine: '› ',
-  notices: [], activity: ['⠋ thinking'], scroll: 0, expandedToolIndexes: new Set<number>(),
+  notices: [], activity: ['⠋ thinking'], scroll: 0, expandedToolIndexes: expanded,
 });
 const answerOnScreen = (body: readonly string[]) => body.map(plain).some((line) => line.includes('REVIEW-2 handoff is done'));
 const detectorFrame = (saved: readonly SerializedMessage[], displayed: readonly SerializedMessage[], body: readonly string[], busy: boolean) => {
@@ -74,7 +74,8 @@ test('the full digest drawn under the answer (pre-fix view) pushes it off screen
   // What the basic chat drew before the fix: the notice row's whole body.
   const unfolded = view(saved, true, Date.parse('2026-11-24T02:44:26.000Z'))
     .map((row, index) => index === 3 ? { ...row, content: DIGEST } : row);
-  const body = frameOf(unfolded).body;
+  // PERSON-UTTERANCE-FOLD (대표 12-01) folds a person row past 5 lines; the pre-fix full-body drawing is the opened row.
+  const body = frameOf(unfolded, new Set([3])).body;
   expect(answerOnScreen(body)).toBe(false);
   observe(detectorFrame(saved, unfolded, body, true));
   // Both rows of the previous exchange left the screen: the person's question and the answer.

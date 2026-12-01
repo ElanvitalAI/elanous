@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RES-LLM-ALLOC-SHIFT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RES-LLM-ALLOC-UNDER-GUARDIAN (this PR)",
+      "reason": "Guardian single-writer LLM allocation ledger shifts both hands (DSP) and reviews (REVIEW-LOOP) from account A to B when A nears limit (Mon/Wed/Fri reset-nearest + codex/OR/grok caps); 0 autonomous selections by DSP/review-loop, 0 GLM reviews across full exhaustion fallback (5 seeds · legacy+graph)"
+    },
+    "supervisors/RES-LLM-ALLOC-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RES-LLM-ALLOC-UNDER-GUARDIAN (this PR)",
+      "reason": "LLM allocation single door fails closed on non-Guardian writes (DSP/REVIEW-LOOP), GLM tampering on write/read, and corrupt JSON snapshots; cold reload preserves exact seq/revision/account-B routing (5 seeds · legacy+graph)"
+    }
+  }
+}

@@ -6,7 +6,7 @@
 // the guardian has no wake port any more — `wakes` stays as the witness that it wakes nobody (the registry owns a silent peer). The fuel
 // scenarios drive the real llm-accounts pack (repo pack ⊕ the ops overlay shape) through runFuelPhase → llmAccountDecision.
 // Every expectation is an independent literal (rule 11); the seed (ctx.random) only moves numbers that must not move a verdict.
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileMemory, type ButlerMemory } from '../../../judge-butler/memory.js';
 import { openCase, readCases, moveCase } from '../../../kit/case-ledger/index.js';
@@ -29,8 +29,12 @@ import type { SupervisorIn } from '../../../guardian-agent/world.js';
 import type { SimWorldDeviceDef, SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 import { burstScenarios, burstWorldDevice, type BurstWorld } from './burst-scenes.js';
 import { vmActuatorOneScenarios } from './vm-actuator-one-scenes.js';
+import { vmRosterScenarios } from './vm-roster-scenes.js';
 import { resLoopStableScenarios } from './res-loop-stable-scenes.js';
 import { remoteCredScenarios } from './remote-cred-scenes.js';
+import { llmAccountsViewYaml } from '../../../kit/resource-facts/llm-pack.js';
+import { guardianStableScenarios } from './guardian-stable-scenes.js';
+import { envHandSlaScenarios } from './env-hand-sla-scenes.js';
 
 const DEVICE = 'GUARDIAN-WORLD';
 const REPO = resolve(import.meta.dir, '../../../..');
@@ -129,7 +133,7 @@ export const simWorldDevices: readonly (SimWorldDeviceDef<GuardianWorld> | SimWo
         const keys = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_STATE_DIR'] as const;
         const saved = Object.fromEntries(keys.map(k => [k, process.env[k]] as const));
         const dir = join(ctx.universeRoot, 'policy'); mkdirSync(dir, { recursive: true });
-        copyFileSync(join(REPO, 'graphs', 'policies', 'llm-accounts.yaml'), join(dir, 'pack.yaml'));
+        writeFileSync(join(dir, 'pack.yaml'), llmAccountsViewYaml());
         writeFileSync(join(dir, 'overlay.yaml'), OPS_OVERLAY);
         process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'pack.yaml'); process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(dir, 'overlay.yaml');
         process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl'); process.env.ELANOUS_STATE_DIR = join(ctx.universeRoot, 'elanous-state');
@@ -739,4 +743,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   ...vmActuatorOneScenarios,
   // RES-LOOP-STABLE — 24h autonomous closed loop (start/stop · new-host enroll · routing) + faults + edges.
   ...resLoopStableScenarios,
+  // CLOUD-VM-ROSTER — running cloud VMs without a lease / expired / idle → stop · protected never · ownerless ⊕ work = warn.
+  ...vmRosterScenarios,
+  // GUARDIAN-STABLE — 24h KPI-7 measured (0 unknown) · CODE-BODY-TO-KIND · permissions · 6 resource faults · 4 failure paths.
+  ...guardianStableScenarios,
+  // GUARDIAN-HAND-SLA-ENV — synthetic 3 env reasons direct close or TC handoff within 10 min (#199671/#199748 · 0 OP beacon).
+  ...envHandSlaScenarios,
 ];

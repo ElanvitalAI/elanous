@@ -40,8 +40,17 @@ export function registerGuardianCommands(loop: Command): void {
       try {
         const { livePulseDeps, runResidentPulse } = await import('./pulse.js');
         const d = livePulseDeps();
+        // OP-PHASE-LEDGER: after the pulse, one observed ⊕ capacity row and the signature of any pending resource plan (kit/op-phase)
+        const phase = (await import('../kit/op-phase/live.js')).phaseTickBegin('GUARDIAN', (await import('./def.js')).guardianDef().policies);
         try {
           const r = runResidentPulse(d);
+          phase.finish();
+          // GATE-DESK 2b (내부 문서 `GATE-INTAKE` §6): answer the desk's scale requests — signed resource plan ⊕ res-budget.yaml ⊕
+          // flap cooldown → lease / release → one room row (kit/gate-desk capacity.ts decideCapacity) · never blocks the pulse
+          try {
+            const c = (await import('../kit/gate-desk/live.js')).liveGuardianCapacity(stateRoot());
+            if (c?.responses.length || c?.cooldowns.length) Object.assign(r, { gateDesk: { responses: c.responses.map(x => `${x.requestId} ${x.decision} ${x.grantedSlots} ${x.hosts.join(',')}`), cooldowns: c.cooldowns.map(x => `${x.host} → ${x.until}`) } });
+          } catch (e) { Object.assign(r, { gateDesk: { error: e instanceof Error ? e.message : String(e) } }); }
           // LOOP-TAB-PARITY step 2: the pulse is the guardian's only live tick (graphs/triggers/guardian.yaml) — its own mail, ✋ and
           // bus pass ride it (the voice's view is built only when something waits). 11-30: 3 of 85 questions answered — the voice ran
           // only on `guardian tick`, which no trigger calls.
@@ -105,12 +114,21 @@ async function voiceOnce(live: Live, msg: import('../judge-butler/voice.js').Voi
   const c = cards(); const mem = live.ports.memory;
   const s = mem.readState(); const nowMs = live.view.now.getTime();
   s.voiceTurns = s.voiceTurns.filter(t => nowMs - t < 3_600_000);
-  const budgetOk = s.voiceTurns.length < c.perHour; if (budgetOk) { s.voiceTurns.push(nowMs); mem.writeState(s); }
+  // MAIL-CAPS-IMPORTANCE: no count — only a duplicate (same body in the policy window) or no voice (per_hour 0) folds
+  const { noteVoiceSeen } = await import('../kit/mail-importance/index.js');
+  const seen = noteVoiceSeen(s.voiceSeen, msg.from, msg.body, null, nowMs); s.voiceSeen = seen.seen;
+  const budgetOk = c.perHour > 0 && !seen.duplicate; if (budgetOk) s.voiceTurns.push(nowMs);
+  mem.writeState(s);
+  const record = (folded: boolean): void => { if (folded || seen.duplicate) return; const s2 = mem.readState(); s2.voiceSeen = [...(s2.voiceSeen ?? []), seen.entry]; mem.writeState(s2); };
   const plan = planGuardian(live.view);
   const { readPulseSnapshot, renderWorld } = await import('./world.js');
   const { renderKpiTable } = await import('./subagents.js');
   const snap = readPulseSnapshot(live.stateRoot);
-  return guardianVoiceTurn(msg, live.view, { memory: mem, llm: configuredVoiceLlm(900, 'loop-agent:guardian'), soulText: c.soulText, goalText: c.goalText, budgetOk, ...(snap ? { worldText: `${renderWorld(snap.world)}\n${renderKpiTable(snap.kpi)}` } : {}), cmds: {
+  // COORDINATOR-RIGHTS-PROFILE: graphs/loop-agents/guardian/agent.yaml rights → the shared profile (⊕ rights.yaml deny rows)
+  const { agentRightsFor } = await import('../kit/agent-rights/profile.js');
+  const profileRights = agentRightsFor(GUARDIAN_ID);
+  const profile = profileRights ? { rights: profileRights, ports: (await import('../kit/agent-rights/live.js')).liveProfilePorts(live.stateRoot) } : null;
+  const res = await guardianVoiceTurn(msg, live.view, { ...(profile ? { profile } : {}), memory: mem, llm: configuredVoiceLlm(900, 'loop-agent:guardian'), soulText: c.soulText, goalText: c.goalText, budgetOk, foldWhy: c.perHour <= 0 ? '목소리 없음(per_hour 0)' : '중복(같은 내용 1시간 안)', ...(snap ? { worldText: `${renderWorld(snap.world)}\n${renderKpiTable(snap.kpi)}` } : {}), cmds: {
     reap: (host, apply) => {
       const entries = [...plan.reap].filter(([h]) => !host || h === host);
       if (!apply) return `정리 대상 ${entries.map(([h, x]) => `${h} ${x.length}`).join(' · ') || '없음'}`;
@@ -118,9 +136,12 @@ async function voiceOnce(live: Live, msg: import('../judge-butler/voice.js').Voi
     },
     route: () => `경로 ${plan.route.host ?? '없음'} — ${plan.route.why}`,
     proposeHands: () => plan.scaleUp ? `손 늘리기 후보 ${plan.scaleUp.hosts.join(',')} (${plan.scaleUp.why}) — tick 이 RES 에 제안` : plan.paidEscalation ?? '지금은 손을 늘릴 근거가 없다',
+    notify: (to, body, kind) => { const id = live.ports.post(`guardian-voice-deny:${msg.channel}:${msg.id}:${to}`, to, body, kind); return `→ ${to}${id ? ` #${id}` : ' (이미 올림)'}`; },
     escalate: (to, why) => { const id = live.ports.post(`guardian-voice-esc:${msg.channel}:${msg.id}:${to}`, to, `[수호자 → ${to}] ${msg.from} #${msg.id}: ${why}`, 'request'); return `→ ${to}${id ? ` #${id}` : ''}`; },
     demote: (to, by) => { if (!GUARDIAN_DEMOTERS.has(by.toUpperCase())) return `수준 변경 거절 — ${by}`; try { mem.setLevel(to as never, by, `voice ${msg.channel}#${msg.id}`); return `수준 → ${to}`; } catch (e) { return `수준 변경 실패 — ${e instanceof Error ? e.message : String(e)}`; } },
   } });
+  record(res.folded); // the dedupe key counts only once answered (MAIL-CAPS-IMPORTANCE)
+  return res;
 }
 
 /** LOOP-TAB-PARITY step 2: the guardian's own mail · ✋ · bus through the SAME pass as every loop agent (src/loop-agent/own-inbox-pass.ts) —
@@ -130,9 +151,27 @@ async function guardianOwnInbox(liveIn?: Live): Promise<import('../loop-agent/ow
   if (['off', 'shadow'].includes(guardianMemory().level().level)) return null;
   const { liveOwnInboxPass } = await import('../loop-agent/own-inbox-pass.js');
   let live: Live | null = liveIn ?? null; let built = false;
+  // GUARDIAN-CAPACITY-DOOR: «게이트 슬롯 N 늘려» · «머신 현황» are answered here before the voice (LLM 0 · kit/capacity-door ·
+  // graphs/policies/guardian-capacity-door.yaml) — lease ⊕ pool admission ⊕ one res-decision receipt, or a refusal with its reason.
+  // An unreadable policy or a door that is not this mail's → the voice, as before.
+  const door = await (async () => {
+    try {
+      const { capacityDoor } = await import('../kit/capacity-door/index.js');
+      const { liveCapacityDoorPolicy, liveCapacityDoorPorts } = await import('../kit/capacity-door/live.js');
+      const policy = liveCapacityDoorPolicy();
+      const { readPulseSnapshot, renderWorld } = await import('./world.js');
+      return (m: import('../loop-agent/runtime.js').VoiceMessage) => {
+        const now = new Date();
+        const ports = liveCapacityDoorPorts(policy, { now, extraStatus: () => { const s = readPulseSnapshot(stateRoot()); return s ? [`pulse ${s.at.slice(11, 16)}Z`, ...renderWorld(s.world).split('\n')] : ['pulse 없음']; } });
+        try { return capacityDoor({ id: m.id, from: m.from, body: m.rawBody ?? m.body, at: m.at, refs: m.refs ?? [] }, policy, ports, now); } catch { return null; }
+      };
+    } catch { return null; }
+  })();
   try {
     return await liveOwnInboxPass(GUARDIAN_ID, { stateRoot: stateRoot(), now: new Date(), fallback: { address: 'GUARDIAN', l0: GUARDIAN_SUPERVISOR }, l0: GUARDIAN_SUPERVISOR,
       voice: async (m) => {
+        const a = door?.(m);
+        if (a) return { reply: a.reply, refs: [...a.refs], folded: false };
         if (!live) { live = (await import('./live.js')).guardianLive(); built = true; }
         return voiceOnce(live, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel });
       } });
@@ -169,14 +208,16 @@ export function registerReapCommands(res: Command): void {
       const ok = r.registerTestUniverse(stateRoot(), { pid, ...(o.pgid ? { pgid: Number(o.pgid) } : {}), cmd: o.cmd, ttlMs: parseTtl(o.ttl), by: o.by });
       console.log(ok ? `registered pid ${pid} ttl ${o.ttl} (${o.by})` : 'register failed (fail-open)');
     });
-  res.command('host').description('Host placement (guardian · PREGATE-HOST-BALANCE)').command('pick').description('Least-loaded reachable local host (load/ncpu) — local before paid VMs; prints the host')
-    .option('--json').option('--allow-paid', 'consider paid VMs when no local host is usable').option('--reserved <csv>', 'hosts to skip')
-    .action(async (o: { json?: boolean; allowPaid?: boolean; reserved?: string }) => {
-      const { pickLiveHost } = await import('./hosts.js');
-      // RESOURCE-FACTS-FROM-LEDGER: candidates from the world registry (a host marked unhealthy/reserved/off is not probed).
+  res.command('host').description('Host placement (guardian · PREGATE-HOST-BALANCE · PREGATE-HOST-SPREAD)').command('pick').description('Load + capacity + in-flight spread host pick (review/hand-first hosts deprioritized for pregate; spills to approved cloud VMs)')
+    .option('--json').option('--allow-paid', 'consider approved paid cloud VMs (default: enabled for approved VMs)').option('--reserved <csv>', 'hosts to skip')
+    .option('--purpose <purpose>', 'route purpose (pregate · full-gate · tsc · test-run · review)', 'pregate')
+    .option('--no-record', 'do not record pick in burst dispatch ledger')
+    .action(async (o: { json?: boolean; allowPaid?: boolean; reserved?: string; purpose: string; record?: boolean }) => {
+      // PREGATE-HOST-SPREAD: delegate to kit/resource-facts load + capacity + inflight spread (RES ledger + approved cloud VMs).
       const f = await import('../kit/resource-facts/index.js');
-      const cands = [...f.hostsFor('test-run'), ...(o.allowPaid ? f.paidHostsFor('burst') : [])];
-      const r = pickLiveHost(cands, { reserved: new Set((o.reserved ?? '').split(',').map(s => s.trim()).filter(Boolean)), ...(o.allowPaid ? { allowPaid: true } : {}) });
+      const purpose = f.isRoutePurpose(o.purpose) ? o.purpose : 'pregate';
+      const exclude = (o.reserved ?? '').split(',').map(s => s.trim()).filter(Boolean);
+      const r = f.pickHost(purpose, { exclude, ...(o.record === false ? { recordDispatch: false } : {}) });
       if (o.json) console.log(JSON.stringify(r)); else { console.log(r.host ?? ''); console.error(r.why); }
       if (!r.host) process.exitCode = 1;
     });

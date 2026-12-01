@@ -1,0 +1,2 @@
+# TA-GRAPH-1124 — si-pipeline.yaml executes all 8 pipeline nodes via in-process `handler:si-*` recipes.
+{}

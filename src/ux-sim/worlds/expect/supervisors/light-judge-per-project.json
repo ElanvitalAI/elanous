@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-LIGHT-JUDGE-PER-PROJECT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LIGHT-JUDGE-PER-PROJECT",
+      "reason": "Seat-free per-project light judge awards verified badge and auto-merges passing same-head receipt + sim while blocking head drift and regressions"
+    }
+  }
+}

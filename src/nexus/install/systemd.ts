@@ -25,7 +25,7 @@ import { dirname, join as joinPath } from 'node:path';
 import { nexusLogsDir } from '../paths.js';
 import { runCli as defaultRunCli, type RunCli } from '../config/secrets/cli-helper.js';
 import { debug } from '../../debug/log.js';
-import { nexusRunCommand, persistProviderKeysToCache, type KeyCachePersistResult } from './launchd.js';
+import { defaultServiceEnv, nexusRunCommand, persistProviderKeysToCache, type KeyCachePersistResult } from './launchd.js';
 
 export const SYSTEMD_UNIT_NAME = 'elanous-nexus.service';
 export const SYSTEMD_DEFAULT_RESTART_SECONDS = 10;
@@ -170,7 +170,7 @@ export async function installSystemd(opts: SystemdOpts = {}): Promise<InstallSys
     stdoutPath: env.stdoutPath,
     stderrPath: env.stderrPath,
     ...(opts.restartSeconds !== undefined ? { restartSeconds: opts.restartSeconds } : {}),
-    ...(opts.env ? { env: opts.env } : {}),
+    env: opts.env ?? defaultServiceEnv(),
   });
 
   const writeUnit = opts.writeUnit ?? defaultWriteUnit;

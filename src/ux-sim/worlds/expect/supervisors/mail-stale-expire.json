@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MAIL-STALE-EXPIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 (PR #41348)",
+      "reason": "TC coordinator inbox 12h+ stale hand-raise/steward-exception sweep: 20 synthetic mails (15 moved + 5 stalled) -> 15 1-line status replies + ack, 5 steward cards + ack, 0 deleted, 2 literal crown/crown-directive mails strictly untouched, 2 fresh <12h mails untouched, TC 12h+ unacked drops to 0, idempotent re-tick (5 seeds · legacy+graph)"
+    }
+  }
+}

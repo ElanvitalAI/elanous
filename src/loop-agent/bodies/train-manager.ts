@@ -10,7 +10,7 @@
 // 판단 근거 = KPI hot_file_churn_refusals (60 min) ≤ 0 · a lane whose PRs churned and has no pin (pack or runtime) /
 // 수복과 인계 = apply-pin (runtime pin ⊕ FYI to TC · undo release-pin) · a pin write that fails → propose-pin (the old mail) · a
 // breach it cannot close → TC.
-import { CHURN_REFUSALS, type LedgerRow, type PrInfo } from '../../land-graph/land-graph.js';
+import { isChurnRow, type LedgerRow, type PrInfo } from '../../land-graph/land-graph.js';
 import { lanes as stewardLanes, loadLandPolicy, trainOrderOf, type Lane, type LandPolicy } from '../../land-graph/lane-order.js';
 import { landOrder } from '../../land-graph/land-graph.js';
 import type { RuntimePin } from '../../kit/lane-pins/index.js';
@@ -41,7 +41,8 @@ export interface TrainManagerDeps {
   overlap?(nowMs: number): { map: OverlapMap; policy: OverlapPolicy; ports: Omit<OverlapActPorts, 'runtimePins' | 'putPin'>; unmeasured: readonly string[] } | null;
 }
 
-const isChurn = (r: LedgerRow): boolean => r.event === 'refused' && !!r.cls && CHURN_REFUSALS.includes(r.cls) && !r.synthetic;
+// ④ only what smart-merge could not merge counts (a refusal handed to the refresh is a step · land-graph isChurnRow).
+const isChurnIn = (rows: readonly LedgerRow[]) => (r: LedgerRow): boolean => isChurnRow(r, rows);
 export const laneKey = (l: Pick<Lane, 'file'>): string => `lane:${l.file}`;
 /** DETECT-TO-ACTION (11-28 journal: «행동 0/3 · 거절 3» every tick — the same first 3 lanes hit their 30-min cooldown while
  *  7 hot lanes were never proposed): a lane whose pin for THIS train order was already sent is not planned again, so
@@ -81,11 +82,11 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
         // the churn KPI is the ledger's own number — a gh outage must not hide a persisting churn from the L0
         const nowMs0 = ctx.now.getTime();
         lastLanes = [];
-        return { kpi: rows.filter(r => nowMs0 - Date.parse(r.at) <= pn('churn_window_min') * 60_000).filter(isChurn).length, subjects: [], facts: ['open PRs unreadable (gh) — lanes unknown · KPI from the land ledger'] };
+        return { kpi: rows.filter(r => nowMs0 - Date.parse(r.at) <= pn('churn_window_min') * 60_000).filter(isChurnIn(rows)).length, subjects: [], facts: ['open PRs unreadable (gh) — lanes unknown · KPI from the land ledger'] };
       }
       const nowMs = ctx.now.getTime();
       const recent = rows.filter(r => nowMs - Date.parse(r.at) <= pn('churn_window_min') * 60_000);
-      const churn = recent.filter(isChurn);
+      const churn = recent.filter(isChurnIn(rows));
       const pack = deps.policy();
       lastRuntime = deps.runtimePins?.(nowMs) ?? [];
       const pinned = new Set([...(pack?.laneOrder.pins ?? []), ...lastRuntime].map(p => p.file));
@@ -184,10 +185,23 @@ export function liveDeps(stateRoot: string, card?: AgentCard): TrainManagerDeps 
       try {
         const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');
         const policy = (require('../../kit/feature-overlap/index.js') as typeof import('../../kit/feature-overlap/index.js')).loadOverlapPolicy();
-        const r = live.liveOverlapMap({ stateRoot, nowMs, policy });
+        let r: ReturnType<typeof live.liveOverlapMap>;
+        try { r = live.liveOverlapMap({ stateRoot, nowMs, policy }); }
+        catch (e) { hotSplit(stateRoot, policy, e instanceof Error ? e : new Error(String(e)), null, nowMs); throw e; }
+        hotSplit(stateRoot, policy, r.map, r.version, nowMs);
         const post = livePostResult(stateRoot, card, AGENT_ID);
         return { map: r.map, policy, unmeasured: r.unmeasured, ports: live.liveOverlapActPorts({ stateRoot, version: r.version, by: card?.address ?? 'TRAIN-MANAGER', mail: (key, to, body) => post(key, to, body, 'request') }) };
       } catch { return null; }
     },
   };
+}
+
+/** HOT-FILE-SPLIT-FROM-OVERLAP: the map this tick computed (or why it could not be read) → the heat ledger · split events ·
+ *  the split refactor cell (kit/feature-overlap/hot-split.ts · receipts in logs.db). Never throws into the tick. */
+function hotSplit(stateRoot: string, policy: OverlapPolicy, map: OverlapMap | Error, version: string | null, nowMs: number): void {
+  try {
+    const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');
+    const hs = require('../../kit/feature-overlap/hot-split.js') as typeof import('../../kit/feature-overlap/hot-split.js');
+    hs.hotSplitTick(live.liveHotSplitIo({ stateRoot, version, map }), policy.hotFileSplit, new Date(nowMs));
+  } catch { /* the heat ledger is observation — the pins and the map actions go on */ }
 }

@@ -11,6 +11,7 @@
 // The voice is an LLM turn only when spoken to: soul ⊕ card ⊕ policy ⊕ KPI/state ⊕ recall ⊕ thread → {reply, actions[]};
 // actions are the body's own rights (`act`) or the shell's closed commands — never shell, never a widened right.
 import { effectiveCard, kpiLine, kpiOk, policySeats, applyPolicyChange, type AgentCard } from './card.js';
+import { effectiveVoicePerHourMax, type SuperTurnsPolicy } from './voice-turns-budget.js';
 import { breachStep } from '../kit/kpi/index.js';
 import { pv, withPolicies } from './policy-context.js';
 import { appendJournal, backfillTodayFromCases, emitWindowRollups, journalBrief, readJournal, type JournalRow } from './journal.js';
@@ -20,8 +21,9 @@ import { appendRetro, beginSmart, failureCause, fileSmartStore, humanMemory, rea
 import type { AgentSoul } from './v3/agent-yaml.js';
 import { raise as raiseIncident, readback as incidentReadback, resolve as resolveIncident, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
 import { errorLine, loadReadIncidentPolicy, readFailureBusLine, readFailureKey, readFailureOwner } from '../kit/incident/read-failure.js';
+import { importanceBatches, loadMailImportance, noteVoiceSeen, type ImportanceVerdict } from '../kit/mail-importance/index.js';
 import { checkAgentOutcomes, contractFor, expectOutcome, loadOutcomeContracts, type OutcomePorts } from '../kit/outcome-check/index.js';
-import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, recall, seatCommonRecall, type AgentLevel, type AgentMemory, type AgentState, type Recall } from './memory.js';
+import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, readPendingVoiceDigest, recall, seatCommonRecall, type AgentLevel, type AgentMemory, type AgentState, type Recall, type VoiceDigestEntry } from './memory.js';
 
 export interface Subject { readonly id: string; readonly kind: string; readonly summary: string; readonly ageMin?: number }
 export interface Observation {
@@ -56,6 +58,9 @@ export interface AgentBody {
   readonly actions: Readonly<Record<string, ActionDef>>;
   /** LOOP-AGENT-V3-CLOSED-LOOP: did the receipt an earlier action expected arrive? true = met · false = not yet · null = unknown. */
   readback?(rb: import('../kit/incident/index.js').Readback, ctx: BodyCtx & { readonly obs: Observation }): boolean | null;
+  /** BRD-LOOP-AGENT (대표 12-01 «실행에 제약이 없도록»): a declared rights table (kit/agent-rights) the voice may pick from — its
+   *  prompt lines ⊕ its runner (null = not a table command · denied = a deny-list row, already carded to the L0 by the body). */
+  readonly rights?: { readonly text: string; run(cmd: Record<string, unknown>, from: string): Promise<{ readonly status: 'done' | 'refused' | 'denied'; readonly line: string; readonly refs: readonly string[] } | null> };
 }
 
 export interface VoiceLlm { complete(system: string, user: string): Promise<{ text: string; model: string }> }
@@ -78,6 +83,9 @@ export interface AgentPorts {
   readonly outcomes?: OutcomePorts;
   /** LOOP-READ-INCIDENT: one context-bus line (op-context-bus · type status · deduped by key). Absent = no bus line. */
   busLine?(line: { readonly space: string; readonly body: string; readonly refs: readonly string[]; readonly key: string }): void;
+  /** COORDINATOR-RIGHTS-PROFILE: the shared rights profile's ports (kit/agent-rights/profile · exec · hosts · backup · ledger).
+   *  With agent.yaml `rights: { profile: … }` the voice runs any command the profile allows instead of «권한 밖». Absent = closed set. */
+  readonly profile?: import('../kit/agent-rights/profile.js').ProfilePorts;
 }
 
 export interface TickReport {
@@ -160,7 +168,26 @@ function noteSubject(card: AgentCard, ports: AgentPorts, state: AgentState, read
   return true;
 }
 
-function nowCard(card: AgentCard, mem: AgentMemory): AgentCard { return effectiveCard(card, mem.policy()); }
+function nowCard(card: AgentCard, mem: AgentMemory, superTurnsPolicy?: SuperTurnsPolicy): AgentCard {
+  const eff = effectiveCard(card, mem.policy());
+  const voiceModel = (eff.voice as { readonly model?: string | null }).model ?? null;
+  const perHourMax = effectiveVoicePerHourMax(eff.id, eff.voice.perHourMax, {
+    address: eff.address,
+    voiceModel,
+    ...(superTurnsPolicy ? { policy: superTurnsPolicy } : {}),
+  });
+  return perHourMax === eff.voice.perHourMax ? eff : { ...eff, voice: { ...eff.voice, perHourMax } };
+}
+/** Observed effective hourly voice turn ceiling for a loop agent card (policy overlay × uses.yaml super_turns_factor). */
+export function effectiveAgentVoicePerHourMax(card: AgentCard, mem?: AgentMemory, superTurnsPolicy?: SuperTurnsPolicy): number {
+  const base = mem ? effectiveCard(card, mem.policy()) : card;
+  const voiceModel = (base.voice as { readonly model?: string | null }).model ?? null;
+  return effectiveVoicePerHourMax(base.id, base.voice.perHourMax, {
+    address: base.address,
+    voiceModel,
+    ...(superTurnsPolicy ? { policy: superTurnsPolicy } : {}),
+  });
+}
 /** The level in force: level.json when an L0/HQ set one, else the card's start_level. */
 export function levelOf(card: AgentCard, mem: AgentMemory): { level: AgentLevel; by: string; at: string; reason: string } {
   const l = mem.level();
@@ -244,7 +271,7 @@ export const TICK_STEPS = ['observe', 'act', 'learn', 'judge', 'finish'] as cons
 export type TickStep = typeof TICK_STEPS[number];
 /** observe → ok | breach | unknown | off | error · every other step → ok. */
 export type StepOutcome = 'ok' | 'breach' | 'unknown' | 'off' | 'error';
-export interface TickGraph { readonly entry: string; readonly terminal: readonly string[]; readonly nodes: readonly { readonly node_id: string; readonly step: TickStep | 'gate'; readonly max_visits?: number }[]; readonly edges: readonly { readonly from: string; readonly map: Readonly<Record<string, string>> }[] }
+export interface TickGraph { readonly entry: string; readonly terminal: readonly string[]; readonly nodes: readonly { readonly node_id: string; readonly step: TickStep | 'gate'; readonly max_visits?: number; /** the agent.yaml node kind (a kind with a node runner in tickAgent opts runs it) */ readonly kind?: string }[]; readonly edges: readonly { readonly from: string; readonly map: Readonly<Record<string, string>> }[] }
 
 /** The v2 tick as a graph: observe → act → learn → judge → finish (off / error → finish). agent.yaml may reorder or drop steps. */
 const TICK_DONE = 'done';
@@ -502,7 +529,11 @@ export function writeRetro(i: { memory: AgentMemory; card: Pick<AgentCard, 'id' 
 }
 
 /** One wake of the body (the trigger runs this). `opts.graph` = the agent.yaml body · `opts.policies` = its resolved policies. */
-export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: AgentPorts, now = new Date(), opts: { graph?: TickGraph; policies?: Readonly<Record<string, number>>; smart?: ShellSmart | null } = {}): Promise<TickReport> {
+/** JUDGE-SCALE-OUT-WIRE (D6): a body node kind run by the caller (e.g. loop-scale-out.dispatch) — absent = a pass-through gate, so
+ *  sims and tests that do not inject it never touch live stores. A throw = `fail` (the walk goes on to the terminal). */
+export type TickNodeRunner = (agentId: string) => Promise<StepOutcome>;
+
+export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: AgentPorts, now = new Date(), opts: { graph?: TickGraph; policies?: Readonly<Record<string, number>>; smart?: ShellSmart | null; nodeRunners?: Readonly<Record<string, TickNodeRunner>> } = {}): Promise<TickReport> {
   return withPolicies(opts.policies ?? baseCard.policies, async () => {
     const mem = ports.memory; const card = nowCard(baseCard, mem); const at = now.toISOString();
     const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state: mem.readState(), ctx: null, obs: null, ok: null, err: null, subjectLost: false,
@@ -516,7 +547,8 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
       if (!n) break;
       const v = (visits.get(node) ?? 0) + 1; visits.set(node, v);
       if (v > (n.max_visits ?? 1)) break;
-      const out: StepOutcome = n.step === 'gate' ? 'ok' : await STEP[n.step](r);
+      const hook = n.kind ? opts.nodeRunners?.[n.kind] : undefined;
+      const out: StepOutcome = hook ? (r.lvl === 'off' ? 'ok' : await hook(card.id).catch((): StepOutcome => 'error')) : n.step === 'gate' ? 'ok' : await STEP[n.step](r);
       if (n.step !== 'gate') r.walked.push(n.step);
       const next = g.edges.find(e => e.from === node)?.map[out];
       if (!next) break;
@@ -533,7 +565,10 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
 }
 
 // ── voice ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-export interface VoiceMessage { readonly id: number | string; readonly from: string; readonly body: string; readonly at: string; readonly channel: string; readonly thread?: string }
+export interface VoiceMessage { readonly id: number | string; readonly from: string; readonly body: string; readonly at: string; readonly channel: string; readonly thread?: string;
+  /** MAIL-CAPS-IMPORTANCE: the mail's canonical kind / intent · ledger priority · refs (dedupKey:/causeRef:) · the body without the
+   *  context the inbox pass appends (the dedupe key reads this). Absent = immediate (a person at the terminal · els · ✋). */
+  readonly kind?: string | null; readonly priority?: number | null; readonly refs?: readonly string[]; readonly rawBody?: string }
 export interface VoiceResult { readonly msg: VoiceMessage; readonly folded: boolean; readonly reply: string; readonly refs: string[]; readonly actions: string[]; readonly model: string | null; readonly escalated: boolean }
 
 export type VoiceCmd =
@@ -544,37 +579,54 @@ export type VoiceCmd =
   | { cmd: 'lesson'; text: string }
   | { cmd: 'lesson-decide'; id: string; approve: boolean };
 
-export function voiceRights(card: AgentCard, body: AgentBody): string {
+/** COORDINATOR-RIGHTS-PROFILE: the agent's declared rights profile (agent.yaml `rights:`) · null = none / unreadable (closed set). */
+function profileOf(card: AgentCard): import('../kit/agent-rights/profile.js').EffectiveRights | null {
+  try { return (require('../kit/agent-rights/profile.js') as typeof import('../kit/agent-rights/profile.js')).agentRightsFor(card.id); } catch { return null; }
+}
+
+export function voiceRights(card: AgentCard, body: AgentBody, profile: import('../kit/agent-rights/profile.js').EffectiveRights | null = null): string {
+  if (profile) {
+    const { profilePrompt } = require('../kit/agent-rights/profile.js') as typeof import('../kit/agent-rights/profile.js');
+    return [voiceRightsClosed(card, body).replace(/ · 셸 실행 · 권한 넓히기\.$/u, ' · 프로필 밖 명령 · 권한 넓히기.'), profilePrompt(profile)].join('\n');
+  }
+  return voiceRightsClosed(card, body);
+}
+function voiceRightsClosed(card: AgentCard, body: AgentBody): string {
   const acts = card.rights.actions.map(a => `  - {"cmd":"act","action":"${a}","target":"<대상 id>","why":"…"} — ${body.actions[a]?.describe ?? '(몸에 없음)'}`).join('\n');
   return [`할 수 있는 명령(이 JSON 만 · 다른 것은 실행되지 않는다):`, acts,
     `  - {"cmd":"escalate","why":"…"} — 권한 밖·판단 필요 → L0 ${card.supervisor}`,
     `  - {"cmd":"set-level","to":"live|L1|shadow|off"} · {"cmd":"set-policy","key":"<kpi.target|wake.max_wait_min|rights.max_per_tick|rights.cooldown_min|voice.per_hour_max|escalate_after_min|rights.disable|rights.enable|focus>","value":…} · {"cmd":"lesson","text":"…"} · {"cmd":"lesson-decide","id":"L-n","approve":true|false} — 보낸 이가 ${[...policySeats(card)].join('·')} 일 때만(그 밖이면 거절된다)`,
-    `하지 않는 것: ${card.rights.neverAuto.join(' · ') || '권한 밖 행동'} · 셸 실행 · 권한 넓히기.`].join('\n');
+    `하지 않는 것: ${card.rights.neverAuto.join(' · ') || '권한 밖 행동'} · 셸 실행 · 권한 넓히기.`,
+    ...(body.rights ? [body.rights.text] : [])].join('\n');
 }
 
 /** LOOP-AGENT-V3-SMART-2: the agent.yaml soul block as prompt text (purpose · values · do_not · voice · serves). */
 export const soulBlockText = (s: AgentSoul): string => ['## 영혼 (agent.yaml soul)', `목적: ${s.purpose}`, s.values.length ? `가치: ${s.values.join(' · ')}` : '',
   s.doNot.length ? `하지 않는 것: ${s.doNot.join(' · ')}` : '', s.voice ? `말투: ${s.voice}` : '', s.serves.length ? `섬기는 이: ${s.serves.join(' · ')}` : ''].filter(Boolean).join('\n');
 
-export function buildPrompt(card: AgentCard, body: AgentBody, msg: VoiceMessage, obs: Observation | null, state: AgentState, level: AgentLevel, rc: Recall, thread: readonly { from: string; text: string; reply: string }[], journal = '', extra: { soul?: AgentSoul | null; retro?: string; situation?: string } = {}): { system: string; user: string } {
+export function buildPrompt(card: AgentCard, body: AgentBody, msg: VoiceMessage, obs: Observation | null, state: AgentState, level: AgentLevel, rc: Recall, thread: readonly { from: string; text: string; reply: string }[], journal = '', extra: { soul?: AgentSoul | null; retro?: string; situation?: string; digest?: string; primer?: string; profile?: import('../kit/agent-rights/profile.js').EffectiveRights | null } = {}): { system: string; user: string } {
   const soul = [`# ${card.name} (${card.id} · 주소 ${card.address} · @loop:${card.id})`, card.role && `역할: ${card.role}`, card.temperament && `기질: ${card.temperament}`,
     card.values.length ? `가치:\n${card.values.map((v, i) => `${i + 1}. ${v}`).join('\n')}` : '', card.soulText, extra.soul ? soulBlockText(extra.soul) : ''].filter(Boolean).join('\n');
   const system = [soul,
     '## 목표 카드', `대상: ${card.subject || '-'}\n목표: ${card.goal || '-'}\nKPI: ${card.kpi.name} ${card.kpi.dir === 'at_most' ? '≤' : '≥'} ${card.kpi.target}${card.kpi.unit ? ` ${card.kpi.unit}` : ''}\n완료 조건: ${card.doneWhen.join(' · ') || '-'}\nL0 감독: ${card.supervisor}${card.focus ? `\n지금 초점(정책): ${card.focus}` : ''}`,
-    '## 권한', voiceRights(card, body),
+    '## 권한', voiceRights(card, body, extra.profile ?? null),
+    // SITUATION-AWARE: the fixed head (shared knowhow ⊕ board row definitions) — byte-identical across turns (cached)
+    extra.primer ?? '',
     '## 답 형식', `오직 JSON 한 덩어리: {"reply":"<한국어 · ${card.name}로서 · 증거 id(대상·case·msg) 포함 · 6줄 이하>","actions":[<위 명령 0개 이상>]}. «왜 KPI 가 떨어졌나·지금 뭘 하나·뭐가 막나» 에는 아래 사실·사건으로 답한다. «오늘 뭘 했나·뭘 고쳤나» 에는 아래 «교정 일지»의 숫자(행동·실패·거절)와 항목을 그대로 쓴다 — 일지에 없는 교정을 지어내지 않는다. «회고·뭘 배웠나» 에는 아래 «최근 회고»를 그대로 인용한다. 모르면 모른다고 한다.`,
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
   const user = [
     `## 지금 (${state.lastTickAt ?? '-'} 마지막 틱 · 수준 ${level})`,
     obs ? `${kpiLine(card.kpi, obs.kpi)}\n대상 ${obs.subjects.length}: ${obs.subjects.slice(0, 10).map(s => `${s.id}(${s.kind}${s.ageMin !== undefined ? ` ${Math.round(s.ageMin)}분` : ''} · ${s.summary.slice(0, 80)})`).join(' · ') || '없음'}${obs.facts.length ? `\n사실: ${obs.facts.slice(0, 8).join(' · ')}` : ''}` : `KPI 마지막 ${state.lastKpi ?? '?'} (관측 실패)`,
-    // LIAISON-MAP (C): the same situation lines every coordinator · loop · OP turn carries (kit/liaison · one source)
-    extra.situation ? `## 연방 상황 (모두가 같은 숫자 · eln fed snapshot ⊕ pulse)\n${extra.situation}` : '',
     `KPI 이력(최근): ${state.kpiHistory.slice(-8).map(h => `${h.at.slice(11, 16)}=${h.v ?? '?'}`).join(' ') || '-'}${state.breachSince ? ` · 위반 시작 ${state.breachSince.slice(5, 16)}` : ''}`,
     journal ? `## 교정 일지 (eln loop agent journal ${card.id})\n${journal}` : '',
     extra.retro ? `## 최근 회고 (eln loop agent ${card.id} retro)\n${extra.retro}` : '',
     rc.text,
     thread.length ? `## 이 대화의 앞 turn\n${thread.map(t => `${t.from}: ${t.text.slice(0, 300)}\n→ ${t.reply.slice(0, 300)}`).join('\n')}` : '',
     `## 받은 말 (${msg.channel} #${msg.id} · 보낸 이 ${msg.from})\n${msg.body.slice(0, 2_000)}`,
+    // MAIL-CAPS-IMPORTANCE: the low-priority info batched since the last immediate turn (every body)
+    extra.digest ?? '',
+    // LIAISON-MAP (C) ⊕ SITUATION-AWARE: the shared situation — the prompt's LAST part (it changes; the head stays cached)
+    extra.situation ? (extra.situation.startsWith('## ') ? extra.situation : `## 연방 상황 (모두가 같은 숫자 · eln fed snapshot ⊕ pulse)\n${extra.situation}`) : '',
   ].filter(Boolean).join('\n\n');
   return { system, user };
 }
@@ -596,7 +648,11 @@ export const actionToken = (verb: string, arg = ''): string => `${verb}${arg ? `
 
 export interface VoiceDeps { readonly card: AgentCard; readonly body: AgentBody; readonly ports: AgentPorts; readonly now?: Date; readonly policies?: Readonly<Record<string, number>>; /** agent.yaml soul block (LOOP-AGENT-V3-SMART-2) */ readonly soul?: AgentSoul | null;
   /** LIAISON-MAP (C): the shared situation lines (default: <snapshots>/situation.json via kit/liaison) — a seam for sims. */
-  readonly situation?: string }
+  readonly situation?: string;
+  /** SITUATION-AWARE: the fixed head (shared knowhow ⊕ board definitions) — a seam for sims. */
+  readonly primer?: string;
+  /** LOOP-VOICE-SUPER-TURNS: optional uses.yaml loop-voice super_turns_factor override (seam for sims). */
+  readonly superTurnsPolicy?: SuperTurnsPolicy }
 
 /** LIAISON-MAP (B): the incident key `msg` asks / answers about when `address` owns or subscribes to its kind (null = none · map unreadable). */
 export function subscribedIncidentAnswer(address: string, msg: Pick<VoiceMessage, 'body' | 'thread'>): string | null {
@@ -606,13 +662,16 @@ export function subscribedIncidentAnswer(address: string, msg: Pick<VoiceMessage
     return map ? k.subscribedIncidentIn(map, address, `${msg.body}\n${msg.thread ?? ''}`) : null;
   } catch { return null; }
 }
-/** LIAISON-MAP (C): the situation lines from the fed snapshots dir ('' = unread · fail-open). */
-function liveSituation(): string {
+/** LIAISON-MAP (C) ⊕ SITUATION-AWARE: the stable situation tail for this agent (board ⊕ weakest → owner ⊕ «너의 영역») · '' = unread. */
+function liveSituation(address: string): string {
   try {
-    const k = require('../kit/liaison/index.js') as typeof import('../kit/liaison/index.js');
-    const { snapshotDir } = require('../fed-observe/fed-observe-cli.js') as typeof import('../fed-observe/fed-observe-cli.js');
-    return k.situationBlock(snapshotDir());
+    const a = require('../kit/liaison/agent-situation.js') as typeof import('../kit/liaison/agent-situation.js');
+    return a.situationSection(a.liveAgentSituationTail(address));
   } catch { return ''; }
+}
+/** SITUATION-AWARE: the fixed head (shared knowhow ⊕ board definitions) · '' = unread. */
+function livePrimer(): string {
+  try { return (require('../kit/liaison/agent-situation.js') as typeof import('../kit/liaison/agent-situation.js')).situationPrimer(); } catch { return ''; }
 }
 
 /** Deterministic reply when the voice cannot think (no LLM · over budget · L1 · LLM error): the facts, and where to go. */
@@ -648,19 +707,47 @@ function foldedActionIncident(deps: VoiceDeps, msg: VoiceMessage, why: string, n
   } catch { /* fail-soft: the folded reply still goes out */ }
 }
 
+/** MAIL-CAPS-IMPORTANCE: one voice message's lane from the shared rule (kit/mail-importance) — records the dedupe key, and a batched
+ *  body in `state.voiceDigest`. A ✋ (channel hand) and a non-mail channel (els · terminal) are immediate. */
+export function voiceLane(state: AgentState, msg: VoiceMessage, answer: boolean, now: Date): ImportanceVerdict & { readonly record?: () => void } {
+  const policy = loadMailImportance();
+  const nowMs = now.getTime();
+  const hand = msg.channel === 'hand';
+  const incident = (msg.refs ?? []).some(r => r.startsWith('incident:'));
+  const batch = importanceBatches({ kind: msg.kind ?? null, priority: msg.priority ?? null, answer, hand, incident }, policy);
+  // dedupe / batch only the mail lane — a ✋ (the ladder owns its identity) · a person on els / the terminal is always heard
+  if (hand || msg.channel !== 'mail') return { verdict: 'immediate' };
+  const n = noteVoiceSeen(state.voiceSeen, msg.from, msg.rawBody ?? msg.body, msg.refs, nowMs, policy);
+  state.voiceSeen = n.seen;
+  if (n.duplicate) return { verdict: 'duplicate', firstAt: n.duplicate.firstAt };
+  // recorded only once handled (an LLM answer · a kept digest body) — a folded turn is never «already answered»
+  const record = (): void => { state.voiceSeen = [...(state.voiceSeen ?? []), n.entry]; };
+  if (batch) {
+    record();
+    state.voiceDigest = [...(state.voiceDigest ?? []), { at: now.toISOString(), from: msg.from, ref: `${msg.channel}:${msg.id}`, body: (msg.rawBody ?? msg.body).slice(0, 2_000) }];
+    return { verdict: 'batched' };
+  }
+  return { verdict: 'immediate', record };
+}
+/** The batched bodies as one prompt block (every body, in order). Pure. */
+export function voiceDigestBlock(digest: readonly VoiceDigestEntry[]): string {
+  return [`## 묶음 — 다음 턴으로 미룬 저우선 info ${digest.length}통 (본문 그대로)`,
+    ...digest.map((d, i) => `— ${i + 1}/${digest.length} · ${d.at.slice(11, 16)}Z · ${d.from} · ${d.ref}\n${d.body.slice(0, 600)}`)].join('\n');
+}
+
 export async function voiceAgent(deps: VoiceDeps, msg: VoiceMessage): Promise<VoiceResult> {
   return withPolicies(deps.policies ?? deps.card.policies, () => voiceAgentTurn(deps, msg));
 }
 async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<VoiceResult> {
   const { body, ports } = deps; const mem = ports.memory; const now = deps.now ?? new Date();
-  const card = nowCard(deps.card, mem); const at = now.toISOString();
+  const card = nowCard(deps.card, mem, deps.superTurnsPolicy); const at = now.toISOString();
   const lvl = levelOf(card, mem);
   const threadKey = msg.thread ?? msg.channel;
   const finish = (r: Omit<VoiceResult, 'msg'>): VoiceResult => {
     const refs = [`${msg.channel}:${msg.id}`, ...r.refs];
     const reply = `${r.reply}\n— 근거: ${refs.join(' ')} · ${card.name}(${card.address} · L0 ${card.supervisor})`;
     mem.appendCase({ at, kind: 'voice', subject: `${msg.channel}#${msg.id}`, why: reply.slice(0, 400), refs, decidedBy: card.address, supervisedBy: card.supervisor,
-      extra: { from: msg.from, folded: r.folded, model: r.model, escalated: r.escalated, actions: r.actions } });
+      extra: { from: msg.from, folded: r.folded, model: r.model, escalated: r.escalated, actions: r.actions, voicePerHourMax: card.voice.perHourMax } });
     mem.appendThread(threadKey, { at, from: msg.from, text: msg.body.slice(0, 1_000), reply: r.reply.slice(0, 1_000) });
     return { msg, ...r, refs, reply };
   };
@@ -677,25 +764,38 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
   let retroText = '';
   try { const last = readRetros(mem.root, 1)[0]; retroText = last ? retroLine(last) : ''; } catch { retroText = ''; }
   const llm = ports.llm ?? null;
-  // VOICE-BUDGET-NOT-ACTIONS (대표 11-30 09:4x · hand-steward 21:12Z~ KPI 7 · every hand answer folded «예산 초과(6/h)»): the
-  // voice budget is the REPORT budget — turns toward the L0 · HQ · coordinators · system senders. A mail from a seat this agent
-  // acted on inside the budget window (a hinted / claimed / woken hand answering) is the action conversation: outside it.
-  // LIAISON-MAP (B): a mail about an incident this agent owns or subscribes to (graphs/policies/liaison-map.yaml events) is the
-  // incident conversation — outside the report budget too (a subscriber must not fold the answer the incident is waiting for).
+  // VOICE-BUDGET-NOT-ACTIONS (대표 11-30 09:4x) ⊕ LIAISON-MAP (B): an action answer / a subscribed incident is the action conversation.
   const answer = isActionAnswer(state, msg.from, now) || subscribedIncidentAnswer(card.address, msg) !== null;
-  let budgetOk = answer;
-  if (llm && lvl.level === 'live' && !answer) {
-    state.voiceTurns = state.voiceTurns.filter(t => now.getTime() - t < VOICE_WINDOW_MS);
-    budgetOk = state.voiceTurns.length < card.voice.perHourMax;
-    if (budgetOk) state.voiceTurns.push(now.getTime());
+  // MAIL-CAPS-IMPORTANCE (대표 12-01 07:0x · graphs/policies/mail-importance.yaml): importance, not a count («목소리 접힘: 예산 초과(6/h)»
+  // folded DSP · guardian · judge-butler answers and the ✋ climbs). immediate = P0·P1 · request/decision/alert/question/consult · ✋ ·
+  // incident · answer → an LLM turn however many came this hour · duplicate (same dedupe key in the window) → refused with the
+  // original's time · batched = info/status at normal priority → kept (body) for the next immediate turn. Nothing dropped.
+  const lane = voiceLane(state, msg, answer, now);
+  const voiceOff = card.voice.perHourMax <= 0; // per_hour_max 0 = this agent has no LLM voice (agent.yaml) — not a count
+  if (lane.verdict === 'duplicate' && lvl.level === 'live') {
+    mem.writeState(state);
+    return finish({ folded: true, reply: `[${card.name} · 중복] 같은 내용을 ${new Date(lane.firstAt).toISOString().slice(11, 16)}Z 에 이미 받았다 — 그 답·처리가 유효하다. 새 사실이면 내용을 바꿔 다시.`, refs: [], actions: [actionToken('duplicate', String(msg.id))], model: null, escalated: false });
   }
-  const why = lvl.level !== 'live' ? `수준 ${lvl.level}` : !llm ? 'LLM 없음' : !budgetOk ? `예산 초과(${card.voice.perHourMax}/h)` : null;
+  if (lane.verdict === 'batched' && lvl.level === 'live' && llm && !voiceOff) {
+    mem.writeState(state);
+    const pendingCount = (state.voiceDigestOverflow?.count ?? 0) + (state.voiceDigest?.length ?? 0);
+    return finish({ folded: false, reply: `[${card.name} · 묶음] 받았다 — 저우선 ${String(msg.kind ?? 'info')} 라 다음 목소리 턴에 본문 그대로 함께 읽는다(대기 ${pendingCount || 1}통). 급하면 P1 또는 question/request 로.`, refs: [], actions: [actionToken('batched', String(msg.id))], model: null, escalated: false });
+  }
+  if (llm && lvl.level === 'live' && !voiceOff) {
+    // metric only (voice turns per hour) — never a gate
+    state.voiceTurns = state.voiceTurns.filter(t => now.getTime() - t < VOICE_WINDOW_MS);
+    state.voiceTurns.push(now.getTime());
+  }
+  const why = lvl.level !== 'live' ? `수준 ${lvl.level}` : !llm ? 'LLM 없음' : voiceOff ? '목소리 없음(voice.per_hour_max 0)' : null;
   if (why) {
     mem.writeState(state);
     if (answer) foldedActionIncident(deps, msg, why, now);
     return finish({ folded: true, reply: foldedReply(card, obs, state, why, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
   }
-  const prompt = buildPrompt(card, body, msg, obs, state, lvl.level, rc, mem.thread(threadKey, 6), journal, { soul: deps.soul ?? null, retro: retroText, situation: deps.situation ?? liveSituation() });
+  // the batched info bodies (durable overflow ledger + inline state.json, in arrival order) ride this immediate turn — cleared only after the LLM answered
+  const digest = readPendingVoiceDigest(mem, state);
+  const profile = ports.profile ? profileOf(card) : null;
+  const prompt = buildPrompt(card, body, msg, obs, state, lvl.level, rc, mem.thread(threadKey, 6), journal, { profile, soul: deps.soul ?? null, retro: retroText, situation: deps.situation ?? liveSituation(card.address), primer: deps.primer ?? livePrimer(), ...(digest.length ? { digest: voiceDigestBlock(digest) } : {}) });
   let out: { text: string; model: string };
   try { out = await llm!.complete(prompt.system, prompt.user); if (!out.text.trim()) throw new Error('empty answer'); }
   catch (e) {
@@ -705,6 +805,8 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
     return finish({ folded: true, reply: foldedReply(card, obs, state, why2, journal, rc.knowhow, retroText), refs: [], actions: [], model: null, escalated: false });
   }
   const parsed = parseVoice(out.text);
+  if (digest.length) { state.voiceDigest = []; delete state.voiceDigestOverflow; }
+  if (lane.verdict === 'immediate') lane.record?.();
   const lines: string[] = []; const refs: string[] = []; const tokens: string[] = []; let escalated = false;
   const from = msg.from.trim().toUpperCase(); const mayPolicy = policySeats(card).has(from);
   const escalate = (why2: string): void => {
@@ -748,6 +850,49 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
         lines.push(`교훈 ${l.id} → ${l.status}`); tokens.push(actionToken(a.approve ? 'lesson-approve' : 'lesson-reject', l.id)); break;
       }
       default: {
+        // COORDINATOR-RIGHTS-PROFILE: a command the agent's rights profile allows runs (argv · backup · ledger); a deny-list row → one L0 card
+        if (profile && ports.profile) {
+          const { runProfileCommand } = require('../kit/agent-rights/profile.js') as typeof import('../kit/agent-rights/profile.js');
+          const cmd = String((a as { cmd?: unknown }).cmd);
+          let d: Awaited<ReturnType<typeof runProfileCommand>> = null;
+          try { d = await runProfileCommand(profile, a as unknown as Record<string, unknown>, ports.profile, { agent: card.address, by: from, why: `${msg.channel}#${msg.id}` }); } catch { d = null; }
+          if (d) {
+            lines.push(d.line); refs.push(...d.refs);
+            if (d.status === 'denied') {
+              // DENY-TO-DECIDER: ONE card to the deny category's decider (OP · CROWN rows) ⊕ the L0 as I when it is not the decider
+              const { denyCards } = require('../kit/agent-rights/profile.js') as typeof import('../kit/agent-rights/profile.js');
+              tokens.push(actionToken('denied', d.id));
+              for (const c of denyCards(d, card.supervisor)) {
+                const head = c.kind === 'request' ? `[${card.name} · 거부 목록 → 결정 ${c.to}]` : `[${card.name} · 참조(I) — 결정자에게 올림]`;
+                const id = ports.post(`voice-deny:${card.id}:${msg.channel}:${msg.id}:${c.to}`, c.to, `${head} ${msg.from} ${msg.channel}#${msg.id}: 거부 목록 ${d.id} — ${d.why} · 요청 ${JSON.stringify(a).slice(0, 160)}`, c.kind);
+                if (id !== null) { lines.push(`→ ${c.kind === 'request' ? '결정' : '참조'} ${c.to} #${id}`); refs.push(`msg:${id}`); } // a repeat in the same mail = the same card
+                if (c.kind === 'request') { tokens.push(actionToken('escalate', c.to)); escalated = true; }
+              }
+            }
+            else {
+              const argv0 = (a as { argv?: unknown }).argv;
+              tokens.push(d.status === 'done' ? actionToken(cmd, cmd === 'run' && Array.isArray(argv0) ? String(argv0[0] ?? '') : '') : actionToken('refused', cmd));
+              if (d.status === 'done' && d.notices?.length) {
+                for (const n of d.notices) {
+                  const id = ports.post(`voice-warn:${card.id}:${msg.channel}:${msg.id}:${n.to}`, n.to, `[${card.name} · ${n.title}] ${msg.from} ${msg.channel}#${msg.id}: ${n.detail}`, 'info');
+                  if (id !== null) { lines.push(`→ 경고 ${n.to} #${id}`); refs.push(`msg:${id}`); }
+                  tokens.push(actionToken('warn', n.to));
+                }
+              }
+            }
+            break;
+          }
+        }
+        // BRD-LOOP-AGENT: a command of the body's declared rights table runs through its ports (deny row = the body's L0 card)
+        let bd: Awaited<ReturnType<NonNullable<AgentBody['rights']>['run']>> = null;
+        try { bd = body.rights ? await body.rights.run(a as unknown as Record<string, unknown>, from) : null; } catch { bd = null; }
+        if (bd) {
+          const cmd = String((a as { cmd?: unknown }).cmd);
+          lines.push(bd.line); refs.push(...bd.refs);
+          tokens.push(actionToken(bd.status === 'done' ? cmd : bd.status, cmd)); if (bd.status === 'denied') escalated = true;
+          mem.appendCase({ at, kind: bd.status === 'done' ? 'act' : `act-${bd.status}`, subject: cmd, why: `${bd.line.slice(0, 300)} · voice ${msg.channel}#${msg.id}`, decidedBy: `${card.address}<-${from}`, supervisedBy: card.supervisor });
+          break;
+        }
         lines.push(`권한 밖 명령 ${String((a as { cmd?: unknown }).cmd).slice(0, 20)} 실행 안 함`); tokens.push(actionToken('refused', String((a as { cmd?: unknown }).cmd)));
         escalate(`권한 밖 명령 요청 ${JSON.stringify(a).slice(0, 120)}`);
       }

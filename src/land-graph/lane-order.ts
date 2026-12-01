@@ -2,17 +2,18 @@
 // land-steward's train.ts ⊕ policy.ts). Every choice is the policy pack's (graphs/loop-agents/<agent>/policies.yaml, decision
 // 11-27 «lane order = YAML policy»):
 //   lane_order.mode   train | pr-number — pr-number = the body's own landOrder (churn victims → PR number)
-//   lane_order.train  { keys: [churn | priority | age | number …], priority: <regex> } — what «train» means (knowhow T3 · T9)
+//   lane_order.train  { keys: [priority | ready | wait | unblocks | churn | age …], priority: <regex> } — what «train» means (knowhow T3 · T9)
+//                     the PR number is never a key (LAND-ORDER-NO-PR-NUMBER 대표 12-01) — a pack naming `number` is refused
 //   lane_order.pins   explicit order inside one hot-file lane (the listed PRs keep their slots, take them in the pinned sequence)
 // Missing file / bad YAML / unknown mode / train without keys → null → the body's built-in order (never a guessed default).
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import { churnVictims, landOrder, type LedgerRow, type PrInfo } from './land-graph.js';
+import { byWait, churnVictims, isPriority, landOrder, readySinceMap, unblocksOf, type LedgerRow, type PrInfo } from './land-graph.js';
 import { loadIncidentPolicy as loadIncidentPolicyAt, type IncidentPolicy } from './refusal-incident.js';
 
-export type OrderKey = 'churn' | 'priority' | 'age' | 'number';
-const ORDER_KEYS: readonly OrderKey[] = ['churn', 'priority', 'age', 'number'];
+export type OrderKey = 'churn' | 'priority' | 'ready' | 'wait' | 'unblocks' | 'age';
+const ORDER_KEYS: readonly OrderKey[] = ['churn', 'priority', 'ready', 'wait', 'unblocks', 'age'];
 export interface TrainSpec { readonly keys: readonly OrderKey[]; readonly priority: RegExp | null }
 export interface LanePin { readonly file: string; readonly prs: readonly number[] }
 export interface LandPolicy { readonly laneOrder: { readonly mode: 'train' | 'pr-number'; readonly pins: readonly LanePin[]; readonly train?: TrainSpec | null } }
@@ -50,16 +51,21 @@ export function loadLandPolicy(path = landPolicyPath()): LandPolicy | null {
   try { return existsSync(path) ? parseLandPolicy(readFileSync(path, 'utf8')) : null; } catch { return null; }
 }
 
-/** The train order a spec defines: each key in turn (churn = most churn refusals first · priority = a title matching the
- *  pattern first · age = oldest createdAt first · number = lowest PR number first). */
+/** The train order a spec defines: each key in turn (churn = most churn refusals first · priority = a title or label matching
+ *  the pattern first · ready = a head ready to land (GREEN receipt ⊕ review · ledger) first · wait = ready the longest first ·
+ *  unblocks = most open PRs waiting on it first · age = oldest createdAt first). Ties keep the input order — never the PR number. */
 export function trainOrderOf(spec: TrainSpec): OrderFn {
   return (prs, rows, nowMs) => {
     const churn = spec.keys.includes('churn') ? churnVictims(prs, rows, nowMs) : new Map<number, number>();
+    const since = spec.keys.includes('ready') || spec.keys.includes('wait') ? readySinceMap(prs, rows) : new Map<number, number>();
+    const unblocks = spec.keys.includes('unblocks') ? unblocksOf(prs) : new Map<number, number>();
     const by: Record<OrderKey, (a: PrInfo, b: PrInfo) => number> = {
       churn: (a, b) => (churn.get(b.number) ?? 0) - (churn.get(a.number) ?? 0),
-      priority: (a, b) => (spec.priority!.test(a.title) ? 0 : 1) - (spec.priority!.test(b.title) ? 0 : 1),
+      priority: (a, b) => (isPriority(a, spec.priority!) ? 0 : 1) - (isPriority(b, spec.priority!) ? 0 : 1),
+      ready: (a, b) => (since.has(a.number) ? 0 : 1) - (since.has(b.number) ? 0 : 1),
+      wait: (a, b) => byWait(since.get(a.number), since.get(b.number)),
+      unblocks: (a, b) => (unblocks.get(b.number) ?? 0) - (unblocks.get(a.number) ?? 0),
       age: (a, b) => (a.createdAt ? Date.parse(a.createdAt) : Number.MAX_SAFE_INTEGER) - (b.createdAt ? Date.parse(b.createdAt) : Number.MAX_SAFE_INTEGER),
-      number: (a, b) => a.number - b.number,
     };
     return [...prs].sort((a, b) => { for (const k of spec.keys) { const d = by[k](a, b); if (d) return d; } return 0; });
   };

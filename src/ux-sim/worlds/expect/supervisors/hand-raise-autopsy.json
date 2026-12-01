@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-HAND-RAISE-AUTOPSY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HAND-RAISE-ZERO-BY-DESIGN (PR #41207)",
+      "reason": "autopsy classifies resolved hand-raises into 5 structural root causes from structured reasons/answerText/cell, opens 1 upstream repair cell on 3 repeats (cell-review / judging.yaml restrictions / 칸 자료 포인터 / authority / 정책 키), keeps unknown unclassified, and measures hands_per_land KPI <= 0.1 from audit ledger (5 seeds · legacy+graph)"
+    }
+  }
+}

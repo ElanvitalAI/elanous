@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tickLand } from '../land-graph/land-graph.js';
-import { defaultLandDeps, ghInvocation, landToolPath, repoSlugFromUrl, resolveLandRepo } from './land-graph-cli.js';
+import { defaultLandDeps, ghInvocation, landToolPath, landTscFirstHost, ratchetEnv, repoSlugFromUrl, resolveLandRepo, spawnLand } from './land-graph-cli.js';
 import { invalidateOpenPrSnapshot } from '../kit/gh-governor/open-pr-snapshot.js';
 
 // The land-graph trigger runs `land graph tick` with cwd = the installed package dir (not a git repo);
@@ -91,5 +91,32 @@ describe('land command PATH (11-26: launchd python3 = system 3.9 → land-name-d
     expect(landToolPath('/usr/bin', () => true)).toBe('/opt/homebrew/bin:/usr/local/bin:/usr/bin');
     expect(landToolPath('/usr/bin::/bin', () => false)).toBe('/usr/bin::/bin'); // no package-manager dir → PATH untouched
     expect(landToolPath(':/usr/bin', exists)).toBe('/opt/homebrew/bin::/usr/bin'); // the empty (cwd) segment survives
+  });
+});
+
+describe('LAND-TICK-CEILING spawnLand', () => {
+  test('exit code and output come back like spawnSync', async () => {
+    const r = await spawnLand('sh', ['-c', 'echo hi; echo err >&2; exit 3'], { cwd: tmpdir(), env: process.env, timeoutMs: 10_000 }); // 출처: #41128
+    expect([r.status, r.stdout.trim(), r.stderr.trim()]).toEqual([3, 'hi', 'err']);
+  });
+  test('timeout kills the whole group (a grandchild holding the pipe) and resolves with status null', async () => {
+    const t0 = Date.now();
+    const r = await spawnLand('sh', ['-c', 'sleep 30 & sleep 30'], { cwd: tmpdir(), env: process.env, timeoutMs: 200 }); // 출처: #41128
+    expect(r.status).toBe(null);
+    expect(Date.now() - t0).toBeLessThan(10_000); // 출처: #41128 (pipe held by the background sleep must not wait 30 s)
+  });
+});
+
+// LAND-TSC-ON-LANE (12-01 23:4x 실측: lane opened 8 hosts for 41 slots, yet every land-time tsc went to the first tsc host · load 20/18).
+describe('land-time tsc follows the land lane host', () => {
+  test('each land takes its lane host first for tsc when the registry routes tsc there', () => {
+    const lane = ['lane-a', 'lane-b', 'lane-c'];
+    const firsts = [0, 1, 2, 3].map(n => landTscFirstHost(ratchetEnv(lane, n), ['tsc-a', 'lane-c', 'lane-a', 'lane-b']));
+    expect(firsts).toEqual(['lane-a', 'lane-b', 'lane-c', 'lane-a']);
+  });
+  test('no lane, or a lane host not routable for tsc → the registry first tsc host', () => {
+    expect(landTscFirstHost({}, ['tsc-a', 'lane-c'])).toBe('tsc-a');
+    expect(landTscFirstHost({ LAND_RATCHET_HOST: 'gone-x' }, ['tsc-a', 'lane-c'])).toBe('tsc-a');
+    expect(landTscFirstHost({}, [])).toBeUndefined();
   });
 });

@@ -81,11 +81,15 @@ export async function simulatePwaFormalUpdateSwapFailure(): Promise<PwaStaticSwa
     const publishRoot = path.join(root, 'served');
     const previous = path.join(publishRoot, '.pwa-generations', 'previous');
     await mkdir(path.join(source, '_next'), { recursive: true });
+    await mkdir(path.join(source, 'term'), { recursive: true });
     await mkdir(path.join(previous, '_next'), { recursive: true });
+    await mkdir(path.join(previous, 'term'), { recursive: true });
     await mkdir(publishRoot, { recursive: true });
     await writeFile(path.join(source, 'index.html'), '<main>candidate</main>');
+    await writeFile(path.join(source, 'term', 'index.html'), '<main>candidate term</main>');
     await writeFile(path.join(source, '_next', 'app.js'), 'candidate');
     await writeFile(path.join(previous, 'index.html'), '<main>previous</main>');
+    await writeFile(path.join(previous, 'term', 'index.html'), '<main>previous term</main>');
     await writeFile(path.join(previous, '_next', 'app.js'), 'previous');
     const out = path.join(publishRoot, 'out');
     await symlink(path.relative(publishRoot, previous), out, 'dir');

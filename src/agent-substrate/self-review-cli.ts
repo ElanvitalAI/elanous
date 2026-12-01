@@ -40,8 +40,8 @@ import type { ReviewDecision, Reviewer as MixPolicyReviewer } from '../kit/revie
 import { listRunLedgers, lookupPrGoalAcceptance, lookupRunLedger, type PrGoalAcceptanceLookup, type RunLedgerEntry, type RunLedgerLookup } from '../self-implement/run-ledger.js';
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT, REVIEW_CAP_RELEASE_PATHS, reviewCapIncidentId } from './review-cap-policy.js';
 import { NEEDS_CLEAN_BRANCH_DELTA_REFUSALS } from './review-runner-guard.js';
-import { gitAt, type GitRun } from '../git-fs/smart-run.js';
-import { deltaSince, SHA40 } from '../kit/smart-merge/delta.js';
+import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js';
+import { deltaBetween, deltaSince, diffBody, ownChangeLines, prDelta, SHA40 } from '../kit/smart-merge/delta.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 
@@ -59,8 +59,8 @@ function mixModelOf(reviewer: 'terra' | 'grok'): string {
   return reviewerModel(reviewer, loadReviewMixPolicy());
 }
 
-/** The ACP backend and its explicit model tier of a review-mix ACP reviewer (`claude-acp`). */
-function mixAcpOf(reviewer: 'claude-acp'): { acpBackend: string; acpModel: string } {
+/** The ACP backend and its explicit model tier of a review-mix ACP reviewer (`claude-acp` · `gemini-acp`). */
+function mixAcpOf(reviewer: 'claude-acp' | 'gemini-acp'): { acpBackend: string; acpModel: string } {
   const { loadReviewMixPolicy, reviewerModel } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
   const policy = loadReviewMixPolicy();
   return { acpBackend: policy.reviewers[reviewer].acpBackend ?? 'claude', acpModel: reviewerModel(reviewer, policy) };
@@ -350,6 +350,44 @@ interface SavedReviewForDelta {
   result: Record<string, unknown>;
 }
 
+/**
+ * REVIEW-DELTA-OWN-DIFF: verify whether a saved review record is reusable under current policy
+ * (must be reviewed, valid verdict, valid mustFix array, valid efficiency receipt, not marked invalid,
+ * and passing `assessReviewEngineValidity` — e.g. never GLM or mismatched engine).
+ */
+export function isSavedReviewReusable(
+  row: Record<string, unknown> | null | undefined,
+): { readonly reusable: true } | { readonly reusable: false; readonly reason: string } {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) {
+    return { reusable: false, reason: 'prior-review-missing' };
+  }
+  if (row.reviewed !== true) return { reusable: false, reason: 'prior-review-not-reviewed' };
+  if (!['pass', 'warn', 'fail'].includes(String(row.verdict))) return { reusable: false, reason: 'prior-review-verdict-invalid' };
+  if (row.invalid === true || (typeof row.invalidReason === 'string' && row.invalidReason.trim().length > 0)) {
+    return { reusable: false, reason: typeof row.invalidReason === 'string' && row.invalidReason.trim() ? row.invalidReason.trim() : 'prior-review-marked-invalid' };
+  }
+  if (!Array.isArray(row.mustFix) || !row.mustFix.every((item) => typeof item === 'string')) {
+    return { reusable: false, reason: 'prior-review-mustfix-invalid' };
+  }
+  if (typeof row.reviewInputChars !== 'number' || !Number.isFinite(row.reviewInputChars) || row.reviewInputChars <= 0
+    || typeof row.reviewDurationMs !== 'number' || !Number.isFinite(row.reviewDurationMs) || row.reviewDurationMs <= 0) {
+    return { reusable: false, reason: 'prior-review-missing-efficiency-receipt' };
+  }
+  const requested = typeof row.requestedEngine === 'string' ? row.requestedEngine : undefined;
+  const respondedModel = typeof row.respondedModel === 'string'
+    ? row.respondedModel
+    : typeof row.respondedEngine === 'string' && row.respondedEngine !== 'unmeasured'
+      ? row.respondedEngine
+      : typeof row.model === 'string' ? row.model : undefined;
+  const landingGateState = row.landingGateState === 'consistent' || row.landingGateState === 'mismatch' || row.landingGateState === 'denied'
+    ? row.landingGateState : undefined;
+  const validity = assessReviewEngineValidity({ requested, respondedModel, landingGateState });
+  if (validity.invalid) {
+    return { reusable: false, reason: validity.invalidReason ?? 'prior-review-engine-invalid' };
+  }
+  return { reusable: true };
+}
+
 function selectSavedReviewForDelta(pr: string, selector?: string, root = effectiveInstanceRoot()):
   | { review: SavedReviewForDelta }
   | { error: string } {
@@ -359,6 +397,7 @@ function selectSavedReviewForDelta(pr: string, selector?: string, root = effecti
   const token = selector?.trim();
   if (selector !== undefined && !token) return { error: 'saved-review-selector-empty' };
   const records: Array<SavedReviewForDelta & { mtimeMs: number }> = [];
+  let sawPolicyInvalidCandidate = false;
   for (const name of names) {
     if (!name.toLowerCase().endsWith('.json')) continue;
     let raw: unknown;
@@ -376,6 +415,10 @@ function selectSavedReviewForDelta(pr: string, selector?: string, root = effecti
     const mustFix = row.mustFix as string[];
     if (typeof row.reviewInputChars !== 'number' || !Number.isFinite(row.reviewInputChars) || row.reviewInputChars <= 0
       || typeof row.reviewDurationMs !== 'number' || !Number.isFinite(row.reviewDurationMs) || row.reviewDurationMs <= 0) continue;
+    if (!isSavedReviewReusable(row).reusable) {
+      sawPolicyInvalidCandidate = true;
+      continue;
+    }
     let mtimeMs = 0;
     try { mtimeMs = statSync(join(dir, name)).mtimeMs; } catch { continue; }
     records.push({ file: name, headCommit: row.headCommit.toLowerCase(), mustFix,
@@ -384,7 +427,9 @@ function selectSavedReviewForDelta(pr: string, selector?: string, root = effecti
   const distinctHeads = [...new Set(records.map((record) => record.headCommit))];
   if (token !== undefined && distinctHeads.length > 1) return { error: 'saved-review-selector-ambiguous' };
   const selected = records.sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
-  return selected ? { review: selected } : { error: 'saved-review-not-found-or-missing-efficiency-receipt' };
+  if (selected) return { review: selected };
+  if (token !== undefined && sawPolicyInvalidCandidate) return { error: 'saved-review-invalid-under-policy' };
+  return { error: 'saved-review-not-found-or-missing-efficiency-receipt' };
 }
 
 function reviewInputCharacterCount(input: ReviewInput): number {
@@ -430,18 +475,334 @@ function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps):
     excludedMainMergeFiles: authoredDelta.excludedFiles } };
 }
 
-/** SMART-MERGE ①: range-diff of the PR-own change between the reviewed head and the current head (null = unmeasured). */
+function ownDiffSectionsByFile(diff: string): Map<string, string> {
+  const sections = new Map<string, string>();
+  let currentFile: string | null = null;
+  let lines: string[] = [];
+  const flush = () => {
+    if (currentFile !== null) sections.set(currentFile, lines.join('\n'));
+  };
+  for (const line of ownChangeLines(diff).split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      flush();
+      currentFile = line.replace(/^diff --git a\/(.*?) b\/.*$/u, '$1');
+      lines = [line];
+      continue;
+    }
+    if (currentFile !== null) lines.push(line);
+  }
+  flush();
+  return sections;
+}
+
+function ownFilesChangedBetweenDiffs(oldDiff: string, newDiff: string): string[] {
+  const oldMap = ownDiffSectionsByFile(oldDiff);
+  const newMap = ownDiffSectionsByFile(newDiff);
+  return [...new Set([...oldMap.keys(), ...newMap.keys()])]
+    .filter((file) => oldMap.get(file) !== newMap.get(file))
+    .sort();
+}
+
+export interface ReviewDeltaOwnDiffInput {
+  readonly git: GitRun;
+  readonly oldHead: string;
+  readonly newHead: string;
+  /** Explicit pinned bases for each head; when omitted, merge-base against `mainRef` is resolved via `prDelta`. */
+  readonly oldBase?: string;
+  readonly newBase?: string;
+  readonly mainRef?: string;
+  readonly priorReview?: Record<string, unknown> | null;
+  readonly priorReviewFile?: string;
+  /** PR-own delta character budget (defaults to existing REVIEW-INTERDIFF-ONLY budget). */
+  readonly maxDeltaChars?: number;
+  /** Optional PR-own changed-file scope cap. */
+  readonly maxDeltaFiles?: number;
+}
+
+export type ReviewDeltaOwnDiffDecision =
+  | {
+    readonly ok: true;
+    readonly action: 'reuse';
+    readonly reason: 'own-diff-identical-reuse';
+    readonly ownDiffEqual: true;
+    readonly mainChanged: boolean;
+    readonly deltaDiff: '';
+    readonly deltaChars: 0;
+    readonly ownChangedFiles: readonly [];
+    readonly oldBase: string;
+    readonly newBase: string;
+    readonly oldHead: string;
+    readonly newHead: string;
+    readonly oldPatchId: string | null;
+    readonly newPatchId: string | null;
+    readonly reusedEvidence: {
+      readonly headCommit: string;
+      readonly file: string | null;
+      readonly verdict: string;
+      readonly oldPatchId: string | null;
+      readonly newPatchId: string | null;
+    };
+  }
+  | {
+    readonly ok: true;
+    readonly action: 'review-delta';
+    readonly reason: 'own-diff-changed';
+    readonly ownDiffEqual: false;
+    readonly mainChanged: boolean;
+    readonly deltaDiff: string;
+    readonly deltaChars: number;
+    readonly ownChangedFiles: readonly string[];
+    readonly oldBase: string;
+    readonly newBase: string;
+    readonly oldHead: string;
+    readonly newHead: string;
+    readonly oldPatchId: string | null;
+    readonly newPatchId: string | null;
+  }
+  | {
+    readonly ok: false;
+    readonly action: 'full-review' | 'refuse';
+    readonly reason: string;
+    readonly detail: string;
+    readonly ownDiffEqual: boolean | null;
+    readonly mainChanged: boolean | null;
+    readonly deltaDiff: string;
+    readonly deltaChars: number;
+    readonly ownChangedFiles: readonly string[];
+    readonly oldBase: string | null;
+    readonly newBase: string | null;
+    readonly oldHead: string | null;
+    readonly newHead: string | null;
+    readonly oldPatchId: string | null;
+    readonly newPatchId: string | null;
+  };
+
+const defaultOwnDeltaCharCap = 20_562; // 출처: #41109 · REVIEW-INTERDIFF-ONLY (0.3.34 P1-12) 델타 문자 상한
+
+function verifyCommitSha(git: GitRun, ref: string | undefined): string | null {
+  if (!ref || !SHA40.test(ref.toLowerCase())) return null;
+  const r = git(['rev-parse', '--verify', `${ref}^{commit}`]);
+  const out = r.stdout.trim().toLowerCase();
+  return r.status === 0 && SHA40.test(out) ? out : null;
+}
+
+/**
+ * REVIEW-DELTA-OWN-DIFF: compare PR-own diffs of `(oldBase..oldHead)` vs `(newBase..newHead)` aligned with
+ * the patch-id receipt policy (#41109) so main merges never inflate delta size or pollute delta review.
+ *
+ * - Main-only merge + identical PR-own diff + reusable prior review -> `action: 'reuse'` with linked prior evidence.
+ * - PR-own additions/deletions -> `action: 'review-delta'` containing ONLY the PR-own range-diff, bounded by char/file caps.
+ * - Missing/invalid prior review, unresolvable base/HEAD, or unmeasured patch-id -> never skips (fail-closed / full-review).
+ */
+export function evaluateReviewDeltaOwnDiff(input: ReviewDeltaOwnDiffInput): ReviewDeltaOwnDiffDecision {
+  const { git } = input;
+  const maxChars = input.maxDeltaChars ?? defaultOwnDeltaCharCap;
+  const fail = (
+    action: 'full-review' | 'refuse',
+    reason: string,
+    detail: string,
+    partial?: Partial<{
+      ownDiffEqual: boolean | null;
+      mainChanged: boolean | null;
+      deltaDiff: string;
+      deltaChars: number;
+      ownChangedFiles: readonly string[];
+      oldBase: string | null;
+      newBase: string | null;
+      oldHead: string | null;
+      newHead: string | null;
+      oldPatchId: string | null;
+      newPatchId: string | null;
+    }>,
+  ): ReviewDeltaOwnDiffDecision => ({
+    ok: false,
+    action,
+    reason,
+    detail,
+    ownDiffEqual: partial?.ownDiffEqual ?? null,
+    mainChanged: partial?.mainChanged ?? null,
+    deltaDiff: partial?.deltaDiff ?? '',
+    deltaChars: partial?.deltaChars ?? 0,
+    ownChangedFiles: partial?.ownChangedFiles ?? [],
+    oldBase: partial?.oldBase ?? null,
+    newBase: partial?.newBase ?? null,
+    oldHead: partial?.oldHead ?? null,
+    newHead: partial?.newHead ?? null,
+    oldPatchId: partial?.oldPatchId ?? null,
+    newPatchId: partial?.newPatchId ?? null,
+  });
+
+  // 1. Validate & resolve prior/current HEADs and bases (fail-closed on any identification failure)
+  const oldHead = verifyCommitSha(git, input.oldHead);
+  const newHead = verifyCommitSha(git, input.newHead);
+  if (!oldHead || !newHead) {
+    return fail('refuse', 'base-or-head-unresolvable', `unresolvable head(s): old=${input.oldHead} new=${input.newHead}`, { oldHead, newHead });
+  }
+
+  let oldOwn;
+  let newOwn;
+  if (input.oldBase !== undefined || input.newBase !== undefined) {
+    const oldBase = verifyCommitSha(git, input.oldBase);
+    const newBase = verifyCommitSha(git, input.newBase);
+    if (!oldBase || !newBase) {
+      return fail('refuse', 'base-or-head-unresolvable', `unresolvable base(s): oldBase=${String(input.oldBase)} newBase=${String(input.newBase)}`, { oldBase, newBase, oldHead, newHead });
+    }
+    oldOwn = deltaBetween(git, oldBase, oldHead);
+    newOwn = deltaBetween(git, newBase, newHead);
+  } else {
+    const mainRef = input.mainRef ?? 'origin/main';
+    oldOwn = prDelta(git, oldHead, mainRef);
+    newOwn = prDelta(git, newHead, mainRef);
+  }
+
+  if ('error' in oldOwn || 'error' in newOwn) {
+    const detail = 'error' in oldOwn ? oldOwn.error : ('error' in newOwn ? newOwn.error : 'own diff unreadable');
+    return fail('refuse', 'base-or-head-unresolvable', detail, { oldHead, newHead });
+  }
+
+  const oldBase = oldOwn.mergeBase;
+  const newBase = newOwn.mergeBase;
+  const mainChanged = oldBase !== newBase;
+
+  // Fail-closed if patch-id could not be measured for a non-empty own diff (uncertainty never skips review)
+  if ((oldOwn.diff.trim().length > 0 && oldOwn.patchId === null)
+    || (newOwn.diff.trim().length > 0 && newOwn.patchId === null)) {
+    return fail('refuse', 'patch-id-unmeasured', 'git patch-id unavailable for non-empty PR-own diff', {
+      oldBase, newBase, oldHead, newHead, oldPatchId: oldOwn.patchId, newPatchId: newOwn.patchId, mainChanged,
+    });
+  }
+
+  // 2. Prior review presence & current-policy reusability check (never skip when absent or invalid)
+  if (!input.priorReview) {
+    return fail('full-review', 'prior-review-missing', 'no prior saved review available for delta reuse', {
+      oldBase, newBase, oldHead, newHead, oldPatchId: oldOwn.patchId, newPatchId: newOwn.patchId, mainChanged,
+    });
+  }
+  const reuseCheck = isSavedReviewReusable(input.priorReview);
+  if (!reuseCheck.reusable) {
+    return fail('full-review', 'prior-review-invalid', `prior saved review invalid under current policy: ${reuseCheck.reason}`, {
+      oldBase, newBase, oldHead, newHead, oldPatchId: oldOwn.patchId, newPatchId: newOwn.patchId, mainChanged,
+    });
+  }
+  const priorHead = typeof input.priorReview.headCommit === 'string' ? input.priorReview.headCommit.toLowerCase() : '';
+  if (priorHead !== oldHead) {
+    return fail('refuse', 'prior-review-head-mismatch', `prior review head ${priorHead.slice(0, 12)} !== ${oldHead.slice(0, 12)}`, {
+      oldBase, newBase, oldHead, newHead, oldPatchId: oldOwn.patchId, newPatchId: newOwn.patchId, mainChanged,
+    });
+  }
+
+  // 3. Compare PR-own diffs (aligned with patch-id + ownChangeLines receipt policy)
+  const bothEmpty = !oldOwn.diff.trim() && !newOwn.diff.trim();
+  const patchIdBodyMatch = oldOwn.patchId !== null && oldOwn.patchId === newOwn.patchId && diffBody(oldOwn.diff) === diffBody(newOwn.diff);
+  const ownChangedFiles = ownFilesChangedBetweenDiffs(oldOwn.diff, newOwn.diff);
+  const ownDiffEqual = bothEmpty || patchIdBodyMatch || ownChangedFiles.length === 0;
+
+  if (ownDiffEqual) {
+    return {
+      ok: true,
+      action: 'reuse',
+      reason: 'own-diff-identical-reuse',
+      ownDiffEqual: true,
+      mainChanged,
+      deltaDiff: '',
+      deltaChars: 0,
+      ownChangedFiles: [],
+      oldBase,
+      newBase,
+      oldHead,
+      newHead,
+      oldPatchId: oldOwn.patchId,
+      newPatchId: newOwn.patchId,
+      reusedEvidence: {
+        headCommit: oldHead,
+        file: input.priorReviewFile ?? null,
+        verdict: String(input.priorReview.verdict),
+        oldPatchId: oldOwn.patchId,
+        newPatchId: newOwn.patchId,
+      },
+    };
+  }
+
+  // 4. PR-own diff changed -> compute PR-own-only range-diff (zero main-merge contamination)
+  const squash = (head: string, base: string, label: string): string | null => {
+    const r = git([...SMART_MERGE_IDENTITY, 'commit-tree', `${head}^{tree}`, '-p', base, '-m', label]);
+    const sha = r.stdout.trim().toLowerCase();
+    return r.status === 0 && SHA40.test(sha) ? sha : null;
+  };
+  const sa = squash(oldHead, oldBase, `PR-own @ ${oldHead.slice(0, 12)}`);
+  const sb = squash(newHead, newBase, `PR-own @ ${newHead.slice(0, 12)}`);
+  if (!sa || !sb) {
+    return fail('refuse', 'range-diff-failed', 'failed to construct synthetic PR-own commits', {
+      ownDiffEqual: false, mainChanged, ownChangedFiles, oldBase, newBase, oldHead, newHead, oldPatchId: oldOwn.patchId, newPatchId: newOwn.patchId,
+    });
+  }
+  const rd = git(['range-diff', '--no-color', '--creation-factor=1000', `${oldBase}..${sa}`, `${newBase}..${sb}`]);
+  if (rd.status !== 0 || !rd.stdout.trim()) {
+    return fail('refuse', 'range-diff-failed', rd.stderr.trim() || 'empty range-diff despite own diff change', {
+      ownDiffEqual: false, mainChanged, ownChangedFiles, oldBase, newBase, oldHead, newHead, oldPatchId: oldOwn.patchId, newPatchId: newOwn.patchId,
+    });
+  }
+  const deltaDiff = rd.stdout;
+  const deltaChars = deltaDiff.length;
+
+  // 5. Enforce size & scope caps ONLY against PR-own delta
+  if (deltaChars > maxChars) {
+    return fail('refuse', 'delta-diff-over-20562-chars', `PR-own delta ${deltaChars} chars exceeds cap ${maxChars}`, {
+      ownDiffEqual: false, mainChanged, deltaDiff, deltaChars, ownChangedFiles, oldBase, newBase, oldHead, newHead, oldPatchId: oldOwn.patchId, newPatchId: newOwn.patchId,
+    });
+  }
+  if (input.maxDeltaFiles !== undefined && ownChangedFiles.length > input.maxDeltaFiles) {
+    return fail('refuse', 'delta-files-over-cap', `PR-own changed files ${ownChangedFiles.length} exceeds cap ${input.maxDeltaFiles}`, {
+      ownDiffEqual: false, mainChanged, deltaDiff, deltaChars, ownChangedFiles, oldBase, newBase, oldHead, newHead, oldPatchId: oldOwn.patchId, newPatchId: newOwn.patchId,
+    });
+  }
+
+  return {
+    ok: true,
+    action: 'review-delta',
+    reason: 'own-diff-changed',
+    ownDiffEqual: false,
+    mainChanged,
+    deltaDiff,
+    deltaChars,
+    ownChangedFiles,
+    oldBase,
+    newBase,
+    oldHead,
+    newHead,
+    oldPatchId: oldOwn.patchId,
+    newPatchId: newOwn.patchId,
+  };
+}
+
+/** SMART-MERGE ① + REVIEW-DELTA-OWN-DIFF: range-diff of the PR-own change between the reviewed head and the current head (null = unmeasured). */
 export function reviewRangeDelta(reviewedHead: string, currentHead: string, deps: Pick<SelfReviewCliDeps, 'reviewGitRun' | 'reviewRepositoryPath'>):
-  { same: boolean; rangeDiff: string; chars: number } | null {
+  { same: boolean; rangeDiff: string; chars: number; oldPatchId?: string | null; newPatchId?: string | null; ownChangedFiles?: string[] } | null {
   if (!SHA40.test(reviewedHead.toLowerCase()) || !SHA40.test(currentHead.toLowerCase())) return null;
   const git = deps.reviewGitRun ?? (deps.reviewRepositoryPath ? gitAt(resolve(deps.reviewRepositoryPath), { timeoutMs: 30_000 }) : null);
   if (!git) return null;
-  if (git(['fetch', '-q', 'origin', 'refs/heads/main:refs/remotes/origin/main']).status !== 0) return null;
+  let mainRef = 'origin/main';
+  if (git(['fetch', '-q', 'origin', 'refs/heads/main:refs/remotes/origin/main']).status !== 0) {
+    if (git(['rev-parse', '--verify', 'origin/main^{commit}']).status === 0) mainRef = 'origin/main';
+    else if (git(['rev-parse', '--verify', 'main^{commit}']).status === 0) mainRef = 'main';
+    else return null;
+  }
   for (const h of [reviewedHead, currentHead]) {
     if (git(['cat-file', '-e', `${h}^{commit}`]).status !== 0 && git(['fetch', '-q', 'origin', h]).status !== 0) return null;
   }
-  const d = deltaSince(git, reviewedHead, currentHead, 'origin/main');
-  return 'error' in d ? null : { same: d.same, rangeDiff: d.rangeDiff, chars: d.chars };
+  const d = deltaSince(git, reviewedHead, currentHead, mainRef);
+  if ('error' in d) return null;
+  if (d.same) return { same: true, rangeDiff: '', chars: 0, oldPatchId: d.oldPatchId, newPatchId: d.newPatchId, ownChangedFiles: [] };
+  const a = prDelta(git, reviewedHead, mainRef);
+  const b = prDelta(git, currentHead, mainRef);
+  if (!('error' in a) && !('error' in b)) {
+    const ownChangedFiles = ownFilesChangedBetweenDiffs(a.diff, b.diff);
+    if (ownChangedFiles.length === 0 && a.patchId !== null && b.patchId !== null) {
+      return { same: true, rangeDiff: '', chars: 0, oldPatchId: a.patchId, newPatchId: b.patchId, ownChangedFiles: [] };
+    }
+    return { same: false, rangeDiff: d.rangeDiff, chars: d.chars, oldPatchId: d.oldPatchId, newPatchId: d.newPatchId, ownChangedFiles };
+  }
+  return { same: d.same, rangeDiff: d.rangeDiff, chars: d.chars, oldPatchId: d.oldPatchId, newPatchId: d.newPatchId };
 }
 
 /** Keep PR first-parent segments while excluding only merges whose second parent is on the PR base branch. */
@@ -2188,6 +2549,16 @@ export async function persistReviewedResult(input: {
     throw new Error('review result is not pinned to the confirmed current PR head');
   }
   const output: Record<string, unknown> = { ...normalized.result, classificationAudit: classificationAudit(normalized.result) };
+  // LAND-SMART-MERGE-NOT-REFUSE ③(c) REVIEW-LOOP: the overlap record's smart-merge forecast rides on the review result —
+  // semantic = one (non-binding) finding for the author · auto = a line. A PR with no record gets nothing. Never fails a save.
+  try {
+    const { liveReviewForecast } = await import('../kit/feature-overlap/hot-record-live.js');
+    const f = liveReviewForecast(effectiveInstanceRoot(), process.cwd(), Number(pr), pinnedHead);
+    if (f) {
+      output.smartMergeForecast = f.forecast;
+      if (f.finding) output.findings = [...(Array.isArray(output.findings) ? output.findings : []), f.finding];
+    }
+  } catch { /* the forecast never changes the saved verdict */ }
   writeFileSync(canonicalResultPath, selfReviewJsonLine([output]));
   try {
     // r17 — JUD-C #128647: must-fix 개수만 세지 않고 실제 항목(문자열만)을 요약자 입력에 전달한다.
@@ -2299,7 +2670,7 @@ export async function runSelfReviewCliCommand(
             reviewerMixExpectedHead: pinnedHead, reviewerMixCapClaimed: capClaimed,
             disableClaudeGlmFallback: true, json: true,
             ...(lane === 'claude' ? { acp: true, acpBackend: 'claude', model: undefined } :
-              lane === 'claude-acp' ? { acp: true, ...mixAcpOf(lane), model: undefined } :
+              lane === 'claude-acp' || lane === 'gemini-acp' ? { acp: true, ...mixAcpOf(lane), model: undefined } :
               lane === 'terra' || lane === 'grok' ? { acp: false, acpBackend: undefined, model: mixModelOf(lane) } :
               { acp: false, acpBackend: undefined, model: lane === 'sol' ? 'gpt-6-sol' : ROLE_REVIEWER_FALLBACK_MODEL }),
           };
@@ -2325,6 +2696,15 @@ export async function runSelfReviewCliCommand(
             for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
           }
           if (last?.refusal === 'reviewer-mix-head-changed' || last?.refusal === 'cap-refused' || last?.stale === true) break;
+          // REVIEW-MIX-GEMINI-ACP: an agy quota/limit or login failure blocks gemini-acp until its reset (the next PRs go elsewhere).
+          if (decision && lane === 'gemini-acp' && last?.reviewed !== true) {
+            try {
+              const { recordReviewerFailure } = require('../kit/review-mix/live.js') as typeof import('../kit/review-mix/live.js');
+              const block = recordReviewerFailure({ stateRoot: effectiveInstanceRoot(), reviewer: lane,
+                message: String(last?.failureReason ?? last?.error ?? '') });
+              if (block) deps.log('review.mix-reviewer-blocked', { pr, reviewer: lane, block }, { level: 'warn' });
+            } catch { /* observation only */ }
+          }
           if (reviewerStarted) {
             attemptedLane = lane;
             deps.log('review.lane-chosen', { pr, lane, primaryLane: lanes[0], attempt: index + 1, weights: reviewerMix });
@@ -2646,18 +3026,32 @@ async function runSelfReviewCliCommandPinned(
       failed += 1;
       continue;
     }
-    // SMART-MERGE ①: an over-budget delta is first re-measured as the range-diff of the PR-own change (main merges,
-    // stack rebuilds and rebases compare patch-vs-patch) — the 20,562-char budget applies to that range-diff.
-    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult && diffResult.read.diff.stdout.length > 20_562) {
+    // SMART-MERGE ① + REVIEW-DELTA-OWN-DIFF: measure PR-own change delta (excluding main merges) whenever
+    // a git seam is available, not only after exceeding 20,562 chars — so main-merge bytes never mix into
+    // delta size or trigger false budget refusals.
+    let ownDiffReuseMeta: { oldPatchId?: string | null; newPatchId?: string | null; reusedFromHead: string; reusedReviewFile: string } | undefined;
+    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult
+      && (deps.reviewGitRun || deps.reviewRepositoryPath)) {
       const rd = reviewRangeDelta(deltaBase.headCommit, diffResult.read.headCommit, deps);
-      if (rd && (rd.same || rd.chars <= 20_562)) {
-        deps.log('review.delta-heal', { pr, cause: 'delta-diff-over-budget', prescription: rd.same ? 'range-diff-empty' : 'range-diff-review',
-          rawChars: diffResult.read.diff.stdout.length, rangeDiffChars: rd.chars, headCommit: diffResult.read.headCommit }, { level: 'info' });
-        diffResult = { read: { ...diffResult.read, diff: { ...diffResult.read.diff, stdout: rd.same ? '' : rd.rangeDiff } } };
-        if (!rd.same) deltaHeal = { cause: 'delta-diff-over-budget', prescription: 'range-diff-review' };
+      if (rd) {
+        const wasOverBudget = diffResult.read.diff.stdout.length > defaultOwnDeltaCharCap;
+        if (rd.same || rd.chars <= defaultOwnDeltaCharCap) {
+          deps.log('review.delta-heal', { pr, cause: wasOverBudget ? 'delta-diff-over-budget' : 'delta-own-diff-compare',
+            prescription: rd.same ? 'range-diff-empty' : 'range-diff-review',
+            rawChars: diffResult.read.diff.stdout.length, rangeDiffChars: rd.chars, headCommit: diffResult.read.headCommit }, { level: 'info' });
+          diffResult = { read: { ...diffResult.read, diff: { ...diffResult.read.diff, stdout: rd.same ? '' : rd.rangeDiff } } };
+          if (rd.same) {
+            ownDiffReuseMeta = { oldPatchId: rd.oldPatchId, newPatchId: rd.newPatchId, reusedFromHead: deltaBase.headCommit, reusedReviewFile: deltaBase.file };
+          } else {
+            deltaHeal = { cause: wasOverBudget ? 'delta-diff-over-budget' : 'delta-own-diff-compare', prescription: 'range-diff-review' };
+          }
+        } else {
+          // Even the PR-own delta itself exceeds the 20,562-char cap -> keep over-budget refusal on PR-own chars.
+          diffResult = { read: { ...diffResult.read, diff: { ...diffResult.read.diff, stdout: rd.rangeDiff } } };
+        }
       }
     }
-    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult && diffResult.read.diff.stdout.length > 20_562) {
+    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult && diffResult.read.diff.stdout.length > defaultOwnDeltaCharCap) {
       const message = `PR ${pr}: 델타 diff 가 20,562자 예산을 초과합니다 — 기본 모드는 전체 diff 로 되돌아가지 않고 거부합니다 (delta-diff-over-20562-chars). 전체 검사가 필요하면 --full 을 명시하십시오.`;
       deps.error(message);
       if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, verdict: null,
@@ -2666,14 +3060,18 @@ async function runSelfReviewCliCommandPinned(
       continue;
     }
     // A head containing only clean main merges has no PR-authored delta.
-    // REVIEW-INTERDIFF-ONLY: the PR-authored change set is unchanged — reuse the
-    // saved verdict instead of silently re-reviewing the complete PR diff.
-    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult && !diffResult.read.diff.stdout.trim()) {
+    // REVIEW-INTERDIFF-ONLY + REVIEW-DELTA-OWN-DIFF: reuse ONLY when the saved verdict is valid under current policy.
+    if (deltaBase && opts.sinceReview === undefined && 'read' in diffResult && !diffResult.read.diff.stdout.trim()
+      && isSavedReviewReusable(deltaBase.result).reusable) {
       const reused = { ...deltaBase.result, headCommit: diffResult.read.headCommit,
         deltaOutcome: 'reused',
+        reusedFromHead: ownDiffReuseMeta?.reusedFromHead ?? deltaBase.headCommit,
+        reusedReviewFile: ownDiffReuseMeta?.reusedReviewFile ?? deltaBase.file,
+        ...(ownDiffReuseMeta?.oldPatchId !== undefined ? { oldPatchId: ownDiffReuseMeta.oldPatchId } : {}),
+        ...(ownDiffReuseMeta?.newPatchId !== undefined ? { newPatchId: ownDiffReuseMeta.newPatchId } : {}),
         deltaHeal: { cause: 'delta-no-authored-change', prescription: 'reuse-saved-verdict', result: 'verdict-reused' } };
       deps.log('review.delta-heal', { pr, cause: 'delta-no-authored-change', prescription: 'reuse-saved-verdict',
-        result: 'verdict-reused', headCommit: diffResult.read.headCommit }, { level: 'info' });
+        result: 'verdict-reused', headCommit: diffResult.read.headCommit, reusedFromHead: deltaBase.headCommit, reusedReviewFile: deltaBase.file }, { level: 'info' });
       if (opts.json || opts.save !== undefined) results.push(reused);
       else deps.print(`\n━━ PR ${pr} (${String(deltaBase.result.model ?? 'saved review')}) ━━\n${deps.renderReview(reused as unknown as ReviewResult)}\n판정 재사용: ${deltaBase.headCommit}`);
       continue;

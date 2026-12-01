@@ -1,11 +1,14 @@
+repair:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land repair run --json'
+  timeout_ms: 3600000 # ≤ per_tick_max 12 ÷ parallel 6 = 2 rounds × (worktree merge ⊕ remote focused ≤ 900 s) · the lock keeps one run
 collect:
-  command: 'bun scripts/landing-heal/run-mission.ts collect'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/landing-heal/run-mission.ts" collect'
 must-fix-match:
-  command: 'bun scripts/landing-heal/run-mission.ts must-fix-match'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/landing-heal/run-mission.ts" must-fix-match'
 verify-needed:
-  command: 'bun scripts/landing-heal/run-mission.ts verify-needed'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/landing-heal/run-mission.ts" verify-needed'
 clean-checkout:
-  command: 'bun scripts/landing-heal/run-mission.ts clean-checkout'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/landing-heal/run-mission.ts" clean-checkout'
   timeout_ms: 1380000
 report:
-  command: 'bun scripts/landing-heal/run-mission.ts report'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/landing-heal/run-mission.ts" report'

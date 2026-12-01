@@ -185,6 +185,19 @@ export function registerLlmDetectCommand(program: Command): void {
       const { runLlmPolicyView } = await import('./llm-policy-cli.js');
       await runLlmPolicyView({ json: Boolean(opts.json) });
     });
+  // LLM-ROUTING-POLICY-PACK (대표 12-01 08:0x «이 모든 정책이 yaml 로 정리되나요?») — graphs/policies/llm/ 한 팩: 쓰임별 주 경로·폴백·비율·지불 ·
+  // 손 배분(난이도 → 런타임 → 모델) · 계정(상한·크레딧·예산·바닥) · Claude · agy 할당. 조회·lint 만.
+  policyCommand.command('show').description('LLM routing policy pack (graphs/policies/llm) as one table — uses · fallback chains · mix · pays · hand allocation · accounts')
+    .option('--json', 'JSON output')
+    .action(async (opts: { json?: boolean }) => {
+      const { runLlmPackShow } = await import('../kit/resource-facts/llm-pack-cli.js');
+      await runLlmPackShow({ json: Boolean(opts.json) });
+    });
+  policyCommand.command('lint').description('Lint the LLM routing policy pack — chains end · mix sums 100 · no GLM review/author · credits have budget and floor (exit 1 on a problem)')
+    .action(async () => {
+      const { runLlmPackLint } = await import('../kit/resource-facts/llm-pack-cli.js');
+      await runLlmPackLint();
+    });
   // 합성 사건 주입 — 정책이 있는 우주에서만. 관측 저장소 source 'synthetic' + 전환 원장 synthetic:true 강제 표시. 비밀 입력 0.
   policyCommand.command('inject').description('합성 사건 «결정 드라이런» — 지금 이 사건이면 무엇을 골랐나(실호출 0 · 실 저장소 쓰기 0) · 정책 정본이 있는 우주에서만')
     .option('--row <행>', '정책 행 이름')

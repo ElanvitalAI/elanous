@@ -16,7 +16,7 @@ device:
   evidence: "src/judge-butler/body.ts"
 manual:
   - "focused 실패가 main 에서도 같은지 확인 → 같으면 preexisting 으로 서명 · main 수리는 따로 칸"
-owner: "JUD"
+owner: "JUDGE-BUTLER (판정 집사)"
 lesson: "main 의 빨강은 main 의 몫 — 칸 판정은 자기 diff 로만"
 source:
   date: "2026-11-30"

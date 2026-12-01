@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIG-FORECAST-GH-BUDGET": {
+      "expect": "green",
+      "greenSince": "2026-12-01 TRIGGER-PREDICATES-V2 (this PR)",
+      "reason": "Shipped graphs/triggers/gh-budget-forecast.yaml on real trigger registry: unmeasured/steady silent, rising burn inside 20m horizon fires once per episode live ([14,48]), quota reset re-arms (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-PRED-V2-DEFG": {
+      "expect": "green",
+      "greenSince": "2026-12-01 TRIGGER-PREDICATES-V2 (this PR)",
+      "reason": "Structured predicates D idle-capacity, E slope, F relate-changed, G presence + expected-missing/disagree aliases fire once per edge on real trigger registry (5 seeds · legacy+graph)"
+    }
+  }
+}

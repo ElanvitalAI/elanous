@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { effectiveStateRoot, prodInstanceRoot } from '../src/instance/resolve.js';
 import { debug } from '../src/debug/log.js';
 import { getUserConfig } from '../src/user-config.js';
+import { readWorldPhase } from '../src/world-phase/index.js';
 
 const fields = ['replayStrengthened', 'decayChanged', 'hot', 'warm', 'cold', 'consolidated', 'archived', 'prunedEvents', 'promotionCandidates', 'errors'] as const;
 type Effect = Record<typeof fields[number], number | null>;
@@ -24,6 +25,8 @@ export function phasePath(root: string): string {
 }
 
 export function readPhase(root: string): string {
+  const fromLedger = readWorldPhase({ root });
+  if (fromLedger.source === 'ledger') return fromLedger.phase;
   try {
     const data: unknown = JSON.parse(readFileSync(phasePath(root), 'utf8'));
     const phase = (data as { phase?: unknown } | null)?.phase;

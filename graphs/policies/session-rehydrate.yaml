@@ -1,0 +1,15 @@
+# SESSION-REHYDRATE policy (0.4.2 P0) — actor continuity across process restart, model switch (codex <-> claude), and seat relocation.
+# Read by src/session/session-rehydrate.ts (loadSessionRehydratePolicy). Change bounds here, not in TS.
+schema: 1
+store:
+  subdir: session-rehydrate
+  max_bundle_bytes: 131072
+caps:
+  max_memory_lines: 24
+  max_directives: 12
+  max_work_items: 20
+  max_pending_decisions: 12
+  max_summary_chars: 1200
+  max_line_chars: 240
+retry:
+  read_retries: 1

@@ -27,6 +27,8 @@ import { a5Wordings } from '../turn-capsule/a5-wording.js';
 import { debug } from '../debug/log.js';
 import { globalAgentRegistry } from './registry.js';
 import { noteAgentResultConsumed } from '../skills/tools/agent-spawn-guard.js';
+import { getActiveAgentWorkerBridge, type AgentWorkerBridge } from '../nexus/worker-registry/agent-worker.js';
+import type { WorkerOwnEvent } from '../worker/contract.js';
 import type { AgentRegistry } from './registry.js';
 import type { AgentTask, AgentState } from './types.js';
 
@@ -75,6 +77,8 @@ export interface AgentOutputResult extends Record<string, unknown> {
    *  Lets the LLM know it should call again with a narrower scope (e.g.
    *  via AgentSend) rather than assume it has the full answer. */
   truncated?: boolean;
+  /** AGENT-AS-WORKER: canonical worker contract event emitted when AgentOutput reads a terminal result. */
+  contractEvent?: WorkerOwnEvent;
 }
 
 export function buildAgentOutputTool(): LLMToolSpec {
@@ -184,6 +188,8 @@ function snapshot(
 
 export interface DispatchAgentOutputDeps {
   registry?: AgentRegistry;
+  /** AGENT-AS-WORKER: optional worker registry bridge for contract event emission. Defaults to getActiveAgentWorkerBridge(). */
+  workerBridge?: AgentWorkerBridge;
   /** Stop waiting for this result without cancelling the background task. */
   signal?: AbortSignal;
   /** Test seam — defaults to setTimeout. */
@@ -211,8 +217,17 @@ export async function dispatchAgentOutput(
       const handle = setTimeout(cb, ms);
       return { dispose: () => clearTimeout(handle) };
     });
+  const workerBridge = deps.workerBridge ?? getActiveAgentWorkerBridge();
   const record = (result: AgentOutputResult): AgentOutputResult => {
-    if (result.state !== undefined && isTerminal(result.state)) noteAgentResultConsumed(result.taskId);
+    if (result.state !== undefined && isTerminal(result.state)) {
+      noteAgentResultConsumed(result.taskId);
+      if (result.retrievalStatus === 'success') {
+        const stream = result.state === 'done' ? 'stdout' as const : 'stderr' as const;
+        const payload = result.text ?? result.error ?? result.output;
+        result.contractEvent = { kind: 'output', stream, text: payload };
+        workerBridge?.recordOutputEvent(result.taskId, payload, stream);
+      }
+    }
     debug.log('agent.output', 'retrieve', {
       taskId: result.taskId,
       retrievalStatus: result.retrievalStatus,

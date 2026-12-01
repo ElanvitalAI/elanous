@@ -24,6 +24,15 @@ export interface CapsulePolicyOptions {
 
 const validCap = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
+/** SHELL-CLOCK-ONE — the shared shell clock decision for every shell execution path (RunShell/Bash capsule · ShellRegistry).
+ *  `defaultCapMs` is the policy budget (graphs/policies/background-budget.yaml `budget_ms.shell`); `log` lets a non-turn caller
+ *  (the registry reading its flip delay) stay out of the per-turn decision trail. */
+export function createShellClockPolicy(turnConfig: () => unknown, defaultCapMs: number, correlation?: { readonly turnId?: string },
+  log?: (event: string, data: Record<string, unknown>) => void): CapsulePolicy {
+  return createCapsulePolicy({ turnConfig, capKey: 'shellSyncCapMs', defaultCapMs,
+    ...(correlation?.turnId ? { correlation: { turnId: correlation.turnId } } : {}), ...(log ? { log } : {}) });
+}
+
 /**
  * The capsule policy (A1) — the one switchless decision every capsule tool asks before it blocks the turn: Bash and RunShell
  * (A2) detach past `syncCapMs`. There is no on/off (CAPSULE-FLAGS-REMOVE-DEFAULT · the way back is a revert PR); `turn.syncCapMs`

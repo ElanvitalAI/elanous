@@ -29,10 +29,14 @@ identity:
   address: ADMIN
   rank: supervisor
   soul: soul.md
+# COORDINATOR-RIGHTS-PROFILE (대표 12-01 12:4x «프로필은 부족함이 없이 넓혀주세요»): the voice runs any command the shared coordinator
+# profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
+# (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
+rights: { profile: coordinator }
 supervisor:
   duty: escalation-parent
 # LOOP-AGENT-SPACE: a member of the OP space (the ADMIN tab sat there) · L0 = OP by duty
-space: OP
+space: SUP
 obligations:
   pack: admin-obligations   # graphs/policies/admin-obligations.yaml — card kind · status words · the instance setting key of the ledger
 # v2 card fields that live only here — graphs/loop-agents/admin/goal.yaml is GENERATED from this file
@@ -52,7 +56,8 @@ card:
     - questions
   wake_events:
     - 원장 파일이 바뀌면 (에이전트 집의 원장 링크 · 상태 변경)
-    - 하루 1회 (max_wait 1440분)
+    - 착지가 늘면 (origin/main 커밋 수 · LAND100 상황판 첫 줄 — graphs/policies/land-challenge.yaml carrier)
+    - 1시간에 1회 (max_wait 60분 · 원장 카드는 항목×기한×단계당 1회라 틱이 잦아도 카드는 늘지 않는다)
   voice_role: coordinator
   fallback_seat: OP
 goal: "기한 놓침 0 · 기한 D-7 안의 의무는 모두 준비 카드가 나가 있다 · 미확정 의무는 주 1회 확인 질문으로 묶여 OP 에 있다"
@@ -92,9 +97,9 @@ wake:
   registered_as: admin-agent
   trigger:
     condition:
-      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/loop-agents/admin/ledger.link"}]}
+      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/loop-agents/admin/ledger.link"},"landed-count"]}
       cooldown_min: 1
-      max_wait_min: 1440
+      max_wait_min: 60
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [300] }
 body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)

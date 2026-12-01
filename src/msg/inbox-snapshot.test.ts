@@ -47,15 +47,18 @@ describe('SIGNAL-INBOX-SNAPSHOT build', () => {
 
 describe('SIGNAL-INBOX-SNAPSHOT turn', () => {
   beforeEach(() => resetInboxSnapshotMemory());
-  test('seat: lists unread, stamps delivered (not acked); no seat → null', () => {
+  // MAIL-INFO-AUTO-CONSUME (0.4.3): the snapshot IS the injection — an info row is consumed by it (no ack); a request stays owed.
+  test('seat: lists unread, stamps delivered — info consumed, a request stays unacked; no seat → null', () => {
     const path = join(mkdtempSync(join(tmpdir(), 'snap-')), 'm.db');
     const store = openMsgStore(path);
     const m = store.post({ from: 'TC', to: 'OP', body: 'PR 5 ready', kind: 'info' });
+    const r = store.post({ from: 'TC', to: 'OP', body: 'review PR 6', kind: 'request', intent: 'request' });
     const text = seatInboxSnapshotText('OP', { openStore: () => store });
     expect(text).toContain(`#${m.id} · TC · info · PR 5 ready`);
-    expect(store.messageStatus('OP', m.id)).toBe('delivered');
-    expect(store.listReceipts({ messageId: m.id }).map((r) => `${r.state}:${r.source}`)).toContain('delivered:turn-snapshot');
-    expect(store.list('OP', store.getCursor('OP'), 50).map((x) => x.id)).toContain(m.id);
+    expect(store.messageStatus('OP', m.id)).toBe('acked');
+    expect(store.messageStatus('OP', r.id)).toBe('delivered');
+    expect(store.listReceipts({ messageId: m.id }).map((x) => `${x.state}:${x.source}`)).toContain('delivered:turn-snapshot');
+    expect(store.list('OP', store.getCursor('OP'), 50).map((x) => x.id)).toEqual([r.id]);
     expect(seatInboxSnapshotText(null, { openStore: () => store })).toBeNull();
     store.close();
   });

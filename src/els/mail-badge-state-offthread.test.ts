@@ -63,7 +63,7 @@ describe('mustFix ① — 이벤트 구동 갱신도 오프스레드 (요청 스
       const boot = await startElsServer({ stateRoot: join(dir, 'state'), mailBadgeLedgerPath: ledger, mailBadgeCompute: compute, spawn: () => fakePty(), reapIntervalMs: 1_000_000 });
       if (!('server' in boot)) throw new Error(`boot refused: ${boot.message}`);
       const core = boot.core;
-      const pane = (JSON.parse(core.newPane({ ws: 'w', cwd: join(dir, 'seats', 'SEAT-OT', 'w'), command: ['/bin/sh'] }).message) as { pane: string }).pane;
+      const pane = (JSON.parse(core.newPane({ ws: 'w', cwd: join(dir, 'seats', 'SEAT-OT', 'w'), command: ['eln'] }).message) as { pane: string }).pane;
       const badge = (): number | null =>
         ((JSON.parse(core.list().message) as { panes: Array<{ pane: string; unreadMail: { count: number } | null }> })
           .panes.find((row) => row.pane === pane)?.unreadMail ?? null)?.count ?? null;
@@ -90,7 +90,7 @@ describe('mustFix ② — sidecar 유실: 후속 우편 0통으로도 유실 마
       const boot = await startElsServer({ stateRoot: join(dir, 'state'), mailBadgeLedgerPath: ledger, mailBadgeCompute: compute, spawn: () => fakePty(), reapIntervalMs: 1_000_000 });
       if (!('server' in boot)) throw new Error(`boot refused: ${boot.message}`);
       const core = boot.core;
-      const pane = (JSON.parse(core.newPane({ ws: 'w', cwd: join(dir, 'seats', 'SEAT-LS', 'w'), command: ['/bin/sh'] }).message) as { pane: string }).pane;
+      const pane = (JSON.parse(core.newPane({ ws: 'w', cwd: join(dir, 'seats', 'SEAT-LS', 'w'), command: ['eln'] }).message) as { pane: string }).pane;
       const badge = (): number | null =>
         ((JSON.parse(core.list().message) as { panes: Array<{ pane: string; unreadMail: { count: number } | null }> })
           .panes.find((row) => row.pane === pane)?.unreadMail ?? null)?.count ?? null;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JK-ONE-DAY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 JUD-LOOP-KINGDOM",
+      "reason": "1-day test-universe JUD tabs 0 run: 20 green signed · 3 independent security-4 reviews (1 veto HOLD + 2 clean signs) · 5 E4 executed & signed · 1 active HOLD respected · JUD tab mail 0 · shadow agreement >=90% · read/write/duplicate/restart fault paths verified (5 seeds · legacy+graph)"
+    }
+  }
+}

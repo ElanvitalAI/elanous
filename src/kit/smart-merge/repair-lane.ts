@@ -1,0 +1,453 @@
+/**
+ * REPAIR-LANE — landing-heal's repair nodes (대표 12-01 08:5x «기존에 수리 레인을 뒀었다 · 새너타이징하고(헤드나 기타 최신으로 맞추고)
+ * 그 내용 고민해 달라» · 09:0x «그림자 없이 시뮬에서 충분한 검증을 하고 바로 실가동»).
+ *
+ * S: 12-01 06:58 smart-merge (#41101) went live, yet the land graph logged 40 churn refusals in 2 h. 28 of them were the SAME four
+ *    old PRs (#39891 · #40558 · #40922 · #40931) re-recorded every tick as `semantic-conflict` — the ladder stops on what it may
+ *    not decide: a file main deleted (src/retired/classic-dashboard · classic TUI = delete-only), version keys both sides bumped
+ *    (package.json · server.json · acp agent.json `.version`), a test literal, a real 22-file rework. Nobody took them further.
+ * C: most of that is mechanical by POLICY, not by text: a generated / version value is main's, a retired path main deleted stays
+ *    deleted. What is left (the same key with different meaning · an own-file hunk) is the author's — or DSP's when nobody writes.
+ * A: one repair pass per target PR, inside the ONE merge engine (kit/smart-merge refreshSync with the repair hooks):
+ *    ① targets — refused ≥ refusals_min times on the current head in window_h (land ledger · local) ⊕ PR-triage class c
+ *       (conflict / stale-base case) ⊕ ≥ stale_behind commits behind main (local git) · one tick ≤ per_tick_max.
+ *    ② sanitize in an isolated worktree — merge main (rerere → structural/registry ladder) → policy resolutions (take_main ·
+ *       main_deletion_wins · main_wins_keys) → generators (generated files from their sources) → fix commands.
+ *    ③ receipt rule (#41109 · kit/smart-merge receiptDeltaFacts): the PR's own diff unchanged → its receipt stands · own files
+ *       changed → only their focused tests run here; RED → nothing pushed (the repair commit never exists on the branch).
+ *    ④ plain push of the repair commit (trailer `Repair-Lane: landing-heal`) · the branch must still be at the head — a hand's
+ *       push in between → head-moved (retried next tick on the new head) · never a force.
+ *    ⑤ semantic conflict → one rework case to the writer seat (kit/incident · domain repair-lane) · no writer → DSP.
+ *    ⑥ max_failures failed repairs on the same PR·head → «unrepairable»: the land graph skips that head (no slot, no re-record).
+ * R&R: the land line's A = train-manager · the repair lane is its R (graphs/landing/landing-heal.yaml).
+ * 세 얼굴: 관측 = <stateRoot>/land-graph/repair-lane.jsonl ⊕ the situation line «수리 레인 대기 N · 오늘 수리 N · 수리 불가 N» /
+ * 판단 근거 = each row's result · why · resolved rules · receipt verdict / 수복과 인계 = the repair push (the land graph lands the new
+ * head on its kept or focused receipt) · the rework case ladder (writer → coordinator → eln OP) · unrepairable = off the land line.
+ */
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import type { GitRun } from '../../git-fs/smart-run.js';
+import { SMART_MERGE_IDENTITY } from '../../git-fs/smart-run.js';
+import type { FileConflict, LadderResult } from './conflict-ladder.js';
+import { receiptDeltaFacts } from './delta.js';
+import { mergeValue } from './registry-merge.js';
+import { refreshSync, type SmartMergeRequest } from './api.js';
+
+// ── policy (policy.yaml `repair_lane:`) ─────────────────────────────────────────────────────────────────────────────
+
+export interface Generator { readonly name: string; readonly when: readonly string[]; readonly run: readonly string[] }
+export interface RepairPolicy {
+  readonly refusalsMin: number; readonly windowH: number; readonly staleBehind: number;
+  /** REPAIR-ONE-CONFLICT (대표 12-01 14:4x): per refusal class threshold over refusalsMin — `merge-conflict: 1` = one refusal on the
+   *  current head is enough (12-01 14:37: 43 of 48 merge-conflict refusals never entered the lane at refusals_min 2). */
+  readonly refusalsMinByClass: Readonly<Record<string, number>>;
+  readonly perTickMax: number; readonly maxFailures: number;
+  readonly takeMain: readonly string[]; readonly mainDeletionWins: readonly string[];
+  readonly mainWinsKeys: Readonly<Record<string, readonly string[]>>;
+  readonly generators: readonly Generator[]; readonly fix: readonly (readonly string[])[];
+  readonly reworkOwnerFallback: string;
+  /** REPAIR-THROUGHPUT: repairs at once in one tick (each its own worktree · git only on the HQ host). */
+  readonly parallel: number;
+  /** kit/resource-facts route purpose of the hosts that run the focused tests (HQ never · heavy). */
+  readonly focusedRoute: string;
+  /** «repaired → waiting for a land slot» over land slot cap × this → one case to the guardian (land_slot_wait_p50). */
+  readonly landWaitAlarmPerCap: number;
+}
+export const POLICY_PATH = join(import.meta.dir, 'policy.yaml');
+const posInt = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
+const strs = (v: unknown): string[] | null => (Array.isArray(v) && v.every(x => typeof x === 'string' && x.length > 0) ? v as string[] : null);
+/** The `repair_lane:` section · null = missing / malformed (the lane then does nothing — fail-closed). */
+export function parseRepairPolicy(text: string): RepairPolicy | null {
+  try {
+    const r = (parseYaml(text) as Record<string, any> | null)?.repair_lane;
+    if (!r || typeof r !== 'object') return null;
+    const [refusalsMin, windowH, staleBehind, perTickMax, maxFailures, parallel, landWaitAlarmPerCap] = [r.refusals_min, r.window_h, r.stale_behind, r.per_tick_max, r.max_failures, r.parallel, r.land_wait_alarm_per_cap].map(posInt);
+    if (!refusalsMin || !windowH || !staleBehind || !perTickMax || !maxFailures || !parallel || !landWaitAlarmPerCap) return null;
+    if (typeof r.focused_route !== 'string' || !r.focused_route.trim()) return null;
+    const takeMain = strs(r.take_main ?? []); const mainDeletionWins = strs(r.main_deletion_wins ?? []);
+    if (!takeMain || !mainDeletionWins) return null;
+    const mainWinsKeys: Record<string, string[]> = {};
+    for (const [path, keys] of Object.entries(r.main_wins_keys ?? {})) { const k = strs(keys); if (!k) return null; mainWinsKeys[path] = k; }
+    const generators: Generator[] = [];
+    for (const g of r.generators ?? []) {
+      const when = strs(g?.when); const run = strs(g?.run);
+      if (typeof g?.name !== 'string' || !when || !run) return null;
+      generators.push({ name: g.name, when, run });
+    }
+    const fix: string[][] = [];
+    for (const f of r.fix ?? []) { const a = strs(f); if (!a) return null; fix.push(a); }
+    const refusalsMinByClass: Record<string, number> = {};
+    for (const [cls, n] of Object.entries(r.refusals_min_by_class ?? {})) { const v = posInt(n); if (!v) return null; refusalsMinByClass[cls] = v; }
+    return { refusalsMin, refusalsMinByClass, windowH, staleBehind, perTickMax, maxFailures, takeMain, mainDeletionWins, mainWinsKeys, generators, fix,
+      parallel, landWaitAlarmPerCap, focusedRoute: r.focused_route.trim(),
+      reworkOwnerFallback: typeof r.rework_owner_fallback === 'string' && r.rework_owner_fallback.trim() ? r.rework_owner_fallback.trim() : 'DSP' };
+  } catch { return null; }
+}
+export function loadRepairPolicy(path = POLICY_PATH): RepairPolicy | null {
+  try { return parseRepairPolicy(readFileSync(path, 'utf8')); } catch { return null; }
+}
+
+/** Glob → RegExp: `**` any depth · `*` one segment · everything else literal. */
+export function globRe(glob: string): RegExp {
+  const esc = glob.split('**').map(part => part.split('*').map(s => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*');
+  return new RegExp(`^${esc}$`);
+}
+export const matchesAny = (path: string, globs: readonly string[]): boolean => globs.some(g => globRe(g).test(path));
+
+// ── ② policy resolutions on a stopped merge (ours = the PR · theirs = main) ────────────────────────────────────────
+
+const stage = (git: GitRun, n: 1 | 2 | 3, path: string): string | null => { const r = git(['show', `:${n}:${path}`]); return r.status === 0 ? r.stdout : null; };
+
+/** Clash key `k` is covered by a policy key: the same path or below it («.distribution» covers «.distribution.npx.package»). */
+export const keyCovered = (k: string, keys: readonly string[]): boolean => keys.some(x => k === x || k.startsWith(`${x}.`) || k.startsWith(`${x}[`));
+
+export function policyResolve(policy: RepairPolicy, touched: string[] = []) {
+  return (git: GitRun, worktree: string, remaining: FileConflict[]): LadderResult => {
+    const resolved: LadderResult['resolved'] = []; const left: FileConflict[] = [];
+    for (const f of remaining) {
+      const theirs = stage(git, 3, f.path);
+      // a generated file: main's copy (the generator below re-derives it from the merged sources)
+      if (matchesAny(f.path, policy.takeMain)) {
+        const ok = theirs === null ? git(['rm', '-q', '--', f.path]).status === 0
+          : git(['checkout', '--theirs', '--', f.path]).status === 0 && git(['add', '--', f.path]).status === 0;
+        if (ok) { resolved.push({ path: f.path, rule: 'repair-take-main' }); continue; }
+      }
+      // main deleted a retired path the PR still edits — the deletion wins (classic TUI = delete-only)
+      if (theirs === null && matchesAny(f.path, policy.mainDeletionWins) && git(['rm', '-q', '--', f.path]).status === 0) {
+        resolved.push({ path: f.path, rule: 'repair-main-deleted' }); continue;
+      }
+      // version-like keys both sides changed: main's value, every other key 3-way merged
+      const keys = policy.mainWinsKeys[f.path];
+      if (keys && /\.json$/i.test(f.path) && theirs !== null) {
+        const ours = stage(git, 2, f.path); const base = stage(git, 1, f.path);
+        try {
+          if (ours !== null) {
+            const clash: string[] = [];
+            const v = mergeValue(base === null ? undefined : JSON.parse(base), JSON.parse(ours), JSON.parse(theirs), '', clash);
+            if (clash.every(k => keyCovered(k, keys))) {
+              const indent = /\n( +)"/.exec(theirs)?.[1]?.length ?? 2;
+              writeFileSync(join(worktree, f.path), `${JSON.stringify(v, null, indent)}\n`);
+              if (git(['add', '--', f.path]).status === 0) { resolved.push({ path: f.path, rule: 'repair-main-wins-key' }); continue; }
+            }
+          }
+        } catch { /* unparsable side → the author's */ }
+      }
+      left.push(f);
+    }
+    touched.push(...resolved.map(x => x.path));
+    return { resolved, remaining: left };
+  };
+}
+
+// ── ② generators ⊕ fix · ③ receipt rule — run in the worktree before the push ────────────────────────────────────
+
+export type Exec = (argv: readonly string[], cwd: string) => { ok: boolean; out: string };
+/** `head` = the repaired commit (the remote host fetches exactly it) · `transient` = no host could run it (not a RED: the next tick
+ *  tries again · never a failed repair). */
+export type Focused = (worktree: string, files: readonly string[], head: string) => { ok: boolean; why: string; transient?: boolean; host?: string };
+/** `fast` = the mechanical lane (clean merge · take_main / generator / version-key / retired-deletion only): no focused run here —
+ *  the land graph re-pregates the new head anyway. `host` = where the focused tests ran (never the HQ host). */
+export interface Receipt { kept: boolean; focused: string[]; generated: string[]; fixed: number; fast?: boolean; host?: string }
+
+/** The focused tests of changed own files: a test file itself · `<x>.test.ts` next to a changed `<x>.ts` when it exists. */
+export function focusedTests(worktree: string, files: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const f of files) {
+    if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f)) { if (existsSync(join(worktree, f))) out.add(f); continue; }
+    const m = /^(.*)\.([cm]?[jt]sx?)$/.exec(f);
+    if (m && existsSync(join(worktree, `${m[1]}.test.${m[2]}`))) out.add(`${m[1]}.test.${m[2]}`);
+  }
+  return [...out].sort();
+}
+
+/** `touched` = the paths the policy resolutions settled · a generator runs only when one of them is among its `when` sources. */
+export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focused }, out: { receipt?: Receipt; red?: string; transient?: string }, touched: readonly string[] = [], fast = false) {
+  return (git: GitRun, worktree: string, o: { head: string; main: string; newHead: string }): { ok: true; newHead: string } | { ok: false; why: string } => {
+    const receipt: Receipt = { kept: false, focused: [], generated: [], fixed: 0 };
+    // 'none' = nothing changed · 'fail' = the amend itself failed (the repair stops — nothing pushed)
+    const amend = (): 'ok' | 'none' | 'fail' => {
+      if (git(['add', '-A']).status !== 0) return 'fail';
+      const staged = git(['diff', '--cached', '--name-only']);
+      if (staged.status !== 0) return 'fail';
+      if (!staged.stdout.trim()) return 'none';
+      return git([...SMART_MERGE_IDENTITY, 'commit', '-q', '--amend', '--no-edit', '--no-verify']).status === 0 ? 'ok' : 'fail';
+    };
+    for (const g of policy.generators) {
+      if (!touched.some(p => matchesAny(p, g.when))) continue;
+      const r = d.exec(g.run, worktree);
+      if (!r.ok) return { ok: false, why: `generator ${g.name} failed: ${r.out.slice(-200)}` };
+      const a = amend();
+      if (a === 'fail') return { ok: false, why: `generator ${g.name}: amend failed` };
+      if (a === 'ok') receipt.generated.push(g.name);
+    }
+    for (const f of policy.fix) {
+      const r = d.exec(f, worktree);
+      if (!r.ok) return { ok: false, why: `fix ${f.join(' ')} failed: ${r.out.slice(-200)}` };
+      const a = amend();
+      if (a === 'fail') return { ok: false, why: `fix ${f.join(' ')}: amend failed` };
+      if (a === 'ok') receipt.fixed++;
+    }
+    const head = git(['rev-parse', 'HEAD']).stdout.trim();
+    const facts = receiptDeltaFacts(git, o.head, head, o.main);
+    if (facts.ownDiffEqual === null || facts.ownFilesChanged === null) return { ok: false, why: 'own diff unreadable — receipt rule cannot judge' };
+    if (facts.ownDiffEqual) receipt.kept = true;
+    else {
+      receipt.focused = focusedTests(worktree, facts.ownFilesChanged);
+      if (fast) receipt.fast = true;
+      else if (receipt.focused.length) {
+        const r = d.focused(worktree, receipt.focused, head);
+        if (r.host) receipt.host = r.host;
+        if (!r.ok && r.transient) { out.transient = `focused not run: ${r.why.slice(-300)}`; out.receipt = receipt; return { ok: false, why: out.transient }; }
+        if (!r.ok) { out.red = `focused RED on the repaired head (${receipt.focused.join(', ')}): ${r.why.slice(-300)}`; out.receipt = receipt; return { ok: false, why: out.red }; }
+      }
+    }
+    out.receipt = receipt;
+    return { ok: true, newHead: head };
+  };
+}
+
+// ── one repair ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** `vanished` = after a main merge the PR's own diff is empty or whitespace-only (its content already on main) — never repaired:
+ *  one case to the writer (close recommended · the lane never closes a PR: irreversible). */
+export type RepairResultKind = 'repaired' | 'up-to-date' | 'rework' | 'red' | 'failed' | 'transient' | 'vanished';
+export interface RepairOutcome {
+  pr: number; head: string; result: RepairResultKind; why: string;
+  newHead?: string; receipt?: Receipt; resolved?: string[]; smart?: string;
+}
+export const REPAIR_TRAILER = 'Repair-Lane: landing-heal';
+
+export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | 'branch' | 'lockDir' | 'mainRef' | 'stillOpen' | 'gitFor' | 'handBusyCheck' | 'push'>,
+  policy: RepairPolicy, d: { exec: Exec; focused: Focused }, fast = false): RepairOutcome {
+  const out: { receipt?: Receipt; red?: string; transient?: string } = {}; const touched: string[] = [];
+  const r = refreshSync({ ...req, caller: 'repair-lane', trailer: REPAIR_TRAILER, extraResolve: policyResolve(policy, touched), beforePush: beforePush(policy, d, out, touched, fast) });
+  const base = { pr: req.pr, head: req.head, smart: r.result };
+  switch (r.result) {
+    case 'merged': case 'rebuilt':
+      return { ...base, result: 'repaired', why: `${r.method} main → ${r.newHead.slice(0, 12)}${out.receipt?.kept ? ' · receipt kept (own diff unchanged)' : out.receipt?.fast ? ' · fast lane (mechanical · re-pregate on land)' : ` · focused ${out.receipt?.focused.length ?? 0}${out.receipt?.host ? ` on ${out.receipt.host}` : ''}`}`,
+        newHead: r.newHead, ...(out.receipt ? { receipt: out.receipt } : {}), resolved: r.resolved.map(x => `${x.path}:${x.rule}`) };
+    case 'up-to-date': return { ...base, result: 'up-to-date', why: 'the branch already contains main' };
+    case 'conflict': case 'needs-llm':
+      return { ...base, result: 'rework', why: r.result === 'conflict' ? r.card.slice(0, 1500) : `own-file hunks left: ${r.files.join(', ')}` };
+    case 'guard': return { ...base, result: 'failed', why: r.card.slice(0, 1500) };
+    // a hand pushed (head-moved · the plain push refused as non-fast-forward) · busy / closed — the next tick decides again
+    case 'head-moved': case 'needs-force': case 'busy': case 'hand-busy': case 'closed': return { ...base, result: 'transient', why: r.why };
+    // no remote host could run the focused tests (all down / busy) — nothing pushed, not the PR's fault: the next tick tries again
+    default: if (out.transient) return { ...base, result: 'transient', why: out.transient };
+      return { ...base, result: out.red ? 'red' : 'failed', ...(out.receipt ? { receipt: out.receipt } : {}), why: r.why };
+  }
+}
+
+// ── ① targets · ⑥ unrepairable · the ledger ───────────────────────────────────────────────────────────────────────
+
+export interface RepairRow { at: string; pr: number; head: string; result: RepairResultKind; why: string; newHead?: string; synthetic?: boolean }
+export const repairLedgerPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'repair-lane.jsonl');
+export function readRepairRows(stateRoot: string): RepairRow[] {
+  const p = repairLedgerPath(stateRoot);
+  if (!existsSync(p)) return [];
+  return readFileSync(p, 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l) as RepairRow]; } catch { return []; } });
+}
+export function appendRepairRow(stateRoot: string, row: RepairRow): void {
+  mkdirSync(dirname(repairLedgerPath(stateRoot)), { recursive: true });
+  appendFileSync(repairLedgerPath(stateRoot), `${JSON.stringify(row)}\n`);
+}
+
+const FAILURES: readonly RepairResultKind[] = ['red', 'failed'];
+/** PR·head → why it is off the land line: a rework case (an author must decide) · max_failures failed repairs (unrepairable). */
+export type ExcludedState = 'rework' | 'unrepairable' | 'vanished';
+export function excludedHeads(rows: readonly RepairRow[], policy: Pick<RepairPolicy, 'maxFailures'>): Map<string, { state: ExcludedState; why: string }> {
+  const fails = new Map<string, number>(); const out = new Map<string, { state: ExcludedState; why: string }>();
+  for (const r of rows) {
+    const k = `${r.pr}@${r.head}`;
+    if (r.result === 'vanished') out.set(k, { state: 'vanished', why: `repair lane: content vanished — the PR's own diff is empty after a main merge (close recommended · ${r.why.split('\n')[0]!.slice(0, 160)})` });
+    if (r.result === 'rework') out.set(k, { state: 'rework', why: `repair lane: semantic conflict — the author reworks (${r.why.split('\n')[0]!.slice(0, 160)})` });
+    if (FAILURES.includes(r.result)) {
+      const n = (fails.get(k) ?? 0) + 1; fails.set(k, n);
+      if (n >= policy.maxFailures && !out.has(k)) out.set(k, { state: 'unrepairable', why: `repair lane: unrepairable after ${n} failed repairs (${r.why.split('\n')[0]!.slice(0, 160)})` });
+    }
+  }
+  return out;
+}
+/** The land graph's read: open PR → why its CURRENT head is off the land line (no slot · no churn re-record). */
+export function landExcluded(stateRoot: string, prs: readonly { number: number; head: string }[], policy = loadRepairPolicy()): Map<number, string> {
+  const out = new Map<number, string>();
+  if (!policy) return out;
+  const ex = excludedHeads(readRepairRows(stateRoot).filter(r => !r.synthetic), policy);
+  for (const p of prs) { const e = ex.get(`${p.number}@${p.head}`); if (e) out.set(p.number, e.why); }
+  return out;
+}
+
+export interface TargetPr { number: number; head: string; branch: string | null; draft?: boolean; crossRepo?: boolean; base?: string; createdAt?: string }
+export interface LandRow { at: string; pr: number; head: string; event: string; cls?: string; result?: string; synthetic?: boolean }
+export interface TriageRow { pr: number; head: string; cls: string; why: string }
+/** ③ pre-sort class (cheap · `git merge-tree` without a worktree): a vanished · b mechanical (fast lane, no focused run) ·
+ *  c semantic (straight to the writer's rework case — no repair slot) · d normal repair. */
+export type TargetClass = 'vanished' | 'mechanical' | 'semantic' | 'normal';
+export interface Target {
+  pr: number; head: string; branch: string; refusals: number; behind: number | null; triage: boolean; why: string;
+  /** release roster P0 cell names this PR · first in line. */
+  p0?: boolean;
+  /** when it started waiting (first churn row on this head · else PR creation) — the older first. */
+  since?: string;
+  cls?: TargetClass; clsWhy?: string;
+}
+
+const CHURN = ['stale-base-revert', 'merge-conflict', 'main-moved-overlap'];
+/** ① who the lane repairs this tick (in order) and how many wait. ③ every waiting PR is pre-sorted first (`classify` · absent =
+ *  all normal): vanished / semantic never take a repair slot · order = roster P0 → woken (event) → mechanical (fast) → the oldest
+ *  wait → PR no. */
+export function selectTargets(o: {
+  prs: readonly TargetPr[]; landRows: readonly LandRow[]; triage: readonly TriageRow[]; repairRows: readonly RepairRow[];
+  behind: (head: string) => number | null; policy: RepairPolicy; nowMs: number;
+  p0?: ReadonlySet<number>; classify?: (t: Target) => { cls: TargetClass; why: string };
+  /** ④ PR·heads the event entrance woke the lane for (`pr@head`) — right after roster P0. */
+  woken?: ReadonlySet<string>;
+}): { targets: Target[]; waiting: number; vanished: Target[]; semantic: Target[]; byClass: Record<TargetClass, number> } {
+  const since = o.nowMs - o.policy.windowH * 3_600_000;
+  const ex = excludedHeads(o.repairRows, o.policy);
+  // a repaired head was replaced by the push · an up-to-date head may fall behind again later (not remembered)
+  const done = new Set(o.repairRows.filter(r => r.result === 'repaired').map(r => `${r.pr}@${r.head}`));
+  // A main merge cannot fix a ratchet refusal on this exact head. A new head may be considered again.
+  const ratchetRefused = new Set(o.landRows.filter(r => !r.synthetic && r.event === 'refused' && r.cls === 'ratchet-preflight').map(r => `${r.pr}@${r.head}`));
+  const all: Target[] = [];
+  for (const p of o.prs) {
+    // only PRs onto main: a stacked / release-branch PR must never get a main merge pushed into it
+    if (!p.branch || p.crossRepo || (p.base !== undefined && p.base !== 'main')) continue;
+    const k = `${p.number}@${p.head}`;
+    if (ex.has(k) || done.has(k) || ratchetRefused.has(k)) continue; // ratchetRefused: a main merge cannot fix a ratchet refusal on this exact head (supersedes-side fix, #41423)
+    const churnRows = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && Date.parse(r.at) >= since &&
+      ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')));
+    const refusals = churnRows.length;
+    // a class with its own threshold (refusals_min_by_class) is met on its own rows · else the total against refusals_min
+    const byCls = churnRows.reduce<Record<string, number>>((m, r) => { const c = r.event === 'refused' ? r.cls! : 'semantic-conflict'; m[c] = (m[c] ?? 0) + 1; return m; }, {});
+    const clsMet = Object.entries(byCls).find(([c, n]) => o.policy.refusalsMinByClass[c] !== undefined && n >= o.policy.refusalsMinByClass[c]!);
+    const refusedEnough = refusals >= o.policy.refusalsMin || !!clsMet;
+    const triage = o.triage.some(t => t.pr === p.number && t.head === p.head && t.cls === 'incident' && /merge-conflict|stale-base|conflict/i.test(t.why));
+    const behind = refusedEnough || triage ? null : o.behind(p.head);
+    const stale = behind !== null && behind >= o.policy.staleBehind;
+    if (!refusedEnough && !triage && !stale) continue;
+    const why = [refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
+    const first = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')))
+      .map(r => r.at).sort()[0];
+    const waitedSince = first ?? p.createdAt;
+    all.push({ pr: p.number, head: p.head, branch: p.branch, refusals, behind, triage, why, ...(o.p0?.has(p.number) ? { p0: true } : {}), ...(waitedSince ? { since: waitedSince } : {}) });
+  }
+  const byClass: Record<TargetClass, number> = { vanished: 0, mechanical: 0, semantic: 0, normal: 0 };
+  for (const t of all) {
+    let c: { cls: TargetClass; why: string } = { cls: 'normal', why: 'not classified' };
+    try { if (o.classify) c = o.classify(t); } catch (e) { c = { cls: 'normal', why: `classify threw: ${String(e).slice(0, 120)}` }; }
+    t.cls = c.cls; t.clsWhy = c.why; byClass[c.cls]++;
+  }
+  const rank = (t: Target) => (t.cls === 'mechanical' ? 0 : 1);
+  const ms = (t: Target) => (t.since && Number.isFinite(Date.parse(t.since)) ? Date.parse(t.since) : Number.MAX_SAFE_INTEGER);
+  const repairable = all.filter(t => t.cls === 'mechanical' || t.cls === 'normal')
+    .sort((a, b) => Number(!!b.p0) - Number(!!a.p0) || Number(!!o.woken?.has(`${b.pr}@${b.head}`)) - Number(!!o.woken?.has(`${a.pr}@${a.head}`)) || rank(a) - rank(b) || ms(a) - ms(b) || a.pr - b.pr);
+  return { targets: repairable.slice(0, o.policy.perTickMax), waiting: repairable.length, byClass,
+    vanished: all.filter(t => t.cls === 'vanished'), semantic: all.filter(t => t.cls === 'semantic') };
+}
+
+/** ③ The cheap pre-sort of one target: `git merge-tree --write-tree` (no worktree · no checkout) of main and the head.
+ *  clean ⊕ the result equals main ignoring whitespace → vanished (a · e.g. #40922) · clean → mechanical (b) · every conflicted
+ *  path is policy-settled (take_main · main_deletion_wins · main_wins_keys) → mechanical (b) · the land graph's smart-merge
+ *  already said semantic on this head and a conflicted path is outside the policy → semantic (c) · else normal (d). */
+export function classifyTarget(git: GitRun, o: { head: string; main: string; policy: RepairPolicy; semanticOnHead: boolean }): { cls: TargetClass; why: string } {
+  const mt = git(['merge-tree', '--write-tree', '--name-only', '--no-messages', o.main, o.head]);
+  if (mt.status !== 0 && mt.status !== 1) return { cls: 'normal', why: `merge-tree rc ${mt.status}: ${mt.stderr.trim().slice(0, 120)}` };
+  const [tree = '', ...rest] = mt.stdout.split('\n');
+  if (!/^[0-9a-f]{40,64}$/.test(tree.trim())) return { cls: 'normal', why: 'merge-tree printed no tree' };
+  if (mt.status === 0) {
+    const d = git(['diff', '--quiet', '-w', '--ignore-blank-lines', o.main, tree.trim()]);
+    if (d.status === 0) return { cls: 'vanished', why: 'main merge leaves no own diff (whitespace-only or already on main)' };
+    return { cls: 'mechanical', why: 'clean main merge' };
+  }
+  const files = [...new Set(rest.map(l => l.trim()).filter(Boolean))];
+  const settled = (f: string) => matchesAny(f, o.policy.takeMain) || matchesAny(f, o.policy.mainDeletionWins) || f in o.policy.mainWinsKeys;
+  const open = files.filter(f => !settled(f));
+  if (!open.length) return { cls: 'mechanical', why: `policy-settled conflicts only: ${files.slice(0, 4).join(', ')}` };
+  if (o.semanticOnHead) return { cls: 'semantic', why: `smart-merge said semantic on this head · open: ${open.slice(0, 4).join(', ')}` };
+  return { cls: 'normal', why: `conflicts the ladder decides: ${open.slice(0, 4).join(', ')}` };
+}
+
+// ── board · «수리 레인 대기 N · 오늘 수리 N · 수리 불가 N» ──────────────────────────────────────────────────────────
+
+export interface RepairBoard {
+  at: string; waiting: number; repairedToday: number; unrepairable: number; rework: number;
+  /** open PRs whose head the lane found content-vanished (close recommended to the writer). */
+  vanished?: number;
+  /** ⑤ downstream: repaired heads still open (waiting for a land slot) · the land slot cap in force (null = unknown). */
+  landWait?: { repairedWaiting: number; landCap: number | null };
+}
+export const repairBoardPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'repair-lane.json');
+export function boardOf(rows: readonly RepairRow[], openHeads: ReadonlyMap<number, string>, waiting: number, policy: Pick<RepairPolicy, 'maxFailures'>, now: Date): RepairBoard {
+  const day = now.toISOString().slice(0, 10);
+  const ex = excludedHeads(rows, policy);
+  let unrepairable = 0; let rework = 0; let vanished = 0;
+  for (const [pr, head] of openHeads) { const e = ex.get(`${pr}@${head}`); if (e?.state === 'unrepairable') unrepairable++; else if (e?.state === 'rework') rework++; else if (e?.state === 'vanished') vanished++; }
+  return { at: now.toISOString(), waiting, repairedToday: rows.filter(r => r.result === 'repaired' && r.at.startsWith(day)).length, unrepairable, rework, ...(vanished ? { vanished } : {}) };
+}
+/** ⑤ repaired heads still open = the lane's output waiting for a land slot (the next bottleneck after the lane). */
+export function repairedWaiting(rows: readonly RepairRow[], openHeads: ReadonlyMap<number, string>): number {
+  const fresh = new Set(rows.filter(r => r.result === 'repaired' && r.newHead).map(r => `${r.pr}@${r.newHead}`));
+  let n = 0;
+  for (const [pr, head] of openHeads) if (fresh.has(`${pr}@${head}`)) n++;
+  return n;
+}
+export function writeRepairBoard(stateRoot: string, b: RepairBoard): void {
+  mkdirSync(dirname(repairBoardPath(stateRoot)), { recursive: true });
+  const tmp = `${repairBoardPath(stateRoot)}.${process.pid}.tmp`; // atomic: the situation writer reads it concurrently
+  writeFileSync(tmp, JSON.stringify(b)); renameSync(tmp, repairBoardPath(stateRoot));
+}
+export function readRepairBoard(stateRoot: string): RepairBoard | null {
+  try { const b = JSON.parse(readFileSync(repairBoardPath(stateRoot), 'utf8')) as RepairBoard; return typeof b?.waiting === 'number' ? b : null; } catch { return null; }
+}
+export const repairLaneLine = (b: RepairBoard | null | undefined): string =>
+  b ? `수리 레인 대기 ${b.waiting} · 오늘 수리 ${b.repairedToday} · 수리 불가 ${b.unrepairable}${b.rework ? ` · 재작업 ${b.rework}` : ''}${b.vanished ? ` · 내용 소멸 ${b.vanished}` : ''}${b.landWait ? ` · 수리됨 → 착지 대기 ${b.landWait.repairedWaiting} · land slot cap ${b.landWait.landCap ?? '?'}` : ''}` : '';
+
+/** ④ The event entrance: the land graph writes the newest churn refusal here (one rewrite per new PR·head — a re-recorded row of
+ *  the same head never rewrites it) · the landing-repair trigger (condition state-changed) fires on it · the run puts it first. */
+export const repairWakePath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'repair-wake.json');
+export interface RepairWake { at: string; prs: Array<{ pr: number; head: string; at: string }> }
+export function readRepairWake(stateRoot: string): RepairWake | null {
+  try { const w = JSON.parse(readFileSync(repairWakePath(stateRoot), 'utf8')) as RepairWake; return Array.isArray(w?.prs) ? w : null; } catch { return null; }
+}
+/** Record one churn event · true = written (a new PR·head) · false = already there (dedupe) · keeps the newest `keep` entries. */
+export function noteRepairWake(stateRoot: string, ev: { pr: number; head: string; at: string }, keep = 50): boolean {
+  const cur = readRepairWake(stateRoot)?.prs ?? [];
+  if (cur.some(x => x.pr === ev.pr && x.head === ev.head)) return false;
+  const next: RepairWake = { at: ev.at, prs: [...cur.filter(x => x.pr !== ev.pr), ev].slice(-keep) };
+  mkdirSync(dirname(repairWakePath(stateRoot)), { recursive: true });
+  const tmp = `${repairWakePath(stateRoot)}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next)); renameSync(tmp, repairWakePath(stateRoot));
+  return true;
+}
+
+// ── ② focused tests on a remote host (never the HQ host) ─────────────────────────────────────────────────────────────
+
+export type RemoteFocusedRun = (host: string, worktree: string, head: string, files: readonly string[]) =>
+  { kind: 'ran'; ok: boolean; out: string } | { kind: 'busy' | 'infra'; why: string };
+/** The focused tests on the first host that runs them (busy / infra → the next host) · none ran → transient (the next tick tries
+ *  again · nothing pushed · not a failed repair) · an empty host list (none under the guardian headroom) → transient too. */
+export function remoteFocused(hosts: readonly string[], run: RemoteFocusedRun): Focused {
+  return (wt, files, head) => {
+    const tried: string[] = [];
+    for (const h of hosts) {
+      let r: ReturnType<RemoteFocusedRun>;
+      try { r = run(h, wt, head, files); } catch (e) { r = { kind: 'infra', why: String(e) }; }
+      if (r.kind === 'ran') return { ok: r.ok, why: r.out.slice(-600), host: h };
+      tried.push(`${h} ${r.kind} ${r.why.slice(0, 80)}`);
+    }
+    return { ok: false, transient: true, why: hosts.length ? `no remote host ran the focused tests (${tried.join(' · ')})` : 'no remote host under the guardian headroom' };
+  };
+}
+/** Rotate the host order per repair so the parallel repairs of a tick spread over the hosts (the i-th repair starts at host i). */
+export const hostOrderFor = (hosts: readonly string[], i: number): string[] =>
+  hosts.length ? [...hosts.slice(i % hosts.length), ...hosts.slice(0, i % hosts.length)] : [];
+
+/** Run `fn` over `items` with at most `n` at once · results in input order. */
+export async function inParallel<T, R>(items: readonly T[], n: number, fn: (x: T, i: number) => R | Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length); let next = 0;
+  const worker = async () => { for (let i = next++; i < items.length; i = next++) out[i] = await fn(items[i]!, i); };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, worker));
+  return out;
+}

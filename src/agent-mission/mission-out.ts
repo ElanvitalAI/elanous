@@ -10,6 +10,11 @@ import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { createMissionLineStore, MissionLineHttpError, postMissionLineEvent, type MissionLineEvent, type MissionLineType } from './mission-line.js';
 import type { LinearMissionLink } from '../intake-plane/linear-mission-sync.js';
 import { missionOutPublicStatus, missionOutWorkerView } from './mission-name.js';
+import type { WorkerState } from '../worker/contract.js';
+import {
+  appendMissionWorkerEvent, parseMissionStreamWorkerEvents, readMissionWorkerEvents, resolveMissionLiveWorkerView,
+  toWorkerArtifact,
+} from './mission-worker-events.js';
 
 const MISSION_CONTEXT_ENV = 'ELANOUS_MISSION_CONTEXT';
 const HAND_CHILD_ENV_KEYS = [
@@ -452,14 +457,19 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       } else await store.reply(missionId, finalText, true);
     }
     await store.complete(missionId);
+    appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'done' });
+    appendMissionWorkerEvent(root, missionId, { kind: 'result', ok: true, artifacts: [toWorkerArtifact(record.targetOutputPath)] });
   } catch (e) {
     const latest = store.read(missionId);
     if (latest?.status === 'running') {
+      const redactedError = redactSecretText(String(e)).replace(record.outputPath, '[internal output]').replace(record.targetOutputPath, '[output]');
       try {
         await store.finish(missionId, {
           status: 'failed',
-          error: redactSecretText(String(e)).replace(record.outputPath, '[internal output]').replace(record.targetOutputPath, '[output]'),
+          error: redactedError,
         });
+        appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'failed', message: redactedError });
+        appendMissionWorkerEvent(root, missionId, { kind: 'result', ok: false, summary: redactedError });
       } catch (stateError) {
         debug.log('agent-mission', 'terminal-write-failed', { missionId, error: redactSecretText(String(stateError)) }, { level: 'error' });
       }
@@ -480,14 +490,48 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
       : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'], scrub: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'] };
     const env = missionChildEnv(root, record.missionId);
     for (const key of backend.scrub) delete env[key];
-    const child = spawnProcess(backend.command, backend.args, { cwd: record.cwd, env, stdio: ['pipe', 'ignore', 'pipe'] });
+    // MISSION-NAME-ONE: capture stdout into contract WorkerEvents (never drop stdout with 'ignore').
+    const child = spawnProcess(backend.command, backend.args, { cwd: record.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let liveState: WorkerState = 'working';
+    appendMissionWorkerEvent(root, record.missionId, { kind: 'state', state: 'working' });
+    const emitStreamLine = (stream: 'stdout' | 'stderr', line: string): void => {
+      for (const event of parseMissionStreamWorkerEvents(line, stream, liveState)) {
+        appendMissionWorkerEvent(root, record.missionId, event);
+        if (event.kind === 'state') liveState = event.state;
+      }
+    };
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    const feedStream = (stream: 'stdout' | 'stderr', chunk: string): void => {
+      const combined = (stream === 'stdout' ? stdoutBuf : stderrBuf) + chunk;
+      const lines = combined.split(/\r?\n/);
+      const tail = lines.pop() ?? '';
+      if (stream === 'stdout') stdoutBuf = tail;
+      else stderrBuf = tail;
+      for (const line of lines) emitStreamLine(stream, line);
+    };
+    const flushStreams = (): void => {
+      if (stdoutBuf.trim()) emitStreamLine('stdout', stdoutBuf);
+      stdoutBuf = '';
+      if (stderrBuf.trim()) emitStreamLine('stderr', stderrBuf);
+      stderrBuf = '';
+    };
     let stderrTail = '';
     let spawnFailure: Error | undefined;
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk: string) => { stderrTail = `${stderrTail}${chunk}`.slice(-4000); });
+    if (child.stdout) {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => { feedStream('stdout', chunk); });
+    }
+    if (child.stderr) {
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk: string) => {
+        stderrTail = `${stderrTail}${chunk}`.slice(-4000);
+        feedStream('stderr', chunk);
+      });
+    }
     const processOutcome = new Promise<{ code?: number | null; error?: Error }>((resolveExit) => {
-      child.once('error', (error: Error) => { spawnFailure = error; resolveExit({ error }); });
-      child.once('close', (code) => resolveExit({ code }));
+      child.once('error', (error: Error) => { flushStreams(); spawnFailure = error; resolveExit({ error }); });
+      child.once('close', (code) => { flushStreams(); resolveExit({ code }); });
     });
     if (child.pid) await createMissionOutStore(root).setPids(record.missionId, { agentPid: child.pid });
     if (spawnFailure) throw spawnFailure;
@@ -684,6 +728,7 @@ export function registerMissionOutCommand(program: Command, deps: {
     .option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
     .action(async (missionId: string, opts: { json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.status); return; }
+      const stateRoot = await root();
       const store = await storeAt();
       const record = store.read(missionId);
       if (!record) { error(`미션을 찾을 수 없습니다: ${missionId}\n`); process.exitCode = 1; return; }
@@ -693,10 +738,11 @@ export function registerMissionOutCommand(program: Command, deps: {
         await registerStandaloneLogSink('agent-mission');
         debug.log('agent-mission', 'lock-stale', { missionId, recovery: 'manual-or-retry', observedBy: 'status' });
       }
+      const workerEvents = readMissionWorkerEvents(stateRoot, missionId);
       const publicRecord = {
         id: record.missionId, missionId: record.missionId, agent: record.agent,
         status: missionOutPublicStatus(record.status),
-        workerState: missionOutWorkerView(record.status),
+        workerState: resolveMissionLiveWorkerView(record.status, workerEvents, { lockStale }),
         lockStale,
         ...(record.result !== undefined ? { body: record.result, artifacts: [record.targetOutputPath] }
           : record.error !== undefined ? { body: record.error, artifacts: [] as string[] }
@@ -827,9 +873,14 @@ export function registerMissionOutCommand(program: Command, deps: {
     .option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
     .action(async (missionId: string, opts: { json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.cancel); return; }
+      const stateRoot = await root();
       const store = await storeAt();
       try {
         const { record, transitioned } = await store.cancel(missionId);
+        if (transitioned) {
+          appendMissionWorkerEvent(stateRoot, missionId, { kind: 'state', state: 'failed', message: 'cancelled' });
+          appendMissionWorkerEvent(stateRoot, missionId, { kind: 'result', ok: false, summary: 'cancelled' });
+        }
         if (record.workerPid && transitioned) {
           await terminateTree({ pid: record.workerPid }, { group: true, pidFallback: true });
         }

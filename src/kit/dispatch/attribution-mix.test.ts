@@ -4,7 +4,6 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { parse } from 'yaml';
 import { loadClaudeHandsPolicy } from '../claude-hands/index.js';
 import { lintPack } from '../resource-facts/llm-accounts.js';
 import {
@@ -12,6 +11,7 @@ import {
   parseCommitFingerprint, renderUpdatedDispatchYaml, UNATTRIBUTED_KIND, type AttributionRecord,
 } from './attribution-mix.js';
 import { dispatchPolicyPath, lintDispatch, loadDispatchPolicy, pickWorkerByMix } from './index.js';
+import { llmPackView } from '../resource-facts/llm-pack.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const LOCAL = 'sim-hq';
@@ -90,7 +90,7 @@ describe('buildHandDifficultyTable & computeMixWeights', () => {
     expect(comp.tiers.medium.changed).toBe(false);
     expect(comp.weights.medium).toEqual(p.mix!.weights.medium);
     // easy sum === 100, no claude-hand, hand-tab > remote-hand
-    expect(Object.keys(comp.weights.easy).sort()).toEqual(['hand-tab', 'remote-hand']);
+    expect(Object.keys(comp.weights.easy).sort()).toEqual(['agy-hand', 'codex-hand', 'hand-tab', 'remote-hand']); // 대표 12-01 llm/hands.yaml runtimes.easy
     expect(Object.values(comp.weights.easy).reduce((a, b) => a + b, 0)).toBe(100);
     expect(comp.weights.easy['hand-tab']!).toBeGreaterThan(comp.weights.easy['remote-hand']!);
 
@@ -102,7 +102,7 @@ describe('buildHandDifficultyTable & computeMixWeights', () => {
     const rawYaml = readFileSync(dispatchPolicyPath(REPO), 'utf8');
     const updated = renderUpdatedDispatchYaml(rawYaml, comp.weights);
     expect(updated.policy.mix!.weights).toEqual(comp.weights);
-    const pack = lintPack(parse(readFileSync(join(REPO, 'graphs/policies/llm-accounts.yaml'), 'utf8'))).pack!;
+    const pack = lintPack(llmPackView('llm-accounts')).pack!;
     const claude = loadClaudeHandsPolicy();
     expect(lintDispatch(updated.policy, { llmTiers: pack.handModels!.tiers, claudeTiers: claude.route.tiers })).toEqual([]);
   });

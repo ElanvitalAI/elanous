@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-RUNSHELL-SCRIPT-REMOTE-FANOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 RUNSHELL-SCRIPT-REMOTE-FANOUT",
+      "reason": "RunShell remote script fan-out (map->reduce) executes only against ELS host ledger registered targets and refuses unregistered SSH targets fail-closed"
+    }
+  }
+}

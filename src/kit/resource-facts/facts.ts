@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
+import { llmPackView } from './llm-pack.js';
 import { DEFAULT_ACCOUNT_NAMES, DEFAULT_CAPS, DEFAULT_EXPIRIES, DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS, DEFAULT_REVIEW, DEFAULT_LLM, DEFAULT_WARM_POOL_QUOTAS } from './defaults.js';
 import { HOST_HEALTH, HOST_ROLES, type Caps, type FactSource, type HostFact, type HostHealth, type HostRole, type LlmAccountFact, type LlmRouteFact, type LlmRouting, type LlmUseFact, type PolicyFile, type ResourceFacts, type ReviewPolicy } from './types.js';
 
@@ -131,6 +132,8 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(typeof m.hq === 'boolean' ? { hq: m.hq } : {}),
       ...(num(m.priority) !== null ? { priority: num(m.priority)! } : {}),
       ...(num(m.ncpu) !== null ? { ncpu: num(m.ncpu) } : {}),
+      // LAND-SLOTS-NO-FIXED-BOUNDS: the guardian's measured load (hosts.ts writeHostFacts) — the land lane's room per host.
+      ...(num(m.load1) !== null ? { load1: num(m.load1), loadAt: typeof m.factsAt === 'string' ? m.factsAt : null } : {}),
       health, note, source: 'ledger',
     });
     sources.add('ledger');
@@ -173,6 +176,15 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   const routes: Record<string, LlmRouteFact> = { ...DEFAULT_LLM.routes };
   for (const [k, r] of Object.entries(pl.routes ?? {})) { if (isRoute(r)) routes[k] = r; else warnings.push(`policy llm.routes.${k} is not a route — default kept`); }
   const uses: Record<string, LlmUseFact> = { ...DEFAULT_LLM.uses };
+  // LLM-ROUTING-POLICY-PACK (대표 12-01): the loop voice order = graphs/policies/llm/uses.yaml loop-voice (primary ⊕ fallback route ids)
+  // — over the code default · a policy-file `llm.uses.voice` (ops) still wins below.
+  try {
+    const { loadLlmPack } = require('./llm-pack.js') as typeof import('./llm-pack.js');
+    const lv = (loadLlmPack().raw?.uses.uses as Record<string, { primary?: unknown; fallback?: unknown }> | undefined)?.['loop-voice'];
+    const order = lv ? [lv.primary, ...(Array.isArray(lv.fallback) ? lv.fallback : [])].filter((x): x is string => typeof x === 'string' && x.startsWith('route:')).map(x => x.slice(6)) : [];
+    if (order.length && order.every(id => routes[id])) uses.voice = { ...(uses.voice ?? {}), order };
+    else if (order.length) warnings.push(`llm pack loop-voice names an unknown route (${order.filter(id => !routes[id]).join(',')}) — default kept`);
+  } catch { /* the pack is read by its own lint — the default holds */ }
   for (const [k, u] of Object.entries(pl.uses ?? {})) { if (u && strList(u.order)) uses[k] = u; else warnings.push(`policy llm.uses.${k} has no order — default kept`); }
   const llm: LlmRouting = { routes, uses, alarmTo: typeof pl.alarmTo === 'string' && pl.alarmTo ? pl.alarmTo : DEFAULT_LLM.alarmTo };
 
@@ -277,14 +289,55 @@ export function capOf<K extends keyof Caps & string>(name: K, facts: ResourceFac
   return facts.caps[name] ?? DEFAULT_CAPS[name] ?? Number.NaN;
 }
 
-/** Does a responding model id count as a review under the policy? `role` = which slot it filled. */
-export function acceptReviewModel(model: string, policy: ReviewPolicy = resourceFacts().review): { ok: boolean; role: 'primary' | 'fallback' | null; why: string } {
+/** The review mix as written (graphs/policies/llm/uses.yaml uses.review · the `review-mix` pack view): the ACP backends its
+ *  reviewers run over (`reviewers.<id>.acp_backend` — claude · agy) and the shared forbid list. Unreadable pack → nothing extra
+ *  (the resource-facts review policy alone still answers). */
+export interface ReviewMixFacts { readonly acpBackends: readonly string[]; readonly forbid: readonly string[] }
+export function reviewMixFacts(view?: Record<string, unknown>): ReviewMixFacts {
+  try {
+    const v = view ?? llmPackView('review-mix');
+    const reviewers = v.reviewers && typeof v.reviewers === 'object' && !Array.isArray(v.reviewers) ? Object.values(v.reviewers as Record<string, unknown>) : [];
+    const acpBackends = reviewers.map(r => (r && typeof r === 'object' ? (r as Record<string, unknown>).acp_backend : undefined))
+      .filter((b): b is string => typeof b === 'string' && b.length > 0).map(b => b.toLowerCase());
+    const forbid = Array.isArray(v.forbid) ? v.forbid.filter((f): f is string => typeof f === 'string').map(f => f.toLowerCase()) : [];
+    return { acpBackends, forbid };
+  } catch { return { acpBackends: [], forbid: [] }; }
+}
+
+const isForbiddenReviewer = (m: string, policy: ReviewPolicy, mix: ReviewMixFacts): boolean =>
+  [...policy.forbidden.map(f => f.toLowerCase()), ...mix.forbid].some(f => f && m.includes(f));
+
+/** Does a responding model id count as a review under the policy? `role` = which slot it filled. An `acp:<backend>/<model>` id
+ *  counts when the review mix (uses.yaml uses.review.reviewers) runs a reviewer over that ACP backend. Forbidden first. */
+export function acceptReviewModel(model: string, policy: ReviewPolicy = resourceFacts().review, mix: ReviewMixFacts = reviewMixFacts()): { ok: boolean; role: 'primary' | 'fallback' | null; why: string } {
   const m = model.toLowerCase();
   if (!m) return { ok: false, role: null, why: 'no model recorded' };
-  if (policy.forbidden.some(f => m.includes(f.toLowerCase()))) return { ok: false, role: null, why: `${model} is a forbidden reviewer` };
+  if (isForbiddenReviewer(m, policy, mix)) return { ok: false, role: null, why: `${model} is a forbidden reviewer` };
   if (m.includes(policy.primary.toLowerCase())) return { ok: true, role: 'primary', why: `${model} = primary reviewer` };
+  const acp = /^acp:([^/\s]+)\//.exec(m)?.[1];
+  if (acp && mix.acpBackends.includes(acp)) return { ok: true, role: 'primary', why: `${model} = review mix reviewer over ACP backend ${acp}` };
   const also = (policy.also ?? []).find(f => m.includes(f.toLowerCase()));
   if (also) return { ok: true, role: 'primary', why: `${model} = reviewer (${also} · asked between primary and fallback)` };
   if (policy.fallback && m.includes(policy.fallback.toLowerCase())) return { ok: true, role: 'fallback', why: `${model} = fallback reviewer (reviewer=${policy.fallback}(fallback))` };
   return { ok: false, role: null, why: `${model} is neither primary (${policy.primary}) nor fallback (${policy.fallback ?? '-'})` };
+}
+
+/** A review record's model fields judged together. `respondedModel` may be a bare alias the backend answered with
+ *  (`opus[1m]` — no provider · no `:` or `/`); the requested route in `model` (`acp:claude/opus`) then names the reviewer.
+ *  Any forbidden field refuses; otherwise the record counts when one field is accepted. */
+export function acceptReviewRecord(r: { readonly respondedModel?: unknown; readonly model?: unknown },
+  policy: ReviewPolicy = resourceFacts().review, mix: ReviewMixFacts = reviewMixFacts()): { ok: boolean; role: 'primary' | 'fallback' | null; why: string; model: string } {
+  const fields = [r.respondedModel, r.model].filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim());
+  if (!fields.length) return { ok: false, role: null, why: 'no model recorded', model: '' };
+  const banned = fields.find(f => isForbiddenReviewer(f.toLowerCase(), policy, mix));
+  if (banned) return { ok: false, role: null, why: `${banned} is a forbidden reviewer`, model: banned };
+  const isAlias = (f: string): boolean => !/[:/]/.test(f);
+  const order = [...fields.filter(f => !isAlias(f)), ...fields.filter(isAlias)];
+  let last = { ok: false, role: null as 'primary' | 'fallback' | null, why: 'no model accepted' };
+  for (const f of order) {
+    const v = acceptReviewModel(f, policy, mix);
+    if (v.ok) return { ...v, model: f };
+    last = v;
+  }
+  return { ...last, model: order[0]! };
 }

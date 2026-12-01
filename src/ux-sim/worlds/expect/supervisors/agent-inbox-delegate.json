@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AGENT-INBOX-DELEGATE": {
+      "expect": "green",
+      "greenSince": "2026-12-01 AGENT-INBOX-DELEGATE (this PR)",
+      "reason": "AGENT-INBOX-SCHEDULER classified 3 items (2 delegable kinds within cost cap + 1 over cost cap) -> 2 delegated via SubagentCallable, 1 refused (cost-cap-exceeded), 2 results returned to inbox at 결과 priority, plus failure path restoring original item to inbox (5 seeds · legacy+graph)"
+    }
+  }
+}

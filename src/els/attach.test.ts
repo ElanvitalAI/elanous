@@ -53,6 +53,58 @@ function open(root: string, pane: string, size = { cols: 100, rows: 30 }) {
   return { attached, frames, ends, errors };
 }
 
+test('attach: acknowledgements bound slow-viewer frames and release the latest screen', async () => {
+  const { root, state, pane } = await boot();
+  const socket = net.createConnection(elsSocketPath(root));
+  cleanups.push(() => { socket.destroy(); });
+  const lines: any[] = [];
+  let pending = '';
+  socket.on('data', (chunk) => {
+    pending += chunk.toString();
+    const parts = pending.split('\n');
+    pending = parts.pop()!;
+    for (const part of parts) lines.push(JSON.parse(part));
+  });
+  await new Promise<void>((resolve) => socket.once('connect', resolve));
+  const token = readFileSync(join(dirname(elsSocketPath(root)), 'owner-token'), 'utf8').trim();
+  socket.write(`${JSON.stringify({ op: 'auth', token, pid: process.pid })}\n`);
+  socket.write(`${JSON.stringify({ op: 'attach', pane, cols: 100, rows: 30, frameAck: true })}\n`);
+  await until(() => lines.some((line) => line.type === 'frame'));
+  const frames = () => lines.filter((line) => line.type === 'frame' || line.type === 'frame-diff');
+  state.screen = 'intermediate';
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  state.screen = 'latest';
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(frames()).toHaveLength(1);
+  socket.write(`${JSON.stringify({ op: 'frame-ack', seq: 999 })}\n`);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(frames()).toHaveLength(1);
+  socket.write(`${JSON.stringify({ op: 'frame-ack', seq: frames()[0].seq })}\n`);
+  await until(() => frames().length === 2);
+  expect(frames()[1]).toMatchObject({ seq: 2, screen: 'latest' });
+});
+
+test('attach: two viewers can type and the active viewer owns the PTY size', async () => {
+  const { root, state, pane } = await boot();
+  const first = open(root, pane, { cols: 100, rows: 30 });
+  await until(() => first.frames.length === 1);
+  const second = open(root, pane, { cols: 120, rows: 40 });
+  await until(() => second.frames.length === 1);
+  expect(state.sizes).toEqual([[100, 30], [120, 40]]);
+  first.attached.input('first');
+  await until(() => state.writes.length === 1);
+  expect(state.sizes.at(-1)).toEqual([100, 30]);
+  second.attached.input('second');
+  await until(() => state.writes.length === 2);
+  expect(state.writes).toEqual(['first', 'second']);
+  expect(state.sizes.at(-1)).toEqual([120, 40]);
+  first.attached.resize(130, 45);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(state.sizes.at(-1)).toEqual([120, 40]);
+  second.attached.detach();
+  await until(() => state.sizes.at(-1)?.[0] === 130 && state.sizes.at(-1)?.[1] === 45);
+});
+
 test('attach: the first frame arrives at once, a frame is sent only when the screen changed, and seq counts frames', async () => {
   const { root, state, pane } = await boot();
   const view = open(root, pane);
@@ -230,11 +282,11 @@ test('copied pane credential without pane ancestry is outsider for cross-seat an
   await cross.closed;
   const denial = cross.lines.map((l) => JSON.parse(l)).find((v) => v && v.exitCode === 1);
   expect(denial?.exitCode).toBe(1);
-  expect(denial?.message).toBe('auth: outsider');
+  expect(denial?.message).toContain('els: attach refused');
   const own = await openRaw(handPane);
   await own.closed;
   const ownDenial = own.lines.map((l) => JSON.parse(l)).find((v) => v && v.exitCode === 1);
-  expect(ownDenial?.message).toBe('auth: outsider');
+  expect(ownDenial?.message).toContain('els: attach refused');
   expect(state.writes).toEqual([]);
 });
 // This fixture binds the test process itself as the HAND pane shell: it exercises the real
@@ -340,7 +392,7 @@ test('attach client: outsider denial is not reported as a lost server (so no vie
   const view = open(root, opPane);                                  // a hand attaching to the OP workspace's pane: refused at the door
   await until(() => view.ends.length === 1);
   expect(view.ends[0]![0]).toBe(1);
-  expect(view.ends[0]![1]).toBe('auth: outsider');
+  expect(view.ends[0]![1]).toContain('els: attach refused');
   expect(view.ends[0]![1]).not.toContain('closed the connection');
   expect(view.frames).toEqual([]);
 });

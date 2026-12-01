@@ -29,7 +29,7 @@ import { addHarnessQueue } from '../harness/harness-queue.js';
 import { readFollowUpMode } from './follow-up-goals.js';
 import { getProviderForConfig, NoLlmProviderAvailableError } from '../llm.js';
 import { lookupLlmTierSpec } from '../model-tier/llm-tier-map.js';
-import { createWorktree, DEFAULT_BRANCH_WORKTREE_BASE, linkWorktreeDependencies, removeWorktree, resolveDefaultBranchBase, resolveMainRepoRoot } from '../git-fs/worktree.js';
+import { createWorktree, DEFAULT_BRANCH_WORKTREE_BASE, goalTouchesPwa, linkWorktreeDependencies, preparePwaDependenciesOnDemand, removeWorktree, resolveDefaultBranchBase, resolveMainRepoRoot } from '../git-fs/worktree.js';
 import { isWorktreeInUse, listActiveTerminalDirectories } from '../harness/harness-clean.js';
 import { readWorktreePorcelain } from './abandoned-classification.js';
 import { recordHarnessWorktreeGoalMetadata, recordHarnessWorktreeProvenance, type HarnessWorktreeGoalMetadata } from '../harness/harness-worktree-add.js';
@@ -1891,13 +1891,18 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       const inPlaceCandidate = process.env.ELANOUS_POD_INPLACE_WORKTREE === '1'
         ? (await import('./pod-inplace-worktree.js')).tryCreatePodInplaceWorktree({ repoRoot, cwd: process.cwd(), branch, ...(base ? { base } : {}), runId, ...(goalFile ? { goalFile } : {}), env: process.env })
         : null;
+      const podDepsRequired = podChildDependenciesRequired(process.env);
+      const skipPwaDependencies = podDepsRequired
+        && process.env.ELANOUS_POD_PWA_PROFILE !== 'full'
+        && !goalTouchesPwa({ goalFile, goalTitle, goalDescription });
       const r = inPlaceCandidate ?? createWorktree({
         repoRoot,
         branch,
         worktreeRoot: configuredWorktreeRoot(),
         resetExisting: true,
         reuseOwnedWorktree: true,
-        requireDependencies: podChildDependenciesRequired(process.env),
+        requireDependencies: podDepsRequired,
+        skipPwaDependencies,
         ...(base ? { base } : {}),
         ...(runId ? { currentOwner: `dev:${runId}` } : {}),
       });
@@ -2494,8 +2499,14 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       const reachable = !dependencyChanged && candidateSrcFiles.length > 0 ? pwaReachableSrcFiles(cwd) : new Set<string>();
       const pwaReachableChanged = candidateSrcFiles.some((file) => reachable.has(file))
         || dependencyScope.some((file) => isPwaAppSource(file.replace(/^\.\//, '')));
+      const gateRepoRoot = o.repoRoot ?? resolveMainRepoRoot(cwd) ?? cwd;
       const dependencyGate = dependencyChanged || pwaReachableChanged
-        ? (o.runDependencyChangeGate ?? runDependencyChangeGate)({ cwd, changedFiles: dependencyScope, cacheDir: join(elanousStateRoot(), 'pwa-build-cache') })
+        ? (o.runDependencyChangeGate ?? runDependencyChangeGate)({
+          cwd,
+          changedFiles: dependencyScope,
+          cacheDir: join(elanousStateRoot(), 'pwa-build-cache'),
+          preparePwaDeps: () => preparePwaDependenciesOnDemand(gateRepoRoot, cwd),
+        })
         : undefined;
       if (dependencyGate) debug.log('self-implement', 'gate.dependency-change', {
         ran: dependencyGate.ran, passed: dependencyGate.passed,

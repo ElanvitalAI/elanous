@@ -17,7 +17,8 @@ import { readRemoteChecklist, requestChecklistClaim } from './release-checklist-
 import { writeStdoutJson } from './stdout-json.js';
 import { mayWriteReleaseChecklist } from './release-checklist-write.js';
 import { dispatchEvidenceRun, evidenceRunPlan, evidenceTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry } from '../release-loop/checklist-evidence-run.js';
-import { resolveGateRemoteSettings, type GateRemoteSettings } from '../self-implement/gate-remote.js';
+import { HQ_REPO_DIR } from '../release-loop/green-triage.js';
+import { resolveGateRemoteSettings, withoutGitRepositoryOverrides, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { boardVersion } from '../release-loop/board-version.js';
 import { installedBuildSha } from '../fed-observe/sources-live.js';
@@ -63,10 +64,13 @@ export async function checklistOutput(v: string, codenames: Record<string, strin
   console.log(`⚠ 짝 경고 ${parity.length}: ${parity.map(({ id }) => id).join(', ') || '없음'}`);
   console.log(`${v}${result.codename ? ` (${result.codename})` : ''} · 공개 ${data.released || '없음'} · 개발 ${data.dev}`);
   if (mode === 'list') {
-    for (const item of data.items) console.log(`${({ green: '🟢', yellow: '🟡', red: '🔴', done: '✅' } as const)[item.status]} ${item.id} ${item.title}${item.owner ? ` · ${item.owner}` : ''}${item.ceoMinutes !== undefined ? ` · 대표 손 ${item.ceoMinutes}분${item.ceoDate ? ` (${item.ceoDate})` : ''}` : ''}`);
+    for (const item of data.items) console.log(`${({ green: '🟢', yellow: '🟡', red: '🔴', done: '✅' } as const)[item.status]} ${item.id} ${item.title}${item.owner ? ` · ${item.owner}` : ''}${item.reserve ? ' · 예비' : ''}${item.ceoMinutes !== undefined ? ` · 대표 손 ${item.ceoMinutes}분${item.ceoDate ? ` (${item.ceoDate})` : ''}` : ''}`);
   } else {
     console.log(`🟢 ${summary.green} · 🟡 ${summary.yellow} · 🔴 ${summary.red} · ✅ ${summary.done}`);
     console.log(`🔴 칸: ${summary.blocked.join(', ') || '없음'}`);
+    // CHECKLIST-RESERVE-MARKER — natively marked reserve cells (only when there are any: the line stays out of older boards).
+    const reserve = data.items.filter((item) => item.reserve === true && item.status === 'yellow').map((item) => item.id);
+    if (reserve.length) console.log(`예비 칸(🟡): ${reserve.join(', ')}`);
     console.log(`담당별: ${Object.entries(summary.byOwner).map(([owner, count]) => `${owner} ${count}`).join(' · ') || '없음'}`);
   }
 }
@@ -352,6 +356,7 @@ export function collectChecklistEvidenceStages(item: ReturnType<typeof listCheck
 // HQ 와 같은 커밋 · 셸 없는 argv · 허용 env · 격리 우주. checklist.evidence.run 은 그 시험 호스트의 logs.db 에 남고,
 // HQ 는 rc·출력 꼬리·그 사건을 되읽어 rc 0 이고 사건이 보일 때만 근거 한 줄(host = 등록 이름)을 HQ 원장에 덧붙인다.
 const SEAT_HOST = 'mshq';
+export function checklistSeatHost(): string { return SEAT_HOST; }
 const RUNNING_TREE_ROOT = resolve(import.meta.dir, '..', '..');
 /** HQ-side observation of a dispatch (the receipt event itself lives on the test host). */
 export const CHECKLIST_EVIDENCE_DISPATCH_EVENT = 'checklist.evidence.dispatch';
@@ -387,6 +392,9 @@ export interface ChecklistEvidenceRunDeps {
   remoteEventObserved: (host: string, receipt: EvidenceRunReceipt) => boolean;
   /** Filesystem view for the package-directory decision (default: node fs). */
   packageFs?: EvidencePackageFs;
+  /** GATE-DESK: the host the desk picked from the guardian's room — tried first, the registry order after it (an unreachable
+   *  preferred host still falls through, as before). Absent = registry order. */
+  preferHost?: string;
 }
 
 /** Non-HQ invocation: the ledger lives on the HQ lease holder. */
@@ -414,7 +422,8 @@ function readRegistryHosts(): readonly RegistryHostEntry[] {
 }
 
 function gitHeadSha(cwd: string): string | null {
-  const head = spawnSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { cwd, encoding: 'utf8' });
+  if (!existsSync(join(cwd, '.git'))) return null;
+  const head = spawnSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { cwd, encoding: 'utf8', env: withoutGitRepositoryOverrides(process.env) });
   const sha = head.status === 0 ? head.stdout.trim() : '';
   return /^[a-f0-9]{40}$/u.test(sha) ? sha : null;
 }
@@ -425,8 +434,24 @@ function gitHeadSha(cwd: string): string | null {
 export function evidenceHeadSha(root: string, deps: { gitHead?: (cwd: string) => string | null; installed?: (root: string) => string | null } = {}): string | null {
   const git = (deps.gitHead ?? gitHeadSha)(root);
   if (git) return git;
-  const built = (deps.installed ?? ((r: string) => installedBuildSha(r)))(root);
+  const built = (deps.installed ?? ((r: string) => installedBuildSha(r, { gitSha: () => null })))(root);
   return built && /^[a-f0-9]{40}$/u.test(built) ? built : null;
+}
+
+/** EVIDENCE-RUN-INSTALLED-COMMIT-MISSING: an installed package tree has no .git, so dispatch pushes & verifies commits
+ *  from the HQ canonical bare repository (HQ_REPO_DIR) without relying on GIT_DIR overrides. */
+export function dispatchChecklistEvidenceRemote(
+  request: EvidenceRunRequest,
+  root: string,
+  settings: GateRemoteSettings,
+  dispatch: typeof dispatchEvidenceRun = dispatchEvidenceRun,
+  hqRepo: string = HQ_REPO_DIR,
+): EvidenceDispatchOutcome {
+  const repo = gitHeadSha(root) ? root : hqRepo;
+  const outcome = dispatch(request, repo, { settings });
+  return outcome.kind === 'unreachable' && outcome.reason.includes('commit-missing')
+    ? { ...outcome, reason: `${outcome.reason} (repo: ${repo})` }
+    : outcome;
 }
 
 export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () => boolean): ChecklistEvidenceRunDeps {
@@ -448,7 +473,7 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
     dispatch: (request) => {
       let settings: GateRemoteSettings;
       try { settings = resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { settings = resolveGateRemoteSettings(undefined); }
-      return dispatchEvidenceRun(request, RUNNING_TREE_ROOT, { settings });
+      return dispatchChecklistEvidenceRemote(request, RUNNING_TREE_ROOT, settings);
     },
     logDispatch: (data) => debug.log('release.checklist', CHECKLIST_EVIDENCE_DISPATCH_EVENT, data),
     remoteEventObserved: (host, receipt) => remoteEvidenceEventObserved(host, receipt),
@@ -493,7 +518,9 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
 function dispatchChecklistEvidence(input: { version: string; id: string; item: ChecklistItem; command: string; argv: string[]; local: string; registry: readonly RegistryHostEntry[]; cwd: string | undefined }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
   const { version, id, item, command, argv, local, registry, cwd } = input;
   const ledgerHost = registryHostName(local, registry) ?? local;
-  const hosts = evidenceTestHosts(registry, [local, SEAT_HOST]);
+  const listed = evidenceTestHosts(registry, [local, SEAT_HOST]);
+  const prefer = deps.preferHost ? registryHostName(deps.preferHost, registry) : null;
+  const hosts = prefer && listed.includes(prefer) ? [prefer, ...listed.filter((h) => h !== prefer)] : listed;
   if (!hosts.length)
     throw new CliUserError(`좌석 호스트 ${local} 는 시험을 돌리지 않고, 넥서스 호스트 원장에 등록된 시험 호스트가 없다 — 실행·기록·근거 0: ${command}`, '넥서스 호스트 원장(host-registry.json)에 시험 호스트를 등록한다');
   const commit = deps.headSha();
@@ -544,9 +571,10 @@ export function registerChecklistReadCommands(
   withContext(checklist.command('green-triage').description('🟡 칸 세 갈래(결정적 · 무 LLM · 무 네트워크): 병합+영수증=지금 판정 · 병합만=증거 생산 · 병합 PR 없음=공급'))
     .action(async (_opts: unknown, cmd: Command) => {
       const { version, json } = readChecklistContext(cmd);
-      const { readGreenTriageSources, renderGreenTriage, triageGreen } = await import('../release-loop/green-triage.js');
+      const { readLiveGreenTriageSources, renderGreenTriage, triageGreen } = await import('../release-loop/green-triage.js');
       const snapshot = await readRemoteChecklist(version) ?? listChecklist(version);
-      const result = triageGreen(version, snapshot.items, readGreenTriageSources());
+      // GREEN-TRIAGE-READY-SEMANTICS — candidates ≠ signable: the door reads each receipt (same-head · focused · security · raw).
+      const result = triageGreen(version, snapshot.items, readLiveGreenTriageSources());
       debug.log('release.checklist', 'green-triage', { version, ...result.counts });
       if (json) { await writeStdoutJson(`${JSON.stringify(result)}\n`); return; }
       console.log(renderGreenTriage(result));
@@ -600,9 +628,11 @@ export function registerChecklistReadCommands(
       await writeStdoutJson(`${JSON.stringify(result)}\n`);
     });
   withContext(evidence.command('run <id>').description('칸 제목의 «완료 경계 증거 명령» 을 격리 test 우주에서 1회 실행 → logs.db 영수(checklist.evidence.run) → rc 0 이면 근거 한 줄'))
-    .action(async (id: string, _opts: unknown, cmd: Command) => {
+    .option('--host <name>', 'GATE-DESK: try this registered test host first (the desk picks it from the guardian room)')
+    .action(async (id: string, opts: { host?: string }, cmd: Command) => {
       const { version, json } = readChecklistContext(cmd);
-      const deps = evidenceRunDeps ?? defaultChecklistEvidenceRunDeps(process.env.ELANOUS_TRACK || 'cli', () => mayWriteReleaseChecklist(cmd));
+      const base = evidenceRunDeps ?? defaultChecklistEvidenceRunDeps(process.env.ELANOUS_TRACK || 'cli', () => mayWriteReleaseChecklist(cmd));
+      const deps = opts.host ? { ...base, preferHost: opts.host } : base;
       // 한 번 도는 CLI 는 logs.db 싱크를 스스로 붙인다(standalone-log-sink 선례) — 영수가 실행 호스트의 logs.db 에 닿아야 E4 가 읽는다.
       if (!evidenceRunDeps) try { await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('release-checklist'); } catch { /* fail-open */ }
       let result: ChecklistEvidenceRunResult;

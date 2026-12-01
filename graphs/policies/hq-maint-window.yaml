@@ -1,0 +1,30 @@
+# HQ-DAILY-MAINT-WINDOW (0.4.3 P0 · GUARDIAN) — daily planned HQ maintenance window policy.
+# Reuses HQ-MOVE-AS-GRAPH (graphs/hq/move.yaml) for planned promote -> primary maintenance -> handback.
+# Host names come from federation.yaml (hq.primary / hq.standby) — never hardcoded here.
+schema: 1
+owner: GUARDIAN
+primary_role: hq-primary
+standby_role: hq-standby
+promote_mode: partial-planned
+schedule:
+  timezone: Asia/Seoul
+  cron: "30 14 * * *"
+  window_hour_kst: 14
+  window_minute_kst: 30
+  max_duration_min: 30
+# Release rehearsal (22:00 KST), cut (04:00 KST), and publish (06:00 KST) blackout windows [start, end)
+avoid_windows_kst:
+  - { id: rehearsal, start_hour: 21, end_hour: 23 }
+  - { id: cut-and-publish, start_hour: 3, end_hour: 7 }
+worktree_cleanup:
+  prune_merged: true
+  prune_orphan: true
+  protect_open_prs: true
+  protect_active_runs: true
+git_ref_cleanup:
+  remote_prune: true
+  geometric_repack: true
+  prune_stale_merged_branches: true
+  protect_open_prs: true
+  protect_active_worktrees: true
+  protect_queued_trains: true

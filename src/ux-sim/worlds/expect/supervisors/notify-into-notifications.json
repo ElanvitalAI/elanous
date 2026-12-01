@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NOTIFY-INTO-NOTIFICATIONS": {
+      "expect": "green",
+      "greenSince": "NOTIFY-INTO-NOTIFICATIONS (this PR)",
+      "reason": "src/notify removed (0 files), LLM budget alert moved to src/notifications surface adapter with YAML policy thresholds and verified end-to-end via NotificationStore across 5 seeds on legacy+graph engines"
+    }
+  }
+}

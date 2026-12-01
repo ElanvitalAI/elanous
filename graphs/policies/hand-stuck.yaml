@@ -39,3 +39,13 @@ supply:
   margin: 0
   # The org-map space whose leader gets the supply event (src/org/org-map.ts · board → BRD).
   space: board
+
+detection:
+  # STUCK-HAND-DETECTION (0.4.2 P0): immediate owner decision card threshold inside card_window_min
+  # (separate from 30-min unanswered escalation along the federation ladder).
+  card_hands_min: 3
+  card_window_min: 10
+  # Unanswered ✋ / stuck decision escalation window (30 min → climb one ladder rung).
+  escalate_unanswered_min: 30
+  # Recency window (minutes) for folding block events into the current stuck-hand summary.
+  recent_block_window_min: 60

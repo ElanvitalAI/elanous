@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RES-LEASE-STALE-SUPERSEDE, module: src/ux-sim/sim-world/supervisors/res-lease-stale-supersede.ts }

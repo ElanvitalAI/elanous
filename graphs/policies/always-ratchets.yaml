@@ -1,0 +1,15 @@
+# Always-ratchets suite (PREGATE-LIGHT-RATCHET-PARITY):
+# Single canonical definition shared by:
+#   1) pregate --light rules-and-ratchets (seat-state/RES/tools/pregate.py)
+#   2) land-time RATCHET_PREFLIGHT (seat-state/OP/tools/enqueue-ratchet-remote.sh)
+#   3) repo resolver CLI & parity tests (scripts/ratchets/always-ratchets.ts)
+# Updating this list updates both pregate --light and RATCHET_PREFLIGHT together.
+schema: 1
+tests:
+  - test/rules-contract.test.ts
+  - src/self-implement/l8-merge-queue.test.ts
+  - scripts/ratchets/*.test.ts
+  - src/instance/*ratchet*.test.ts
+  - src/self-implement/graph-engine-map.test.ts
+  - src/self-implement/elanous-tui-spawn-identity.test.ts
+  - apps/pwa/src/components/shell/sidebar-nav-items.test.ts

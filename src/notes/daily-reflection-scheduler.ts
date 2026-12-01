@@ -23,7 +23,9 @@
 //   src/notes/daily-reflection-polish.ts (Hansei polish)
 //   src/web-push/notify-daily-reflection.ts (push fan-out)
 
+import type { Database } from 'bun:sqlite';
 import { debug } from '../debug/log.js';
+import { registerTrigger, setTriggerStage, type TriggerDecl } from '../loops/trigger-registry.js';
 import {
   buildDailyReflection,
   dateKey,
@@ -32,6 +34,32 @@ import {
 } from './daily-reflection.js';
 import type { DailyReflectionPolishCallable } from './daily-reflection-polish.js';
 import { notifyDailyReflection } from '../web-push/notify-daily-reflection.js';
+
+export const DAILY_REFLECTION_TRIGGER_ID = 'daily-reflection';
+
+/** SESSION-OWNED-TRIGGERS: register daily reflection into the single `graph_trigger_registry` (replaces standalone setInterval clock). */
+export function registerDailyReflectionTrigger(
+  db: Database,
+  opts: { readonly hour?: number; readonly minute?: number; readonly owner?: string; readonly now?: Date } = {},
+): TriggerDecl {
+  const hour = clampInt(opts.hour ?? 21, 0, 23);
+  const minute = clampInt(opts.minute ?? 0, 0, 59);
+  const decl: TriggerDecl = {
+    graphId: DAILY_REFLECTION_TRIGGER_ID,
+    file: 'notes://daily-reflection',
+    owner: opts.owner ?? 'OP',
+    cron: `${minute} ${hour} * * *`,
+    goal: { kind: 'ledger-line', path: 'daily-reflection', contains: DAILY_REFLECTION_TRIGGER_ID },
+    goalDeadlineMin: 15,
+    maxAttempts: 1,
+    backoffSec: [0],
+    cutoverAfter: 0,
+    staleAfterMin: 120,
+  };
+  registerTrigger(db, decl, { ...(opts.now ? { now: opts.now } : {}), update: true });
+  setTriggerStage(db, DAILY_REFLECTION_TRIGGER_ID, 'live', opts.now ?? new Date());
+  return decl;
+}
 
 export interface DailyReflectionSchedulerOpts {
   /** 0-23 — local hour at which the daily reflection fires.
@@ -62,6 +90,9 @@ export interface DailyReflectionSchedulerOpts {
   initialFiredDate?: string;
   /** Optional logger. Defaults to debug.log when enabled. */
   log?: (event: string, payload?: Record<string, unknown>) => void;
+  /** SESSION-OWNED-TRIGGERS: register into `graph_trigger_registry` instead of spawning a standalone `setInterval`. */
+  registryDb?: Database;
+  owner?: string;
 }
 
 export interface DailyReflectionSchedulerHandle {
@@ -142,20 +173,26 @@ export function startDailyReflectionScheduler(
     void fire().catch((e) => log('tick-error', { message: (e as Error).message ?? String(e) }));
   };
 
-  const handle = setIv(tick, intervalMs);
+  const handle = opts.registryDb
+    ? (registerDailyReflectionTrigger(opts.registryDb, { hour, minute, ...(opts.owner ? { owner: opts.owner } : {}), now: new Date(now()) }), null)
+    : setIv(tick, intervalMs);
   // Boot log so daemon dogfood (`grep reflection.scheduler` in
   // log/debug-*.log) can immediately confirm wire-up. Caught one
   // gap during R4+ verification: scheduler was wired correctly but
   // logged nothing on construction → no easy way to confirm
   // `hasPolish=true` without waiting for fire/stop. One-shot,
   // gated by debug.enabled (the default log() arg).
-  log('boot', { hour, minute, intervalMs, hasPolish: !!opts.polish });
+  log('boot', { hour, minute, intervalMs, hasPolish: !!opts.polish, viaTriggerRegistry: Boolean(opts.registryDb) });
 
   return {
     stop() {
       if (stopped) return;
       stopped = true;
-      try { clearIv(handle); } catch { /* swallow */ }
+      if (opts.registryDb) {
+        setTriggerStage(opts.registryDb, DAILY_REFLECTION_TRIGGER_ID, 'retired', new Date(now()));
+      } else {
+        try { clearIv(handle); } catch { /* swallow */ }
+      }
       log('stopped');
     },
     async fireNow() {

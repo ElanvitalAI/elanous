@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-INSTALL-CAPABILITY": {
+      "expect": "green",
+      "greenSince": "2026-12-01 HOST-INSTALL-CAPABILITY (this PR)",
+      "reason": "host.install@1 capability installs and verifies identical desired SHA across 2 test-universe hosts with durable receipt ledger and 0 legacy rail script calls across 5 seeds on legacy+graph engines"
+    }
+  }
+}

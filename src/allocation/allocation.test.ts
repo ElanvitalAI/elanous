@@ -8,7 +8,7 @@ import { readResourceLedger } from '../resource-ledger/resource-ledger.js';
 import { dispatchHeavyCheck, resolveGateRemoteSettings, type GateRemoteRunner } from '../self-implement/gate-remote.js';
 import { grant, grantLlm, meterHost, reclaimExpired, release } from './alloc.js';
 import type { AllocUsageSnapshot } from './fold.js';
-import { allocSummaryLine, budgetView, byPeriod, byPurpose, byWho, foldAllocations, meteringKpi } from './fold.js';
+import { allocSummaryLine, budgetView, byPeriod, byPurpose, byWho, foldAllocations, meteringKpi, providerRows, topConsumers } from './fold.js';
 import { proxySeatIdentity, resolveCallerIdentity, resolvePurpose } from './identity.js';
 import { DEFAULT_ALLOC_POLICY, effectivePolicy, inCutWindow, kstDay, mergePolicy } from './policy.js';
 import { adviseBudget } from './advisor.js';
@@ -122,6 +122,14 @@ describe('reports — who · purpose · period · KPI · budget · summary', () 
     expect(byPeriod(rs, 'hour', p).map(g => g.key)).toEqual(['2026-11-27T11h']);
     expect(meteringKpi(rs)).toEqual({ total: 3, unattributed: 1, unspecified: 1, unattributedShare: 1 / 3, unspecifiedShare: 1 / 3 });
   });
+  test('top --provider scopes the groups *and* the metering KPI to that provider — not the whole window', () => {
+    grantLlm({ provider: 'codex', purpose: 'work', estTokens: 3_000 }, deps(0));
+    grantLlm({ provider: 'openrouter', estTokens: 2_000 }, deps(1, {})); // 미귀속·목적 미상은 다른 공급자의 몫
+    const rs = rows(3); const p = DEFAULT_ALLOC_POLICY;
+    expect(topConsumers(rs, p, 'openai-codex').map(g => [g.key, g.grants])).toEqual([['seat:TC', 1]]);
+    expect(meteringKpi(providerRows(rs, 'openai-codex'))).toEqual({ total: 1, unattributed: 0, unspecified: 0, unattributedShare: 0, unspecifiedShare: 0 });
+    expect(meteringKpi(providerRows(rs))).toEqual({ total: 2, unattributed: 1, unspecified: 1, unattributedShare: 0.5, unspecifiedShare: 0.5 });
+  });
   test('budget: paid today vs daily cap with the 80 % alert; summary line', () => {
     const t = grantLlm({ provider: 'openrouter', purpose: 'work' }, deps(0));
     release(t.id, { usd: 42, billing: 'paid' }, deps(10));
@@ -138,9 +146,17 @@ describe('reports — who · purpose · period · KPI · budget · summary', () 
 describe('policy — data on the ledger, defaults only as fallback', () => {
   test('a trusted row overrides; an untrusted writer is ignored', () => {
     const ev = (by: string, paidDailyCapUsd: number) => ({ event: 'alloc-budget-policy', at: T0.toISOString(), by, policy: { ...DEFAULT_ALLOC_POLICY, version: `v-${by}`, paidDailyCapUsd } });
-    expect(effectivePolicy([]).source).toBe('default');
-    expect(effectivePolicy([ev('RES', 80)]).paidDailyCapUsd).toBe(80);
-    expect(effectivePolicy([ev('RES', 80), ev('TC', 999)]).paidDailyCapUsd).toBe(80);
+    // #40773(11-29) 반입 뒤 저장소에 ops 묶음이 늘 있어 source 가 'ops-policy-pack' 이 된다 —
+    // 이 시험의 취지(«행 없으면 코드 기본값»)를 결정적으로 보려고 이 시험 안에서만 묶음을 꺼둔다.
+    const pack = process.env.ELANOUS_OPS_POLICY_PACK;
+    process.env.ELANOUS_OPS_POLICY_PACK = `${dir}/absent-ops-pack.yaml`;
+    try {
+      expect(effectivePolicy([]).source).toBe('default');
+      expect(effectivePolicy([ev('RES', 80)]).paidDailyCapUsd).toBe(80);
+      expect(effectivePolicy([ev('RES', 80), ev('TC', 999)]).paidDailyCapUsd).toBe(80);
+    } finally {
+      if (pack === undefined) delete process.env.ELANOUS_OPS_POLICY_PACK; else process.env.ELANOUS_OPS_POLICY_PACK = pack;
+    }
   });
   test('cut window is KST 03:00–06:30', () => {
     expect(inCutWindow(DEFAULT_ALLOC_POLICY, new Date('2026-11-26T18:00:00Z'))).toBe(true); // 03:00 KST

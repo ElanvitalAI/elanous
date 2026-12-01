@@ -38,9 +38,12 @@ test('registers the full schedule command tree and its option contracts', () => 
   expect(options('enable')).toEqual(['--json']);
   expect(options('disable')).toEqual(['--json']);
   expect(options('retarget')).toEqual(['--from', '--to', '--only', '--yes', '--json']);
-  for (const action of ['delete', 'wrap', 'unwrap', 'migrate', 'adopt', 'release']) {
+  for (const action of ['delete', 'wrap', 'unwrap', 'adopt', 'release']) {
     expect(options(action)).toEqual(['--yes', '--json']);
   }
+  // HOST-SCHEDULE-INTERNAL: migrate also classifies a whole crontab into trigger candidates (dry-run only) — the id is optional then.
+  expect(options('migrate')).toEqual(['--yes', '--json', '--to-triggers', '--crontab-file', '--out', '--apply']);
+  expect(schedule.commands.find(command => command.name() === 'migrate')!.registeredArguments[0].required).toBe(false);
   expect(schedule.commands.find(command => command.name() === 'update')!.options[0].required).toBe(true);
   expect(schedule.commands.find(command => command.name() === 'wrap')!.registeredArguments[0].required).toBe(false);
   expect(schedule.commands.find(command => command.name() === 'unwrap')!.registeredArguments[0].required).toBe(false);

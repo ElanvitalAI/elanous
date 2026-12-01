@@ -18,7 +18,8 @@ import { parse as parseYaml } from 'yaml';
 import { evidencePrRefs } from '../release-loop/green-triage.js';
 import { isDocOnly, noFocusedStage, preexistingOnly } from '../land-graph/receipt-rules.js';
 import { bindsCell, ownEvidenceCite, type PrCellBinding } from '../land-graph/cell-link.js';
-import { boundPrs, PR_BINDING_POLICY } from '../land-graph/pr-binding.js';
+import { boundPrs } from '../land-graph/pr-binding.js';
+import { PR_BINDING_POLICY } from '../land-graph/pr-binding-policy.js';
 import { loadGreenRules, type FocusedOkRule, type GreenRules } from './cards.js';
 import { loadSimEvidencePolicy, syntheticOrLiveMarker, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
 import { loadJudgeStandards } from '../kit/judge-standards/index.js';
@@ -69,7 +70,9 @@ export function security4Hits(files: readonly string[], table: Security4Table = 
   return out;
 }
 
-export interface CellIn { readonly id: string; readonly title?: string; readonly status: string; readonly owner?: string; readonly evidence?: string; readonly doneCriterion?: string; readonly updatedAt?: string; readonly updatedBy?: string }
+export interface CellIn { readonly id: string; readonly title?: string; readonly status: string; readonly owner?: string; readonly evidence?: string; readonly doneCriterion?: string; readonly updatedAt?: string; readonly updatedBy?: string;
+  /** AUTHOR-RESOLVE: the hand writing a coordinator-held cell (board `writer` event) — refusals go to it first. */
+  readonly writerSeat?: string }
 export type FocusedIn = { readonly pass: number; readonly fail: number } | { readonly exit: number } | null;
 export interface PrFacts {
   readonly pr: number;
@@ -79,6 +82,8 @@ export interface PrFacts {
   readonly receipt: ReceiptFacts | null;
   /** A GREEN receipt exists only on an older head (none counts for the landed head) — named in the refusal reason. */
   readonly olderReceiptHead?: string | null;
+  /** RECEIPT-VALIDITY (judge-standards.yaml receipt_validity): the older receipt's delta verdict — names the delta gate in the refusal. */
+  readonly receiptDelta?: { readonly valid: boolean; readonly line: string; readonly rerunFocusedFor?: readonly string[] } | null;
   /** Files of the PR; null = unknown (treated as not provably safe). */
   readonly files: readonly string[] | null;
   /** Open Terra security-4 findings on that head. */
@@ -93,6 +98,8 @@ export interface PrFacts {
   readonly scenes?: readonly string[];
   /** JUDGE-SCENE-FROM-PR-DIFF: registered scene ids the PR's own diff registers/changes (collector · sim criterion without a scene). */
   readonly diffScenes?: readonly string[];
+  /** JUDGE-SCENE-FAIL-CLOSED-FU: true when the PR diff read failed (ownChange threw or returned null) — fail closed, never false sign. */
+  readonly diffReadFailed?: boolean;
   /** JUDGE-SIM-TEST-IN-RECEIPT: the PR's own sim test files (sim_evidence.sim_tests) its same-head receipt's focused stage ran and passed. */
   readonly simTests?: readonly string[];
 }
@@ -173,7 +180,9 @@ export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rul
     const landed12 = f.landedHead.slice(0, 12);
     if (!f.receipt) {
       // BUTLER-SIGN-MERGED-PATCHID: an older-head receipt that did not reuse by patch-id = the PR-own delta changed since
-      missing.push(f.olderReceiptHead
+      missing.push(f.olderReceiptHead && f.receiptDelta
+        ? `#${f.pr} ${f.receiptDelta.line}${f.receiptDelta.valid ? ' — receipt reuse door (land-graph reuseByPatchId) has not taken it yet' : ''}`
+        : f.olderReceiptHead
         ? `#${f.pr} receipt ${f.olderReceiptHead.slice(0, 12)} ≠ landed ${landed12}: PR-own delta differs (patch-id) — re-run pregate --light on ${landed12}`
         : `#${f.pr} same-head receipt (pregate --light on ${landed12})`);
       continue;

@@ -1,0 +1,41 @@
+# TRUST-RELAX (대표 11-23 «보안 기본 = 완화 · 기본 허용 · 파괴 명령만 확인 · 같은 호스트 연방은 신뢰» ⊕ 대표 12-01 11:0x «불필요한 신원
+# 확인으로 OP 도 Claude OP 도 너무 힘들어하고 있습니다»). The one place that says who is trusted by default and what still asks.
+# Read by src/msg/trust-defaults.ts. Change a value here, not in TS. There is no on/off switch.
+#
+# S: 12-01 eln OP held CLAUDE-OP's 대표 relay #256250 as «비신뢰 우편의 대표 발언 → 미인증 검토자료» (CLAUDE-OP was not a declared
+#    seat → unknown-sender frame) · els answered «auth: outsider» to Claude OP's `els baton status` / `els loop open` (a pane token
+#    its detached process cannot prove) · every Claude Code session needed `eln proxy grant` from the 대표 terminal.
+# A: same host + same OS user + a federation address = trusted. What still asks is the never_auto list below (money · security ·
+#    irreversible) — the same vocabulary as a loop agent's `never_auto`.
+version: 1
+
+# Same-host relay seats: the 대표's words reach OP through them. Their ledger mail is a federation work order (seat-mail trust
+# reason `federation-relay`), whatever origin kind the relay stamped (TG-OP relays a person's Telegram line as `human`).
+federation_relays: [CLAUDE-OP, TG-OP]
+
+# A bus ceo-request is the 대표's own line only when a person typed it. These starts mark a prompt the seat's own scheduler
+# fired (Claude OP's scheduled prompts all start «[예약 ·») — such a post is stored as `status`, never as `ceo-request`.
+# Subagent / harness / review prompts are recognised by the bus pollution classifier (src/op-context-bus/bus.ts).
+scheduled_prompt_prefixes: ["[예약", "[scheduled"]
+
+# Claude OP recognised without a grant: a Claude Code process (kernel name or argv[0] `claude`) of this OS user whose working
+# directory is this seat folder (…/elanous-hq/seats/<seat>) and that is an ancestor of the caller.
+claude_op_session:
+  principal: CLAUDE-OP
+  runtime_names: [claude]
+  seat_dir: OP
+
+# What still needs a person's yes (or stays refused for an agent). Everything else is allowed by default.
+never_auto:
+  money:
+    - "유료 VM 켜기·새 공급자·예산 상한 올리기"
+  security:
+    - "비밀·토큰 노출(파일·우편·로그로 내보내기)"
+    - "권한 상승(새 운영자 권한 부여 · 남의 자리 자격 발급)"
+  irreversible:
+    - "merge"
+    - "force push"
+    - "삭제(브랜치·파일·원장·탭의 OP 자리)"
+    - "pkill (정확 PID kill 만)"
+    - "PTY kill·els 서버 정지"
+    - "남의 pane 에 raw 입력 주입(input-line · 제어 바이트 ^D ^Z ^\\)"

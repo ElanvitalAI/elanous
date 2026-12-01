@@ -306,8 +306,10 @@ export async function runGoalAuthorReviewerPrecheck(
   const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
   let actualProvider = '';
   let actualModel = '';
+  // AUTHORING-LLM-ACP: codex (role path) first, then the ACP fallbacks of graphs/policies/authoring-llm.yaml (a stream seam = tests).
+  const { streamAuthoringLlm } = await import('../kit/authoring-llm/index.js');
   const { streamRoleLlm } = await import('../llm/role-stream.js');
-  const raw = await streamRoleLlm('review', messages, () => undefined, {
+  const raw = await streamAuthoringLlm('review', messages, () => undefined, {
     config,
     responseFormat: GOAL_AUTHOR_REVIEWER_RESPONSE_FORMAT,
     reasoningEffort: 'medium',
@@ -315,7 +317,7 @@ export async function runGoalAuthorReviewerPrecheck(
     usagePhase: 'author-reviewer-precheck',
     usageSite: 'author-reviewer-precheck',
     onResolvedProvider: (resolvedProvider, resolvedModel) => { actualProvider = resolvedProvider; actualModel = resolvedModel; },
-  }, deps.stream ? { streamLLM: deps.stream } : {});
+  }, { primary: (r, m, c, o) => streamRoleLlm(r, m, c, o, deps.stream ? { streamLLM: deps.stream } : {}) });
   debug.log('author.reviewer-precheck', 'response', { provider: actualProvider, model: actualModel, responseChars: raw.length });
   const result = parseGoalAuthorReviewerPrecheck(raw);
   const values = inspectGoalDoneBoundary(document).values;

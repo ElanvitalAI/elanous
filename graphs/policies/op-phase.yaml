@@ -1,0 +1,111 @@
+# OP-PHASE-LEDGER (0.4.3 P0 · 대표 12-01 21:0x «제가 '가속해 주세요'라던가 숫자를 크게 정하면 국면이 바뀌어야 되고 그것은 결국 OP 가
+# 조율해야» · 21:1x «OP 가 전체 계획을 보고 다시 칼리브레이션까지» · «각 역할이 준 것을 가지고 dry-run 시뮬레이션을 해 보고 다시 조정» ·
+# 21:2x «calibrator = COS» · «드라이런은 시뮬월드에서»). 우산 = 내부 문서 `OP-PHASE`.
+#
+# The ONE place the phase table, the calibration numbers and the budget-cap sources live. Readers: src/kit/op-phase (the ledger ·
+# `eln phase set/show/explain/calibrate` · the knob overlay the supervisors read on their tick). Each subscribing supervisor states
+# its own knob values per phase in its agent.yaml `phase:` block — this file never names another agent's knob value.
+version: 1
+schema: op-phase@1          # the ledger row contract ({stateRoot}/op-phase/ledger.jsonl) — bump on a breaking change
+calibrator: COS             # R (기안) — 대표 12-01 21:2x 확정 · the address that writes calibration «recommended» rows
+decider: OP                 # A (결정) — `--apply` writes the new desired row under this address
+default_phase: NORMAL       # no open desired row (none yet · until passed) → this phase
+
+# The phase table. targets: null = graphs/policies/throughput-targets.yaml (the standing numbers). fast: true = the THROUGHPUT-FAST
+# window of kit/stage-slots is open for the phase's whole life (`eln pulse fast` is now `eln phase set ACCEL`).
+# max_until_h bounds a forgotten phase (a set without --until gets default_until_h).
+phases:
+  NORMAL:       { targets: null,                                     fast: false, default_until_h: 0,  max_until_h: 0,  why: "평시 — throughput-targets.yaml 숫자 · 보통 규칙" }
+  ACCEL:        { targets: { lands_per_hour: 20, greens_per_hour: 10 }, fast: true,  default_until_h: 2,  max_until_h: 8,  why: "대표 «가속» — FAST 창 · 손잡이 한 단 올림" }
+  SURGE:        { targets: { lands_per_hour: 30, greens_per_hour: 15 }, fast: true,  default_until_h: 2,  max_until_h: 4,  why: "발행 직전·적체 소화 — 손잡이 끝까지(가드는 그대로)" }
+  MAINT:        { targets: { lands_per_hour: 5,  greens_per_hour: 3 },  fast: false, default_until_h: 2,  max_until_h: 3,  why: "본부 정비 창(수호자 2시간) — 착지 줄이고 자원 비움" }
+  BUDGET-TIGHT: { targets: { lands_per_hour: 10, greens_per_hour: 5 },  fast: false, default_until_h: 12, max_until_h: 24, why: "예산 빠듯 — 유료 VM·OR 줄이고 구독 안에서만" }
+  RECOVERY:     { targets: null,                                     fast: false, default_until_h: 0.5, max_until_h: 2, why: "수습 — 같은 원인 폭증(런 닥터) · 영향 kind 의뢰 보류 · 같은 원인 칸 배정 중지 · 주인 수리 우선 레인 · 같은 원인 영수 서명 보류" }
+
+# 대표 12-01 22:1x — the emergency path (사전 승인된 국면 · skips the COS calibration loop): the run doctor writes one `incident` row
+# (cause key · count · hands hit · owner · kinds) and one `phase-request` row; with auto_enter the RECOVERY phase opens at once
+# (by the requester · until = window_min) and OP gets one card it can cancel (`eln phase set NORMAL --why 취소`). The desired row
+# carries the cause (recovery: {cause · kinds · hands · owner}) — DSP stops assigning that cause's cells · TRAIN-MANAGER gives the owner's
+# fix the front lane · JUDGE-BUTLER holds signatures on receipts of that cause · GATE-INTAKE holds jobs of those kinds (each reads the
+# payload — their own cells wire it). Exit = the run doctor's `resolved` row (cause gone) or the window → the default phase + one
+# retro line. Cluster detection itself is RUN-DOCTOR-HINTS (this file only fixes the row contract).
+recovery:
+  auto_enter: true
+  window_min: 30
+  requester: RUN-DOCTOR
+  notify: OP
+
+# Budget caps: never a new number here — each cap names the file and key a human already owns. A phase asking more → one refusal
+# row + one incident card (owner OP → crown ladder) · the phase is NOT set.
+budget_caps:
+  or_usd_day:     { file: graphs/policies/llm/accounts.yaml,     path: [providers, openrouter, accounts, default, daily_credit_budget], unit: USD/일 }
+  vm_krw_month:   { file: graphs/policies/res-budget.yaml,       path: [monthly_cap_krw],                                               unit: KRW/월 }
+  hands_usd_day:  { file: graphs/policies/burst-actuators.yaml,  path: [hand_pool, budget_usd_per_day],                                 unit: USD/일 }
+
+# Observed ⊕ capacity (대표 21:3x «평소 각 담당자의 지금 용량이 쉽게 파악되게»): the shared kit writes, at the end of a subscriber's tick,
+# one observed row (knobs in force vs the decision) and one capacity row (the fields its agent.yaml phase.capacity declares) —
+# on change, else at most once per every_min. `eln phase capacity` = one table of every subscriber.
+observed:
+  every_min: 10             # 대표 done-when «감독자 observed 10분 안»
+  diverge_ticks: 3          # COS 관찰: an actor whose last N observed rows all differ from the decision → one incident (수렴 안 됨)
+  stale_after_min: 30       # `phase show` marks an actor whose newest observed row is older than this as a gap («응답 없음»)
+
+# 대표 21:5x C안 — the resource side of a calibration: RES-PLANNER (수호자 산하 자원 계획관 · graphs/triggers/res-planner.yaml) forecasts
+# capacity and cost per phase from the capacity rows (moving average) and the budget caps above, and writes one resource-plan row;
+# GUARDIAN signs it (budget veto · the shared kit on the guardian's tick). COS plans the resource knobs (actors below) only up to the
+# newest SIGNED plan's caps — no unsigned resource number; older than stale_after_min → ⚠ on the table, the last signed caps still bound.
+resource:
+  planner: RES-PLANNER
+  signer: GUARDIAN
+  actors: [GUARDIAN, GATE-DESK]   # whose knobs are resource knobs (hosts · VM · hands · LLM mix) · GATE-DESK scale_slots_max = leased gate slots (GATE-INTAKE §6)
+  horizon_h: 4
+  every_min: 30
+  stale_after_min: 90
+  avg_rows: 6               # capacity rows in the moving average
+
+# Calibration (COS 기안 → OP 결정). Numbers only — the logic is src/kit/op-phase/calibrate.ts.
+calibration:
+  every_min: 60             # the COS calibration tick (graphs/triggers/op-phase-calibrate.yaml) · eln OP :11 회고 고정 항목
+  gap_big_pct: 30           # target vs measured off by more than this → calibrate now (not only on the hour)
+  effect_window_min: 60     # before/after window around a phase change for «did the knob move the number»
+  effect_min_pct: 10        # a change under this is «효과 없음» → the knob did not touch the binding stage
+  history_n: 5              # the last N calibration effects feed the next phase's default (learned knob)
+  auto_adopt_after_min: 0   # 대표 21:3x — a recommended plan OP has not answered for this long is adopted by itself · 0 = off (default)
+  measured_rows: 6          # newest throughput-controller verdict rows the calibrator reads (≈ 6 h)
+  dryrun:
+    engine: sim-world/fed-org   # the existing seeded pipeline world (src/ux-sim/sim-world/fed-org/model.ts simulate) — no new engine
+    structure: S4               # the end-state structure (loop agents · OP = L0) as the base the knobs patch
+    seeds: [1, 2, 3, 4, 5]
+    hours: 4
+    prefilter_max: 4            # many candidates → one seed each (quick pre-filter) keeps this many for the 5-seed compare
+    variants_max: 8             # plans COS builds per calibration (phase table · one step on each stage knob · bottleneck ×2 …)
+    # 대표 «계수는 상수 박지 말고 최근 실측에서 추정 + 출처 표시»: before comparing plans COS fits the world to the hour — for the
+    # measured binding stage it walks this grid and keeps the value whose sim (decided knobs · all seeds) lands closest to the measured
+    # lands/h with that stage as the sim's busiest. The fitted value rides every plan; the facts table names it and its source rows.
+    fit:
+      judge:   { field: judgeAutoShare, grid: [0.75, 0.5, 0.3, 0] }
+      land:    { field: landTickMin,    grid: [5, 10, 20, 40] }
+      pregate: { field: errScale,       grid: [1, 1.5, 2, 3] }
+      supply:  { field: visibleReady,   grid: [1, 0.6, 0.35, 0.2] }
+
+# The binding constraint of the hourly verdict (src/loops/throughput-controller.ts ConstraintKind) → the stage and the knob owner.
+bottleneck_owner:
+  green-judge:    { stage: judge,   owner: JUDGE-BUTLER }
+  green-linkage:  { stage: judge,   owner: JUDGE-BUTLER }
+  land-dead:      { stage: land,    owner: TRAIN-MANAGER }
+  hot-file-churn: { stage: land,    owner: TRAIN-MANAGER }
+  land-slots:     { stage: land,    owner: TRAIN-MANAGER }
+  pregate-blind:  { stage: pregate, owner: GUARDIAN }
+  pregate-wait:   { stage: pregate, owner: GUARDIAN }
+  hands-frozen:   { stage: hands,   owner: DSP }
+  ready-drought:  { stage: supply,  owner: BRD }
+  on-target:      { stage: none,    owner: OP }
+
+# Dry-run knob map: (owner, knob) → the sim-world structure field it moves (field = knob × scale · or invert ÷ knob · else knob) and
+# the step COS tries on a binding stage (bounded by max). A knob not listed here is still overlaid live — it just has no sim lever.
+sim_knobs:
+  - { owner: JUDGE-BUTLER,  knob: e4_runs_per_tick, field: judgeServers,     stage: judge,   step: 2,   max: 8 }
+  - { owner: TRAIN-MANAGER, knob: pins_active_max,  field: laneWidth,        stage: land,    step: 2,   max: 8,   scale: 0.5 }   # merge-train width per hot file
+  - { owner: GUARDIAN,      knob: scale_headroom,   field: burstAtQueue,     stage: pregate, step: 0.1, max: 0.9, invert: 3.6 } # more headroom → burst host at a shorter queue
+  - { owner: BRD,           knob: ready_cells_min,  field: supplyPerH,       stage: supply,  step: 5,   max: 40,  scale: 0.6 }
+  - { owner: DSP,           knob: max_per_tick,     field: assignLatencyMin, stage: hands,   step: 2,   max: 12,  invert: 7 }   # more pairs per tick → shorter assign latency

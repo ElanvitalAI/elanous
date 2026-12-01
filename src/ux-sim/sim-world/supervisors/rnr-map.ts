@@ -28,20 +28,31 @@ type Y = Record<string, any>;
 const FIXTURE_RNR = (): Y => ({
   groups: { HANDS: '손', TA: 'TA', AUTHOR: '작성 손', 'ALL-SEATS': '전 자리', COORDINATORS: '전 조율자' },
   domains: {
-    공급: { kind: 'stage', A: 'BRD', R: ['BRD', 'OP'], D: { '판 범위': 'OP' }, C: ['DSP', 'TC'], I: ['HANDS'], space: 'board' },
-    배정: { kind: 'stage', A: 'DSP', R: ['DSP'], D: { '강제 배정': 'OP' }, C: ['BRD', 'GUARDIAN'], I: ['HANDS', 'OP'], space: 'dispatch' },
-    구현: { kind: 'stage', A: 'RUN-DOCTOR', R: ['HANDS', 'TA'], D: { '범위 변경': 'BRD' }, C: ['TC'], I: ['DSP'] },
-    pregate: { kind: 'stage', A: 'GUARDIAN', R: ['GUARDIAN', 'HANDS'], C: ['TRAIN-MANAGER'], I: ['HANDS'] },
-    리뷰: { kind: 'stage', A: 'REVIEW-LOOP', R: ['REVIEW-LOOP'], D: { '보안 실결함 HOLD': 'JUDGE-BUTLER' }, C: ['GUARDIAN'], I: ['AUTHOR'] },
-    판정: { kind: 'stage', A: 'JUDGE-BUTLER', R: ['JUDGE-BUTLER'], D: { '정책 밖·보안 이의': 'OP' }, C: ['REVIEW-LOOP'], I: ['BRD', 'AUTHOR'] },
-    착지: { kind: 'stage', A: 'TRAIN-MANAGER', R: ['TRAIN-MANAGER', 'LAND-STEWARD'], D: { '직권 착지': ['OP', 'CROWN'] }, irreversible: ['직권 착지'],
-      C: ['GUARDIAN'], I: ['JUDGE-BUTLER', 'RELEASE-ROCKET'], duty: 'landing' },
+    공급: { kind: 'stage', A: 'BRD', R: ['BRD', 'OP'], D: { '판 범위': 'OP' }, C: ['DSP', 'TC'], I: ['HANDS'], space: 'board',
+      action_rights: { commands: ['eln release checklist add', 'eln msg post'], ledgers: ['release-checklist'], policies: ['graphs/policies/throughput-targets.yaml'] } },
+    배정: { kind: 'stage', A: 'DSP', R: ['DSP'], D: { '강제 배정': 'OP' }, C: ['BRD', 'GUARDIAN'], I: ['HANDS', 'OP'], space: 'dispatch',
+      action_rights: { commands: ['eln work next', 'eln seat assign'], ledgers: ['stage-ledger/assign'], policies: ['graphs/policies/dispatch.yaml'] } },
+    구현: { kind: 'stage', A: 'RUN-DOCTOR', R: ['HANDS', 'TA'], D: { '범위 변경': 'BRD' }, C: ['TC'], I: ['DSP'],
+      action_rights: { commands: ['eln work who', 'eln msg post'], ledgers: ['fed-state'], policies: ['graphs/policies/hand-stuck.yaml'] } },
+    pregate: { kind: 'stage', A: 'GUARDIAN', R: ['GUARDIAN', 'HANDS'], C: ['TRAIN-MANAGER'], I: ['HANDS'],
+      action_rights: { commands: ['eln world facts', 'eln seat pool'], ledgers: ['pregate-receipts'], policies: ['graphs/policies/stage-slots.yaml'] } },
+    리뷰: { kind: 'stage', A: 'REVIEW-LOOP', R: ['REVIEW-LOOP'], D: { '보안 실결함 HOLD': 'JUDGE-BUTLER' }, C: ['GUARDIAN'], I: ['AUTHOR'],
+      action_rights: { commands: ['eln release checklist list', 'eln msg post'], ledgers: ['stage-ledger/review'], policies: ['graphs/policies/review-mix.yaml'] } },
+    판정: { kind: 'stage', A: 'JUDGE-BUTLER', R: ['JUDGE-BUTLER'], D: { '정책 밖·보안 이의': 'OP' }, C: ['REVIEW-LOOP'], I: ['BRD', 'AUTHOR'],
+      action_rights: { commands: ['eln release checklist status', 'eln msg post'], ledgers: ['release-checklist'], policies: ['graphs/policies/judge-standards.yaml'] } },
+    착지: { kind: 'stage', A: 'TRAIN-MANAGER', R: ['TRAIN-MANAGER'], D: { '직권 착지': ['OP', 'CROWN'] }, irreversible: ['직권 착지'],
+      C: ['GUARDIAN'], I: ['JUDGE-BUTLER', 'RELEASE-ROCKET'], duty: 'landing',
+      action_rights: { commands: ['eln work block', 'eln msg post'], ledgers: ['land-graph', 'fed-state'], policies: ['graphs/policies/ta-land.yaml'] } },
     레일: { kind: 'stage', A: 'RELEASE-ROCKET', R: ['RELEASE-ROCKET'], D: { 되돌림: 'RELEASE-ROCKET', '판 발행': 'OP' }, irreversible: ['판 발행'],
-      C: ['GUARDIAN'], I: ['ALL-SEATS'], duty: 'release-supervision', space: 'release' },
+      C: ['GUARDIAN'], I: ['ALL-SEATS'], duty: 'release-supervision', space: 'release',
+      action_rights: { commands: ['eln release status', 'eln msg post'], ledgers: ['stage-ledger/rail'], policies: ['graphs/policies/stage-ledger/rail.yaml'] } },
     'LLM 배분': { kind: 'resource', A: 'GUARDIAN', D: { '비용 상한': 'CROWN', '새 공급자': 'CROWN' }, irreversible: ['비용 상한', '새 공급자'],
-      C: ['DSP', 'REVIEW-LOOP'], I: ['OP'], duty: 'resource-supervision', space: 'resource' },
-    '머신 관리': { kind: 'resource', A: 'GUARDIAN', D: { '편입·방출': 'OP' }, irreversible: ['편입·방출'], I: ['DSP', 'TRAIN-MANAGER'] },
-    '본부 이사': { kind: 'resource', A: 'OP', R: ['GUARDIAN'], D: { 이사: 'OP' }, irreversible: ['이사'], I: ['COORDINATORS', 'CROWN'] },
+      C: ['DSP', 'REVIEW-LOOP'], I: ['OP'], duty: 'resource-supervision', space: 'resource',
+      action_rights: { commands: ['eln world facts', 'eln seat boot'], ledgers: ['resource-facts'], policies: ['graphs/policies/authoring-llm.yaml'] } },
+    '머신 관리': { kind: 'resource', A: 'GUARDIAN', D: { '편입·방출': 'OP' }, irreversible: ['편입·방출'], I: ['DSP', 'TRAIN-MANAGER'],
+      action_rights: { commands: ['eln world facts', 'eln msg post'], ledgers: ['resource-facts'], policies: ['graphs/policies/burst-actuators.yaml'] } },
+    '본부 이사': { kind: 'resource', A: 'OP', R: ['GUARDIAN'], D: { 이사: 'OP' }, irreversible: ['이사'], I: ['COORDINATORS', 'CROWN'],
+      action_rights: { non_executing: true, reason: '실행은 R(GUARDIAN)에 위임 · OP는 계획·이사 결정(D)만 담당' } },
   },
 });
 const STAGES = ['공급', '배정', '구현', 'pregate', '리뷰', '판정', '착지', '레일'] as const;
@@ -50,7 +61,21 @@ const IRREVERSIBLE = ['착지:직권 착지', '레일:판 발행', 'LLM 배분:�
 const realYaml = (): Y => parse(readFileSync(LIAISON_MAP_PATH, 'utf8')) as Y;
 /** The real map with the fixture rnr, then `edit` applied to the raw YAML object. */
 function mapWith(edit: (y: Y) => void = () => {}, rnr: Y | null = FIXTURE_RNR()): LiaisonMap {
-  const y = realYaml(); if (rnr) y.rnr = rnr; edit(y);
+  const y = realYaml();
+  if (rnr) {
+    y.rnr = rnr;
+    y.kpi_tree.stages = (y.kpi_tree.stages as Y[]).filter(s => (STAGES as readonly string[]).includes(String(s.stage)));
+    // The fixture models the 11-30 retro's domains only: a later real board row on a stage outside STAGES (배정-전환) and a later
+    // real event on a domain outside the fixture (임시 본부·비상 승격) are not part of this world — drop them, don't refuse the map.
+    if (Array.isArray(y.situation_board)) {
+      y.situation_board = (y.situation_board as Y[]).filter(r => r.stage == null || (STAGES as readonly string[]).includes(String(r.stage)));
+    }
+    const domains = new Set(Object.keys((rnr.domains ?? {}) as Y));
+    for (const [kind, ev] of Object.entries((y.events ?? {}) as Record<string, Y>)) {
+      if (ev && ev.domain != null && !domains.has(String(ev.domain))) delete (y.events as Y)[kind];
+    }
+  }
+  edit(y);
   const { map, errors } = parseLiaisonMap(stringify(y));
   if (!map) throw new Error(`map refused: ${errors.join(' · ')}`);
   return map;
@@ -116,7 +141,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         구현: { owner: 'RUN-DOCTOR', to: ['TC', 'DSP'] },
         리뷰: { owner: 'REVIEW-LOOP', to: ['GUARDIAN'] },
         판정: { owner: 'JUDGE-BUTLER', to: ['REVIEW-LOOP', 'BRD'] },
-        착지: { owner: 'TRAIN-MANAGER', to: ['LAND-STEWARD', 'GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET'] },
+        착지: { owner: 'TRAIN-MANAGER', to: ['GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET'] },
       };
       for (const seed of seeds(ctx)) {
         const id = Object.keys(want)[seed % 6]!;
@@ -131,7 +156,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (!same(errorsOf(drift), ['rnr-event-drift'])) return fail('drift', `seed ${seed} ${id}: ${JSON.stringify(errorsOf(drift))}`);
       }
       const stall = mapWith().events.find(e => e.kind === 'land-stall')!;
-      if (stall.owner !== 'TRAIN-MANAGER' || !same(stall.subscribers, ['LAND-STEWARD', 'GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET', 'DSP', 'BRD', 'OP'])) return fail('land-stall', JSON.stringify(stall.subscribers));
+      if (stall.owner !== 'TRAIN-MANAGER' || !same(stall.subscribers, ['GUARDIAN', 'JUDGE-BUTLER', 'RELEASE-ROCKET', 'DSP', 'BRD', 'OP'])) return fail('land-stall', JSON.stringify(stall.subscribers));
       return done(ctx, 'event-ci');
     },
   },
@@ -172,21 +197,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const OP_SHEET = [
         '책임 지도 · OP (seat · HQ 조율 · 교통·배분·판정 · KPI 정렬 · 조직 진단) · 답함 SLA 15분 · 위 CROWN',
         'A(책임) 본부 이사',
+        '행동권(선언) 비실행 본부 이사(실행은 R(GUARDIAN)에 위임 · OP는 계획·이사 결정(D)만 담당)',
         'KPI —',
         'R(실행) 공급',
         'D(결정) 판 범위(공급) · 강제 배정(배정) · 정책 밖·보안 이의(판정) · 직권 착지(착지 · 비가역) · 판 발행(레일 · 비가역) · 편입·방출(머신 관리 · 비가역) · 이사(본부 이사 · 비가역)',
         'C(협의) —',
         'I(알림) 배정 · LLM 배분',
-        '받는 사건 land-stall · loop-read-failure · voice-folded(주인) · rail-actor-missing',   // RAIL-ACTOR-LEDGER 운영 메타 사건(OP 구독)
+        '받는 사건 land-stall · loop-read-failure · voice-folded(주인) · hand-switch-slow · rail-actor-missing · els-update-all · baton-return-missed · remote-build-lag · unregistered-ops-script',   // WIP-GUARD-AUTOPARK + RAIL-ACTOR-LEDGER + OPS-SCRIPTS-TO-GRAPHS 사건(OP 구독)
       ];
       const LAND = [
         'R&R · 착지 (단계)',
         'A(책임) TRAIN-MANAGER · KPI lands_per_hour',
-        'R(실행) TRAIN-MANAGER · LAND-STEWARD',
+        '행동권(선언) 명령 eln work block · eln msg post · 원장 land-graph · fed-state · 정책 graphs/policies/ta-land.yaml',
+        'R(실행) TRAIN-MANAGER',
         'D(결정) 직권 착지 = OP/CROWN(비가역)',
         'C(협의) GUARDIAN',
         'I(알림) JUDGE-BUTLER · RELEASE-ROCKET',
-        '사건 land-stall → LAND-STEWARD · GUARDIAN · JUDGE-BUTLER · RELEASE-ROCKET · DSP · BRD · OP · land-refusal → LAND-STEWARD · GUARDIAN · JUDGE-BUTLER · RELEASE-ROCKET · DSP',
+        '사건 land-stall → GUARDIAN · JUDGE-BUTLER · RELEASE-ROCKET · DSP · BRD · OP · land-refusal → GUARDIAN · JUDGE-BUTLER · RELEASE-ROCKET · DSP',
       ];
       for (const seed of seeds(ctx)) {
         const who = seed % 2 ? 'op' : 'OP';

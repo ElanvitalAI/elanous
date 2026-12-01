@@ -1,0 +1,24 @@
+# L-RAIL-TEMPLATE-FAILCLOSED — 정규 레일 rc 78 — 레일을 막는 장치에 해제 주인·시각이 없음
+schema: recipe/1
+id: L-RAIL-TEMPLATE-FAILCLOSED
+title: "정규 레일 rc 78 — 레일을 막는 장치에 해제 주인·시각이 없음"
+signals:
+  - { source: log, match: "RAIL_RC=78" }
+  - { source: log, match: "rc 78" }
+  - { source: log, match: "fail-closed" }
+words: ["레일", "rail", "rc 78", "막힘", "해제"]
+check:
+  - "eln rail ledger"
+  - "eln logs --grep RAIL_RC --since 6h"
+device:
+  state: missing
+  name: "레일을 막는 장치(템플릿·HOLD)마다 해제 주인 ⊕ 만료 시각 — 만료 지나면 발행 매니저 사건"
+  cell: "RAIL-BLOCK-OWNER-EXPIRY"
+manual:
+  - "막은 장치를 찾아(eln rail ledger 결과 줄) 만든 주인에게 해제 시각을 묻고, 없으면 발행 매니저가 풀고 한 줄 남긴다"
+owner: "RELEASE-ROCKET (발행 매니저)"
+lesson: "주인·만료 없는 차단은 다음 레일에서 영구 정지가 된다 — 막는 장치는 해제 주인과 시각을 함께 단다"
+source:
+  date: "2026-12-01"
+  refs: ["12-01 정규 레일 rc 78", "#41020 RAIL-ACTOR-LEDGER"]
+related: [L-INSTALL-ROLLED-BACK, L-STALE-LOCK-FILE]

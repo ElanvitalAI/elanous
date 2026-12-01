@@ -1,0 +1,20 @@
+# MSG-SENDER-SUBIDENTITY declarative policy (0.4.12)
+# Loop/helper sub-identities (e.g. SEAT/loop-a164), primary-tab distinction, and OP inbox filtering.
+schema: 1
+separator: "/"
+maxParentSeatLength: 32
+maxSubidentityLength: 48
+allowedSubidentityKinds:
+  - loop
+  - helper
+  - cron
+  - daemon
+  - probe
+  - worker
+defaultOpInboxView: primary_only
+neverSuppressKinds:
+  - alert
+  - decision
+  - escalation
+neverSuppressPriorities:
+  - P0

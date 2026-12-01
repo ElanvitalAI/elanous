@@ -28,15 +28,21 @@ describe('federation export', () => {
     expect(runtimeOf(['zsh', 'board.sh'])).toBeNull();
   });
 
-  test('live world → a declaration the parser accepts: hands to the pool space, loop seats dropped, live space wins', () => {
-    const out = buildFederationExport(input()) as Record<string, any>;
+  test('live world → a declaration the parser accepts: hands only in dynamic.hands.snapshot, loop seats dropped, live space wins', () => {
+    const out = buildFederationExport({ ...input(), now: '2030-01-02T03:04:05.000Z' }) as Record<string, any>;
     expect(out.root).toBe('~/hq');
     expect(out.hosts).toEqual({ m5: { ssh: 'm5' } });
     expect(out.loops).toEqual({ 'steward-mail': { space: 'OP' }, guardian: { space: 'SUP' } });
-    expect(Object.keys(out.seats).sort()).toEqual(['HAND-06', 'HAND-17', 'OP', 'TC']);
+    expect(Object.keys(out.seats).sort()).toEqual(['OP', 'TC']);
     expect(out.seats.TC).toEqual({ runtime: 'codex', profile: 'seat' });
-    expect(out.seats['HAND-17']).toEqual({ runtime: 'eln', host: 'm5', remote: { allowed: true, hosts: ['m5'] } });
-    expect(out.spaces).toEqual({ OP: { coordinator: 'OP', seats: ['TC'] }, HND: { seats: ['HAND-06', 'HAND-17'] } });
+    expect(out.spaces).toEqual({ OP: { coordinator: 'OP', seats: ['TC'] } });
+    expect(out.dynamic).toEqual({ hands: {
+      owner: 'GUARDIAN', source: 'hand-pool', policy: 'graphs/policies/burst-actuators.yaml#hand_pool', models: 'graphs/policies/llm/hands.yaml', space: 'HND',
+      snapshot: { at: '2030-01-02T03:04:05.000Z', note: 'reference only — the hand pool opens/closes these; up never does', live: 2, hands: [
+        { id: 'HAND-06', runtime: 'eln', host: 'local', state: 'working' },
+        { id: 'HAND-17', runtime: 'eln', host: 'm5', state: 'working' },
+      ] },
+    } });
     const text = federationExportYaml(input(), 'draft');
     expect(text).not.toContain('secret-session-id');
     const parsed = parseWorkspaceConfig(text, '/home/.elanous/federation.yaml', '/home');
@@ -52,6 +58,18 @@ describe('federation export', () => {
     expect(out.spaces.OP).toEqual({ coordinator: 'OP', seats: [] });
     expect(out.org).toEqual({ duties: { landing: 'JUD' } });
     expect(parse(federationExportYaml(input(base), 'x')).spaces.CORE.coordinator).toBe('TC');
+  });
+
+  test('FEDERATION-DYNAMIC-HANDS: static hand seats of the old declaration move out · its dynamic.hands fields win · the old snapshot is replaced', () => {
+    const base = { version: 1, seats: { OP: { runtime: 'eln' }, 'HAND-01': { runtime: 'eln' }, 'HAND-CC-1': { runtime: 'claude' } },
+      spaces: { OP: { coordinator: 'OP' }, HND: { seats: ['HAND-01', 'HAND-CC-1'] } },
+      dynamic: { hands: { owner: 'GUARDIAN', source: 'hand-pool', policy: 'p.yaml', space: 'HND', snapshot: { live: 9, hands: [] } } } };
+    const out = buildFederationExport(input(base)) as Record<string, any>;
+    expect(Object.keys(out.seats).sort()).toEqual(['OP', 'TC']);
+    expect(out.spaces.HND).toBeUndefined();
+    expect(out.dynamic.hands.policy).toBe('p.yaml');
+    expect(out.dynamic.hands.snapshot.live).toBe(2);
+    expect(parseWorkspaceConfig(federationExportYaml(input(base), 'x'), '/home/.elanous/federation.yaml', '/home').errors).toEqual([]);
   });
 
   test('RNR-MAP-ONE-SOURCE: an undeclared duty comes from the R&R A · a declared one wins (lint flags the drift)', () => {

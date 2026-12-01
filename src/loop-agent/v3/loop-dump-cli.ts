@@ -1,0 +1,269 @@
+// `eln loop dump` — LOOP-DUMP (대표 12-01 17:0x «조율자·루프 에이전트 활동 덤프 · 탭 수준의 디버깅 정보»). Read-only: the agent homes,
+// the trigger registry (opened read-only), the rights exec ledger, the msg store (read-only handle), incidents and one `elanous logs`
+// query. Writes only ~/.elanous/loop-dumps/<at>/ (index.md · index.json · <id>.md · <id>.json · seat-<ADDR>.md). The judgement and
+// rendering are loop-dump.ts (pure); this file gathers the facts (each source fail-open into «모름») and runs remote hosts in parallel.
+import type { Command } from 'commander';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join, resolve } from 'node:path';
+import { cardsRoot } from '../card.js';
+import { agentHome } from '../memory.js';
+import { liveStateRoot } from '../live.js';
+import { collectLoopView, loadLoopViewPolicy, storeMailPort } from './loop-view.js';
+import { lintAgentDir } from './agent-yaml.js';
+import {
+  buildAgentDump, buildSeatDump, dumpFileStem, indexRows, journalFilesFor, lastTickOf, loadLoopDumpPolicy, maskText, parseSinceMin, readJsonFile, readJsonlTail,
+  maskDeep, renderAgentMd, renderIndexMd, renderSeatMd,
+  type AgentDump, type AgentFacts, type CaseRow, type ExecRow, type FireFact, type IncidentFact, type JournalRow, type LogRow, type LoopDumpPolicy, type MailFact,
+  type SeatDump, type SpeakRow, type TriggerFact,
+} from './loop-dump.js';
+import type { MsgStore } from '../../msg/msg-store.js';
+import type { AgentDecl } from '../../kit/supervisor-index/owners.js';
+
+export interface DumpRun { readonly at: string; readonly dir: string | null; readonly sinceMin: number; readonly hosts: readonly string[]; readonly hostErrors: readonly string[]; readonly loops: readonly AgentDump[]; readonly seats: readonly SeatDump[] }
+
+const localHost = (): string => hostname().split('.')[0] || 'local';
+const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 160);
+
+/** Mail facts for addresses over a read-only store: the ledger's own unread count ⊕ the oldest unacked ⊕ newest rows ⊕ sent. */
+function mailFacts(store: MsgStore | null, addresses: readonly string[], rows: number, owedBy?: (store: MsgStore, address: string) => Array<{ id: number; createdAt: string; from: string; kind?: string | null; body: string }>): MailFact | null {
+  if (!store) return null;
+  if (owedBy) {
+    // a loop agent: what its own-inbox door owes (pendingOwnMail · the door's own window) — the ledger count is shown beside it
+    try {
+      const owed = addresses.flatMap(a => owedBy(store, a)).sort((x, y) => y.id - x.id);
+      const port = storeMailPort(store); const sent = port.sent(addresses, rows); const ledger = port.unread(addresses, 0);
+      const oldest = owed.reduce<string | null>((o, m) => (!o || Date.parse(m.createdAt) < Date.parse(o) ? m.createdAt : o), null);
+      return { unread: owed.length, oldestUnreadAt: oldest, unreadRows: owed.slice(0, rows).map(m => ({ id: m.id, at: m.createdAt, peer: m.from, kind: m.kind ?? null, body: m.body })),
+        sent: sent ?? [], ledgerUnread: ledger ? ledger.count : null };
+    } catch { return null; }
+  }
+  const port = storeMailPort(store);
+  const unread = port.unread(addresses, rows); const sent = port.sent(addresses, rows);
+  if (!unread || !sent) return null;
+  let oldest: string | null = null;
+  try {
+    for (const a of addresses) { const first = store.list(a, store.getCursor(a), 1)[0]; if (first && (!oldest || Date.parse(first.createdAt) < Date.parse(oldest))) oldest = first.createdAt; }
+  } catch { oldest = null; }
+  return { unread: unread.count, oldestUnreadAt: unread.count > 0 ? oldest : null, unreadRows: unread.rows, sent };
+}
+
+const normSup = (s: unknown): string => (typeof s === 'string' ? s.trim().toLowerCase().replace(/^loop:/u, '').replace(/@.*$/u, '') : '');
+
+interface TrigRow { graphId: string; stage: string; lastStatus: string | null; lastAt: string | null; lastWindow: string | null; cron?: string; condition?: { cooldownMin?: number }; supervisor?: string; ops?: { owner: string } }
+interface Shared {
+  readonly stateRoot: string; readonly cards: string; readonly repoRoot: string; readonly now: Date; readonly fromMs: number; readonly policy: LoopDumpPolicy;
+  readonly triggers: { rows: TrigRow[]; fires: (g: string) => FireFact[] } | null;
+  readonly exec: ExecRow[] | null; readonly incidents: IncidentFact[] | null; readonly store: MsgStore | null; readonly logs: Map<string, LogRow[]> | null;
+  readonly org: import('../../org/org-map.js').OrgMap; readonly host: string;
+  readonly owed: ((store: MsgStore, address: string) => Array<{ id: number; createdAt: string; from: string; kind?: string | null; body: string }>) | null;
+}
+
+function agentFacts(sh: Shared, decl: AgentDecl): AgentFacts {
+  const unreadable: string[] = [];
+  const view = collectLoopView({ cardsRoot: sh.cards, stateRoot: sh.stateRoot, target: decl.id, now: sh.now, policy: loadLoopViewPolicy(), mail: null, org: sh.org });
+  const home = agentHome(sh.stateRoot, decl.id);
+  const lint = lintAgentDir(join(sh.cards, decl.id), { triggersDir: join(sh.cards, '..', 'triggers') });
+  const compiled = lint.ok ? lint.compiled : null;
+  let rightsProfile: string | null = null;
+  try { const { agentRightsFor } = require('../../kit/agent-rights/profile.js') as typeof import('../../kit/agent-rights/profile.js'); rightsProfile = agentRightsFor(decl.id, sh.repoRoot)?.profile.id ?? null; } catch (e) { unreadable.push(`행동권: ${errMsg(e)}`); }
+  const tail = <T>(name: string, p: string): T[] | null => { try { return readJsonlTail<T>(p, sh.policy.tailBytes); } catch (e) { unreadable.push(`${name}: ${errMsg(e)}`); return null; } };
+  let journal: JournalRow[] | null = [];
+  try { for (const f of journalFilesFor(join(home, 'journal'), sh.fromMs, sh.now.getTime())) journal.push(...readJsonlTail<JournalRow>(f, sh.policy.tailBytes)); } catch (e) { unreadable.push(`journal: ${errMsg(e)}`); journal = null; }
+  const state = readJsonFile(join(home, 'state.json'));
+  const addresses = [...new Set([decl.address, ...(decl.voices ?? [])])].map(a => a.toUpperCase());
+  const mine = (t: TrigRow): boolean =>
+    t.graphId === decl.trigger || normSup(t.supervisor) === decl.id.toLowerCase() || (!!t.ops?.owner && addresses.includes(t.ops.owner.toUpperCase()));
+  // the agent's own wake trigger first (the stalled line names it) · then the graphs it supervises
+  const trigRows = sh.triggers ? sh.triggers.rows.filter(mine).sort((a, b) => Number(b.graphId === decl.trigger) - Number(a.graphId === decl.trigger)) : [];
+  if (!sh.triggers) unreadable.push('트리거 레지스트리');
+  const triggers: TriggerFact[] = trigRows.map(t => ({ graphId: t.graphId, stage: t.stage, lastStatus: t.lastStatus, lastAt: t.lastAt, lastWindow: t.lastWindow,
+    schedule: t.cron ? `cron ${t.cron}` : t.condition ? `condition (cooldown ${t.condition.cooldownMin ?? 0}m)` : '—' }));
+  const fires = sh.triggers ? trigRows.flatMap(t => sh.triggers!.fires(t.graphId)) : [];
+  const hist = Array.isArray(state?.kpiHistory) ? (state!.kpiHistory as Array<{ at?: unknown; v?: unknown }>).map(h => ({ at: String(h.at ?? ''), v: typeof h.v === 'number' ? h.v : null })) : null;
+  const voiceTurns = Array.isArray(state?.voiceTurns) ? (state!.voiceTurns as unknown[]).filter((t): t is number => typeof t === 'number') : null;
+  const mail = mailFacts(sh.store, addresses, sh.policy.mailRows, sh.owed ?? undefined);
+  if (!mail) unreadable.push('우편 원장');
+  return {
+    id: decl.id, address: decl.address, name: view.name, host: sh.host, space: view.space, l0: view.l0, rank: compiled?.rank ?? null,
+    level: view.level, levelBy: view.levelBy, liveness: view.liveness, lastTickAt: view.lastTickAt, cadenceMin: view.cadenceMin, staleAfterMin: view.staleAfterMin,
+    refused: view.refused,
+    llm: { voiceModel: compiled?.voice.model ?? null, turnsPerHour: compiled?.budget.llmTurnsPerHour ?? null, voicePerHourMax: compiled?.voice.perHourMax ?? null },
+    judgeTurnsMs: (() => { const j = readJsonFile(join(home, 'v3', 'state.json')); return Array.isArray(j?.llmTurns) ? (j!.llmTurns as unknown[]).filter((t): t is number => typeof t === 'number') : null; })(),
+    rightsProfile, kpis: view.kpis, kpiHistory: hist, triggers, fires,
+    journal, cases: tail<CaseRow>('cases', join(home, 'cases.jsonl')),
+    exec: sh.exec ? sh.exec.filter(e => addresses.includes(String(e.agent).toUpperCase()) || String(e.agent).toLowerCase() === decl.id) : null,
+    lastTick: lastTickOf(readJsonFile(join(home, 'last-tick.json'))),
+    scale: (() => { const j = readJsonFile(join(home, 'last-scale.json')); return j ? (require('./scale-dispatch.js') as typeof import('./scale-dispatch.js')).scaleLine(j as never) : null; })(),
+    voiceTurnsMs: voiceTurns, speak: tail<SpeakRow>('speak', join(home, 'speak.jsonl')),
+    mail, incidents: sh.incidents ? sh.incidents.filter(i => addresses.includes(i.owner.toUpperCase()) || addresses.includes(i.holder.toUpperCase())) : null,
+    logs: sh.logs ? sh.logs.get(decl.id) ?? [] : null,
+    unreadable: [...unreadable, ...(sh.exec ? [] : ['행동 실행 원장']), ...(sh.incidents ? [] : ['사건 원장'])],
+  };
+}
+
+/** One `elanous logs` query (warn↑ · the window) for every agent — rows grouped by the agent id they name. Fail-open (null). */
+async function logsByAgent(ids: readonly string[], sinceMin: number, policy: LoopDumpPolicy, stateDir: string): Promise<Map<string, LogRow[]> | null> {
+  if (!ids.length) return new Map();
+  const grep = ids.flatMap(id => [`loop-agent:${id}`, `loop:${id}`]).slice(0, 32).join('|');
+  const args = ['logs', '--level', 'warn', '--since', `${Math.ceil(sinceMin)}m`, '--grep', grep, '--json', '--limit', '500'];
+  try {
+    // the one child-elanous door (universe stamp = this dump's state root)
+    const { spawnElanousBun } = await import('../../instance/spawn-elanous.js');
+    const p = spawnElanousBun(args, { stateDir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+    try { p.stdin.end(); } catch { /* closed */ }
+    const timer = setTimeout(() => { try { p.kill(); } catch { /* gone */ } }, policy.logsTimeoutSec * 1000);
+    const text = await new Response(p.stdout).text(); clearTimeout(timer); await p.exited;
+    const out = new Map<string, LogRow[]>();
+    for (const line of text.split('\n')) {
+      if (!line.startsWith('{') || line.includes('"_meta"')) continue;
+      let r: { ts?: string; level?: string; category?: string; event?: string; data?: string };
+      try { r = JSON.parse(line) as typeof r; } catch { continue; }
+      const blob = `${r.category ?? ''} ${r.event ?? ''} ${r.data ?? ''}`;
+      for (const id of ids) if (blob.includes(`loop-agent:${id}`) || blob.includes(`loop:${id}`)) {
+        const rows = out.get(id) ?? []; rows.push({ at: r.ts ?? '', level: r.level ?? '?', category: r.category ?? '?', event: r.event ?? '?', text: (r.data ?? '').slice(0, 400) }); out.set(id, rows);
+      }
+    }
+    return out;
+  } catch { return null; }
+}
+
+/** Remote hosts: `ssh <host> eln loop dump --json --no-write` in parallel, bounded · a failure is one «✕ host: why» line. */
+async function remoteDumps(hosts: readonly string[], since: string, policy: LoopDumpPolicy): Promise<{ loops: AgentDump[]; seats: SeatDump[]; errors: string[] }> {
+  const loops: AgentDump[] = []; const seats: SeatDump[] = []; const errors: string[] = [];
+  await Promise.all(hosts.map(async h => {
+    try {
+      // the remote host's installed CLI (policy remote_command) — not a local child universe
+      const remote = [...policy.remoteCommand, '--json', '--no-write', '--no-logs', '--since', since];
+      const p = Bun.spawn(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', h, ...remote],
+        { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+      const timer = setTimeout(() => { try { p.kill(); } catch { /* gone */ } }, policy.remoteTimeoutSec * 1000);
+      const [text, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]); clearTimeout(timer);
+      const rc = await p.exited;
+      if (rc !== 0) { errors.push(`${h}: rc=${rc} ${err.split('\n').find(Boolean)?.slice(0, 160) ?? ''}`); return; }
+      const j = JSON.parse(text) as { loops?: AgentDump[]; seats?: SeatDump[] };
+      loops.push(...(j.loops ?? [])); seats.push(...(j.seats ?? []));
+    } catch (e) { errors.push(`${h}: ${errMsg(e)}`); }
+  }));
+  return { loops, seats, errors };
+}
+
+export interface DumpOptions { agent?: string; since?: string; json?: boolean; out?: string; hosts?: string; write?: boolean; logs?: boolean; seats?: boolean; stateRoot?: string }
+
+export async function runLoopDump(o: DumpOptions): Promise<DumpRun> {
+  const policy = loadLoopDumpPolicy();
+  const now = new Date();
+  const sinceMin = parseSinceMin(o.since, now) ?? policy.sinceDefaultMin;
+  const stateRoot = o.stateRoot ?? liveStateRoot();
+  const cards = cardsRoot(); const repoRoot = resolve(cards, '..', '..');
+  const { readAgents } = await import('../../kit/supervisor-index/owners.js');
+  const { loadOrgMap } = await import('../../org/org-map.js');
+  const org = loadOrgMap().org;
+  const host = localHost();
+  let agents = readAgents(repoRoot);
+  if (o.agent) {
+    const { findAgent } = await import('../../kit/supervisor-index/owners.js');
+    const one = findAgent(agents, o.agent);
+    agents = one ? [one] : [];
+  }
+  // trigger registry — opened read-only (no CREATE · no migration)
+  let triggers: Shared['triggers'] = null;
+  let close: Array<() => void> = [];
+  try {
+    const { triggerRegistryPath, listTriggers, listFires } = await import('../../loops/trigger-registry.js');
+    const { Database } = await import('bun:sqlite');
+    const db = new Database(triggerRegistryPath(stateRoot), { readonly: true });
+    close.push(() => db.close());
+    const rows = listTriggers(db);
+    triggers = { rows: rows.map(r => ({ graphId: r.graphId, stage: r.stage, lastStatus: r.lastStatus, lastAt: r.lastAt, lastWindow: r.lastWindow,
+      ...(r.cron ? { cron: r.cron } : {}), ...(r.condition ? { condition: { cooldownMin: r.condition.cooldownMin } } : {}), ...(r.supervisor ? { supervisor: r.supervisor } : {}), ...(r.ops ? { ops: { owner: r.ops.owner } } : {}) })),
+    fires: (g) => listFires(db, g, policy.fireRows * 10).map(f => ({ graphId: f.graphId, window: f.window, status: f.status, attempt: f.attempt, dispatchedAt: f.dispatchedAt, nextRetryAt: f.nextRetryAt, error: f.error })) };
+  } catch { triggers = null; }
+  let exec: ExecRow[] | null = null;
+  try { exec = readJsonlTail<ExecRow>(join(stateRoot, 'agent-rights', 'exec.jsonl'), policy.tailBytes); } catch { exec = null; }
+  let incidents: IncidentFact[] | null = null;
+  try {
+    const inc = await import('../../kit/incident/index.js');
+    const p = inc.loadIncidentPolicy();
+    if (p.policy) incidents = inc.readIncidents({ stateRoot, policy: p.policy }).map(i => ({ key: i.key, state: i.state, severity: i.meta.severity ?? '?', holder: i.meta.holder ?? i.owner,
+      owner: i.owner, since: i.detectedAt, detail: i.meta.detail ?? '' }));
+  } catch { incidents = null; }
+  let store: MsgStore | null = null;
+  try {
+    const { defaultMsgStorePath } = await import('../../msg/msg-path.js');
+    const { openMsgStoreReadOnly } = await import('../../msg/msg-store.js');
+    store = openMsgStoreReadOnly(defaultMsgStorePath()); const s = store; close.push(() => { try { s.close(); } catch { /* closed */ } });
+  } catch { store = null; }
+  const hostList = (o.hosts ?? '').split(',').map(h => h.trim()).filter(h => h && h !== host);
+  const [logs, remote] = await Promise.all([
+    o.logs === false ? Promise.resolve(null) : logsByAgent(agents.map(a => a.id), sinceMin, policy, stateRoot),
+    hostList.length ? remoteDumps(hostList, `${Math.ceil(sinceMin)}m`, policy) : Promise.resolve({ loops: [], seats: [], errors: [] }),
+  ]);
+  let owed: Shared['owed'] = null;
+  try {
+    const { pendingOwnMail } = await import('../own-inbox.js');
+    owed = (s, a) => pendingOwnMail(s, a, now.getTime(), Number.MAX_SAFE_INTEGER).map(m => ({ id: m.id, createdAt: m.createdAt, from: m.from, kind: m.kind ?? null, body: m.body }));
+  } catch { owed = null; }
+  const sh: Shared = { stateRoot, cards, repoRoot, now, fromMs: now.getTime() - sinceMin * 60_000, policy, triggers, exec, incidents, store, logs, org, host, owed };
+  const loops: AgentDump[] = [];
+  const hostErrors = [...remote.errors];
+  for (const a of agents) {
+    try { loops.push(buildAgentDump(agentFacts(sh, a), now, policy, sinceMin)); } catch (e) { hostErrors.push(`${host}/${a.id}: ${errMsg(e)}`); }
+  }
+  // coordinator seats: liaison-map actors of kind seat that supervise someone (down ≠ ∅) — the map declares them, never this file
+  const seats: SeatDump[] = [];
+  if (o.seats !== false && !o.agent) {
+    try {
+      const { loadLiaisonMap } = await import('../../kit/liaison/index.js');
+      const map = loadLiaisonMap();
+      for (const act of map?.actors.values() ?? []) {
+        if (act.kind !== 'seat' || !act.down.length) continue;
+        seats.push(buildSeatDump({ address: act.address, area: act.area, slaMin: act.slaMin, down: act.down, host, mail: mailFacts(store, [act.address], policy.mailRows),
+          incidents: incidents ? incidents.filter(i => i.owner.toUpperCase() === act.address || i.holder.toUpperCase() === act.address) : null, kpis: Object.keys(act.kpis) }, now, policy));
+      }
+    } catch (e) { hostErrors.push(`${host}/seats: ${errMsg(e)}`); }
+  }
+  for (const c of close) c();
+  close = [];
+  const allLoops = [...loops, ...remote.loops]; const allSeats = [...seats, ...remote.seats];
+  const at = now.toISOString();
+  let dir: string | null = null;
+  if (o.write !== false) {
+    dir = o.out ?? join(stateRoot, 'loop-dumps', at.replace(/[:.]/gu, '-'));
+    mkdirSync(dir, { recursive: true });
+    const masks = policy.mask;
+    const put = (name: string, text: string): void => writeFileSync(join(dir!, name), maskText(text, masks));
+    const putJson = (name: string, v: unknown): void => writeFileSync(join(dir!, name), JSON.stringify(maskDeep(v, masks), null, 1));
+    for (const d of allLoops) { const stem = dumpFileStem(d.identity.id, d.identity.host, host); put(`${stem}.md`, renderAgentMd(d, policy)); putJson(`${stem}.json`, d); }
+    for (const s of allSeats) { const stem = `seat-${dumpFileStem(s.address, s.host, host)}`; put(`${stem}.md`, renderSeatMd(s, policy)); putJson(`${stem}.json`, s); }
+    const rows = indexRows(allLoops, allSeats, host);
+    const hosts = [host, ...hostList];
+    put('index.md', renderIndexMd(rows, { at, sinceMin, hosts, hostErrors }));
+    putJson('index.json', { v: 1, at, sinceMin, hosts, hostErrors, rows });
+  }
+  return { at, dir, sinceMin, hosts: [host, ...hostList], hostErrors, loops: allLoops, seats: allSeats };
+}
+
+export function registerDumpCommand(loop: Command): void {
+  loop.command('dump').description('Dump every coordinator and loop agent at tab-level debug depth (read-only): identity · triggers · activity timeline (observe → decide → act → rc) · inbox · KPI · incidents · voice turns · the one «why is it not moving» line — ~/.elanous/loop-dumps/<at>/{index.md,<id>.md,<id>.json}')
+    .option('--agent <id>', 'One loop agent only (id · address · old address)')
+    .option('--since <dur>', 'Activity window (30m · 2h · 1d · ISO) — default graphs/policies/loop-dump.yaml since_default_min')
+    .option('--json', 'Print the dumps as JSON on stdout (files are still written unless --no-write)')
+    .option('--out <dir>', 'Output directory (default <state root>/loop-dumps/<at>)')
+    .option('--hosts <list>', 'Also dump these remote hosts (comma list · `ssh <host> eln loop dump --json` in parallel, bounded)')
+    .option('--no-write', 'Write no files (stdout only)')
+    .option('--no-logs', 'Skip the `elanous logs` warn↑ query')
+    .option('--no-seats', 'Skip the coordinator seats (liaison-map seats that supervise someone)')
+    .option('--state-root <dir>', 'State root (default the instance state root)')
+    .action(async (o: DumpOptions) => {
+      try {
+        const r = await runLoopDump(o);
+        if (o.json) { console.log(JSON.stringify(maskDeep({ v: 1, at: r.at, dir: r.dir, sinceMin: r.sinceMin, hosts: r.hosts, hostErrors: r.hostErrors, loops: r.loops, seats: r.seats }, loadLoopDumpPolicy().mask))); return; }
+        const suspects = [...r.loops.filter(d => d.stallSuspect).map(d => d.identity.address), ...r.seats.filter(s => s.stallSuspect).map(s => s.address)];
+        const blocked = r.loops.filter(d => d.blocker.code !== 'ok').length;
+        console.log(`${r.dir ? join(r.dir, 'index.md') : '(no files)'}`);
+        console.log(`loop dump · 루프 ${r.loops.length} · 자리 ${r.seats.length} · 막힘 ${blocked} · ⚠ 멈춤 의심 ${suspects.length}${suspects.length ? ` (${suspects.join(', ')})` : ''}${r.hostErrors.length ? ` · ✕ ${r.hostErrors.length}` : ''} · 창 ${Math.round(r.sinceMin)}분`);
+        if (o.agent && !r.loops.length) { console.error(`loop dump: no loop agent «${o.agent}»`); process.exitCode = 1; }
+      } catch (e) { console.error(`loop dump: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+}

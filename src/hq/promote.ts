@@ -1,9 +1,13 @@
 // HQ promotion runbook: read-only preview by default; all remote mutations are behind --apply.
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { getUserConfig } from '../user-config/reader.js';
 import { debug } from '../debug/log.js';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import type { InProcessHandler } from '../graph-runner/in-process-registry.js';
+import { runGraph } from '../graph-runner/runner.js';
 import { appendSeatRequestRows, listSeatRequests, withSeatRequestLedgerLock } from '../seat-dispatch/seat-request-ledger.js';
 import { parseLease, sshLeaseStore, defaultSshRunner, localShellRunner } from './lease.js';
 
@@ -46,61 +50,135 @@ export function isTrustedPromotionPythonBody(source: string): boolean {
     return bodyEnd >= bodyStart && command.slice(bodyStart, bodyEnd) === source;
   });
 }
+// HQ-PROMOTE-FROM-MIRROR (CEO 12-01): the source is the node-b mirror that hq-survival-backup.sh apply_mirror replaces atomically
+// (integrity ⊕ lint before rename · `.mirror-applied` = «<epoch> <tag>»). The 11-11 `~/.elanous-standby` tree is retired.
+/**
+ * Oldest acceptable mirror, from `hq.mirrorMaxAgeSeconds` (config · CEO 12-01 defaults): planned = 30 min (the operator
+ * runs a final sync first) · emergency = 1 day (a dead HQ cannot refresh the mirror, so its age is the RPO).
+ */
+export function mirrorAgeLimits(config: { planned?: number; emergency?: number } | undefined = getUserConfig().hq?.mirrorMaxAgeSeconds): { planned: number; emergency: number } {
+  return { planned: config?.planned ?? 1800, emergency: config?.emergency ?? 86_400 };
+}
+export const FINAL_SYNC_COMMAND = 'hq-survival-backup.sh t1 --event promote (seat-state OP tools · on the HQ)';
 const stages: Array<[string, string]> = [
-  ['standby checksums', `cd ${install} && bun -e 'import("node:fs/promises").then(async ({ readlink }) => { const root = process.env.HOME + "/.elanous-standby"; const generations = { core: await readlink(root + "/core/latest"), big: await readlink(root + "/big/latest") }; const { verifyStandby } = await import("./scripts/hq/standby-verify.ts"); const result = await verifyStandby({ root, tiers: ["core", "big"], generations }); console.log(JSON.stringify(result)); if (!result.ok) process.exitCode = 1 }).catch(error => { console.error(error); process.exitCode = 1 })'`],
-  ['copy to promotion universe', `python3 - <<'PY'
-import hashlib, json, os, pathlib, shutil, tempfile
+  ['mirror freshness', `python3 - <<'PY'
+import json, os, pathlib, sqlite3, subprocess, time
 home = pathlib.Path.home()
-standby = home / '.elanous-standby'
+mirror = home / '.elanous-hqstate-mirror'
+out = {'ok': False}
+try:
+    max_age = int(os.environ['HQ_PROMOTE_MAX_AGE_SECONDS'])
+    out['maxAgeSeconds'] = max_age
+    if mirror.is_symlink() or not mirror.is_dir():
+        raise ValueError('mirror missing: ~/.elanous-hqstate-mirror')
+    stamp = (mirror / '.mirror-applied').read_text().split()
+    if len(stamp) != 2 or not stamp[0].isdigit():
+        raise ValueError('mirror stamp unreadable')
+    age = int(time.time()) - int(stamp[0])
+    out.update(tag=stamp[1], appliedAt=int(stamp[0]), ageSeconds=age, stale=age > max_age or age < -300)
+    dbs = sorted(p for p in mirror.rglob('*') if p.suffix in ('.db', '.sqlite') and p.is_file() and not p.is_symlink())
+    bad = []
+    for db in dbs:
+        try:
+            con = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)
+            try:
+                row = con.execute('pragma quick_check').fetchone()
+            finally:
+                con.close()
+            if not row or row[0] != 'ok':
+                bad.append(str(db.relative_to(mirror)))
+        except Exception:
+            bad.append(str(db.relative_to(mirror)))
+    out.update(dbs=len(dbs), dbsOk=len(dbs) - len(bad), bad=bad[:5])
+    federation = mirror / 'federation.yaml'
+    blocking_codes = {'declaration', 'dead-address-seat', 'seat-is-loop', 'unknown-loop', 'hand-pool-space-missing', 'hand-outside-pool'}
+    blocking_prefixes = ('ledger-', 'tier1-', 'sqlite-', 'integrity-', 'lease-', 'address-', 'mail-address')
+    def is_blocking(code):
+        return code in blocking_codes or any(code.startswith(p) for p in blocking_prefixes)
+    if federation.is_file():
+        lint = subprocess.run(['elanous', 'federation', 'lint', '--file', str(federation), '--json'], capture_output=True, text=True, timeout=60)
+        out['lint'] = lint.returncode
+        findings = []
+        raw_out = (lint.stdout or '').strip()
+        if raw_out:
+            try:
+                parsed = json.loads(raw_out)
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        if isinstance(item, dict) and isinstance(item.get('code'), str):
+                            findings.append({'level': str(item.get('level', 'error')), 'code': item['code'], 'message': str(item.get('message', ''))})
+            except Exception:
+                pass
+        blocking = [f for f in findings if f.get('level') == 'error' and is_blocking(f.get('code', ''))]
+        warnings = [f for f in findings if not (f.get('level') == 'error' and is_blocking(f.get('code', '')))]
+        out['lintBlocking'] = blocking[:10]
+        out['lintWarnings'] = warnings[:10]
+        lint_ok = (lint.returncode == 0) or (len(findings) > 0 and len(blocking) == 0)
+        out['lintOk'] = lint_ok
+    else:
+        out['lint'] = 'missing'
+        out['lintOk'] = False
+    out['ok'] = not out['stale'] and not bad and len(dbs) > 0 and out['lintOk'] and (mirror / 'release/features.sqlite').is_file()
+except Exception as error:
+    out['error'] = str(error)[:300]
+print(json.dumps(out))
+PY`],
+  ['copy to promotion universe', `python3 - <<'PY'
+import os, pathlib, shutil, sqlite3, tempfile
+home = pathlib.Path.home()
+mirror = home / '.elanous-hqstate-mirror'
 target = home / '.elanous-hqstate'
 parent = target.parent
+tag = os.environ['HQ_PROMOTE_MIRROR_TAG']
+def mirror_tag():
+    parts = (mirror / '.mirror-applied').read_text().split()
+    return parts[1] if len(parts) == 2 else None
 stage = pathlib.Path(tempfile.mkdtemp(prefix='.elanous-hqstate-promote-', dir=parent))
 backup = None
 try:
+    if mirror.is_symlink() or not mirror.is_dir():
+        raise ValueError('mirror missing: ~/.elanous-hqstate-mirror')
+    if mirror_tag() != tag:
+        raise ValueError('mirror changed after freshness check: expected ' + tag)
     copied = 0
-    for tier in ('core', 'big'):
-        generation = os.environ['HQ_PROMOTE_' + tier.upper()]
-        source = standby / tier / generation
-        if not source.is_dir() or source.is_symlink():
-            raise ValueError('missing or symlinked pinned generation: ' + tier)
-        manifest_bytes = (source / 'MANIFEST.json').read_bytes()
-        expected_manifest = os.environ['HQ_PROMOTE_' + tier.upper() + '_MANIFEST_SHA256']
-        if hashlib.sha256(manifest_bytes).hexdigest() != expected_manifest:
-            raise ValueError('verified manifest changed: ' + tier)
-        manifest = json.loads(manifest_bytes)
-        if manifest['tier'] != tier or manifest['generation'] != generation:
-            raise ValueError('generation changed: ' + tier)
-        for entry in manifest['entries']:
-            name = entry['path']
-            rel = pathlib.PurePosixPath(name)
-            if not name or rel.is_absolute() or '..' in rel.parts or name.startswith('./') or chr(92) in name or name in ('MANIFEST.json', 'SHA256SUMS'):
-                raise ValueError('invalid manifest path: ' + name)
-            src = source
-            for part in rel.parts:
-                src = src / part
-                if src.is_symlink():
-                    raise ValueError('symlinked source: ' + name)
-            if not src.is_file():
-                raise ValueError('missing source: ' + name)
-            dest = stage / name
-            if dest.parent.is_symlink():
-                raise ValueError('symlinked destination parent: ' + name)
+    for root, dirs, files in os.walk(mirror, followlinks=False):
+        here = pathlib.Path(root)
+        rel = here.relative_to(mirror)
+        for name in dirs + files:
+            if (here / name).is_symlink():
+                raise ValueError('symlinked mirror entry: ' + str(rel / name))
+        for name in files:
+            dest = stage / rel / name
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.is_symlink():
-                raise ValueError('symlinked destination: ' + name)
-            shutil.copy2(src, dest)
-            digest = hashlib.sha256(dest.read_bytes()).hexdigest()
-            if digest != entry['sha256']:
-                raise ValueError('checksum changed during copy: ' + name)
+            shutil.copy2(here / name, dest)
             copied += 1
-        if hashlib.sha256((source / 'MANIFEST.json').read_bytes()).hexdigest() != expected_manifest:
-            raise ValueError('verified manifest changed during copy: ' + tier)
-    for tier in ('core', 'big'):
-        source = standby / tier / os.environ['HQ_PROMOTE_' + tier.upper()]
-        expected_manifest = os.environ['HQ_PROMOTE_' + tier.upper() + '_MANIFEST_SHA256']
-        if hashlib.sha256((source / 'MANIFEST.json').read_bytes()).hexdigest() != expected_manifest:
-            raise ValueError('verified manifest changed before promotion: ' + tier)
-    if not (stage / 'release/features.sqlite').is_file() or not (stage / 'config.json').is_file():
+    if mirror_tag() != tag:
+        raise ValueError('mirror changed during copy: expected ' + tag)
+    bad = []
+    for db in stage.rglob('*'):
+        if db.suffix in ('.db', '.sqlite') and db.is_file():
+            try:
+                con = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)
+                try:
+                    row = con.execute('pragma quick_check').fetchone()
+                finally:
+                    con.close()
+                if not row or row[0] != 'ok':
+                    bad.append(str(db.relative_to(stage)))
+            except Exception:
+                bad.append(str(db.relative_to(stage)))
+    if bad:
+        raise ValueError('copied database failed quick_check: ' + ','.join(bad[:5]))
+    config = stage / 'config.json'
+    if not config.is_file():
+        # The mirror carries only a redacted config; the target host's own config supplies real values.
+        host_config = home / '.elanous' / 'config.json'
+        if host_config.is_file() and not host_config.is_symlink():
+            shutil.copy2(host_config, config)
+        else:
+            config.write_text('{}' + chr(10))
+        os.chmod(config, 0o600)
+    if not (stage / 'release/features.sqlite').is_file():
         raise ValueError('core promotion files missing')
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise ValueError('promotion target is not a directory')
@@ -119,7 +197,7 @@ try:
     if backup is not None:
         shutil.rmtree(backup)
         backup = None
-    print('promotion files=' + str(copied) + ' bytes=' + str(bytes_count) + 'B')
+    print('promotion files=' + str(copied) + ' bytes=' + str(bytes_count) + 'B mirror=' + tag)
 finally:
     if stage.exists():
         shutil.rmtree(stage)
@@ -178,6 +256,7 @@ while [ "$n" -lt 15 ]; do
   done
   if [ "$code" = 200 ] && [ "$owned" = 1 ] && [ "$listeners" = "$owner" ] && kill -0 "$pid" 2>/dev/null; then
     trap - EXIT
+    printf '%s\\n' "$pid" > "$HOME/.elanous-hqstate/nexus-promote.pid"
     echo "health=$code port=31416 pid=$pid listener_pid=$owner"; exit 0
   fi
   if ! kill -0 "$pid" 2>/dev/null; then break; fi
@@ -210,7 +289,182 @@ export function defaultPromoteRunner(): PromoteRunner {
   };
 }
 
-export function promoteHq(host: string, apply = false, runner: PromoteRunner = defaultPromoteRunner()): PromoteResult {
+export interface PromotionLintFinding {
+  readonly level: 'error' | 'warning';
+  readonly code: string;
+  readonly message: string;
+}
+
+export interface PromotionLintClassification {
+  readonly blocking: readonly PromotionLintFinding[];
+  readonly warnings: readonly PromotionLintFinding[];
+  readonly opaqueFailure: boolean;
+}
+
+export interface GuardianLintWarningIncident {
+  readonly key: string;
+  readonly host: string;
+  readonly mirrorTag: string;
+  readonly warnings: readonly PromotionLintFinding[];
+  readonly text: string;
+}
+
+const moveBlockingLintCodes = new Set([
+  'declaration',
+  'dead-address-seat',
+  'seat-is-loop',
+  'unknown-loop',
+  'hand-pool-space-missing',
+  'hand-outside-pool',
+]);
+
+const moveBlockingLintPrefixes = [
+  'ledger-',
+  'tier1-',
+  'sqlite-',
+  'integrity-',
+  'lease-',
+  'address-',
+  'mail-address',
+] as const;
+
+/** HQ-PROMOTE-LINT-SCOPE: only tier-1 ledger integrity, lease, address-book, and core declaration errors block HQ move. */
+export function isMoveBlockingLintCode(code: string): boolean {
+  return moveBlockingLintCodes.has(code) || moveBlockingLintPrefixes.some((p) => code.startsWith(p));
+}
+
+export function classifyPromotionLintFindings(
+  findings: readonly PromotionLintFinding[],
+  lintExitCode: number,
+): PromotionLintClassification {
+  const blocking: PromotionLintFinding[] = [];
+  const warnings: PromotionLintFinding[] = [];
+  for (const f of findings) {
+    if (f.level === 'error' && isMoveBlockingLintCode(f.code)) blocking.push(f);
+    else warnings.push(f);
+  }
+  const opaqueFailure = lintExitCode !== 0 && findings.length === 0;
+  if (opaqueFailure) {
+    blocking.push({
+      level: 'error',
+      code: 'lint-exit-opaque',
+      message: `federation lint exited ${lintExitCode} without structured findings`,
+    });
+  }
+  return { blocking, warnings, opaqueFailure };
+}
+
+/** Record non-move promotion lint warnings as a Guardian incident (idempotent by key). */
+export function writeGuardianLintIncident(
+  incident: GuardianLintWarningIncident,
+  root = effectiveInstanceRoot(),
+): { key: string; created: boolean } {
+  const path = join(root, 'seat-requests', 'requests.jsonl');
+  return withSeatRequestLedgerLock(path, () => {
+    if (listSeatRequests(root).some((row) => row.key === incident.key)) return { key: incident.key, created: false };
+    appendSeatRequestRows(path, [{
+      key: incident.key,
+      text: incident.text,
+      host: incident.host,
+      mirrorTag: incident.mirrorTag,
+      warningCodes: incident.warnings.map((w) => w.code),
+      seat: 'GUARDIAN',
+      status: 'pending' as const,
+      queuedAt: new Date().toISOString(),
+      source: 'hq-promote-lint-scope',
+    }]);
+    return { key: incident.key, created: true };
+  });
+}
+
+export interface PromoteOptions {
+  /** Oldest acceptable mirror (seconds). Default = mirrorAgeLimits().planned · emergency callers pass .emergency. */
+  maxMirrorAgeSeconds?: number;
+  /** HQ-PROMOTE-LINT-SCOPE: sink for non-move federation lint warnings (default: Guardian incident ledger). */
+  onLintWarning?: (incident: GuardianLintWarningIncident) => void;
+}
+
+/** Runs the same runbook on this machine (emergency self-promotion on the standby: the arbiter cannot ssh home hosts). */
+export function localPromoteRunner(): PromoteRunner {
+  const remote = defaultPromoteRunner();
+  return {
+    lease: remote.lease,
+    run(_host, script) {
+      const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', timeout: 120_000 });
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? String(r.error ?? '') };
+    },
+  };
+}
+
+function evaluateMirror(
+  r: { status: number | null; stdout: string; stderr: string },
+  maxMirrorAge: number,
+  host: string,
+  onLintWarning?: (incident: GuardianLintWarningIncident) => void,
+): { ok: boolean; tag?: string; measurement: string; lintWarnings: readonly PromotionLintFinding[]; incidentKey?: string } {
+  let mirror: {
+    ok?: boolean; tag?: string; ageSeconds?: number; stale?: boolean;
+    dbs?: number; dbsOk?: number; bad?: string[];
+    lint?: number | string; lintOk?: boolean;
+    lintBlocking?: PromotionLintFinding[]; lintWarnings?: PromotionLintFinding[];
+    error?: string;
+  } = {};
+  try { mirror = JSON.parse(r.stdout) as typeof mirror; } catch { /* reported below */ }
+  const lintWarnings = Array.isArray(mirror.lintWarnings) ? mirror.lintWarnings : [];
+  const lintBlocking = Array.isArray(mirror.lintBlocking) ? mirror.lintBlocking : [];
+  const lintPassed = mirror.lintOk === true || mirror.lint === 0;
+  const ok = r.status === 0 && mirror.ok === true && typeof mirror.tag === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(mirror.tag)
+    && mirror.stale === false && typeof mirror.dbs === 'number' && mirror.dbs > 0 && mirror.dbsOk === mirror.dbs && lintPassed;
+  if (ok) {
+    let incidentKey: string | undefined;
+    if (lintWarnings.length > 0) {
+      const codes = [...new Set(lintWarnings.map((w) => w.code))].sort();
+      incidentKey = `hq:promote-lint-warning:${mirror.tag}:${codes.join(',')}`;
+      const incident: GuardianLintWarningIncident = {
+        key: incidentKey,
+        host,
+        mirrorTag: mirror.tag!,
+        warnings: lintWarnings,
+        text: `승격 점검 비차단 lint 경고 ${lintWarnings.length}건 (${codes.join(', ')}) — 본부 이사는 통과, 수호자 사건으로 정리: ${lintWarnings.map((w) => `${w.code}: ${w.message}`).join(' · ').slice(0, 400)}`,
+      };
+      try {
+        if (onLintWarning) onLintWarning(incident);
+        else writeGuardianLintIncident(incident);
+      } catch { /* fail-soft: warning incident cannot block a passing move check */ }
+      try { debug.log('hq.promote', 'lint-warning-incident', { host, mirrorTag: mirror.tag, key: incidentKey, count: lintWarnings.length, codes }); } catch { /* fail-soft */ }
+    }
+    const lintLabel = lintWarnings.length > 0 ? `lint=0(warn=${lintWarnings.length})` : 'lint=0';
+    return {
+      ok,
+      tag: mirror.tag,
+      measurement: `mirror tag=${mirror.tag} age=${mirror.ageSeconds}s≤${maxMirrorAge}s dbs=${mirror.dbsOk}/${mirror.dbs} ${lintLabel}`,
+      lintWarnings,
+      ...(incidentKey ? { incidentKey } : {}),
+    };
+  }
+  if (mirror.stale === true) return { ok, measurement: `mirror too old: age=${mirror.ageSeconds}s > ${maxMirrorAge}s — refused · request a final sync on HQ (\`${FINAL_SYNC_COMMAND}\`) and retry`, lintWarnings };
+  const blockingDetail = lintBlocking.length > 0 ? ` blocking=${lintBlocking.map((b) => b.code).join(',')}` : '';
+  const raw = ((r.status === 0 ? r.stdout : r.stderr).trim() || `exit=${r.status}`).slice(0, 200);
+  return { ok, measurement: `mirror check failed · ${mirror.error ?? `dbs=${mirror.dbsOk ?? '?'}/${mirror.dbs ?? '?'} bad=${(mirror.bad ?? []).join(',') || 'none'} lint=${mirror.lint ?? '?'}${blockingDetail}`} · ${raw}`, lintWarnings };
+}
+
+/** Read-only mirror freshness on the target (planned transfer runs it before the home HQ gives up its lease). */
+export function checkPromotionMirror(
+  host: string,
+  runner: PromoteRunner = defaultPromoteRunner(),
+  maxMirrorAge = mirrorAgeLimits().planned,
+  options: Pick<PromoteOptions, 'onLintWarning'> = {},
+): { ok: boolean; tag?: string; measurement: string; lintWarnings: readonly PromotionLintFinding[]; incidentKey?: string } {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(host) || host.includes('..')) throw new Error('hq promote: invalid host');
+  const [, script] = stages[0]!;
+  let r: ReturnType<PromoteRunner['run']>;
+  try { r = runner.run(host, `HQ_PROMOTE_MAX_AGE_SECONDS=${maxMirrorAge} ${script}`); } catch (error) { r = { status: null, stdout: '', stderr: String(error) }; }
+  return evaluateMirror(r, maxMirrorAge, host, options.onLintWarning);
+}
+
+export function promoteHq(host: string, apply = false, runner: PromoteRunner = defaultPromoteRunner(), options: PromoteOptions = {}): PromoteResult {
+  const maxMirrorAge = options.maxMirrorAgeSeconds ?? mirrorAgeLimits().planned;
+  if (!Number.isSafeInteger(maxMirrorAge) || maxMirrorAge <= 0) throw new Error('hq promote: invalid mirror age limit');
   if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(host) || host.includes('..')) throw new Error('hq promote: invalid host');
   const lines: PromoteLine[] = [];
   const acceptedHostNames = hostNamesFor(host);
@@ -241,13 +495,13 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
     return { ok: false, apply, host, lines };
   }
   if (apply && !preflightOk) return { ok: false, apply, host, lines };
-  let pinned: { core: string; big: string; coreManifestSha256: string; bigManifestSha256: string } | null = null;
+  let pinned: { tag: string } | null = null;
   let locked = false;
   try {
   for (let i = 0; i < stages.length; i++) {
     const [name, script] = stages[i];
-    const command = i === 1 && pinned
-      ? `HQ_PROMOTE_CORE=${pinned.core} HQ_PROMOTE_BIG=${pinned.big} HQ_PROMOTE_CORE_MANIFEST_SHA256=${pinned.coreManifestSha256} HQ_PROMOTE_BIG_MANIFEST_SHA256=${pinned.bigManifestSha256} ${script}`
+    const command = i === 0 ? `HQ_PROMOTE_MAX_AGE_SECONDS=${maxMirrorAge} ${script}`
+      : i === 1 && pinned ? `HQ_PROMOTE_MIRROR_TAG=${pinned.tag} ${script}`
       : i === 2 ? `HQ_PROMOTE_HOST=${targetHostName} ${script}` : script;
     if (apply && i > 0) {
       try {
@@ -284,22 +538,15 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
     try { r = runner.run(host, command); } catch (error) { r = { status: null, stdout: '', stderr: String(error) }; }
     let measurement = (r.status === 0 ? r.stdout : r.stderr).trim() || `exit=${r.status}`;
     let ok = r.status === 0;
-    if (i === 1 && ok) ok = /promotion files=\d+ bytes=\d+B/.test(r.stdout);
+    if (i === 1 && ok) ok = /promotion files=\d+ bytes=\d+B/.test(r.stdout) && r.stdout.trim().endsWith(` mirror=${pinned?.tag ?? ''}`);
     if (i === 2 && ok) ok = r.stdout.trim() === `hq.hostName=${targetHostName}`;
     if (i === 3 && ok) ok = /health=200 port=31416 pid=\d+ listener_pid=\d+\b/.test(r.stdout);
     if (i === 4 && ok) ok = /"mode"\s*:\s*"rescue"/.test(r.stdout);
-    if (i === 0 && ok) {
-      try {
-        const verification = JSON.parse(r.stdout) as { ok?: boolean; tiers?: Array<{ tier: string; generation: string | null; manifestSha256: string | null; checked: number; entries: number | null }> };
-        ok = verification.ok === true && verification.tiers?.length === 2
-          && verification.tiers.map(t => t.tier).join(',') === 'core,big'
-          && verification.tiers.every(t => t.generation && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(t.generation)
-            && typeof t.manifestSha256 === 'string' && /^[a-f0-9]{64}$/.test(t.manifestSha256)
-            && t.entries !== null && t.entries > 0 && t.checked === t.entries) === true;
-        if (ok) pinned = { core: verification.tiers![0].generation!, big: verification.tiers![1].generation!,
-          coreManifestSha256: verification.tiers![0].manifestSha256!, bigManifestSha256: verification.tiers![1].manifestSha256! };
-      } catch { ok = false; }
-      if (!ok) measurement = `checksum verification failed · ${measurement}`;
+    if (i === 0) {
+      const mirror = evaluateMirror(r, maxMirrorAge, host, options.onLintWarning);
+      ok = mirror.ok;
+      measurement = mirror.measurement;
+      if (mirror.ok) pinned = { tag: mirror.tag! };
     }
     result(`${'②③④⑤⑥'[i]} ${name}`, command, ok ? 'done' : 'failed', measurement);
     if (!ok) return { ok: false, apply, host, lines };
@@ -342,4 +589,476 @@ export function proposeHqPromotion(
 export function formatPromote(result: PromoteResult): string {
   return [`hq promote --to ${result.host} ${result.apply ? '--apply' : '(dry-run)'}`,
     ...result.lines.map(line => `${line.step}: ${line.status} · ${line.measurement}${line.status === 'ready' ? ` · ${line.command}` : ''}`)].join('\n');
+}
+
+// ── HQ-DRILL-SELF-TUNE (0.4.3 P2 · Bloom 5 · HQ-STANDBY-SWITCH §1, §4) ───────
+
+export interface HqDrillRow {
+  readonly at: string;
+  readonly host: string;
+  readonly direction: 'promote' | 'handback' | 'roundtrip';
+  readonly rtoSeconds: number;
+  readonly leaseTtlSeconds: number;
+  readonly heartbeatIntervalSeconds: number;
+  readonly outcome: 'pass' | 'fail';
+  readonly notes?: string;
+}
+
+export interface HqLeaseTuningParams {
+  readonly leaseTtlSeconds: number;
+  readonly heartbeatIntervalSeconds: number;
+}
+
+export interface HqDrillRtoTrend {
+  readonly count: number;
+  readonly rtoSeriesSeconds: readonly number[];
+  readonly latestRtoSeconds: number | null;
+  readonly averageRtoSeconds: number | null;
+  readonly targetRtoSeconds: number;
+  readonly exceededCount: number;
+  readonly direction: 'improving' | 'worsening' | 'stable' | 'insufficient';
+  readonly summaryLine: string;
+}
+
+export interface HqTuneLedgerEntry {
+  readonly id: string;
+  readonly at: string;
+  readonly action: 'apply' | 'revert';
+  readonly reason: string;
+  readonly before: HqLeaseTuningParams;
+  readonly after: HqLeaseTuningParams;
+  readonly targetRtoSeconds: number;
+  readonly observedRtoSeconds: number;
+  readonly revertedId?: string;
+}
+
+const DRILL_TSV_HEADER = 'at\thost\tdirection\trto_sec\tlease_ttl_sec\theartbeat_sec\toutcome\tnotes\n';
+
+const sanitizeTsv = (s: string): string => s.replace(/[\t\r\n]+/g, ' ').trim();
+
+/** Append one weekly HQ move drill observation to DRILL.tsv (creates header on first write). */
+export function appendDrillLedgerRow(drillTsvPath: string, row: HqDrillRow): void {
+  mkdirSync(dirname(drillTsvPath), { recursive: true, mode: 0o700 });
+  if (!existsSync(drillTsvPath)) {
+    appendFileSync(drillTsvPath, DRILL_TSV_HEADER, { mode: 0o600 });
+  }
+  const line = [
+    sanitizeTsv(row.at),
+    sanitizeTsv(row.host),
+    row.direction,
+    String(Math.round(row.rtoSeconds)),
+    String(Math.round(row.leaseTtlSeconds)),
+    String(Math.round(row.heartbeatIntervalSeconds)),
+    row.outcome,
+    sanitizeTsv(row.notes ?? ''),
+  ].join('\t');
+  appendFileSync(drillTsvPath, `${line}\n`, { mode: 0o600 });
+}
+
+/** Read recorded drill observations from DRILL.tsv. */
+export function readDrillLedger(drillTsvPath: string): HqDrillRow[] {
+  if (!existsSync(drillTsvPath)) return [];
+  const rows: HqDrillRow[] = [];
+  for (const rawLine of readFileSync(drillTsvPath, 'utf8').split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('at\t')) continue;
+    const cols = line.split('\t');
+    if (cols.length < 7) continue;
+    const rtoSeconds = Number(cols[3]);
+    const leaseTtlSeconds = Number(cols[4]);
+    const heartbeatIntervalSeconds = Number(cols[5]);
+    if (!Number.isFinite(rtoSeconds) || !Number.isFinite(leaseTtlSeconds) || !Number.isFinite(heartbeatIntervalSeconds)) continue;
+    const dir = cols[2] === 'promote' || cols[2] === 'handback' || cols[2] === 'roundtrip' ? cols[2] : 'roundtrip';
+    const outcome = cols[6] === 'fail' ? 'fail' : 'pass';
+    rows.push({
+      at: cols[0]!,
+      host: cols[1]!,
+      direction: dir,
+      rtoSeconds,
+      leaseTtlSeconds,
+      heartbeatIntervalSeconds,
+      outcome,
+      ...(cols[7] ? { notes: cols[7] } : {}),
+    });
+  }
+  return rows;
+}
+
+/** Default RTO goal from HQ-STANDBY-SWITCH.md §1 (15 min = 900 s). */
+export function defaultHqRtoTargetSeconds(): number {
+  return 900; // 출처: 내부 문서 `HQ-STANDBY-SWITCH` §1 (승격 RTO ≤ 15분)
+}
+
+/** Target tuned lease TTL (5 min = 300 s) & heartbeat (2 min = 120 s) from HQ-STANDBY-SWITCH.md §4. */
+export function fastHqLeaseTuningParams(): HqLeaseTuningParams {
+  return {
+    leaseTtlSeconds: 300, // 출처: 내부 문서 `HQ-STANDBY-SWITCH` §4 (TTL 25분→5분)
+    heartbeatIntervalSeconds: 120, // 출처: 내부 문서 `HQ-STANDBY-SWITCH` §4 (갱신 10분→2분)
+  };
+}
+
+/** Summarize the RTO trend across the most recent drills (default window = 3). */
+export function summarizeDrillRtoTrend(
+  rows: readonly HqDrillRow[],
+  opts: { readonly windowSize?: number; readonly targetRtoSeconds?: number } = {},
+): HqDrillRtoTrend {
+  const targetRtoSeconds = opts.targetRtoSeconds ?? defaultHqRtoTargetSeconds();
+  const windowSize = opts.windowSize ?? 3; // 출처: HQ-DRILL-SELF-TUNE (연습 3회 RTO 추세 줄)
+  const slice = rows.slice(-windowSize);
+  const rtoSeriesSeconds = slice.map((r) => r.rtoSeconds);
+  const count = slice.length;
+  const latestRtoSeconds = count > 0 ? rtoSeriesSeconds[count - 1]! : null;
+  const averageRtoSeconds = count > 0 ? Math.round(rtoSeriesSeconds.reduce((a, b) => a + b, 0) / count) : null;
+  const exceededCount = rtoSeriesSeconds.filter((s) => s > targetRtoSeconds).length;
+  let direction: HqDrillRtoTrend['direction'] = 'insufficient';
+  if (count >= 2) {
+    const first = rtoSeriesSeconds[0]!;
+    const last = rtoSeriesSeconds[count - 1]!;
+    direction = last < first ? 'improving' : last > first ? 'worsening' : 'stable';
+  }
+  const arrow = rtoSeriesSeconds.map((s) => `${s}s`).join('→') || '없음';
+  const summaryLine = `연습 ${count}회 RTO 추세: ${arrow} (목표 ≤${targetRtoSeconds}s · 초과 ${exceededCount}/${count} · ${direction})`;
+  return {
+    count,
+    rtoSeriesSeconds,
+    latestRtoSeconds,
+    averageRtoSeconds,
+    targetRtoSeconds,
+    exceededCount,
+    direction,
+    summaryLine,
+  };
+}
+
+export function readTuneLedger(tuneLedgerPath: string): HqTuneLedgerEntry[] {
+  if (!existsSync(tuneLedgerPath)) return [];
+  const entries: HqTuneLedgerEntry[] = [];
+  for (const line of readFileSync(tuneLedgerPath, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try { entries.push(JSON.parse(line) as HqTuneLedgerEntry); } catch { /* ignore corrupted tail */ }
+  }
+  return entries;
+}
+
+/**
+ * Evaluate DRILL.tsv RTO trend and apply a reversible TTL/heartbeat adjustment when RTO exceeds target.
+ * Records every change into `tuneLedgerPath` so `revertDrillSelfTune` can roll it back cleanly.
+ */
+export function applyDrillSelfTune(input: {
+  readonly drillTsvPath: string;
+  readonly tuneLedgerPath: string;
+  readonly current: HqLeaseTuningParams;
+  readonly targetRtoSeconds?: number;
+  readonly proposed?: HqLeaseTuningParams;
+  readonly now?: () => Date;
+  readonly applyParams?: (next: HqLeaseTuningParams) => void;
+}): { readonly applied: boolean; readonly trend: HqDrillRtoTrend; readonly next: HqLeaseTuningParams; readonly entry?: HqTuneLedgerEntry; readonly reason: string } {
+  const rows = readDrillLedger(input.drillTsvPath);
+  const targetRtoSeconds = input.targetRtoSeconds ?? defaultHqRtoTargetSeconds();
+  const trend = summarizeDrillRtoTrend(rows, { targetRtoSeconds });
+  if (trend.latestRtoSeconds === null) {
+    return { applied: false, trend, next: input.current, reason: 'no drill records yet' };
+  }
+  if (trend.latestRtoSeconds <= targetRtoSeconds) {
+    return { applied: false, trend, next: input.current, reason: `latest RTO ${trend.latestRtoSeconds}s within target <=${targetRtoSeconds}s` };
+  }
+  const proposed = input.proposed ?? fastHqLeaseTuningParams();
+  if (
+    input.current.leaseTtlSeconds <= proposed.leaseTtlSeconds
+    && input.current.heartbeatIntervalSeconds <= proposed.heartbeatIntervalSeconds
+  ) {
+    return { applied: false, trend, next: input.current, reason: 'already tuned to target TTL and heartbeat bounds' };
+  }
+  const after: HqLeaseTuningParams = {
+    leaseTtlSeconds: Math.min(input.current.leaseTtlSeconds, proposed.leaseTtlSeconds),
+    heartbeatIntervalSeconds: Math.min(input.current.heartbeatIntervalSeconds, proposed.heartbeatIntervalSeconds),
+  };
+  input.applyParams?.(after);
+  const entry: HqTuneLedgerEntry = {
+    id: `tune-${randomUUID().slice(0, 8)}`,
+    at: (input.now ?? (() => new Date()))().toISOString(),
+    action: 'apply',
+    reason: `drill RTO ${trend.latestRtoSeconds}s > target ${targetRtoSeconds}s (${trend.summaryLine})`,
+    before: { ...input.current },
+    after,
+    targetRtoSeconds,
+    observedRtoSeconds: trend.latestRtoSeconds,
+  };
+  mkdirSync(dirname(input.tuneLedgerPath), { recursive: true, mode: 0o700 });
+  appendFileSync(input.tuneLedgerPath, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  return { applied: true, trend, next: after, entry, reason: entry.reason };
+}
+
+/** Revert a previously applied TTL/heartbeat adjustment using the reversible tune ledger. */
+export function revertDrillSelfTune(input: {
+  readonly tuneLedgerPath: string;
+  readonly entryId?: string;
+  readonly reason?: string;
+  readonly now?: () => Date;
+  readonly applyParams?: (restored: HqLeaseTuningParams) => void;
+}): { readonly reverted: boolean; readonly restored?: HqLeaseTuningParams; readonly entry?: HqTuneLedgerEntry; readonly reason: string } {
+  const entries = readTuneLedger(input.tuneLedgerPath);
+  const revertedIds = new Set(entries.filter((e) => e.action === 'revert' && e.revertedId).map((e) => e.revertedId!));
+  const target = input.entryId
+    ? entries.find((e) => e.id === input.entryId && e.action === 'apply')
+    : [...entries].reverse().find((e) => e.action === 'apply' && !revertedIds.has(e.id));
+  if (!target) return { reverted: false, reason: 'no un-reverted tune adjustment found' };
+  if (revertedIds.has(target.id)) return { reverted: false, reason: `adjustment ${target.id} already reverted` };
+
+  input.applyParams?.(target.before);
+  const revertEntry: HqTuneLedgerEntry = {
+    id: `revert-${randomUUID().slice(0, 8)}`,
+    at: (input.now ?? (() => new Date()))().toISOString(),
+    action: 'revert',
+    reason: input.reason ?? `revert ${target.id}`,
+    before: { ...target.after },
+    after: { ...target.before },
+    targetRtoSeconds: target.targetRtoSeconds,
+    observedRtoSeconds: target.observedRtoSeconds,
+    revertedId: target.id,
+  };
+  appendFileSync(input.tuneLedgerPath, `${JSON.stringify(revertEntry)}\n`, { mode: 0o600 });
+  return { reverted: true, restored: target.before, entry: revertEntry, reason: revertEntry.reason };
+}
+
+// ── HQ-MOVE-AS-GRAPH (0.4.3 P0 · HQ-STANDBY-SWITCH §3) ───────────────────────
+
+export type HqMoveDirection = 'promote' | 'handback';
+
+export interface HqMoveStepOutcome {
+  readonly ok: boolean;
+  readonly measurement: string;
+}
+
+export interface HqMoveContext {
+  readonly to: string;
+  readonly direction: HqMoveDirection;
+  readonly dryRun: boolean;
+  readonly runId: string;
+  readonly failedNode?: string;
+  readonly failedReason?: string;
+}
+
+export interface HqMovePorts {
+  preflight(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
+  finalSync(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
+  leaseSwitch(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
+  promoteServices(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
+  verify(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
+  rollback(ctx: HqMoveContext): HqMoveStepOutcome | Promise<HqMoveStepOutcome>;
+}
+
+export interface HqMoveNodeReceipt {
+  readonly nodeId: string;
+  readonly phase: string;
+  readonly status: 'done' | 'dry-run' | 'failed' | 'rolled-back';
+  readonly measurement: string;
+  readonly at: string;
+}
+
+export interface RunHqMoveGraphOptions {
+  readonly to: string;
+  readonly direction?: HqMoveDirection;
+  readonly dryRun?: boolean;
+  readonly apply?: boolean;
+  readonly resumeRunId?: string;
+  readonly runsRoot?: string;
+  readonly ledgerPath?: string;
+  readonly graphPath?: string;
+  readonly ports?: Partial<HqMovePorts>;
+  readonly now?: () => Date;
+}
+
+export interface HqMoveResult {
+  readonly ok: boolean;
+  readonly direction: HqMoveDirection;
+  readonly to: string;
+  readonly dryRun: boolean;
+  readonly runId: string;
+  readonly graphRunId: string;
+  readonly graphStatus: string;
+  readonly path: readonly string[];
+  readonly rolledBack: boolean;
+  readonly ledgerPath: string;
+  readonly receipts: readonly HqMoveNodeReceipt[];
+}
+
+export function resolveHqMoveGraphPath(): string {
+  return resolve(import.meta.dir, '../../graphs/hq/move.yaml');
+}
+
+export function defaultHqMovePorts(runner: PromoteRunner = defaultPromoteRunner()): HqMovePorts {
+  return {
+    preflight(ctx) {
+      const lease = runner.lease();
+      const mirror = ctx.direction === 'promote'
+        ? checkPromotionMirror(ctx.to, runner)
+        : { ok: true, measurement: `handback preflight to=${ctx.to}` };
+      if (!mirror.ok) return { ok: false, measurement: mirror.measurement };
+      return {
+        ok: true,
+        measurement: `holder=${lease.holder ?? 'none'} gen=${lease.generation ?? 'none'} expired=${lease.expired} · ${mirror.measurement}`,
+      };
+    },
+    finalSync(ctx) {
+      if (ctx.dryRun) {
+        return {
+          ok: true,
+          measurement: ctx.direction === 'promote'
+            ? `dry-run: would run final tier-1 sync to ${ctx.to} and verify last mail id`
+            : `dry-run: would stop standby writers and pull tier-1 .backup snapshot back to ${ctx.to}`,
+        };
+      }
+      const mirror = checkPromotionMirror(ctx.to, runner);
+      return { ok: mirror.ok, measurement: mirror.measurement };
+    },
+    leaseSwitch(ctx) {
+      if (ctx.dryRun) {
+        return { ok: true, measurement: `dry-run: would bootout old holder launchd services and CAS lease to ${ctx.to}` };
+      }
+      const lease = runner.lease();
+      const targetNames = hostNamesFor(ctx.to);
+      const ok = Boolean(lease.holder && targetNames.includes(lease.holder) && !lease.expired);
+      return {
+        ok,
+        measurement: ok
+          ? `lease held by ${lease.holder} gen=${lease.generation}`
+          : `lease not on ${ctx.to} (holder=${lease.holder ?? 'none'} gen=${lease.generation ?? 'none'})`,
+      };
+    },
+    promoteServices(ctx) {
+      if (ctx.dryRun) {
+        return { ok: true, measurement: `dry-run: would deploy mirror, bootstrap services, federation up, and reconnect remote hands on ${ctx.to}` };
+      }
+      const res = promoteHq(ctx.to, true, runner);
+      const summary = res.lines.map((l) => `${l.step}:${l.status}`).join(', ');
+      return { ok: res.ok, measurement: summary || (res.ok ? 'promoted' : 'promote failed') };
+    },
+    verify(ctx) {
+      if (ctx.dryRun) {
+        return { ok: true, measurement: `dry-run: would verify mail round-trip, cell count parity, loop tick, and fence on ${ctx.to}` };
+      }
+      const lease = runner.lease();
+      const targetNames = hostNamesFor(ctx.to);
+      const ok = Boolean(lease.holder && targetNames.includes(lease.holder) && !lease.expired);
+      return { ok, measurement: ok ? `verified holder=${lease.holder} gen=${lease.generation}` : `verify failed: holder=${lease.holder ?? 'none'}` };
+    },
+    rollback(ctx) {
+      return {
+        ok: true,
+        measurement: ctx.dryRun
+          ? `dry-run: rollback not needed (${ctx.failedNode ?? 'none'})`
+          : `rollback recorded after ${ctx.failedNode ?? 'unknown'}: ${ctx.failedReason ?? 'step failed'}`,
+      };
+    },
+  };
+}
+
+/**
+ * Execute HQ move (A0–A3 promote or R handback) through `runGraph` (`graphs/hq/move.yaml`).
+ * Defaults to `--dry-run` unless `apply: true` (with `dryRun !== true`) is explicitly passed.
+ */
+export async function runHqMoveGraph(options: RunHqMoveGraphOptions): Promise<HqMoveResult> {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(options.to) || options.to.includes('..')) {
+    throw new Error('hq move: invalid target host');
+  }
+  const direction: HqMoveDirection = options.direction ?? 'promote';
+  const dryRun = options.dryRun !== undefined ? options.dryRun : !options.apply;
+  const runId = options.resumeRunId ?? randomUUID();
+  const runsRoot = options.runsRoot ?? join(effectiveInstanceRoot(), 'hq-move-runs');
+  const ledgerPath = options.ledgerPath ?? join(runsRoot, 'hq-move-ledger.jsonl');
+  const graphPath = options.graphPath ?? resolveHqMoveGraphPath();
+  const now = options.now ?? (() => new Date());
+  const basePorts = defaultHqMovePorts();
+  const ports: HqMovePorts = {
+    preflight: options.ports?.preflight ?? basePorts.preflight,
+    finalSync: options.ports?.finalSync ?? basePorts.finalSync,
+    leaseSwitch: options.ports?.leaseSwitch ?? basePorts.leaseSwitch,
+    promoteServices: options.ports?.promoteServices ?? basePorts.promoteServices,
+    verify: options.ports?.verify ?? basePorts.verify,
+    rollback: options.ports?.rollback ?? basePorts.rollback,
+  };
+
+  const receipts: HqMoveNodeReceipt[] = [];
+  let failedNode: string | undefined;
+  let failedReason: string | undefined;
+  let rolledBack = false;
+
+  const appendReceipt = (receipt: HqMoveNodeReceipt) => {
+    receipts.push(receipt);
+    mkdirSync(dirname(ledgerPath), { recursive: true, mode: 0o700 });
+    appendFileSync(
+      ledgerPath,
+      `${JSON.stringify({ runId, direction, to: options.to, dryRun, ...receipt })}\n`,
+      { mode: 0o600 },
+    );
+  };
+
+  const wrap = (nodeId: string, phase: string, fn: (ctx: HqMoveContext) => HqMoveStepOutcome | Promise<HqMoveStepOutcome>, isRollback = false): InProcessHandler => async () => {
+    const ctx: HqMoveContext = {
+      to: options.to,
+      direction,
+      dryRun,
+      runId,
+      ...(failedNode ? { failedNode } : {}),
+      ...(failedReason ? { failedReason } : {}),
+    };
+    let stepOutcome: HqMoveStepOutcome;
+    try {
+      stepOutcome = await fn(ctx);
+    } catch (error) {
+      stepOutcome = { ok: false, measurement: error instanceof Error ? error.message : String(error) };
+    }
+    if (!stepOutcome.ok && !isRollback) {
+      failedNode = nodeId;
+      failedReason = stepOutcome.measurement;
+    }
+    if (isRollback && stepOutcome.ok) rolledBack = true;
+    const status: HqMoveNodeReceipt['status'] = isRollback
+      ? (stepOutcome.ok ? 'rolled-back' : 'failed')
+      : !stepOutcome.ok ? 'failed'
+      : dryRun ? 'dry-run' : 'done';
+    appendReceipt({ nodeId, phase, status, measurement: stepOutcome.measurement, at: now().toISOString() });
+    return { ok: true, outcome: stepOutcome.ok ? 'ok' : 'fail', result: { nodeId, phase, status, measurement: stepOutcome.measurement } };
+  };
+
+  const inProcessHandlers: Record<string, InProcessHandler> = {
+    'hq-move-a0-preflight': wrap('a0-preflight', 'A0 preflight', ports.preflight),
+    'hq-move-a1-final-sync': wrap('a1-final-sync', direction === 'promote' ? 'A1 final sync' : 'R1-3 return sync', ports.finalSync),
+    'hq-move-a3-lease-switch': wrap('a3-lease-switch', direction === 'promote' ? 'A3 lease switch' : 'R4 lease handback', ports.leaseSwitch),
+    'hq-move-a3-promote-services': wrap('a3-promote-services', direction === 'promote' ? 'A3 promote services' : 'R5 restore services', ports.promoteServices),
+    'hq-move-a3-verify': wrap('a3-verify', direction === 'promote' ? 'A3 verify' : 'R6 verify', ports.verify),
+    'hq-move-rollback': wrap('rollback', 'automatic rollback', ports.rollback, true),
+  };
+
+  const graphRun = await runGraph(graphPath, {
+    ...(options.resumeRunId ? { resumeRunId: options.resumeRunId } : {}),
+    deps: {
+      root: runsRoot,
+      inProcessHandlers,
+    },
+    quiet: true,
+  });
+
+  return {
+    ok: graphRun.status === 'done',
+    direction,
+    to: options.to,
+    dryRun,
+    runId,
+    graphRunId: graphRun.runId,
+    graphStatus: graphRun.status,
+    path: graphRun.path,
+    rolledBack,
+    ledgerPath,
+    receipts,
+  };
+}
+
+export function formatHqMoveResult(result: HqMoveResult): string {
+  return [
+    `hq move --to ${result.to} (${result.direction} · ${result.dryRun ? 'dry-run' : 'apply'}) → ${result.ok ? 'ok' : 'failed'}${result.rolledBack ? ' [rolled-back]' : ''} · run=${result.graphRunId}`,
+    ...result.receipts.map((r) => `  [${r.nodeId}] (${r.phase}) ${r.status} · ${r.measurement}`),
+    `ledger=${result.ledgerPath}`,
+  ].join('\n');
 }

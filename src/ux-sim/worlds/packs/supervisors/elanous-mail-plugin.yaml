@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELANOUS-MAIL-PLUGIN, module: src/ux-sim/sim-world/supervisors/elanous-mail-plugin.ts }

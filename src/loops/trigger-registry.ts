@@ -32,6 +32,8 @@ import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-le
 import { detectorOwner } from '../kit/supervisor-index/owners.js';
 import { evaluatePredicate, parsePredicate, parseWhen, type ConditionProbes, type Predicate } from './trigger-conditions.js';
 import type { OutcomeProbe } from './outcome-alarms.js';
+import { claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
+  type LaunchedProcess, type LaunchRow, type RunTimeoutPolicy } from './trigger-launch.js';
 
 export type TriggerStage = 'shadow' | 'live' | 'retired';
 export type FireStatus = 'running' | 'dispatched' | 'retry-wait' | 'done' | 'exception' | 'stale-skipped';
@@ -88,11 +90,27 @@ export interface TriggerDecl {
   staleAfterMin: number;
   /**
    * Triggers this graph took over (LOOP-AUDIT-APPLY 11-26): registering this declaration retires each listed graph id
-   * (stage `retired` — never ticked, not shown under «↻ loops (N)»). Its yaml is deleted in the same change, so
+   * (stage `retired` — never ticked, not shown under «⏱ triggers (M)»). Its yaml is deleted in the same change, so
    * `register` without files cannot bring it back; the legacy path (marker / schedule) stays as it is.
    */
   absorbs?: string[];
+  /**
+   * HOST-SCHEDULE-INTERNAL: whose job this is. Absent = `hq` (the default — runs only on the host that holds the HQ lease,
+   * decided once per tick through `TriggerTickDeps.hqGate`). `host` = local upkeep every host does for itself (tmp gc ·
+   * worktree hygiene · lease heartbeat) — runs on every host whatever the lease says. Only `host` is written into the
+   * declaration so every existing declaration keeps its sha.
+   */
+  scope?: 'host';
+  /**
+   * OPS-SCRIPTS-TO-GRAPHS: the graph's `ops:` header (src/kit/ops-work) — the ops work ledger row: owner (a liaison-map actor) ·
+   * purpose · the old scripts it replaces · expiry · the optional ARG supervisor. Written only when the graph has the header, so
+   * every existing declaration keeps its sha. `eln loop trigger list --owner <A>` filters on it.
+   */
+  ops?: { owner: string; purpose: string; replaces: string[]; expires?: string; supervisor?: string };
 }
+
+/** HQ lease answer for one tick: may this host run the HQ share (`scope: hq`) of the registry? */
+export interface HqTickGate { run: boolean; reason: string; holder?: string; generation?: number }
 
 export interface TriggerRow extends TriggerDecl {
   stage: TriggerStage;
@@ -121,6 +139,24 @@ export interface FireRow {
 
 export interface TickRunResult { status: string; runId: string; error?: string }
 
+/**
+ * TRIGGER-TICK-NONBLOCKING: with a launcher the tick starts each run as a detached process and returns; the next tick collects
+ * the run's outcome from the launch ledger (src/loops/trigger-launch.ts). Without one (unit sims) `runGraph` is awaited as before.
+ */
+export interface TriggerLauncher {
+  /** The package root pinned for this tick (realpath of the install · null = unresolvable now → every launch defers). */
+  root: string | null;
+  timeouts: RunTimeoutPolicy;
+  /** Start the detached runner of one claimed launch row; never waits for the run. */
+  start(launch: LaunchRow): Promise<LaunchedProcess>;
+  /** Is the recorded runner still that process (pid ⊕ start time)? */
+  alive(pid: number, pidStartedAt: string): boolean;
+  /** Stop exactly that runner (its process group); returns what was done. */
+  stop(pid: number, pidStartedAt: string): string;
+  /** Fallback when the runner is gone without reporting: the graph run ledger's final status (null = none). */
+  ledgerStatus?(graphId: string, runId: string): string | null;
+}
+
 export interface TriggerTickDeps {
   now: () => Date;
   /** Run one graph for a window; the engine never spawns on its own so sims inject a virtual runner. */
@@ -139,12 +175,21 @@ export interface TriggerTickDeps {
   outcomes?: Readonly<Record<string, OutcomeProbe>>;
   /** Who else hears an outcome alarm besides the graph owner (default OP). */
   outcomeCc?: string;
+  /**
+   * HOST-SCHEDULE-INTERNAL: the HQ fence, asked ONCE per tick (only when an hq-scoped trigger is due for a look). `run: false`
+   * → every hq-scoped trigger is left untouched this tick (no fire · no goal check · no retry · no outcome probe) and one
+   * `hq-fenced` event says why; host-scoped triggers run as usual. Absent = single-host install: everything runs. A gate
+   * that throws fails closed for the hq share (same as `hq fence` refusing a crontab line).
+   */
+  hqGate?: () => HqTickGate | Promise<HqTickGate>;
   /** Seam for sims: read one run's liveness. Default = the graph run ledger under `vars.stateRoot` ⊕ PID start-time check. */
   runLiveness?: (graphId: string, runId: string) => Promise<RunLiveness>;
+  /** TRIGGER-TICK-NONBLOCKING: detached launches (the CLI tick's default). Absent = `runGraph` is awaited in the tick. */
+  launcher?: TriggerLauncher;
 }
 
 /** One graph run as the single-flight guard sees it: alive only with a `running` ledger row AND its runner PID verified alive. */
-export interface RunLiveness { alive: boolean; startedAt: string | null; why: string }
+export interface RunLiveness { alive: boolean; startedAt: string | null; why: string; /** Hold cap override (a launched run is held until its own timeout stops it). */ capMs?: number }
 
 export interface TriggerRunInput {
   graphId: string;
@@ -162,7 +207,8 @@ export interface TickEvent {
   window?: string;
   event: 'fired' | 'deduped' | 'stale-skipped' | 'done' | 'retry-scheduled' | 'exception' | 'cutover' | 'cutover-failed' | 'goal-pending'
     | 'expired' | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm' | 'unknown-alarm'
-    | 'skipped-in-flight' | 'stale-in-flight';
+    | 'skipped-in-flight' | 'stale-in-flight' | 'hq-fenced'
+    | 'launched' | 'deferred' | 'run-timeout' | 'run-lost';
   detail?: string;
 }
 
@@ -247,6 +293,7 @@ export function openTriggerRegistry(stateRoot: string): Database {
     alarm_card TEXT,
     alarm_at TEXT
   )`);
+  ensureLaunchTable(db); // TRIGGER-TICK-NONBLOCKING: the launch ledger lives beside the fires
   return db;
 }
 
@@ -353,6 +400,7 @@ export function readTriggerDecl(file: string, root: string): TriggerDecl {
       throw new Error(`trigger ${doc.graph_id}: loop.absorbs must be a list of other graph ids`);
     absorbs = [...new Set(loop.absorbs as string[])].sort();
   }
+  if (loop.scope !== undefined && loop.scope !== 'hq' && loop.scope !== 'host') throw new Error(`trigger ${doc.graph_id}: loop.scope must be hq | host`);
   const own = detectorOwner(doc);
   const defaults = triggerDeclDefaults();
   const backoff = Array.isArray(failure.backoff_sec) && failure.backoff_sec.every(v => typeof v === 'number' && v >= 0)
@@ -368,7 +416,38 @@ export function readTriggerDecl(file: string, root: string): TriggerDecl {
     cutoverAfter: Math.max(0, Math.floor(num(loop.cutover_after, defaults.cutoverAfter))),
     staleAfterMin: num(trigger.stale_after_min, defaults.staleAfterMin),
     ...(absorbs?.length ? { absorbs } : {}),
+    ...(loop.scope === 'host' ? { scope: 'host' as const } : {}),
+    ...opsOf(doc),
   };
+}
+
+/** The `ops:` header as the declaration carries it (absent header = nothing, sha unchanged). */
+function opsOf(doc: Record<string, unknown>): Pick<TriggerDecl, 'ops'> {
+  const { readOpsHeader } = require('../kit/ops-work/index.js') as typeof import('../kit/ops-work/index.js');
+  const { header, problems } = readOpsHeader(doc);
+  if (!header) return {};
+  if (problems.length) throw new Error(`trigger ${String(doc.graph_id)}: ops header — ${problems.join(' · ')}`);
+  return { ops: { owner: header.owner, purpose: header.purpose, replaces: [...header.replaces],
+    ...(header.expires ? { expires: header.expires } : {}), ...(header.supervisor ? { supervisor: header.supervisor } : {}) } };
+}
+
+/** `hq` unless the declaration says `host` (HOST-SCHEDULE-INTERNAL). */
+export const triggerScope = (decl: Pick<TriggerDecl, 'scope'>): 'hq' | 'host' => decl.scope === 'host' ? 'host' : 'hq';
+
+/**
+ * HOST-SCHEDULE-INTERNAL event door: the graph ids whose condition reads `ledger` through an `event` atom whose `match`
+ * accepts `row` — the triggers an emitted event should be ticked for at once (instead of waiting for the next beat).
+ */
+export function triggersForEvent(rows: readonly TriggerRow[], ledger: string, row: Record<string, unknown>, expand: (s: string) => string): string[] {
+  const hit = (p: Predicate): boolean => {
+    switch (p.kind) {
+      case 'all': case 'any': return p.of.some(hit);
+      case 'not': return hit(p.of);
+      case 'event': return expand(p.ledger) === ledger && Object.entries(p.match).every(([k, v]) => row[k] === v);
+      default: return false;
+    }
+  };
+  return rows.filter(r => r.stage !== 'retired' && r.condition && hit(r.condition.predicate)).map(r => r.graphId);
 }
 
 /**
@@ -517,6 +596,7 @@ async function dispatch(db: Database, row: TriggerRow, window: string, attempt: 
   const reason = (db.query('SELECT reason FROM graph_trigger_fires WHERE graph_id = ? AND window = ?').get(row.graphId, window) as { reason: string | null } | null)?.reason;
   const input: TriggerRunInput = { graphId: row.graphId, window, stage: row.stage, attempt,
     shadowDir: join(deps.vars.stateRoot, 'loops', 'shadow', row.graphId), vars: deps.vars, ...(reason ? { reason } : {}) };
+  if (deps.launcher) { await launch(db, row, window, attempt, binding.runId, input, deps.launcher, deps, events); return; }
   let result: TickRunResult;
   try { result = await deps.runGraph(row, input, binding.runId); }
   catch (error) { result = { status: 'failed', runId: binding.runId, error: error instanceof Error ? error.message : String(error) }; }
@@ -530,10 +610,88 @@ async function dispatch(db: Database, row: TriggerRow, window: string, attempt: 
   await fail(db, row, window, attempt, `graph run ${result.status}${result.error ? `: ${result.error}` : ''}`, deps, events);
 }
 
-async function fail(db: Database, row: TriggerRow, window: string, attempt: number, why: string, deps: TriggerTickDeps, events: TickEvent[]): Promise<void> {
+/**
+ * TRIGGER-TICK-NONBLOCKING: start the run detached and return. The graph file is resolved against the root pinned at tick start
+ * (versions/<sha> behind `current`): missing → the window is deferred `defer_sec` without spending an attempt (a rail swap is not
+ * a failure). The launch row is claimed first (one open launch per trigger · window · attempt) so a racing tick starts nothing.
+ */
+async function launch(db: Database, row: TriggerRow, window: string, attempt: number, runId: string, input: TriggerRunInput,
+  launcher: TriggerLauncher, deps: TriggerTickDeps, events: TickEvent[]): Promise<void> {
+  const now = deps.now(); const at = now.toISOString();
+  const graphPath = launcher.root ? pinnedGraphPath(launcher.root, row.file) : null;
+  if (!graphPath || !existsSync(graphPath)) {
+    const why = graphPath ? `graph file missing at ${graphPath}` : 'package root does not resolve';
+    const retryAt = new Date(now.getTime() + launcher.timeouts.deferSec * 1000).toISOString();
+    if (!setFire(db, row.graphId, window, { status: 'retry-wait', attempt: attempt - 1, next_retry_at: retryAt, error: `deferred: ${why}` }, at, { status: 'running', attempt })) return;
+    events.push({ graphId: row.graphId, window, event: 'deferred', detail: `${why} (rail swap?) — retry at ${retryAt}, attempt not spent` });
+    debug.log('loops.trigger-registry', 'deferred', { graphId: row.graphId, window, attempt, why });
+    return;
+  }
+  const timeoutSec = runTimeoutSec(launcher.timeouts, row.graphId);
+  const claimed = claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey: launchKeyOf(row.graphId, window, attempt), graphPath,
+    startedAt: at, timeoutSec, inputJson: JSON.stringify(input) });
+  if (!claimed) { events.push({ graphId: row.graphId, window, event: 'deduped', detail: `launch ${launchKeyOf(row.graphId, window, attempt)} already open` }); return; }
+  const stored = readLaunch(db, runId)!;
+  let proc: LaunchedProcess;
+  try { proc = await launcher.start(stored); }
+  catch (error) {
+    const why = `launch failed: ${error instanceof Error ? error.message : String(error)}`;
+    finishLaunch(db, runId, 'failed', deps.now().toISOString(), why);
+    await fail(db, row, window, attempt, why, deps, events);
+    return;
+  }
+  recordLaunchPid(db, runId, proc.pid, proc.pidStartedAt);
+  setFire(db, row.graphId, window, { dispatched_at: at }, at, { status: 'running', attempt });
+  events.push({ graphId: row.graphId, window, event: 'launched', detail: `attempt ${attempt} run ${runId} pid ${proc.pid} · timeout ${timeoutSec}s` });
+  debug.log('loops.trigger-registry', 'launched', { graphId: row.graphId, window, attempt, runId, pid: proc.pid, timeoutSec, graphPath });
+}
+
+/** Runner gone without a report for this long after its launch → lost (covers a tick that died between claim and pid). */
+const LAUNCH_PID_GRACE_MS = 60_000; // Source: one nexus beat (pulse.every_sec 60) — the next tick sees the pid or none.
+
+/**
+ * TRIGGER-TICK-NONBLOCKING: the next tick collects a launched run from its ledger row. done → the window waits for its goal
+ * (dispatched · check_at) · failed / lost → the registry's retry ladder · alive past its timeout → exact process-group stop and
+ * an exception card (no retry: a hung run is the owner's to look at) · alive inside it → nothing (the in-flight hold keeps
+ * the trigger from starting a second run).
+ */
+async function collectLaunch(db: Database, row: TriggerRow, window: string, attempt: number, l: LaunchRow, launcher: TriggerLauncher,
+  deps: TriggerTickDeps, events: TickEvent[]): Promise<void> {
+  const now = deps.now(); const at = now.toISOString();
+  let status = l.status; let error = l.error;
+  if (status === 'running') {
+    const ageMs = now.getTime() - Date.parse(l.startedAt);
+    const alive = l.pid !== null && l.pidStartedAt !== null ? launcher.alive(l.pid, l.pidStartedAt) : ageMs < LAUNCH_PID_GRACE_MS;
+    if (alive) {
+      if (ageMs <= l.timeoutSec * 1000) return;
+      const stopped = l.pid !== null && l.pidStartedAt !== null ? launcher.stop(l.pid, l.pidStartedAt) : 'no pid recorded';
+      const why = `run timeout: ${l.runId} ran ${Math.round(ageMs / 1000)}s > ${l.timeoutSec}s — ${stopped}`;
+      finishLaunch(db, l.runId, 'killed', at, why);
+      events.push({ graphId: row.graphId, window, event: 'run-timeout', detail: why });
+      debug.log('loops.trigger-registry', 'run-timeout', { graphId: row.graphId, window, runId: l.runId, pid: l.pid, ageSec: Math.round(ageMs / 1000), timeoutSec: l.timeoutSec, stopped }, { level: 'warn' });
+      await fail(db, row, window, attempt, why, deps, events, { final: true });
+      return;
+    }
+    const ledger = launcher.ledgerStatus?.(row.graphId, l.runId) ?? null;
+    status = ledger === 'done' ? 'done' : 'lost';
+    error = ledger === 'done' ? null : `runner pid ${l.pid ?? '?'} gone without a report${ledger ? ` (run ledger ${ledger})` : ''}`;
+    finishLaunch(db, l.runId, status, at, error);
+    if (status === 'lost') events.push({ graphId: row.graphId, window, event: 'run-lost', detail: error! });
+  }
+  if (status === 'done') {
+    const checkAt = new Date(now.getTime() + row.goalDeadlineMin * 60_000).toISOString();
+    if (!setFire(db, row.graphId, window, { status: 'dispatched', dispatched_at: at, check_at: checkAt, error: null }, at, { status: 'running', attempt })) return;
+    events.push({ graphId: row.graphId, window, event: 'fired', detail: `attempt ${attempt} run ${l.runId} (collected)` });
+    return;
+  }
+  await fail(db, row, window, attempt, `graph run ${status}${error ? `: ${error}` : ''}`, deps, events);
+}
+
+async function fail(db: Database, row: TriggerRow, window: string, attempt: number, why: string, deps: TriggerTickDeps, events: TickEvent[],
+  options: { final?: boolean } = {}): Promise<void> {
   const now = deps.now();
   const at = now.toISOString();
-  if (attempt < row.maxAttempts) {
+  if (attempt < row.maxAttempts && !options.final) {
     const backoff = row.backoffSec[Math.min(attempt - 1, row.backoffSec.length - 1)] ?? 60;
     if (!setFire(db, row.graphId, window, { status: 'retry-wait', next_retry_at: new Date(now.getTime() + backoff * 1000).toISOString(), error: why }, at, { status: 'running', attempt })) return;
     events.push({ graphId: row.graphId, window, event: 'retry-scheduled', detail: `attempt ${attempt}/${row.maxAttempts} failed (${why}); retry in ${backoff}s` });
@@ -610,6 +768,18 @@ export async function promoteTrigger(db: Database, graphId: string, deps: Pick<T
  * the count restarts at -1, so a demoted trigger earns one goal-verified shadow window before it cuts over again
  * (otherwise the next tick's step 0 would undo the rollback at once) — it still returns to live by itself.
  */
+/**
+ * HOST-SCHEDULE-APPLY rollback: retire ONE trigger (stage `retired` — never ticked again). For declarations with no legacy
+ * path to roll back to (moved crontab lines: the crontab backup is their legacy). Idempotent; unknown id throws.
+ */
+export function retireTrigger(db: Database, graphId: string, now: Date = new Date()): { graphId: string; was: TriggerStage; stage: 'retired' } {
+  const raw = db.query('SELECT stage FROM graph_trigger_registry WHERE graph_id = ?').get(graphId) as { stage: TriggerStage } | null;
+  if (!raw) throw new Error(`trigger not registered: ${graphId}`);
+  db.query("UPDATE graph_trigger_registry SET stage = 'retired', updated_at = ? WHERE graph_id = ?").run(now.toISOString(), graphId);
+  debug.log('loops.trigger-registry', 'retired', { graphId, was: raw.stage });
+  return { graphId, was: raw.stage, stage: 'retired' };
+}
+
 export async function rollbackTrigger(db: Database, graphId: string,
   deps: Pick<TriggerTickDeps, 'scheduleAction' | 'vars' | 'now' | 'cutoverAfterOverride'>): Promise<TriggerRow> {
   const raw = db.query('SELECT * FROM graph_trigger_registry WHERE graph_id = ?').get(graphId) as Record<string, unknown> | null;
@@ -676,7 +846,7 @@ async function runStillHolds(row: TriggerRow, runId: string, fallbackAt: string,
   const live = await (deps.runLiveness ?? ((g: string, r: string) => ledgerRunLiveness(deps.vars.stateRoot, g, r)))(row.graphId, runId);
   if (!live.alive) return false;
   const started = Date.parse(live.startedAt ?? fallbackAt);
-  return !Number.isFinite(started) || deps.now().getTime() - started <= row.goalDeadlineMin * 2 * 60_000;
+  return !Number.isFinite(started) || deps.now().getTime() - started <= (live.capMs ?? row.goalDeadlineMin * 2 * 60_000);
 }
 
 type OpenRun = { window: string; run_id: string; updated_at: string };
@@ -690,10 +860,10 @@ function openRuns(db: Database, graphId: string, window?: string): OpenRun[] {
 async function inFlightHold(open: OpenRun[], row: TriggerRow, deps: TriggerTickDeps, events: TickEvent[], window?: string): Promise<boolean> {
   const liveness = deps.runLiveness ?? ((graphId: string, runId: string) => ledgerRunLiveness(deps.vars.stateRoot, graphId, runId));
   const nowMs = deps.now().getTime();
-  const capMs = row.goalDeadlineMin * 2 * 60_000;
   for (const fire of open) {
     const live = await liveness(row.graphId, fire.run_id);
     if (!live.alive) continue;
+    const capMs = live.capMs ?? row.goalDeadlineMin * 2 * 60_000;
     const started = Date.parse(live.startedAt ?? fire.updated_at);
     const ageMs = Number.isFinite(started) ? Math.max(0, nowMs - started) : 0;
     if (ageMs > capMs) {
@@ -810,12 +980,49 @@ async function safeCard(deps: TriggerTickDeps, owner: string, body: string): Pro
   catch (error) { return `card-post-failed: ${error instanceof Error ? error.message : String(error)}`; }
 }
 
+/** The subject of the one registry-level fence event per tick — not a graph: the fence covers every hq-scoped row at once. */
+const HQ_FENCE_EVENT_SUBJECT = 'hq-scope';
+
+/** HOST-SCHEDULE-INTERNAL: ask the HQ gate once (only when an hq-scoped row is in this tick). Fails closed on a throw. */
+async function hqShareAllowed(rows: readonly TriggerRow[], deps: TriggerTickDeps, events: TickEvent[]): Promise<boolean> {
+  const hq = rows.filter(row => triggerScope(row) === 'hq');
+  if (!deps.hqGate || !hq.length) return true;
+  let gate: HqTickGate;
+  try { gate = await deps.hqGate(); }
+  catch (error) { gate = { run: false, reason: `gate-error: ${error instanceof Error ? error.message : String(error)}` }; }
+  if (gate.run) return true;
+  const who = gate.holder ? ` (holder ${gate.holder}${gate.generation !== undefined ? ` gen ${gate.generation}` : ''})` : '';
+  events.push({ graphId: HQ_FENCE_EVENT_SUBJECT, event: 'hq-fenced', detail: `${hq.length} hq-scoped trigger(s) left to the HQ — ${gate.reason}${who}` });
+  debug.log('loops.trigger-registry', 'hq-fenced', { skipped: hq.length, reason: gate.reason, holder: gate.holder, generation: gate.generation });
+  return false;
+}
+
+/** TRIGGER-TICK-NONBLOCKING: a run with a launch row is alive while that row is open and its runner is the recorded process —
+ *  read before the run's own ledger exists (the child may not have written it yet), so the in-flight hold never misses it. */
+function launchAwareDeps(db: Database, deps: TriggerTickDeps): TriggerTickDeps {
+  const launcher = deps.launcher;
+  if (!launcher) return deps;
+  const base = deps.runLiveness ?? ((graphId: string, runId: string) => ledgerRunLiveness(deps.vars.stateRoot, graphId, runId));
+  return { ...deps, runLiveness: async (graphId, runId) => {
+    const l = readLaunch(db, runId);
+    if (!l) return base(graphId, runId);
+    if (l.status !== 'running') return { alive: false, startedAt: l.startedAt, why: `launch ${l.status}` };
+    const alive = l.pid !== null && l.pidStartedAt !== null ? launcher.alive(l.pid, l.pidStartedAt) : deps.now().getTime() - Date.parse(l.startedAt) < LAUNCH_PID_GRACE_MS;
+    // No stale cap: the launch's own timeout (collect step) stops it, so a second run of the same trigger never starts beside it.
+    return { alive, startedAt: l.startedAt, why: alive ? `launch pid ${l.pid ?? 'pending'} alive` : `launch pid ${l.pid ?? '?'} gone`, capMs: Number.POSITIVE_INFINITY };
+  } };
+}
+
 /** One tick over every registered trigger. Safe to run concurrently: every state change is a guarded update. */
-export async function tickTriggers(db: Database, deps: TriggerTickDeps, options: { only?: string } = {}): Promise<TickEvent[]> {
+export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, options: { only?: string } = {}): Promise<TickEvent[]> {
   const events: TickEvent[] = [];
+  const deps = launchAwareDeps(db, tickDeps);
   // Independent graphs must not wait for another graph's runner or card I/O. Each row still
   // processes its own windows in order; allSettled keeps the DB alive even on an unexpected error.
-  const rows = listTriggers(db).filter(row => row.stage !== 'retired' && (!options.only || options.only === row.graphId));
+  const candidates = listTriggers(db).filter(row => row.stage !== 'retired' && (!options.only || options.only === row.graphId));
+  // No await unless a gate is asked: callers rely on the first claim happening synchronously (overlapping ticks dedupe).
+  const hqAllowed = !deps.hqGate || !candidates.some(row => triggerScope(row) === 'hq') ? true : await hqShareAllowed(candidates, deps, events);
+  const rows = candidates.filter(row => hqAllowed || triggerScope(row) === 'host');
   const results = await Promise.allSettled(rows.map(async row => {
     const now = deps.now();
     const at = now.toISOString();
@@ -851,6 +1058,8 @@ export async function tickTriggers(db: Database, deps: TriggerTickDeps, options:
       const w = String(raw.window); const attempt = Number(raw.attempt);
       const nowMs = deps.now().getTime();
       if (raw.status === 'running') {
+        const launched = deps.launcher && raw.run_id ? readLaunch(db, String(raw.run_id)) : null;
+        if (launched) { await collectLaunch(db, row, w, attempt, launched, deps.launcher!, deps, events); continue; }
         // Crash recovery: a run claimed by a tick that died never reports; past the goal deadline it counts as failed.
         const staleAt = Date.parse(String(raw.updated_at)) + (row.goalDeadlineMin + RUNNING_GRACE_MIN) * 60_000;
         if (nowMs < staleAt) continue;
@@ -887,7 +1096,7 @@ export async function tickTriggers(db: Database, deps: TriggerTickDeps, options:
   // OUTCOME-DONE-ALARMS: after the fire/goal bookkeeping, measure what each probed loop actually produced.
   for (const row of listTriggers(db)) {
     const probe = deps.outcomes?.[row.graphId];
-    if (!probe || row.stage === 'retired' || (options.only && options.only !== row.graphId)) continue;
+    if (!probe || row.stage === 'retired' || (options.only && options.only !== row.graphId) || (!hqAllowed && triggerScope(row) === 'hq')) continue;
     await outcomeStep(db, row, probe, deps, events);
   }
   debug.log('loops.trigger-registry', 'tick', { events: events.length, kinds: events.map(e => e.event) });

@@ -26,7 +26,7 @@ import {
 import { recordMemoryUsage } from '../memory-triage/usage-ledger.js';
 import { CROWN_CARD_PREFIX, expiryOfDescription } from '../kit/crown-directive/index.js';
 import { memoryStoreBaseRoot } from './memory-store.js';
-import { traceMemoryRecall, traceMemoryWrite } from './memory-trace.js';
+import { memoryRecallQuality, traceMemoryRecall, traceMemoryRecallQuality, traceMemoryWrite } from './memory-trace.js';
 
 export const SEAT_MEMORY_TYPES = ['user', 'feedback', 'project', 'reference'] as const;
 export type SeatMemoryType = typeof SEAT_MEMORY_TYPES[number];
@@ -65,6 +65,12 @@ export interface SeatMemoryEntry {
   /** ELN-OP-CROWN-MEMORY FU — `pinSeatMemory` marks the card (front matter `pinned: true` · the global store's word). A pinned
    *  `crown-` card rides the turn tail before newer unpinned ones; an update by name keeps the mark. */
   pinned?: boolean;
+  valid_from?: string;
+  valid_to?: string;
+  recorded_at?: string;
+  /** End of the transaction-time interval, exclusive (audit revisions only). */
+  recorded_until?: string;
+  superseded_by?: string;
 }
 
 export interface SeatMemoryInput {
@@ -75,6 +81,8 @@ export interface SeatMemoryInput {
   links?: readonly string[];
   /** SEAT-MEMORY-SYNC — front matter `source:` (one seat id). */
   source?: string;
+  valid_from?: string;
+  valid_to?: string;
 }
 
 /** 자리 이름 정규화 — 대문자 자리 id 만 받는다. 아니면 null. */
@@ -131,7 +139,9 @@ export function parseSeatMemoryText(text: string, file: string): SeatMemoryEntry
   const triage = parseTriageRecord(top.triage);
   const source = (top.source ?? '').trim();
   const pinned = (top.pinned ?? '').trim() === 'true';
-  return { name, description: (top.description ?? '').trim(), type: type as SeatMemoryType, body, links: extractLinks(body), file, ...(triage ? { triage } : {}), ...(source ? { source } : {}), ...(pinned ? { pinned } : {}) };
+  const temporal = Object.fromEntries(['valid_from', 'valid_to', 'recorded_at', 'recorded_until', 'superseded_by']
+    .filter(k => top[k]?.trim()).map(k => [k, top[k]!.trim()]));
+  return { ...temporal, name, description: (top.description ?? '').trim(), type: type as SeatMemoryType, body, links: extractLinks(body), file, ...(triage ? { triage } : {}), ...(source ? { source } : {}), ...(pinned ? { pinned } : {}) };
 }
 
 function unquote(v: string): string {
@@ -155,7 +165,8 @@ function renderSeatMemoryFile(entry: Omit<SeatMemoryEntry, 'file'>): string {
   const triage = entry.triage ? [`triage: ${renderTriageRecord(entry.triage)}`] : [];
   const source = entry.source ? [`source: ${oneLine(entry.source)}`] : [];
   const pinned = entry.pinned ? ['pinned: true'] : [];
-  return ['---', `name: ${oneLine(entry.name)}`, `description: ${oneLine(entry.description)}`, `type: ${entry.type}`, ...source, ...pinned, ...triage, '---', '', body, ''].join('\n');
+  const temporal = (['valid_from', 'valid_to', 'recorded_at', 'recorded_until', 'superseded_by'] as const).flatMap(k => entry[k] ? [`${k}: ${oneLine(entry[k]!)}`] : []);
+  return ['---', ...temporal, `name: ${oneLine(entry.name)}`, `description: ${oneLine(entry.description)}`, `type: ${entry.type}`, ...source, ...pinned, ...triage, '---', '', body, ''].join('\n');
 }
 
 // ── 목록·찾기 ─────────────────────────────────────────────────────────
@@ -279,6 +290,39 @@ export function pinSeatMemory(name: string, dir: string): { ok: boolean; file?: 
   return { ok: true, file: entry.file };
 }
 
+/** MEMORY-BACKFILL-CROWN: mark an outdated directive card as superseded («대체됨»), unpin it, and remove it from the active index while keeping the file for audit. */
+export function markSeatMemorySuperseded(
+  name: string,
+  supersededByName: string,
+  dir: string,
+  now: Date = new Date(),
+): { ok: boolean; file?: string } {
+  const entry = findSeatMemory(dir, name);
+  if (!entry) return { ok: false };
+  const marker = `(대체됨 → ${supersededByName})`;
+  const description = entry.description.includes('대체됨') ? entry.description : `${entry.description} ${marker}`.trim();
+  const supersededBy = seatMemoryFileName(supersededByName);
+  const triage: MemoryTriageRecord = entry.triage
+    ? { ...entry.triage, supersededBy }
+    : {
+      kind: '교정',
+      scope: 'seat',
+      source: entry.source ?? 'backfill',
+      reason: marker,
+      seat: basename(dir),
+      day: now.toISOString().slice(0, 10),
+      hash: memoryTextHash(entry.body),
+      count: 1,
+      supersededBy,
+    };
+  const updated: SeatMemoryEntry = { ...entry, description, pinned: false, triage };
+  writeFileDurable(join(dir, entry.file), renderSeatMemoryFile(updated));
+  removeIndexLine(dir, entry.file);
+  debug.log('memory', 'superseded', { name: entry.name, file: entry.file, supersededBy });
+  traceMemoryWrite({ store: 'seat', action: 'superseded', seat: basename(dir), name: entry.name });
+  return { ok: true, file: entry.file };
+}
+
 export function readSeatMemoryIndex(dir: string): string {
   const path = join(dir, SEAT_MEMORY_INDEX_FILE);
   if (!isRegularFile(path)) return '';
@@ -327,22 +371,42 @@ export function saveSeatMemory(input: SeatMemoryInput, dir: string, seat?: strin
   }
   // `$` also matches before a final newline — the length check pins the whole string (no trailing \n).
   if (input.source !== undefined && !(/^[A-Z][A-Z0-9_-]{0,63}$/.test(input.source) && !/\s/.test(input.source))) return { ok: false, error: 'source 는 자리 id 하나다.' };
+  for (const value of [input.valid_from, input.valid_to]) {
+    if (value !== undefined && !Number.isFinite(Date.parse(value))) return { ok: false, error: 'Invalid temporal timestamp' };
+  }
+  if (input.valid_from && input.valid_to && Date.parse(input.valid_from) >= Date.parse(input.valid_to))
+    return { ok: false, error: 'valid_to must be after valid_from' };
   mkdirSync(dir, { recursive: true });
   const existing = findSeatMemory(dir, name);
   const source = input.source ?? existing?.source;
   const withSource = source ? { source } : {};
+  const sameText = existing !== null
+    && renderSeatMemoryFile({ name, description, type: type as SeatMemoryType, body, links, ...withSource })
+      === renderSeatMemoryFile({ name: existing.name, description: existing.description, type: existing.type, body: existing.body, links: existing.links, ...(existing.source ? { source: existing.source } : {}) });
+  const changedContent = !!existing && !sameText;
+  const now = (gate.now ?? new Date()).toISOString();
+  // Same-millisecond implicit updates still need a distinct, ordered validity boundary.
+  const nextFrom = changedContent && existing?.valid_from && Date.parse(now) <= Date.parse(existing.valid_from)
+    ? new Date(Date.parse(existing.valid_from) + 1).toISOString() : now;
+  const temporal = {
+    valid_from: input.valid_from ?? (changedContent ? nextFrom : existing?.valid_from) ?? now,
+    recorded_at: changedContent ? new Date(Math.max(Date.parse(now), existing?.recorded_at ? Date.parse(existing.recorded_at) + 1 : 0)).toISOString() : existing?.recorded_at ?? now,
+    ...(input.valid_to ?? existing?.valid_to ? { valid_to: input.valid_to ?? existing?.valid_to } : {}),
+    ...(existing?.superseded_by ? { superseded_by: existing.superseded_by } : {}),
+  };
+  if (temporal.valid_to && Date.parse(temporal.valid_from) >= Date.parse(temporal.valid_to))
+    return { ok: false, error: 'valid_to must be after valid_from' };
+  if (changedContent && existing?.valid_from && Date.parse(temporal.valid_from) < Date.parse(existing.valid_from))
+    return { ok: false, error: 'updated valid_from must not precede the existing valid_from' };
   const keepPin = existing?.pinned ? { pinned: true } : {};
   const origin = gate.origin ?? 'unlabelled';
   // 같은 name ⊕ 같은 문장 ⊕ 같은 설명·종류·링크를 다시 저장하면 «고침»이 아니라 «한 번 더 확인됨»이다 — 쓰기 문이 횟수로 접게 둔다.
   // 설명·종류·링크 중 하나라도 바뀌면 고침(update)이다 — 횟수로 접으면 그 변경이 사라진다.
-  const sameText = existing !== null
-    && renderSeatMemoryFile({ name, description, type: type as SeatMemoryType, body, links, ...withSource })
-      === renderSeatMemoryFile({ name: existing.name, description: existing.description, type: existing.type, body: existing.body, links: existing.links, ...(existing.source ? { source: existing.source } : {}) });
   const byFile = new Map<string, SeatMemoryEntry>();
   let outcome: MemoryGateOutcome;
   try {
     outcome = applyMemoryWriteGate({
-      store: 'seat', origin, text: body, seat: seat ?? null,
+      store: 'seat', origin, text: body, candidateName: name, seat: seat ?? null,
       ...(gate.meta ? { meta: gate.meta } : {}), ...(gate.jev ? { jev: gate.jev } : {}),
       updateTargetId: existing && !sameText ? existing.file : null,
       ...(gate.mode ? { mode: gate.mode } : {}), ...(gate.now ? { now: gate.now } : {}),
@@ -373,12 +437,14 @@ export function saveSeatMemory(input: SeatMemoryInput, dir: string, seat?: strin
   const file = existing?.file ?? seatMemoryFileName(name);
   const superseded = outcome.action === 'supersede' ? byFile.get(outcome.target.id) : undefined;
   if (outcome.action === 'supersede' && superseded && superseded.file !== file) {
-    const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, triage: outcome.triage, ...withSource };
+    if (outcome.demote && superseded.valid_from && Date.parse(temporal.valid_from) < Date.parse(superseded.valid_from))
+      return { ok: false, error: 'replacement valid_from must be after the superseded valid_from' };
+    const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, triage: outcome.triage, ...withSource, ...temporal };
     const text = renderSeatMemoryFile(entry);
     writeEntryAndIndexLine(dir, { ...entry, links: extractLinks(text) }, text, { seat: seat ?? null, origin });
     // 강등은 결정적 근거(MinHash)일 때만 — Jev 만의 근거면 옛 줄·색인은 그대로 두고 새 줄의 supersedes 링크만 남긴다.
     if (outcome.demote) {
-      writeFileDurable(join(dir, superseded.file), renderSeatMemoryFile({ ...superseded, triage: { ...outcome.demoted, supersededBy: file } }));
+      writeFileDurable(join(dir, superseded.file), renderSeatMemoryFile({ ...superseded, valid_to: superseded.valid_to && Date.parse(superseded.valid_to) < Date.parse(temporal.valid_from) ? superseded.valid_to : temporal.valid_from, superseded_by: file, triage: { ...outcome.demoted, supersededBy: file } }));
       removeIndexLine(dir, superseded.file);
     }
     debug.log('memory', 'saved', { seat: seat ?? null, name, type, action: 'superseded', file, links: links.length, bodyChars: body.length });
@@ -387,16 +453,69 @@ export function saveSeatMemory(input: SeatMemoryInput, dir: string, seat?: strin
   }
   const triage = (outcome.action === 'create' || outcome.action === 'supersede' ? outcome.triage : undefined)
     ?? (existing?.triage ? { ...existing.triage, hash: memoryTextHash(body) } : undefined);
-  const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, ...(triage ? { triage } : {}), ...withSource, ...keepPin };
+  const entry: SeatMemoryEntry = { name, description, type: type as SeatMemoryType, body, links, file, ...(triage ? { triage } : {}), ...withSource, ...keepPin, ...temporal };
   const text = renderSeatMemoryFile(entry);
   const path = join(dir, file);
   let action: 'created' | 'updated' | 'unchanged' = existing ? 'updated' : 'created';
   if (!existing && existsSync(path)) action = 'updated'; // 다른 이름이 같은 파일 이름으로 접힌 경우 — 덮어씀을 숨기지 않는다
   if (existing && isRegularFile(path) && readFileSync(path, 'utf8') === text) action = 'unchanged';
+  if (existing && changedContent && action !== 'unchanged') {
+    archiveSeatMemoryRevision(dir, { ...existing, recorded_until: temporal.recorded_at });
+    const end = existing.valid_to && Date.parse(existing.valid_to) < Date.parse(temporal.valid_from) ? existing.valid_to : temporal.valid_from;
+    if (!existing.valid_from || Date.parse(existing.valid_from) < Date.parse(end))
+      archiveSeatMemoryRevision(dir, { ...existing, valid_to: end, recorded_at: temporal.recorded_at });
+  }
   writeEntryAndIndexLine(dir, { ...entry, links: extractLinks(text) }, action !== 'unchanged' ? text : null, { seat: seat ?? null, origin });
   debug.log('memory', 'saved', { seat: seat ?? null, name, type, action, file, links: links.length, bodyChars: body.length });
   traceMemoryWrite({ store: 'seat', action, seat: seat ?? null, name, origin, bytes: body.length });
   return { ok: true, action, name, file };
+}
+
+function archiveSeatMemoryRevision(dir: string, entry: SeatMemoryEntry): void {
+  const historyDir = `${dir}.history`;
+  mkdirSync(historyDir, { recursive: true });
+  const text = renderSeatMemoryFile(entry);
+  writeFileDurable(join(historyDir, `${createHash('sha256').update(text).digest('hex')}.md`), text);
+}
+
+/** Both intervals are half-open; undated legacy entries are visible at any known-at time. */
+export function listSeatMemoriesAsOf(dir: string, asOf: Date, knownAt: Date = new Date()): SeatMemoryEntry[] {
+  const at = asOf.getTime();
+  const known = knownAt.getTime();
+  if (!Number.isFinite(at) || !Number.isFinite(known)) throw new Error('Invalid as-of timestamp');
+  const history = listSeatMemories(`${dir}.history`);
+  return [...listSeatMemories(dir), ...history].filter(entry =>
+    (entry.recorded_at === undefined || Date.parse(entry.recorded_at) <= known)
+    && (entry.recorded_until === undefined || known < Date.parse(entry.recorded_until))
+    && seatMemoryValidAt(entry, at));
+}
+
+export function seatMemoryValidAt(entry: SeatMemoryEntry, at: number): boolean {
+  const from = entry.valid_from === undefined ? -Infinity : Date.parse(entry.valid_from);
+  const to = entry.valid_to === undefined ? Infinity : Date.parse(entry.valid_to);
+  return from <= at && at < to && (!entry.superseded_by || entry.valid_to !== undefined);
+}
+
+/** End validity without deleting the original card. A replacement must already exist. */
+export function invalidateSeatMemory(name: string, dir: string, validTo: Date, supersededBy?: string, recordedAt: Date = new Date()): boolean {
+  const entry = findSeatMemory(dir, name);
+  const end = validTo.getTime();
+  if (!entry || !Number.isFinite(end) || (entry.valid_from && end <= Date.parse(entry.valid_from))) return false;
+  if (entry.valid_to || entry.superseded_by) return false;
+  const replacement = supersededBy ? findSeatMemory(dir, supersededBy) : null;
+  if (supersededBy && (!replacement || replacement.file === entry.file)) return false;
+  const recorded = recordedAt.getTime();
+  if (!Number.isFinite(recorded)) return false;
+  const revisionAt = new Date(Math.max(recorded, entry.recorded_at ? Date.parse(entry.recorded_at) + 1 : 0)).toISOString();
+  const path = join(dir, entry.file);
+  const raw = readFileSync(path, 'utf8');
+  archiveSeatMemoryRevision(dir, { ...entry, recorded_until: revisionAt });
+  const updated = raw.replace(/^(---\r?\n)([\s\S]*?)(\r?\n---)/, (_all, open: string, header: string, close: string) =>
+    open + header.replace(/^recorded_at:.*(?:\r?\n|$)/m, '') + close);
+  const lines = `recorded_at: ${revisionAt}\nvalid_to: ${validTo.toISOString()}\n${replacement ? `superseded_by: ${replacement.name}\n` : ''}`;
+  writeFileDurable(path, updated.replace(/^---\r?\n/, match => match + lines));
+  if (end <= Date.now()) removeIndexLine(dir, entry.file);
+  return true;
 }
 
 export function deleteSeatMemory(name: string, dir: string, seat?: string): { ok: boolean; file?: string } {
@@ -422,11 +541,15 @@ const substringable = (t: string): boolean => !/^\d+$/.test(t) && (isHangul(t) ?
 
 /** 추가 모델 호출 없는 값싼 회상 — 이름 조각(+3 정확 / +2 본문 속 포함) ⊕ 설명 낱말(+1, 최대 3) ⊕ 본문(+1). */
 export function searchSeatMemories(query: string, dir: string, limit = SEAT_MEMORY_RECALL_MAX_HITS): SeatMemoryHit[] {
+  return searchSeatMemoryEntries(query, listSeatMemories(dir), limit);
+}
+
+function searchSeatMemoryEntries(query: string, entries: readonly SeatMemoryEntry[], limit: number): SeatMemoryHit[] {
   const q = query.toLowerCase();
   const qTokens = new Set(extractKeywords(query));
   if (qTokens.size === 0) return [];
   const hits: SeatMemoryHit[] = [];
-  for (const entry of listSeatMemories(dir)) {
+  for (const entry of entries) {
     let score = 0;
     const nameParts = new Set(extractKeywords(entry.name).flatMap(t => [t, ...t.split(/[-_]+/)]).filter(t => t.length >= 2 && !/^\d+$/.test(t)));
     for (const part of nameParts) {
@@ -637,10 +760,11 @@ export function recallSeatMemoriesForTurn(opts: {
   // 낱말 1개 이하 글은 의도 판정이 어렵다 — 회상하지 않는다(전역 주입의 low-context 가드와 같은 규칙).
   const tokenCount = extractKeywords(opts.text).length;
   const now = Date.now();
-  const entries = listSeatMemories(opts.dir);
+  const entries = listSeatMemoriesAsOf(opts.dir, new Date(now));
   // Legacy crown cards carry their expiry in the description and explicit replacements in the body.
   // Leave the files intact for inspection; only current turn recall is filtered here.
   const active = entries.filter(e => {
+    if (!seatMemoryValidAt(e, now)) return false;
     const expiry = e.file.startsWith(CROWN_CARD_PREFIX) ? expiryOfDescription(e.description) : null;
     return expiry === null || expiry > now;
   });
@@ -649,13 +773,14 @@ export function recallSeatMemoriesForTurn(opts: {
     if (!entry.file.startsWith(CROWN_CARD_PREFIX)) continue;
     for (const match of entry.body.matchAll(/(?:대체|supersedes)\s*:\s*(crown-[\w-]+)/giu)) replaced.add(match[1]!);
   }
-  const candidates = tokenCount < 2 ? [] : searchSeatMemories(opts.text, opts.dir, Number.MAX_SAFE_INTEGER)
-    .filter(hit => active.some(e => e.file === hit.entry.file) && !replaced.has(hit.entry.name) && !hit.entry.triage?.supersededBy);
+  const candidates = tokenCount < 2 ? [] : searchSeatMemoryEntries(opts.text, active, Number.MAX_SAFE_INTEGER)
+    .filter(hit => !replaced.has(hit.entry.name) && (!hit.entry.triage?.supersededBy || hit.entry.valid_to !== undefined));
   const minScore = opts.minScore ?? SEAT_MEMORY_RECALL_MIN_SCORE;
   const maxHits = opts.maxHits ?? SEAT_MEMORY_RECALL_MAX_HITS;
   const maxTokens = opts.maxTokens ?? SEAT_MEMORY_RECALL_MAX_TOKENS;
   const chunks: string[] = [];
   const names: string[] = [];
+  const usedFiles: string[] = [];
   const revisions = new Map<string, string>();
   let used = 0;
   let alreadyShown = 0;
@@ -672,6 +797,7 @@ export function recallSeatMemoriesForTurn(opts: {
     if (used + tok > maxTokens) { overBudget += 1; continue; }
     chunks.push(chunk);
     names.push(hit.entry.name);
+    usedFiles.push(hit.entry.file);
     revisions.set(hit.entry.name, revision);
     used += tok;
   }
@@ -685,10 +811,17 @@ export function recallSeatMemoriesForTurn(opts: {
       ...(opts.trace?.staleIndex !== undefined ? { staleIndex: opts.trace.staleIndex } : {}),
       ...(opts.trace?.indexAgeMs !== undefined ? { indexAgeMs: opts.trace.indexAgeMs } : {}),
     });
-    // MEMORY-TRIAGE-NO-LLM ③ 생산자 — 시도마다 한 줄(빈 것도 · 이 자리가 «돌았다»는 증거). used = 이 글에 맞은 줄 전부
-    // (이미 이 대화에서 꺼내 다시 안 실은 줄·예산에 밀린 줄도 «필요했다»). 파일 이름은 원장에서 해시 참조가 된다.
-    const matched = candidates.filter(hit => hit.score >= minScore).map(hit => hit.entry.file);
-    recordMemoryUsage({ store: 'seat', seat: opts.seat, via: 'turn', usedIds: matched }, seatMemoryLedgerRoot(opts.dir));
+    // The same selected files form the returned block and the usage ledger. Emit one
+    // aggregatable quality sample per eligible live turn, not a cumulative process-local ratio.
+    // Superseded/expired candidates are filtered above; stale is evaluated only over
+    // cards actually selected, never over the candidate pool or the session index.
+    if (opts.trace) {
+      const selected = entries.filter(e => usedFiles.includes(e.file));
+      const stale = selected.filter(e => !!e.triage?.supersededBy || replaced.has(e.name)).length;
+      traceMemoryRecallQuality(memoryRecallQuality({ store: 'seat', via: 'turn', seat: opts.seat, turns: [{ ids: usedFiles, stale }] }));
+    }
+    // Record only cards actually included in this turn; the ledger hashes the file names.
+    recordMemoryUsage({ store: 'seat', seat: opts.seat, via: 'turn', usedIds: usedFiles }, seatMemoryLedgerRoot(opts.dir));
   }
   if (names.length === 0) return null;
   if (opts.sessionKey) {

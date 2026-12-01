@@ -51,12 +51,14 @@ export function registerAllocCommands(program: Command): void {
     const c = alloc.command(name).description(desc).option('--since <dur>', '24h · 7d · 90m', '24h').option('--json');
     (extra ? extra(c) : c).action(async (o: Record<string, string | boolean | undefined>) => {
       const v = await view();
-      const { since, meteringKpi } = await import('./fold.js');
+      const { since, meteringKpi, providerRows } = await import('./fold.js');
       const rows = since(v.rows, parseSince(o.since as string | undefined, v.now));
       const groups = await fn(rows, v.policy, o);
-      const kpi = meteringKpi(rows);
-      if (o.json) return out(JSON.stringify({ groups, kpi }, null, 2));
-      out(`${groupTable(groups)}\n— 미터링 KPI: 미귀속 ${kpi.unattributed}/${kpi.total} (${Math.round(kpi.unattributedShare * 100)}%) · 목적 미상 ${kpi.unspecified}/${kpi.total} (${Math.round(kpi.unspecifiedShare * 100)}%) · 목표 0%`);
+      // The KPI scope follows the provider filter (`alloc top --provider p`): groups and the metering denominator
+      // describe the same row set — never the provider's share of the whole window.
+      const kpi = meteringKpi(providerRows(rows, o.provider as string | undefined));
+      if (o.json) return out(JSON.stringify(o.provider ? { groups, kpi, kpiProvider: o.provider as string } : { groups, kpi }, null, 2));
+      out(`${groupTable(groups)}\n— 미터링 KPI${o.provider ? ` (${o.provider as string})` : ''}: 미귀속 ${kpi.unattributed}/${kpi.total} (${Math.round(kpi.unattributedShare * 100)}%) · 목적 미상 ${kpi.unspecified}/${kpi.total} (${Math.round(kpi.unspecifiedShare * 100)}%) · 목표 0%`);
     });
   };
   grouped('who', '신원별 (자리·루프 에이전트·TA 카드·캡슐 사슬)', async (rows, p) => (await import('./fold.js')).byWho(rows, p));

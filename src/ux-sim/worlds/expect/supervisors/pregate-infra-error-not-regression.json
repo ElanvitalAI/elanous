@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-PREGATE-INFRA-ERROR-NOT-REGRESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Structured sandbox-failed and infra-error outcomes classify as UNMEASURED_HOST_DEFECT rather than FOCUSED_NEW_FAILURE, and incapable hosts get 0 sim assignments"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+# MEMORY-COHERENCE-DIRECTORY (0.4.6 P0):
+# Directory-based memory coherence policy (CXL 3.0 Back-Invalidate / reduced MESI):
+# Tracks (actor x card x state x version) in a durable SQLite WAL directory and pushes
+# targeted invalidations ONLY to holding actors when a card is updated or superseded.
+version: 1
+directory:
+  states:
+    - shared
+    - invalid
+  broadcast_allowed: false
+  stale_session_ttl_h: 24
+  busy_timeout_ms: 5000

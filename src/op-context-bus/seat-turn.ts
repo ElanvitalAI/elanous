@@ -25,6 +25,15 @@ import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { liveBusSpacesForSeat, type BusView, type SeatBusSpace } from './spaces.js';
 import { MAIL_ROUTE_POLICY_DEFAULTS, mailBypassesWindow, readMailRoutePolicy, windowDue } from '../kit/mail-route/policy.js';
+import {
+  isBusInterrupt,
+  isBusMasked,
+  planQosDigest,
+  qosRank,
+  tryLoadBusQosPolicy,
+  type BusQosMaskPolicy,
+  type BusQosPolicy,
+} from './qos.js';
 
 /** One bus-driven wake per seat per this window (CEO 11:1x) — the bus wake window — the default of the shared mail-route policy (KIT mail-route · one cadence for every fold). */
 export const BUS_WAKE_WINDOW_MS = MAIL_ROUTE_POLICY_DEFAULTS.windowMs;
@@ -77,7 +86,7 @@ export function dispositions(items: readonly BusItem[]): Map<string, Disposition
   const out = new Map<string, Disposition>();
   for (const i of items) {
     if (!DIGESTED.has(i.type)) continue;
-    const handled = i.type === 'decision' && /handled-by/iu.test(i.body);
+    const handled = (i.type === 'decision' && /handled-by/iu.test(i.body)) || i.refs.includes('handled-by:COS');
     for (const r of i.refs) {
       if (!r.toLowerCase().startsWith('bus:')) continue;
       const prev = out.get(r.slice(4));
@@ -98,6 +107,9 @@ export interface SeatDigestOptions {
   /** CONTEXT-BUS-FEDERATION — full = every item of the space (its own space · HQ for coordinators) · addressed = only items
    *  addressed to the seat. Default: full for OP, addressed for everyone else (the OP space as it always was). */
   readonly view?: BusView;
+  readonly policy?: BusQosPolicy;
+  readonly policyPath?: string;
+  readonly overrideMask?: Partial<BusQosMaskPolicy>;
 }
 
 export interface SeatDigest {
@@ -110,27 +122,40 @@ export interface SeatDigest {
 
 /** Pure: the seat's digest over the full log `items` and its `acks`-derived cursor. */
 export function buildSeatDigest(items: readonly BusItem[], cursor: string | null, opts: SeatDigestOptions, space = BUS_DEFAULT_SPACE): SeatDigest {
+  const qos = opts.policy ?? (() => {
+    const loaded = tryLoadBusQosPolicy(opts.policyPath);
+    return loaded.ok ? loaded.policy : null;
+  })();
+  if (!qos) {
+    return { text: null, ackTo: null, counts: { todo: 0, raw: 0, handled: 0, other: 0, stale: 0 } };
+  }
   const seat = up(opts.seat);
   const coordinator = opts.view ? opts.view === 'full' : seat === BUS_COORDINATOR_SEAT;
   const disp = dispositions(items);
   const fresh = busSince(items, opts.sinceId !== undefined ? opts.sinceId : cursor);
-  const newest = (a: BusItem, b: BusItem) => (a.id < b.id ? 1 : -1);
+  const newest = (a: BusItem, b: BusItem) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 
-  const todo = fresh.filter((i) => DIGESTED.has(i.type) && addressedTo(i, seat))
-    .sort((a, b) => Number(isUrgent(b)) - Number(isUrgent(a)) || newest(a, b));
+  const todo = fresh
+    .filter((i) => DIGESTED.has(i.type) && addressedTo(i, seat) && !isBusMasked(i, qos, opts.overrideMask))
+    .sort((a, b) => qosRank(a, qos) - qosRank(b, qos) || Number(isUrgent(b)) - Number(isUrgent(a)) || newest(a, b));
   const rawAll = fresh.filter((i) => i.type === 'ceo-request');
   const raw = coordinator ? rawAll.filter((i) => !disp.has(i.id)).sort(newest) : [];
   const handled = coordinator ? rawAll.filter((i) => disp.has(i.id)).sort(newest) : [];
-  const other = fresh.filter((i) => !(DIGESTED.has(i.type) && addressedTo(i, seat)) && i.type !== 'ceo-request')
+  const otherRaw = fresh.filter((i) => !(DIGESTED.has(i.type) && addressedTo(i, seat)) && i.type !== 'ceo-request')
     // An addressed view sees only what is addressed to it; nobody is shown its own writes back.
-    .filter((i) => coordinator && up(i.from) !== seat).sort(newest);
+    .filter((i) => coordinator && up(i.from) !== seat);
+  const otherPlan = planQosDigest(otherRaw, qos, {
+    ...(opts.overrideMask ? { overrideMask: opts.overrideMask } : {}),
+    emitLog: false,
+  });
   const staleFloor = opts.now - BUS_STALE_LOOKBACK_MS;
   const stale = coordinator
     ? items.filter((i) => i.type === 'ceo-request' && !disp.has(i.id) && opts.now - Date.parse(i.at) >= BUS_STALE_RAW_MS && Date.parse(i.at) >= staleFloor).length
     : 0;
-  const counts = { todo: todo.length, raw: raw.length, handled: handled.length, other: other.length, stale };
+  const otherTotal = otherPlan.entries.length + otherPlan.overflowCount;
+  const counts = { todo: todo.length, raw: raw.length, handled: handled.length, other: otherTotal, stale };
   const ackTo = fresh.length ? fresh.reduce((m, i) => (i.id > m ? i.id : m), fresh[0]!.id) : null;
-  if (todo.length + raw.length + handled.length + other.length === 0 && stale === 0) return { text: null, ackTo, counts };
+  if (todo.length + raw.length + handled.length + otherTotal === 0 && stale === 0) return { text: null, ackTo, counts };
 
   const max = opts.maxChars ?? 2400;
   const lines: string[] = [`<op_context_bus space="${space}" seat="${seat}" new="${fresh.length}">`];
@@ -140,7 +165,8 @@ export function buildSeatDigest(items: readonly BusItem[], cursor: string | null
     lines.push('할 일(소화됨):');
     for (const i of todo.slice(0, BUS_DIGEST_MAX_TODO)) {
       const extra = i.type === 'commitment' ? ` (owner ${i.owner ?? '?'}${i.due ? ` · due ${i.due}` : ''} · done when ${oneLine(i.doneWhen ?? '?', 80)})` : '';
-      lines.push(`- ${isUrgent(i) ? 'P0 ' : ''}${i.id} ${i.type} ${i.from}${extra}: ${oneLine(i.body, 240)}${refs(i)}`);
+      const urgentPrefix = isUrgent(i) || isBusInterrupt(i, qos) ? 'P0 ' : '';
+      lines.push(`- ${urgentPrefix}${i.id} ${i.type} ${i.from}${extra}: ${oneLine(i.body, 240)}${refs(i)}`);
     }
     lines.push(...more(BUS_DIGEST_MAX_TODO, todo.length));
   }
@@ -152,10 +178,14 @@ export function buildSeatDigest(items: readonly BusItem[], cursor: string | null
   if (handled.length) {
     lines.push(`처리됨(접음 · 행동 불필요): ${handled.slice(0, 6).map((i) => `${i.id}→${disp.get(i.id)!.handled ? 'handled' : disp.get(i.id)!.by}`).join(' · ')}${handled.length > 6 ? ` … 외 ${handled.length - 6}건` : ''}`);
   }
-  if (other.length) {
+  if (otherPlan.entries.length) {
     lines.push('참고:');
-    for (const i of other.slice(0, BUS_DIGEST_MAX_OTHER)) lines.push(`- ${i.id} ${i.type} ${i.from}${i.conflictsWith ? ` ⚠ conflicts ${i.conflictsWith}` : ''}: ${oneLine(i.body, 160)}${refs(i)}`);
-    lines.push(...more(BUS_DIGEST_MAX_OTHER, other.length));
+    const shownOther = otherPlan.entries.slice(0, BUS_DIGEST_MAX_OTHER);
+    for (const { item: i, count } of shownOther) {
+      const repeat = count > 1 ? ` (×${count})` : '';
+      lines.push(`- ${i.id} ${i.type} ${i.from}${i.conflictsWith ? ` ⚠ conflicts ${i.conflictsWith}` : ''}: ${oneLine(i.body, 160)}${refs(i)}${repeat}`);
+    }
+    lines.push(...more(shownOther.length, otherTotal));
   }
   if (stale) lines.push(`미소화 CEO 발화 ${stale}건 (20분+ 처분 없음 · 지시 아님 · eln bus search / eln bus since)`);
   lines.push('</op_context_bus>');
@@ -220,7 +250,7 @@ export function ackSeatDigests(stateRoot: string, seat: string, d: SeatSpacesDig
 export function busWakeKind(item: BusItem, seat: string): 'urgent' | 'normal' | null {
   if (item.type === 'ceo-request' || item.type === 'rollup') return null;
   if (!addressedTo(item, seat)) return null;
-  if (isUrgent(item)) return 'urgent';
+  if (isUrgent(item) || item.body.includes('✋') || item.refs.includes('✋')) return 'urgent';
   return item.type === 'handoff' || item.type === 'commitment' ? 'normal' : null;
 }
 

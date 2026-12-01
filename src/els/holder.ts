@@ -224,13 +224,14 @@ export type HolderRequest =
   | { readonly op: 'adopt-renew'; readonly secret: string; readonly proof: string };
 
 export type HolderMessage =
-  | { readonly type: 'pong'; readonly paneId: string; readonly ptyId: string; readonly pid: number; readonly processStart?: string; readonly generationNonce?: string }
+  | { readonly type: 'pong'; readonly paneId: string; readonly ptyId: string; readonly pid: number; readonly processStart?: string; readonly generationNonce?: string; readonly rawOutputSupported?: boolean }
   | { readonly type: 'snapshot'; readonly paneId: string; readonly ptyId: string; readonly pid: number; readonly processStart?: string; readonly alive: boolean;
       readonly cols: number; readonly rows: number; readonly exitCode: number | null; readonly bracketedPaste: boolean;
       readonly lastOutputAt: number | null; readonly screen: string;
       /** ELS-WHEEL-HISTORY: where a wheel over this pane goes, from the child's current terminal modes. Absent (an older holder) = host. */
       readonly wheelRoute?: WheelRoute }
   | { readonly type: 'output'; readonly paneId: string; readonly chunk: string }
+  | { readonly type: 'raw-output'; readonly paneId: string; readonly rawBase64: string }
   | { readonly type: 'exit'; readonly paneId: string; readonly exitCode: number | null; readonly screen: string }
   | { readonly type: 'wrote'; readonly paneId: string }
   | { readonly type: 'error'; readonly message: string }
@@ -455,7 +456,7 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
             finally { if (timer) clearTimeout(timer); }
           }
           if (!cwdWork && !cwdUncertainAfter && holderCwd) send({ type: 'output', paneId: meta.paneId, chunk: `\x1b]7;${pathToFileURL(holderCwd).href}\x07` });
-          send({ type: 'pong', paneId: meta.paneId, ptyId: handle.id, pid: handle.pid, ...(processStart ? { processStart } : {}), ...(start.generationNonce ? { generationNonce: start.generationNonce } : {}) });
+          send({ type: 'pong', paneId: meta.paneId, ptyId: handle.id, pid: handle.pid, rawOutputSupported: true, ...(processStart ? { processStart } : {}), ...(start.generationNonce ? { generationNonce: start.generationNonce } : {}) });
           // DEMO-PANE-EXIT-VISIBLE (demo audit 11-25): a child that ended before this client connected was broadcast to
           // nobody — replay its exit (code + final screen) after the pong, or the server waits out the 30 s grace and
           // records «exited» with no code and no output.
@@ -520,6 +521,12 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
       rows: handle.rows, screen: text, scrollback, savedAt: Date.now() });
   };
   const offOutput = onPtyEvent((event) => {
+    if (event.type === 'raw-output' && event.id === handle.id) {
+      if (event.raw.length > 0) {
+        broadcast({ type: 'raw-output', paneId: meta.paneId, rawBase64: event.raw.toString('base64') });
+      }
+      return;
+    }
     if (event.type === 'output' && event.id === handle.id) {
       observeCwd(event.chunk);
       broadcast({ type: 'output', paneId: meta.paneId, chunk: event.chunk });
@@ -649,9 +656,12 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
   let handshakeComplete = false;
   let earlyExit: Extract<HolderMessage, { type: 'exit' }> | undefined;
   // Unverified broadcasts stay private until pong. Bound memory and fail closed on overflow.
-  const earlyOutput: string[] = [];
+  const earlyOutput: Array<{ readonly kind: 'output'; readonly chunk: string } | { readonly kind: 'raw'; readonly raw: Buffer }> = [];
   let earlyOutputBytes = 0;
   const earlyOutputMaxBytes = 1024 * 1024;
+  let sawRawOutput = false;
+  let rawOutputSupported = false;
+  let rawGapNotified = false;
   let lastScreen: string | undefined;
   /** DEMO-PANE-EXIT-VISIBLE: the child's exit code from the holder's exit broadcast; undefined = the holder never said (connection lost). */
   let exitCodeSeen: number | null | undefined;
@@ -659,6 +669,13 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
   let socket: Socket | undefined;
   const exitCbs = new Set<() => void>();
   const outputCbs = new Set<(chunk: string) => void>();
+  const rawOutputCbs = new Set<(chunk: Buffer) => void>();
+  const rawGapCbs = new Set<(reason: string) => void>();
+  const notifyRawGap = (reason: string): void => {
+    if (rawGapNotified) return;
+    rawGapNotified = true;
+    for (const cb of [...rawGapCbs]) { try { cb(reason); } catch { /* a listener */ } }
+  };
   const cwdReadyCbs = new Set<() => void>();
   const pending: { resolve(text: string): void; reject(error: Error): void }[] = [];
   const outbox: string[] = [];
@@ -712,7 +729,13 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
         earlyOutputBytes += Buffer.byteLength(message.chunk);
         // Also bound array overhead for a peer sending many tiny or empty chunks.
         if (earlyOutputBytes > earlyOutputMaxBytes || earlyOutput.length >= 4096) { socket?.destroy(); fireExit(); return; }
-        earlyOutput.push(message.chunk);
+        earlyOutput.push({ kind: 'output', chunk: message.chunk });
+      }
+      if (message.type === 'raw-output' && !earlyExit && typeof message.rawBase64 === 'string') {
+        const raw = Buffer.from(message.rawBase64, 'base64');
+        earlyOutputBytes += raw.length;
+        if (earlyOutputBytes > earlyOutputMaxBytes || earlyOutput.length >= 4096) { socket?.destroy(); fireExit(); return; }
+        earlyOutput.push({ kind: 'raw', raw });
       }
       return;
     }
@@ -745,11 +768,20 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
     switch (message.type) {
       case 'pong':
         pidNow = message.pid;
+        rawOutputSupported = message.rawOutputSupported === true;
         if (!handshakeComplete) {
           // Deliver verified output, but keep effects queued until a known early exit is handled.
           if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = undefined; }
-          for (const chunk of earlyOutput.splice(0)) {
-            for (const cb of [...outputCbs]) { try { cb(chunk); } catch { /* a listener */ } }
+          for (const item of earlyOutput.splice(0)) {
+            if (item.kind === 'raw') {
+              sawRawOutput = true;
+              for (const cb of [...rawOutputCbs]) { try { cb(item.raw); } catch { /* a listener */ } }
+            } else {
+              for (const cb of [...outputCbs]) { try { cb(item.chunk); } catch { /* a listener */ } }
+              if (!rawOutputSupported && !sawRawOutput && item.chunk.length > 0) {
+                notifyRawGap('legacy-holder-no-raw');
+              }
+            }
             if (detached || exited) return;
           }
           earlyOutputBytes = 0;
@@ -777,11 +809,24 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
         // exit 방송을 놓친 채 grace 창에 붙었다: 살아 있지 않음을 이제 알았으니 종료로 기록한다.
         if (!message.alive) fireExit();
         return;
+      case 'raw-output': {
+        sawRawOutput = true;
+        lastOutputAt = Date.now();
+        const raw = Buffer.from(message.rawBase64, 'base64');
+        if (raw.length > 0) {
+          for (const cb of [...rawOutputCbs]) { try { cb(raw); } catch { /* a listener */ } }
+        }
+        return;
+      }
       case 'output':
         // ELS-AGENT-STATUS-UNKNOWN: a broadcast chunk is output now — without this the time stayed unset until a screen read,
         // so every holder-backed agent pane listed as unknown.
         lastOutputAt = Date.now();
         for (const cb of [...outputCbs]) { try { cb(message.chunk); } catch { /* a listener */ } }
+        // Never silently re-encode UTF-8 decoded text as lossless raw bytes on legacy holders.
+        if (!rawOutputSupported && !sawRawOutput && message.chunk.length > 0) {
+          notifyRawGap('legacy-holder-no-raw');
+        }
         return;
       case 'exit':
         lastScreen = message.screen;
@@ -883,6 +928,15 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
     onOutput: (cb) => {
       outputCbs.add(cb);
       return { dispose: () => { outputCbs.delete(cb); } };
+    },
+    onRawOutput: (cb) => {
+      rawOutputCbs.add(cb);
+      return { dispose: () => { rawOutputCbs.delete(cb); } };
+    },
+    onRawGap: (cb) => {
+      rawGapCbs.add(cb);
+      if (rawGapNotified) { try { cb('legacy-holder-no-raw'); } catch { /* a listener */ } }
+      return { dispose: () => { rawGapCbs.delete(cb); } };
     },
     detach: () => {
       // D1a: 서버 종료 — 연결만 놓는다. 홀더와 자식은 살아 있고, 다음 서버가 meta·소켓으로 재결속한다.

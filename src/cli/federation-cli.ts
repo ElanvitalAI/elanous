@@ -106,7 +106,7 @@ export function registerFederationCommands(program: Command): void {
           base: decl.raw ?? null, hosts: listing.hosts ?? [], workspaces: listing.workspaces ?? [], panes: listing.panes ?? [],
           loops: 'loops' in rows ? rows.loops as { agent: string; address: string; workspace: string; viewTab: string | null }[] : [],
           ...(roles.hands && roles.naming ? { hands: { home: roles.hands.homeWorkspace, prefix: roles.naming.hand.prefix } } : {}),
-          services: loadPolicy().servicesSeed, home: homedir(), rnrDuties: rnrDuties(),
+          services: loadPolicy().servicesSeed, home: homedir(), rnrDuties: rnrDuties(), now: new Date().toISOString(),
         }, `federation.yaml draft · eln federation export · ${new Date().toISOString()}\nfrom: ${decl.path ?? '(no declaration)'} ⊕ els ls ⊕ graphs/loop-agents — review, then copy over the live declaration\napply: eln federation lint && eln federation up --dry-run && eln federation up`);
         if (opts.out) { mkdirSync(dirname(opts.out), { recursive: true }); writeFileSync(opts.out, text); console.log(`federation export → ${opts.out}`); }
         else process.stdout.write(text);
@@ -116,12 +116,17 @@ export function registerFederationCommands(program: Command): void {
   fed.command('up').description('Apply federation.yaml idempotently: services → loop bodies ⊕ view tabs → seat tabs (OP → coordinators → the rest) → empty spaces')
     .option('--dry-run', 'print the plan only')
     .option('--file <path>', 'the declaration (default: the federation.yaml els reads)')
-    .action(async (opts: { dryRun?: boolean; file?: string }) => {
+    .option('--host <host>', 'retarget HQ onto a standby or cloud host (HQ-STANDBY-MSB1)')
+    .action(async (opts: { dryRun?: boolean; file?: string; host?: string }) => {
       try {
         const decl = readDeclaration(opts.file);
         for (const w of decl.warnings) console.error(w);
         if (!decl.config) { console.error(decl.errors.join('\n')); process.exitCode = 2; return; }
-        const config = decl.config;
+        let config = decl.config;
+        if (opts.host) {
+          const { retargetFederationForHost } = await import('../federation/hq-retarget.js');
+          config = retargetFederationForHost(config, opts.host);
+        }
         const policy = loadPolicy();
         const { effectiveInstanceRoot } = await import('../instance/resolve.js');
         const stateRoot = effectiveInstanceRoot();

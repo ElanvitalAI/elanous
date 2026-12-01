@@ -8,6 +8,8 @@ import { WORKFLOW_CORE_KINDS } from '../graph-kinds/registry.js';
 export interface WorkflowGraph {
   readonly template: GraphTemplateSpec;
   readonly recipes: Readonly<Record<string, DagNode>>;
+  /** The workflow scheduler, not graph cursor edges, enforces this limit. */
+  readonly concurrency: number;
 }
 
 export type WorkflowGraphResult =
@@ -17,11 +19,9 @@ export type WorkflowGraphResult =
 /** Project a validated workflow without changing its YAML or executing any work.
  * Reject constructs whose graph projection would silently change DAG semantics. */
 export function workflowToGraph(workflow: WorkflowDefinition): WorkflowGraphResult {
-  if ((workflow.concurrency ?? 1) !== 1) return { ok: false, reason: 'concurrency > 1' };
+  // The cursor supplies a stable ordering only. The workflow executor owns
+  // dependency readiness and concurrency; the linear edges are not a DAG scheduler.
   if (!workflow.nodes.length) return { ok: false, reason: 'empty workflow' };
-  if (workflow.nodes.some(node => node.on_error)) {
-    return { ok: false, reason: 'error routing' };
-  }
   let order: string[];
   try { order = topoSort(workflow.nodes); }
   catch (error) { return { ok: false, reason: String(error) }; }
@@ -41,15 +41,15 @@ export function workflowToGraph(workflow: WorkflowDefinition): WorkflowGraphResu
     recipes[id] = node;
     nodes.push({ nodeId: id, kind, recipe: `workflow:${id}`, maxVisits: 1 });
   }
-  // A single cursor visits each node exactly once in the same stable topological
-  // order as the serial workflow executor. Preserve original dependencies and
+  // A single cursor enumerates each node exactly once in the same stable topological
+  // order as the workflow executor. Preserve original dependencies, error routes and
   // conditions in recipes; do not mistake a when expression for a graph outcome.
   const edges: GraphEdgeSpec[] = order.slice(1).map((id, index) => ({ from: order[index]!, to: id }));
   const template: GraphTemplateSpec = {
     graphId: workflow.name, version: 1, entryNode: order[0]!, terminalNodes: [order.at(-1)!],
     nodes, edges,
   };
-  return { ok: true, graph: { template, recipes } };
+  return { ok: true, graph: { template, recipes, concurrency: workflow.concurrency ?? 1 } };
 }
 
 /** The workflow compatibility cursor follows the projected graph edges, not

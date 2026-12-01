@@ -3,9 +3,10 @@
 // public internet is dropped and named in `rejected`.
 
 import { lookup } from 'node:dns/promises';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
+import { parseWorkspaceConfig, type WorkspaceConfig } from './workspace-config.js';
 
 export interface FederatedHost {
   readonly name: string;
@@ -165,4 +166,72 @@ export async function fetchHostJson(host: FederatedHost, path: string, timeoutMs
   let body: unknown;
   try { body = await response.json(); } catch { body = undefined; }
   return { status: response.status, body };
+}
+
+export interface DeriveHostsOptions {
+  /** Tailnet MagicDNS domain suffix (e.g. `tail1234.ts.net`) used to construct peer baseUrl from `hosts.<name>.ssh`. */
+  readonly tailnetDomain?: string;
+  /** Default HTTP port for peer els windows (default 8790). */
+  readonly httpPort?: number;
+  /** Optional existing registry entries whose attach/update/route/baseUrl metadata are preserved for matching peers. */
+  readonly existing?: HostRegistry;
+}
+
+/**
+ * HQ-HOST-AGNOSTIC-CONFIG (0.4.3 P1): derive peer els `HostRegistry` directly from `federation.yaml`
+ * with zero manual `hosts.json` merging. Excludes `selfHost` (and matching ssh alias) so any host
+ * running the same command treats its own tabs as local and every other declared host as a federated peer.
+ */
+export function deriveHostsFromFederation(
+  config: WorkspaceConfig,
+  selfHost: string,
+  opts: DeriveHostsOptions = {},
+): HostRegistry {
+  const selfLower = selfHost.trim().toLowerCase();
+  const port = opts.httpPort ?? 8790; // 출처: src/els/hosts.ts (standard els tailnet http window port)
+  const domain = opts.tailnetDomain?.trim().replace(/^\.+|\.+$/g, '') || '';
+  const existingByName = new Map((opts.existing?.hosts ?? []).map((h) => [h.name.toLowerCase(), h]));
+  const hosts: FederatedHost[] = [];
+  const rejected: string[] = [...(opts.existing?.rejected ?? [])];
+
+  for (const [name, entry] of Object.entries(config.hosts)) {
+    const nameLower = name.toLowerCase();
+    const sshLower = entry.ssh.toLowerCase();
+    if (selfLower && (nameLower === selfLower || sshLower === selfLower)) continue;
+    const prev = existingByName.get(nameLower);
+    if (prev) {
+      hosts.push(prev);
+      continue;
+    }
+    const candidateHost = isTailnetOrLoopback(entry.ssh)
+      ? entry.ssh
+      : domain ? `${entry.ssh}.${domain}` : '';
+    const candidateUrl = candidateHost ? tailnetOrigin(`http://${candidateHost}:${port}`) : undefined;
+    if (!HOST_NAME.test(name)) {
+      rejected.push(`${name}: bad name`);
+    } else if (!candidateUrl) {
+      rejected.push(`${name}: cannot derive tailnet baseUrl (provide tailnetDomain or existing hosts.json entry)`);
+    } else {
+      hosts.push({ name, baseUrl: candidateUrl });
+    }
+  }
+
+  return { hosts, rejected };
+}
+
+/** Load `<stateRoot>/els/hosts.json` and automatically fill peer hosts declared in `<stateRoot>/federation.yaml`. */
+export function loadHostRegistryWithFederation(
+  stateRoot: string,
+  opts: DeriveHostsOptions & { readonly federationPath?: string; readonly selfHost: string } ,
+): HostRegistry {
+  const existing = loadHostRegistry(elsHostsPath(stateRoot));
+  const fedPath = opts.federationPath ?? join(stateRoot, 'federation.yaml');
+  if (!existsSync(fedPath)) return existing;
+  try {
+    const parsed = parseWorkspaceConfig(readFileSync(fedPath, 'utf8'), fedPath);
+    if (!parsed.config) return existing;
+    return deriveHostsFromFederation(parsed.config, opts.selfHost, { ...opts, existing });
+  } catch {
+    return existing;
+  }
 }

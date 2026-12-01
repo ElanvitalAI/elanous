@@ -548,7 +548,8 @@ export function createGoalAuthorDecomposeSteps(
         '완료 경계 3행(코드·실물·증거 명령) — step 1 의 acceptance 3 으로 묶음(경계 행은 조각이 아니다).',
       );
     }
-    const { streamRoleLlm } = await import('../llm/role-stream.js');
+    // AUTHORING-LLM-ACP: the author's door — codex (role path) first, then the ACP fallbacks of graphs/policies/authoring-llm.yaml.
+    const { streamAuthoringLlm: streamRoleLlm } = await import('../kit/authoring-llm/index.js');
     // ⭐ AUTHOR-DECOMPOSE-KNOB(0.2.24 · G7 #25848) — 쪼개기·적대 비평의 두 streamLLM 호출이 인핸서와
     //   «같은 규칙»으로 planning 노브(roleLlm.planning ⊕ ELANOUS_PROMPT_ENHANCE_MODEL/EFFORT)를 따른다.
     //   미설정이면 종전 그대로 — model 은 아예 전달하지 않는다(streamLLM 기본 모델) ⊕ effort 는 high.

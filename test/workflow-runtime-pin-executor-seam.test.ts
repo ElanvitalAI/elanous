@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { runWorkflowToCompletion } from '../src/workflow-runtime/executor';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../src/graph-unify/wf-graph-native';
 import { setWorkflowPin } from '../src/workflow-runtime/pin-data';
 import { setElanousConfigDir, resetElanousConfigDir } from '../src/elanous-config-dir';
 import { _resetSignalBus } from '../src/signal-bus/bus';

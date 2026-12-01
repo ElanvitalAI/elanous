@@ -86,6 +86,8 @@ export function opDigestFolds(m: DigestCandidate): boolean {
   // upward-mail.yaml `decision.hand_raise`: a ✋ is never parked in a digest.
   const refs = m.refs ?? [];
   if (refs.some((r) => r.startsWith('block:')) && refs.some((r) => r.startsWith('hand-escalated-from:'))) return false;
+  // STUCK-HAND-DETECTION (0.4.2 P0): important decision cards (importance:decision · stuck-hand-decision) are never parked in digest.
+  if (refs.includes('importance:decision') || refs.includes('stuck-hand-decision')) return false;
   return !opDigestUrgent(m);
 }
 

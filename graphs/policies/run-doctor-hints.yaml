@@ -1,0 +1,24 @@
+# RUN-DOCTOR-HINTS — implementation coach hints & same-cause burst clustering -> RECOVERY phase policy.
+version: 1
+
+cluster:
+  threshold_count: 5
+  window_min: 30
+  recovery_window_min: 30
+
+hints:
+  large_diff_lines: 400
+  large_diff_files: 8
+  repeat_fail_min: 2
+  review_fail_min: 2
+  silent_min: 15
+  adoption_window_min: 60
+
+owner_map:
+  pregate: GUARDIAN
+  ratchet: TC
+  review: JUDGE-BUTLER
+  land: TRAIN-MANAGER
+  rail: RELEASE-ROCKET
+  infra: GUARDIAN
+  default: TC

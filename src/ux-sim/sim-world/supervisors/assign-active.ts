@@ -1,8 +1,8 @@
 // SIM-WORLD supervisors — VOICE-BUDGET-NOT-ACTIONS ⊕ ASSIGN-ACTIVE (대표 11-30 09:4x «보고용 목소리 예산이 손에게 하는 행동까지 막는다»
 // · 09:5x «할 일 100개가 넘는데 손을 늘리거나 배정을 적극적으로 안 하는 구조»).
-// Live 11-30 21:12Z~00:4xZ: hand-steward KPI idle_hands_with_ready_cells 7 for 3.5 h · 673 ticks · every hand answering a hint
+// Live 11-30 21:12Z~00:4xZ: dsp KPI idle_hands_with_ready_cells 7 for 3.5 h · 673 ticks · every hand answering a hint
 // folded «[행정관 · 목소리 접힘: 예산 초과(6/h)]» · hints rotated across busy hands (265 assign rows) · LAND-AUTHOR-ATTRIBUTION
-// (0.4.1 P0) 3 h without a writer. The scenes drive the REAL hand-steward body on the REAL runtime (both engines · the agent.yaml
+// (0.4.1 P0) 3 h without a writer. The scenes drive the REAL dsp body on the REAL runtime (both engines · the agent.yaml
 // card and policies · the REAL kit/incident ledger and kit/outcome-check contracts) with only the outside faked (the hand pool ·
 // the board · the claim door · mail · the LLM):
 //   ASSIGN-ACTIVE-100   ready 100 · idle 7 hands that ignore hints (each holds a WIP elsewhere) but start when claimed for ·
@@ -13,7 +13,7 @@
 //                       (hint → claim) · the dead hand is never re-paired inside claim_hold_min
 //   ASSIGN-ACTIVE-FLOOR 4 idle hands whose claims all fail (WIP · exit 4) next to 10 ready cells → no incident before 30 min ·
 //                       at 30 min ONE incident to GUARDIAN «증설이 아니라 배정 실패» (merged after, never a second)
-//   VOICE-FOLD-INCIDENT no LLM: a hinted hand's answer folds → incident voice-action-folded:hand-steward (count 2 on a second
+//   VOICE-FOLD-INCIDENT no LLM: a hinted hand's answer folds → incident voice-action-folded:dsp (count 2 on a second
 //                       answer) · an OP question that folds raises none
 // Five seeds per scene, both engines. Expectations are independent literals (rule 11).
 import { mkdirSync } from 'node:fs';
@@ -23,7 +23,7 @@ import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, voiceAgent, type AgentBody, type AgentPorts, type TickReport, type VoiceLlm } from '../../../loop-agent/runtime.js';
 import { cardFromCompiled, lintSupervisor, supervisorTick } from '../../../loop-agent/v3/supervisor.js';
-import { createBody as handBody, type Cell, type Hand, type HandStewardDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
+import { createBody as handBody, type Cell, type Hand, type DspDeps, type Hint } from '../../../loop-agent/bodies/hand-steward.js';
 import type { SimWorldEngine, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
@@ -38,20 +38,20 @@ function rig(root: string, llm: VoiceLlm | null = null): Rig {
   if (!policy) throw new Error('kit/incident policy.yaml refused');
   const io: IncidentIo = { stateRoot: root, policy };
   const posts: string[] = [];
-  const p: AgentPorts = { memory: fileAgentMemory(root, 'hand-steward', 'OP'), post: (key) => { if (posts.includes(key)) return null; posts.push(key); return 900 + posts.length; },
+  const p: AgentPorts = { memory: fileAgentMemory(root, 'dsp', 'OP'), post: (key) => { if (posts.includes(key)) return null; posts.push(key); return 900 + posts.length; },
     beat: () => undefined, llm, holdOn: () => null, incidents: io };
   return { p, io };
 }
 async function tick(engine: SimWorldEngine, body: AgentBody, p: AgentPorts, t: Date): Promise<TickReport> {
-  const card = loadCard('hand-steward');
+  const card = loadCard('dsp');
   if (engine === 'graph') return (await supervisorTick(card, body, p, t)).report;
-  const c = lintSupervisor('hand-steward').compiled;
-  if (!c) throw new Error('hand-steward agent.yaml refused');
+  const c = lintSupervisor('dsp').compiled;
+  if (!c) throw new Error('dsp agent.yaml refused');
   return tickAgent(cardFromCompiled(card, c), body, p, t, { policies: c.policies });
 }
 const voiceDeps = (body: AgentBody, p: AgentPorts, t: Date) => {
-  const c = lintSupervisor('hand-steward').compiled;
-  return { card: loadCard('hand-steward'), body, ports: p, now: t, ...(c ? { policies: c.policies } : {}) };
+  const c = lintSupervisor('dsp').compiled;
+  return { card: loadCard('dsp'), body, ports: p, now: t, ...(c ? { policies: c.policies } : {}) };
 };
 const scene = async (ctx: SimWorldScenarioContext, tag: string, body: (seed: number) => Promise<SimWorldScenarioOutcome | null>): Promise<SimWorldScenarioOutcome> => {
   for (const seed of [0, 1, 2, 3, 4].map(i => ctx.seed + i)) { const out = await body(seed); if (out) return out; }
@@ -74,7 +74,7 @@ function world(seed: number, nHands: number, nCells: number, opts: { dead?: read
     hands[i] = { seat, state: 'working', since: t, ...(cell ? { cell } : {}) }; started.push(seat);
   };
   let now = T0;
-  const deps: HandStewardDeps = {
+  const deps: DspDeps = {
     readHands: () => hands.slice(), readCells: () => ({ version: '0.4.1', cells: cells.slice() }), readHints: () => ({ ...hints }),
     hint: (cell, seat) => { hints[cell] = { seat, until: new Date(now + 45 * 60_000).toISOString() }; },
     unhint: cell => { if (!hints[cell]) return false; delete hints[cell]; return true; },
@@ -102,19 +102,19 @@ const vmsg = (id: number, from: string, t: Date) => ({ id, from, body: `#${id} �
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'ASSIGN-ACTIVE-100',
-    title: 'hand-steward: ready 100 · idle 7 that ignore hints · report budget spent → t0 7 hints · t10 7 claims · 7 turns by t30 · KPI 0 · OP 7th folds · 7 hand answers get a turn · contracts assign-claimed ×7 ⊕ claim-for-started ×7',
+    title: 'dsp: ready 100 · idle 7 that ignore hints · report budget spent → t0 7 hints · t10 7 claims · 7 turns by t30 · KPI 0 · OP 7th folds · 7 hand answers get a turn · contracts assign-claimed ×7 ⊕ claim-for-started ×7',
     async run(ctx) {
       return scene(ctx, '100', async (seed) => {
         const root = join(ctx.universeRoot, `aa100-${ctx.engine}-${seed}`);
         const w = world(seed, 7, 100); const g = rig(root, fakeLlm());
-        const body = handBody({ stateRoot: root, card: loadCard('hand-steward') }, w.deps);
+        const body = handBody({ stateRoot: root, card: loadCard('dsp') }, w.deps);
         w.setNow(at(0));
         const r0 = await tick(ctx.engine, body, g.p, at(0));
         if (r0.kpi !== 7 || r0.acted.length !== 7 || !r0.acted.every(a => a.startsWith('assign:'))) return fail('t0-hints', `seed ${seed} ${ctx.engine}: kpi ${r0.kpi} acted ${JSON.stringify(r0.acted)}`);
-        // the report budget (per_hour_max 6) spent by OP; the 7th OP question folds
+        // MAIL-CAPS-IMPORTANCE (대표 12-01): no report count — 7 different OP questions all get a turn
         const up: boolean[] = [];
         for (let i = 0; i < 7; i++) up.push((await voiceAgent(voiceDeps(body, g.p, at(1)), vmsg(100 + i, 'OP', at(1)))).folded);
-        if (!same(up, [false, false, false, false, false, false, true])) return fail('report-budget', `seed ${seed} ${ctx.engine}: OP folded ${JSON.stringify(up)}`);
+        if (!same(up, [false, false, false, false, false, false, false])) return fail('report-budget', `seed ${seed} ${ctx.engine}: OP folded ${JSON.stringify(up)}`);
         // every hinted hand answers («WIP — cannot take it») — the action conversation, outside the spent budget
         const handFolds: boolean[] = [];
         for (const [i, h] of w.hands.entries()) handFolds.push((await voiceAgent(voiceDeps(body, g.p, at(2)), vmsg(200 + i, h.seat, at(2)))).folded);
@@ -139,13 +139,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'ASSIGN-ACTIVE-NEXT',
-    title: 'hand-steward: a claimed hand with no turn for 10 min → unclaim → the cell goes to the next free hand (hint → claim → turn) · the dead hand is not re-paired inside the 45 min hold',
+    title: 'dsp: a claimed hand with no turn for 10 min → unclaim → the cell goes to the next free hand (hint → claim → turn) · the dead hand is not re-paired inside the 45 min hold',
     async run(ctx) {
       return scene(ctx, 'next', async (seed) => {
         const root = join(ctx.universeRoot, `aanext-${ctx.engine}-${seed}`);
         const dead = `HAND-S${seed}01`; const third = `HAND-S${seed}02`; // the next hand: busy until t15
         const w = world(seed, 2, 1, { dead: [dead], busy: { [third]: 1 } }); const g = rig(root);
-        const body = handBody({ stateRoot: root, card: loadCard('hand-steward') }, w.deps);
+        const body = handBody({ stateRoot: root, card: loadCard('dsp') }, w.deps);
         const cell = `AA-${seed}-001`;
         const acted: string[][] = [];
         for (const m of [0, 10, 15, 20, 25, 35, 40]) {
@@ -164,12 +164,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'ASSIGN-ACTIVE-FLOOR',
-    title: 'hand-steward: 4 idle hands whose claims all fail (WIP · exit 4) next to 10 ready cells → no incident before 30 min · at 30 min ONE incident to GUARDIAN «증설이 아니라 배정 실패» · merged after',
+    title: 'dsp: 4 idle hands whose claims all fail (WIP · exit 4) next to 10 ready cells → no incident before 30 min · at 30 min ONE incident to GUARDIAN «증설이 아니라 배정 실패» · merged after',
     async run(ctx) {
       return scene(ctx, 'floor', async (seed) => {
         const root = join(ctx.universeRoot, `aafloor-${ctx.engine}-${seed}`);
         const w = world(seed, 4, 10, { claimRc4: true }); const g = rig(root);
-        const body = handBody({ stateRoot: root, card: loadCard('hand-steward') }, w.deps);
+        const body = handBody({ stateRoot: root, card: loadCard('dsp') }, w.deps);
         const seen: number[] = [];
         for (const m of [0, 10, 20, 25, 30, 40]) {
           w.setNow(at(m)); await tick(ctx.engine, body, g.p, at(m));
@@ -184,19 +184,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'VOICE-FOLD-INCIDENT',
-    title: 'no LLM: a hinted hand answer folds → incident voice-action-folded:hand-steward (count 2 on a second answer) · an OP question that folds raises none',
+    title: 'no LLM: a hinted hand answer folds → incident voice-action-folded:dsp (count 2 on a second answer) · an OP question that folds raises none',
     async run(ctx) {
       return scene(ctx, 'fold', async (seed) => {
         const root = join(ctx.universeRoot, `aafold-${ctx.engine}-${seed}`);
         const w = world(seed, 2, 2); const g = rig(root, null);
-        const body = handBody({ stateRoot: root, card: loadCard('hand-steward') }, w.deps);
+        const body = handBody({ stateRoot: root, card: loadCard('dsp') }, w.deps);
         w.setNow(at(0)); await tick(ctx.engine, body, g.p, at(0));
         const op = await voiceAgent(voiceDeps(body, g.p, at(1)), vmsg(1, 'OP', at(1)));
-        if (!op.folded || readIncidents(g.io).some(i => i.key === 'voice-action-folded:hand-steward')) return fail('op-incident', `seed ${seed} ${ctx.engine}: folded ${op.folded}`);
+        if (!op.folded || readIncidents(g.io).some(i => i.key === 'voice-action-folded:dsp')) return fail('op-incident', `seed ${seed} ${ctx.engine}: folded ${op.folded}`);
         const seat = w.hands[0]!.seat;
         const a1 = await voiceAgent(voiceDeps(body, g.p, at(2)), vmsg(2, seat, at(2)));
         const a2 = await voiceAgent(voiceDeps(body, g.p, at(3)), vmsg(3, seat, at(3)));
-        const inc = readIncidents(g.io).filter(i => i.key === 'voice-action-folded:hand-steward');
+        const inc = readIncidents(g.io).filter(i => i.key === 'voice-action-folded:dsp');
         if (!a1.folded || !a2.folded || inc.length !== 1 || inc[0]!.meta.count !== 2 || inc[0]!.owner !== 'DSP') return fail('fold-incident', `seed ${seed} ${ctx.engine}: ${JSON.stringify(inc.map(i => [i.owner, i.meta.count]))}`);
         return null;
       });

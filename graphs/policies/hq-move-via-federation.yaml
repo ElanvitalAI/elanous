@@ -1,0 +1,30 @@
+# HQ-MOVE-VIA-FEDERATION — Guardian-driven HQ relocation policy pack (SSOT).
+# Flow: OP decision -> freeze -> federation export -> transfer credentials & data (ledgers, seat-state, msg.db WAL)
+#       -> federation up -> verify parity -> retire old HQ to read-only (with 1-shot rollback support).
+schema: 1
+
+authority:
+  decision_owner: OP
+  executor: guardian
+  require_actor_attribution: true
+  require_op_decision: true
+
+stages:
+  - freeze
+  - export
+  - transfer-data
+  - federation-up
+  - verify
+  - retire-old-readonly
+
+data_artifacts:
+  - credentials
+  - ledgers
+  - seat-state
+  - msg-db-wal
+
+safety:
+  fail_closed_on_partial_copy: true
+  fail_closed_on_up_failure: true
+  old_hq_readonly_after_cutover: true
+  allow_rollback: true

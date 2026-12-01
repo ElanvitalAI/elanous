@@ -1,0 +1,33 @@
+# KINGDOMS-LOOP-STABLE policy (0.4.2 P0 · 대표 11-28 17:4x «다음 주까지 수호자·자원국·발행국·판정국 모두 루프 에이전트로 안정화»).
+# Read by src/kit/fleet-audit/kingdoms-stability.ts (loadKingdomsStabilityPolicy) and written on every AUD tick (fleet-audit-kind.ts).
+# Change thresholds and kingdom mappings here, not in TypeScript.
+version: 1
+window_h: 24
+max_gap_min: 45
+min_samples: 4
+max_watch_only: 0
+max_tick_stalls: 0
+max_human_interventions_per_day: 0
+ledger_file: loop-agents/supervisor-auditor/kingdoms-stability.jsonl
+report_file: loop-agents/supervisor-auditor/audit/kingdoms-stability.md
+kingdoms:
+  - id: guardian
+    label: 수호자
+    agents: [guardian]
+    legacy_tabs: []
+    child_cells: [VM-ACTUATOR-ONE]
+  - id: res
+    label: 자원국
+    agents: [guardian, res-patrol]
+    legacy_tabs: [RES]
+    child_cells: [RES-LOOP-STABLE]
+  - id: rel
+    label: 발행국
+    agents: [release-rocket]
+    legacy_tabs: [REL]
+    child_cells: [REL-LOOP-STABLE]
+  - id: jud
+    label: 판정국
+    agents: [judge-butler]
+    legacy_tabs: [JUD, JUD-3, JUD-B, JUD-C, REVIEW-1]
+    child_cells: [JUD-LOOP-KINGDOM]

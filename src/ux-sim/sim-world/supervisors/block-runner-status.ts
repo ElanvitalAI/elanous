@@ -10,7 +10,7 @@
 //      · QA retro 11-30 09 «같은 꼴 질문 20 → 자동 답 20 · 사람 답 0»: 10 more blocks WITHOUT --about whose cell has a stale writer /
 //      an old PR naming it → the door infers «runner» → 20 E answers, 0 for a person · a bare cell → «other» (waits) · a receipt
 //      kind is never inferred · `eln work who` prints the same verdict ⊕ the successor rule
-//   T2 board — a remote hand's block on HAND-STEWARD with --about board → F proceed: «정본 판 = HQ <v>» with the cell's owner /
+//   T2 board — a remote hand's block on DSP with --about board → F proceed: «정본 판 = HQ <v>» with the cell's owner /
 //      writer and the HQ tool path (#40930)
 //   T3 climb — 3 blocks on TC nobody answers: sweep at 46 min (cases open) · sweep at 67 min (climb) → ONE decision card to OP
 //      «주인 TC 가 65분+ 무응답 블록 3건» · the router wakes on it (decision) · the COS door sends it to tier ② (important card)
@@ -107,7 +107,7 @@ function runnerScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioO
 function boardScene(seed: number, policy: StewardMailPolicy): SimWorldScenarioOutcome | Record<string, unknown> {
   const pull = loadPullPolicy();
   const cells = [{ id: 'PIN-LIVENESS-ONE', status: 'yellow', owner: 'OP' }];
-  const x: OpenBlock = { version: V, cell: 'PIN-LIVENESS-ONE', by: `HAND-${21 + seed}`, on: 'HAND-STEWARD', at: ago(13), kind: 'question', about: 'board', reason: 'board owner mismatch' };
+  const x: OpenBlock = { version: V, cell: 'PIN-LIVENESS-ONE', by: `HAND-${21 + seed}`, on: 'DSP', at: ago(13), kind: 'question', about: 'board', reason: 'board owner mismatch' };
   const line = boardCanonLine({ active: V, blockVersion: V, cellId: x.cell, cell: cells[0]! });
   const d = decideBlockAnswer(x, blockFacts({ block: x, cells, prs: [], nowMs: AT, pull, lookup: { line } }), policy.blockAnswer);
   if (d.verdict !== 'answer' || d.pattern !== 'F' || d.action !== 'proceed') return fail('board-pattern', `seed ${seed}: ${JSON.stringify(d)}`);

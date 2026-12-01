@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { debug } from '../debug/log.js';
-import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
+import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 import { CAP_REQUIREMENT, capChangeAllowed } from './cap-inherit.js';
 import { claimIncident, createFileIncidentClaimStore, isIncidentClaimCurrent, withIncidentClaim, type IncidentClaimStore, type SupervisorLoopRef } from '../supervision/incident-claim.js';
 import { MACROPHAGE_REPAIR_LADDER_LIMITS } from '../release-loop/macrophage-repair-ladder.js';
@@ -13,10 +13,12 @@ import { readGraphRun, runGraph, type GraphRunState } from './runner.js';
 import { assertReleaseKnownIssueWaiverApproval, T6_WAIVER_DOCUMENT_SHA, T6_WAIVER_TABLE_SHA } from './release-known-issue-waiver.js';
 
 export type ArgVerb = 'observe' | 'propose' | 'validate' | 'apply' | 'verify' | 'rollback';
-export type ArgOperation = 'reroute' | 'add-node' | 'repair' | 'hitl'
+export type ArgOperation = 'reroute' | 'rewire-edge' | 'add-node' | 'repair' | 'hitl'
   | 'skip-node' | 'gate-waiver' | 'regression-response' | 'emergency-release';
 export type ArgEffect =
   | { readonly kind: 'retry-edge'; readonly from: string; readonly to: string; readonly triggerEvent: string; readonly rationale: string }
+  | { readonly kind: 'skip-node'; readonly nodeId: string; readonly bypassTo: string; readonly rationale: string; readonly impactScope: readonly string[] }
+  | { readonly kind: 'rewire-edge'; readonly from: string; readonly on: string; readonly previousTo: string; readonly to: string; readonly rationale: string }
   | { readonly kind: 'vocabulary'; readonly term: string }
   | { readonly kind: 'node'; readonly nodeId: string }
   | { readonly kind: 'repair'; readonly nodeId: string }
@@ -28,11 +30,23 @@ export const argEffectKey = (effect: ArgEffect): string => {
   const fields = Object.entries(effect).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
   return `${effect.kind}:${createHash('sha256').update(JSON.stringify(fields)).digest('hex')}`;
 };
-const effectOperation = (effect: ArgEffect): ArgSupervisorTickRequest['operation'] | undefined => {
+const effectOperation = (effect: ArgEffect, requestedOperation?: ArgOperation): ArgSupervisorTickRequest['operation'] | undefined => {
   if (!effect || typeof effect !== 'object') return undefined;
   if (effect.kind === 'retry-edge' && typeof effect.from === 'string' && effect.from.trim() &&
       typeof effect.to === 'string' && effect.to.trim() && typeof effect.triggerEvent === 'string' &&
       effect.triggerEvent.trim() && typeof effect.rationale === 'string' && effect.rationale.trim()) return 'reroute';
+  if (effect.kind === 'skip-node' && typeof effect.nodeId === 'string' && effect.nodeId.trim() &&
+      typeof effect.bypassTo === 'string' && effect.bypassTo.trim() && effect.bypassTo.trim() !== effect.nodeId.trim() &&
+      typeof effect.rationale === 'string' && effect.rationale.trim() &&
+      Array.isArray(effect.impactScope) && effect.impactScope.length > 0 &&
+      effect.impactScope.every((item) => typeof item === 'string' && item.trim().length > 0)) return 'skip-node';
+  if (effect.kind === 'rewire-edge' && typeof effect.from === 'string' && effect.from.trim() &&
+      typeof effect.on === 'string' && effect.on.trim() &&
+      typeof effect.previousTo === 'string' && effect.previousTo.trim() &&
+      typeof effect.to === 'string' && effect.to.trim() && effect.to.trim() !== effect.previousTo.trim() &&
+      typeof effect.rationale === 'string' && effect.rationale.trim()) {
+    return requestedOperation === 'rewire-edge' ? 'rewire-edge' : 'reroute';
+  }
   if (effect.kind === 'vocabulary' && typeof effect.term === 'string' && effect.term.trim()) return 'reroute';
   if (effect.kind === 'node' && typeof effect.nodeId === 'string' && effect.nodeId.trim()) return 'add-node';
   if (effect.kind === 'repair' && typeof effect.nodeId === 'string' && effect.nodeId.trim()) return 'repair';
@@ -55,7 +69,59 @@ export type ArgSupervisorPorts = Readonly<Record<'observe' | 'propose' | 'valida
   /** Only persistence is injected. The supervisor itself mutates a bounded state shape. */
   readonly persist?: () => void | Promise<void>;
 };
-export type ArgMutationState = Pick<GraphRunState, 'graphRevision' | 'adaptiveGraphEdges' | 'adaptiveGraphVocabulary' | 'effectiveCap'>;
+export type ArgMutationState = Pick<GraphRunState, 'graphRevision' | 'adaptiveGraphEdges' | 'adaptiveGraphVocabulary' | 'adaptiveSkippedNodes' | 'adaptiveRewiredEdges' | 'effectiveCap'>;
+
+/** ARG-EFFECT-SKIP-REWIRE: pure run-scoped graph transformer applying `skip-node` and `rewire-edge` effects. */
+export function applyAdaptiveSkipAndRewire(
+  graph: GraphTemplateSpec,
+  state: Pick<ArgMutationState, 'adaptiveSkippedNodes' | 'adaptiveRewiredEdges'>,
+): GraphTemplateSpec {
+  let current = graph;
+  for (const skip of state.adaptiveSkippedNodes ?? []) {
+    if (!current.nodes.some((n) => n.nodeId === skip.nodeId) || !current.nodes.some((n) => n.nodeId === skip.bypassTo)) {
+      throw new Error(`invalid adaptive skip-node: ${skip.nodeId} -> ${skip.bypassTo}`);
+    }
+    if (current.terminalNodes.includes(skip.nodeId)) {
+      throw new Error(`cannot skip terminal node: ${skip.nodeId}`);
+    }
+    const nextEntry = current.entryNode === skip.nodeId ? skip.bypassTo : current.entryNode;
+    const nextEdges = current.edges.map((edge) => {
+      const nextTo = edge.to === skip.nodeId ? skip.bypassTo : edge.to;
+      const nextMap = edge.map
+        ? Object.fromEntries(Object.entries(edge.map).map(([k, v]) => [k, v === skip.nodeId ? skip.bypassTo : v]))
+        : undefined;
+      return {
+        ...edge,
+        ...(nextTo !== undefined ? { to: nextTo } : {}),
+        ...(nextMap !== undefined ? { map: nextMap } : {}),
+      };
+    });
+    current = { ...current, entryNode: nextEntry, edges: nextEdges };
+  }
+  for (const rewire of state.adaptiveRewiredEdges ?? []) {
+    if (!current.nodes.some((n) => n.nodeId === rewire.from) || !current.nodes.some((n) => n.nodeId === rewire.to)) {
+      throw new Error(`invalid adaptive rewire-edge: ${rewire.from} (${rewire.on}) -> ${rewire.to}`);
+    }
+    let matched = false;
+    const nextEdges = current.edges.map((edge) => {
+      if (edge.from !== rewire.from) return edge;
+      if (edge.map && edge.map[rewire.on] === rewire.previousTo) {
+        matched = true;
+        return { ...edge, map: { ...edge.map, [rewire.on]: rewire.to } };
+      }
+      if (edge.to === rewire.previousTo && edge.on === rewire.on) {
+        matched = true;
+        return { ...edge, to: rewire.to };
+      }
+      return edge;
+    });
+    if (!matched) {
+      throw new Error(`adaptive rewire-edge source not found: ${rewire.from} --[${rewire.on}]--> ${rewire.previousTo}`);
+    }
+    current = { ...current, edges: nextEdges };
+  }
+  return current;
+}
 
 export interface ArgSupervisorTickRequest {
   readonly loopPath: string;
@@ -135,7 +201,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
     supervisor.requires.includes('elanous.dev/arg') && supervisor.authority.includes(request.operation) &&
     authority.includes(request.operation) && policy.scope === supervisor.scope;
   const effectAuthorized = (effect: ArgEffect | undefined): boolean => {
-    const operation = effect && effectOperation(effect);
+    const operation = effect && effectOperation(effect, request.operation);
     return operation !== undefined && operation === request.operation &&
       supervisor?.authority.includes(operation) === true && authority.includes(operation);
   };
@@ -143,8 +209,13 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
     throw new Error('target graph has no matching ARG supervisor declaration');
   const graphPath = resolve(dirname(request.loopPath), graph);
   const ledgerPath = resolve(request.root, 'graph-supervisors/actions.jsonl');
-  let initialState = { graphRevision: request.graphRevision, adaptiveGraphEdges: [] as NonNullable<ArgMutationState['adaptiveGraphEdges']>,
-    adaptiveGraphVocabulary: [] as NonNullable<ArgMutationState['adaptiveGraphVocabulary']> };
+  let initialState = {
+    graphRevision: request.graphRevision,
+    adaptiveGraphEdges: [] as NonNullable<ArgMutationState['adaptiveGraphEdges']>,
+    adaptiveGraphVocabulary: [] as NonNullable<ArgMutationState['adaptiveGraphVocabulary']>,
+    adaptiveSkippedNodes: [] as NonNullable<ArgMutationState['adaptiveSkippedNodes']>,
+    adaptiveRewiredEdges: [] as NonNullable<ArgMutationState['adaptiveRewiredEdges']>,
+  };
   let priorOverlay: string | undefined;
   const incidentId = `${request.targetGraphId}:${request.targetRunId}:${request.gateEventId}`;
   const claimStore = request.incidentClaim?.store ?? createFileIncidentClaimStore(request.root);
@@ -182,6 +253,8 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
       request.mutableState.graphRevision = initialState.graphRevision;
       request.mutableState.adaptiveGraphEdges = [...initialState.adaptiveGraphEdges];
       request.mutableState.adaptiveGraphVocabulary = [...initialState.adaptiveGraphVocabulary];
+      request.mutableState.adaptiveSkippedNodes = [...initialState.adaptiveSkippedNodes];
+      request.mutableState.adaptiveRewiredEdges = [...initialState.adaptiveRewiredEdges];
       restoreOverlay();
       try { await request.ports.persist?.(); }
       catch (error) {
@@ -232,6 +305,49 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
           triggerEvent: 'release.gate.waiver', rationale: `JUD:${effect.evidence.tableSha256}`,
           eventId: effect.evidence.documentSha256, subscriberId: 'arg-gate-waiver' }];
         request.mutableState.adaptiveGraphVocabulary = [...new Set([...(request.mutableState.adaptiveGraphVocabulary ?? []), 'release.gate.waiver'])];
+      } else if (effect.kind === 'skip-node') {
+        const tmpl = target.template!;
+        if (!tmpl.nodes.some((n) => n.nodeId === effect.nodeId) || !tmpl.nodes.some((n) => n.nodeId === effect.bypassTo)) {
+          return { outcome: 'fail', evidence: `skip-node target missing in graph: ${effect.nodeId} -> ${effect.bypassTo}` };
+        }
+        if (tmpl.terminalNodes.includes(effect.nodeId)) {
+          return { outcome: 'fail', evidence: `cannot skip terminal node ${effect.nodeId}` };
+        }
+        const skipped = request.mutableState.adaptiveSkippedNodes ?? [];
+        if (skipped.some((item) => item.nodeId === effect.nodeId && item.eventId === request.gateEventId && item.subscriberId === identity)) {
+          return { outcome: 'fail', evidence: `skip-node already installed for ${effect.nodeId}` };
+        }
+        request.mutableState.adaptiveSkippedNodes = [...skipped, {
+          nodeId: effect.nodeId,
+          bypassTo: effect.bypassTo,
+          rationale: effect.rationale,
+          impactScope: [...effect.impactScope],
+          eventId: request.gateEventId,
+          subscriberId: identity as string,
+        }];
+      } else if (effect.kind === 'rewire-edge') {
+        const tmpl = target.template!;
+        if (!tmpl.nodes.some((n) => n.nodeId === effect.from) || !tmpl.nodes.some((n) => n.nodeId === effect.previousTo) || !tmpl.nodes.some((n) => n.nodeId === effect.to)) {
+          return { outcome: 'fail', evidence: `rewire-edge node missing in graph: ${effect.from} -> ${effect.to}` };
+        }
+        const hasSourceEdge = tmpl.edges.some((edge) => edge.from === effect.from
+          && ((edge.map && edge.map[effect.on] === effect.previousTo) || (edge.to === effect.previousTo && edge.on === effect.on)));
+        if (!hasSourceEdge) {
+          return { outcome: 'fail', evidence: `rewire-edge source edge not found: ${effect.from} --[${effect.on}]--> ${effect.previousTo}` };
+        }
+        const rewired = request.mutableState.adaptiveRewiredEdges ?? [];
+        if (rewired.some((item) => item.from === effect.from && item.on === effect.on && item.eventId === request.gateEventId && item.subscriberId === identity)) {
+          return { outcome: 'fail', evidence: `rewire-edge already installed for ${effect.from}:${effect.on}` };
+        }
+        request.mutableState.adaptiveRewiredEdges = [...rewired, {
+          from: effect.from,
+          on: effect.on,
+          previousTo: effect.previousTo,
+          to: effect.to,
+          rationale: effect.rationale,
+          eventId: request.gateEventId,
+          subscriberId: identity as string,
+        }];
       } else return { outcome: 'input_required', evidence: 'high-risk ARG effect requires MRTR approval' };
       request.mutableState.graphRevision = (request.mutableState.graphRevision ?? request.graphRevision) + 1;
       await request.ports.persist?.();
@@ -332,9 +448,13 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
   const graphRun = await runWithIncidentClaim(activeClaim.claimToken, async () => {
     // Snapshot mutable run state only after the incident lock is held. A successor must not
     // capture a predecessor's pre-commit state and later use it as its rollback target.
-    initialState = { graphRevision: request.mutableState.graphRevision ?? request.graphRevision,
+    initialState = {
+      graphRevision: request.mutableState.graphRevision ?? request.graphRevision,
       adaptiveGraphEdges: [...(request.mutableState.adaptiveGraphEdges ?? [])],
-      adaptiveGraphVocabulary: [...(request.mutableState.adaptiveGraphVocabulary ?? [])] };
+      adaptiveGraphVocabulary: [...(request.mutableState.adaptiveGraphVocabulary ?? [])],
+      adaptiveSkippedNodes: [...(request.mutableState.adaptiveSkippedNodes ?? [])],
+      adaptiveRewiredEdges: [...(request.mutableState.adaptiveRewiredEdges ?? [])],
+    };
     if (initialState.graphRevision !== request.graphRevision) throw new Error('ARG initial revision differs from mutable state');
     priorOverlay = request.vocabularyOverlay && existsSync(request.vocabularyOverlay.path)
       ? readFileSync(request.vocabularyOverlay.path, 'utf8') : undefined;
@@ -426,7 +546,9 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
       catch (error) {
         const changed = request.mutableState.graphRevision !== initialState.graphRevision ||
           JSON.stringify(request.mutableState.adaptiveGraphEdges ?? []) !== JSON.stringify(initialState.adaptiveGraphEdges) ||
-          JSON.stringify(request.mutableState.adaptiveGraphVocabulary ?? []) !== JSON.stringify(initialState.adaptiveGraphVocabulary);
+          JSON.stringify(request.mutableState.adaptiveGraphVocabulary ?? []) !== JSON.stringify(initialState.adaptiveGraphVocabulary) ||
+          JSON.stringify(request.mutableState.adaptiveSkippedNodes ?? []) !== JSON.stringify(initialState.adaptiveSkippedNodes) ||
+          JSON.stringify(request.mutableState.adaptiveRewiredEdges ?? []) !== JSON.stringify(initialState.adaptiveRewiredEdges);
         try { if (changed) await restore(); }
         catch (restoreError) {
           terminalFailure = new Error(`ARG ledger write failed and rollback durability is unknown: ${String(error)}; ${String(restoreError)}`);

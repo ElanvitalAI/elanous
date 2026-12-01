@@ -12,17 +12,17 @@ loop:
   managed_by: trigger-registry
   description: "미분류 사망 0 · 반복 꼴(7일 3회)은 칸으로"
   owner: OP   # exception cards (no tick · goal missed) and KPI breach cards
-  trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{stateRoot}/land-graph/ledger.jsonl"},{"file":"{stateRoot}/run-ledger"}]},"cooldown_min":2,"max_wait_min":15,"on_max_wait":"fire"}}
+  trigger: {"condition":{"predicate":{"kind":"state-changed","parts":[{"file":"{stateRoot}/land-graph/ledger.jsonl"},{"file":"{stateRoot}/run-ledger"},{"file":"{stateRoot}/steward/cell-blocks.jsonl"}]},"cooldown_min":2,"max_wait_min":15,"on_max_wait":"fire"}}
   goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/autopsy/last-tick.json' }
   failure: {"goal_deadline_min":30,"max_attempts":2,"backoff_sec":[60]}
 body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
   id: autopsy   # state home <stateRoot>/loop-agents/autopsy/ (kept: goal file · cases · the owner's kpi_rollup)
   kind: autopsy.observe
   address: AUTOPSY   # mail «from» of the body's posts (seats.ts)
-  subject: "착지 거부(land-graph ledger) · 닫힌 미병합 PR(gh) · 폐기된 런(run-ledger)"
-  goal: "미분류 사망 0 · 반복 꼴(7일 3회)은 칸으로"
+  subject: "착지 거부(land-graph ledger) · 닫힌 미병합 PR(gh) · 폐기된 런(run-ledger) · 풀린 손듦(hand-raise · steward/cell-blocks.jsonl)"
+  goal: "미분류 사망 0 · 반복 꼴(7일 3회)은 상류 칸으로 · hands_per_land <= 0.1"
   kpi: {"name":"unclassified_deaths","at_most":0,"unit":"건"}   # kept by loop:run-doctor (its agent.yaml supervises:)
-  done_when: ["24h 창 사망 전부가 부검 원장에 분류 행(unclassified 아님)","7일 3회 넘는 꼴마다 칸 하나"]
+  done_when: ["24h 창 사망·풀린 손듦 전부가 부검 원장에 분류 행(unclassified 아님)","7일 3회 넘는 꼴마다 상류 구조 칸 하나","감사 원장 hands_per_land <= 0.1"]
   rights:
     actions: ["classify","open-cell","reclassify"]
     never_auto: ["PR 다시 열기·닫기","런 재발사","칸 상태 변경·삭제(되돌림 제외)","꼴당 두 번째 칸"]
@@ -32,6 +32,7 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
   escalate_after_min: 120
   policies:
     unclassified_deaths_max: 0
+    hands_per_land_max: 0.1
     max_per_tick: 3
     cooldown_min: 10
     escalate_after_min: 120

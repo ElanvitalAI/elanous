@@ -21,7 +21,8 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
-  createSession, loadSession, rewriteSessionMessages, updateSessionMeta,
+  createSession, loadSession, rewriteSessionMessages, sessionRoot, updateSessionMeta,
+  withSessionLock, SessionLockTimeoutError,
   type SerializedMessage, type SessionMeta,
 } from './index.js';
 import { estimateTokens } from '../tokens.js';
@@ -494,50 +495,69 @@ export async function attemptSessionRotation(input: RotationAttemptOpts): Promis
     let busCommitments: HandoffCommitment[] = [];
     try { busCommitments = bus?.commitments() ?? []; } catch { /* fail-open: the handoff lists none */ }
 
-    // ② swap the record (synchronous from here: nothing in this process interleaves).
-    const current = loadSession(id, opts.root)?.messages;
-    if (!current) return { rotated: false, reason: 'session-not-found' };
-    const prefixIntact = current.length >= snapshot.length
-      && snapshot.every((row, i) => JSON.stringify(row) === JSON.stringify(current[i]));
-    if (!prefixIntact) {
-      debug.log('session.rotation', 'skipped', { sessionId: id, reason: 'store-prefix-changed' }, { level: 'warn' });
-      return { rotated: false, reason: 'store-changed' };
+    // ② swap the record under the cross-process per-session lock (no unlocked fallback on timeout).
+    const effectiveRoot = opts.root ?? sessionRoot();
+    type SwapResult =
+      | { ok: false; reason: 'session-not-found' | 'store-changed' | 'lock-timeout' }
+      | { ok: true; archive: SessionMeta; doc: string; parts: ReturnType<typeof deterministicHandoffParts>; openLen: number; currentLen: number; mode: 'summary' | 'deterministic' };
+    let swap: SwapResult;
+    try {
+      swap = withSessionLock(id, effectiveRoot, (): SwapResult => {
+        const current = loadSession(id, effectiveRoot)?.messages;
+        if (!current) return { ok: false, reason: 'session-not-found' };
+        const prefixIntact = current.length >= snapshot.length
+          && snapshot.every((row, i) => JSON.stringify(row) === JSON.stringify(current[i]));
+        if (!prefixIntact) {
+          debug.log('session.rotation', 'skipped', { sessionId: id, reason: 'store-prefix-changed' }, { level: 'warn' });
+          return { ok: false, reason: 'store-changed' };
+        }
+        const at = now();
+        const parts = deterministicHandoffParts({ rows: snapshot, now: at, policy, ...(opts.volatileBlocks ? { volatileBlocks: opts.volatileBlocks } : {}), busCommitments });
+        const archive = createSession({
+          title: oneLine(`[archive] ${loaded.meta.title}`, 80),
+          provider: loaded.meta.provider,
+          model: loaded.meta.model,
+          // A telegram archive must not subscribe to the chat (createSession auto-subscribes telegram sources).
+          source: loaded.meta.source === 'telegram' ? 'cli' : loaded.meta.source,
+          forkedFromId: id,
+        }, effectiveRoot);
+        rewriteSessionMessages(archive.id, snapshot, effectiveRoot, 'rotation-archive');
+        // The archive keeps the live session's owner and project — a member's record never becomes an unowned session.
+        updateSessionMeta(archive.id, (m) => {
+          m.rotatedArchiveOf = id;
+          if (loaded.meta.ownerMemberId) m.ownerMemberId = loaded.meta.ownerMemberId;
+          if (loaded.meta.projectId !== undefined) m.projectId = loaded.meta.projectId;
+          if (loaded.meta.origin) m.origin = loaded.meta.origin;
+        }, effectiveRoot);
+        const doc = renderHandoffDoc({
+          parts, summary, ...(summaryError ? { summaryError } : {}), archiveId: archive.id, archivedRows: snapshot.length, now: at, policy,
+        });
+        // Rows after the last answer (the open machine turn · mail not answered yet) stay verbatim, then whatever was
+        // appended while the summary ran.
+        let lastAnswer = -1;
+        for (let i = snapshot.length - 1; i >= 0 && lastAnswer < 0; i--) {
+          if (snapshot[i]!.role === 'assistant' && !isAuditRow(snapshot[i]!)) lastAnswer = i;
+        }
+        const open = snapshot.slice(lastAnswer + 1);
+        const handoffRow: SerializedMessage = { role: 'system', content: doc, ts: new Date(at).toISOString() };
+        rewriteSessionMessages(id, [handoffRow, ...open, ...current.slice(snapshot.length)], effectiveRoot, 'rotation');
+        const mode: 'summary' | 'deterministic' = summary ? 'summary' : 'deterministic';
+        const prev: SessionMeta['rotation'] = loaded.meta.rotation;
+        updateSessionMeta(id, (m) => {
+          m.rotation = { at: new Date(at).toISOString(), archiveId: archive.id, mode, count: (prev?.count ?? 0) + 1, ...(summaryError ? { reason: oneLine(summaryError, 120) } : {}) };
+        }, effectiveRoot);
+        return { ok: true, archive, doc, parts, openLen: open.length, currentLen: current.length, mode };
+      });
+    } catch (lockErr) {
+      if (lockErr instanceof SessionLockTimeoutError) {
+        debug.log('session.rotation', 'skipped', { sessionId: id, reason: 'lock-timeout' }, { level: 'warn' });
+        return { rotated: false, reason: 'lock-timeout' };
+      }
+      throw lockErr;
     }
+    if (!swap.ok) return { rotated: false, reason: swap.reason };
+    const { archive, doc, parts, openLen, currentLen, mode } = swap;
     const at = now();
-    const parts = deterministicHandoffParts({ rows: snapshot, now: at, policy, ...(opts.volatileBlocks ? { volatileBlocks: opts.volatileBlocks } : {}), busCommitments });
-    const archive = createSession({
-      title: oneLine(`[archive] ${loaded.meta.title}`, 80),
-      provider: loaded.meta.provider,
-      model: loaded.meta.model,
-      // A telegram archive must not subscribe to the chat (createSession auto-subscribes telegram sources).
-      source: loaded.meta.source === 'telegram' ? 'cli' : loaded.meta.source,
-      forkedFromId: id,
-    }, opts.root);
-    rewriteSessionMessages(archive.id, snapshot, opts.root, 'rotation-archive');
-    // The archive keeps the live session's owner and project — a member's record never becomes an unowned session.
-    updateSessionMeta(archive.id, (m) => {
-      m.rotatedArchiveOf = id;
-      if (loaded.meta.ownerMemberId) m.ownerMemberId = loaded.meta.ownerMemberId;
-      if (loaded.meta.projectId !== undefined) m.projectId = loaded.meta.projectId;
-      if (loaded.meta.origin) m.origin = loaded.meta.origin;
-    }, opts.root);
-    const doc = renderHandoffDoc({
-      parts, summary, ...(summaryError ? { summaryError } : {}), archiveId: archive.id, archivedRows: snapshot.length, now: at, policy,
-    });
-    // Rows after the last answer (the open machine turn · mail not answered yet) stay verbatim, then whatever was
-    // appended while the summary ran.
-    let lastAnswer = -1;
-    for (let i = snapshot.length - 1; i >= 0 && lastAnswer < 0; i--) {
-      if (snapshot[i]!.role === 'assistant' && !isAuditRow(snapshot[i]!)) lastAnswer = i;
-    }
-    const open = snapshot.slice(lastAnswer + 1);
-    const handoffRow: SerializedMessage = { role: 'system', content: doc, ts: new Date(at).toISOString() };
-    rewriteSessionMessages(id, [handoffRow, ...open, ...current.slice(snapshot.length)], opts.root, 'rotation');
-    const mode: 'summary' | 'deterministic' = summary ? 'summary' : 'deterministic';
-    const prev: SessionMeta['rotation'] = loaded.meta.rotation;
-    updateSessionMeta(id, (m) => {
-      m.rotation = { at: new Date(at).toISOString(), archiveId: archive.id, mode, count: (prev?.count ?? 0) + 1, ...(summaryError ? { reason: oneLine(summaryError, 120) } : {}) };
-    }, opts.root);
     clearRotationStreak(id);
     failedAt.delete(id);
     const handoffTokens = estimateTokens(doc);
@@ -553,7 +573,7 @@ export async function attemptSessionRotation(input: RotationAttemptOpts): Promis
     }
     debug.log('session.rotation', 'rotated', {
       sessionId: id, archiveId: archive.id, mode, ...(summaryError ? { summaryError } : {}),
-      archivedRows: snapshot.length, keptRows: open.length + current.length - snapshot.length,
+      archivedRows: snapshot.length, keptRows: openLen + currentLen - snapshot.length,
       recordTokens, handoffChars: doc.length, handoffTokens,
       decisions: parts.decisions.length, commitments: parts.commitments.length, prs: parts.prs.length,
     }, { level: 'info' });

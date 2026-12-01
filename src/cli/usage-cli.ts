@@ -17,6 +17,7 @@ import { formatUsageOutcomes, outcomeTableHasCodexGrokUnknown, queryUsageOutcome
 import { LogStore, logsDbPath, type LogQuery, type LogStoreRow } from '../mss/logging/log-store.js';
 import { LOGS_SINCE_OPTION, parseSince } from './logs-cli.js';
 import { formatCodexCreditPlan, type CodexCreditPlan } from '../budget/codex-credit-plan.js';
+import { formatAuthoringPayDay, readAuthoringPayDay, type AuthoringPayDay } from '../kit/authoring-llm/pay-ledger.js';
 import { codexCreditPlanFromDisk } from './codex-credit-plan-view.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { formatCacheUsageReport, summarizeCacheUsage, type CacheUsageGroup, type CacheUsageReport, type CacheUsageRow } from '../budget/cache-usage-report.js';
@@ -33,6 +34,8 @@ export interface UsageCliDeps {
   readonly collect?: typeof collectUnifiedUsage;
   /** Codex credit plan (disk only). Returns null when it cannot be read. */
   readonly creditPlan?: () => CodexCreditPlan | null;
+  /** AUTHORING-PAYS-CREDITS — today's authoring calls by how they paid (null = unreadable). */
+  readonly authoringPay?: () => AuthoringPayDay | null;
   readonly out?: { log: (s: string) => void };
   /** Read-only LogStore query seam; returns stored llm-usage rows, newest first. */
   readonly readRunLogs?: (query: LogQuery) => LogStoreRow[];
@@ -433,12 +436,16 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
         ? { rows: deps.readRunLogs({ exactCategories: ['llm.usage'], events: ['llm-usage'], sinceMs: nowMs - 60 * 60_000 }), truncated: false }
         : readMeasuredApiLogs(nowMs - 60 * 60_000);
       const spend = measuredApiSpend(recent.rows, nowMs, recent.truncated);
+      let authoringPay: AuthoringPayDay | null = null;
+      try { authoringPay = (deps.authoringPay ?? (() => readAuthoringPayDay(nowMs)))(); } catch { /* unreadable — no line */ }
+      // No authoring call today → no line (the output stays as before).
+      if (authoringPay && authoringPay.credit + authoringPay.acp + authoringPay.subscription === 0) authoringPay = null;
       if (opts.json) {
-        out.log(JSON.stringify({ ...report, codexCreditPlan: creditPlan, measuredApiSpend: spend }, null, 2));
+        out.log(JSON.stringify({ ...report, codexCreditPlan: creditPlan, authoringPay, measuredApiSpend: spend }, null, 2));
         return;
       }
       out.log(formatUnifiedUsage(report));
-      if (creditPlan) out.log(['', 'codex 크레딧', ...formatCodexCreditPlan(creditPlan).map((l) => `  ${l}`)].join('\n'));
+      if (creditPlan || authoringPay) out.log(['', 'codex 크레딧', ...(creditPlan ? formatCodexCreditPlan(creditPlan) : []).map((l) => `  ${l}`), ...(authoringPay ? [`  ${formatAuthoringPayDay(authoringPay)}`] : [])].join('\n'));
       out.log(formatMeasuredApiSpend(spend));
     });
 
@@ -589,10 +596,11 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
     .command('cache')
     .description('저장된 llm.usage 원장에서 프롬프트 캐시 적중률(cacheRead ÷ 전체 입력)과 압축 횟수를 본다 (읽기 전용)')
     .option('--session <id>', '채팅 세션 ID 정확 일치')
+    .option('--site <prefix>', '사용 사이트 접두 일치 (예: loop-agent: · 루프 에이전트 턴만 · SITUATION-CACHE-VERIFY)')
     .option(...LOGS_SINCE_OPTION)
     .option('--hosts <scope>', '호스트 연합 (all: HQ + 설정된 운영·SSH·TA 호스트)')
     .option('--json', '집계 JSON 출력')
-    .action(async (opts: { session?: string; since?: string; hosts?: string; json?: boolean }, command: Command) => {
+    .action(async (opts: { session?: string; site?: string; since?: string; hosts?: string; json?: boolean }, command: Command) => {
       const json = opts.json || command.optsWithGlobals<{ json?: boolean }>().json;
       const sinceMs = opts.since === undefined ? undefined : parseSince(opts.since);
       if (sinceMs === null) {
@@ -629,6 +637,8 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
         // The payload id wins; the logs.db column carries the ambient session for older rows.
         const sessionId = typeof data.sessionId === 'string' ? data.sessionId : row.session_id;
         if (opts.session !== undefined && sessionId !== opts.session) continue;
+        // SITUATION-AWARE (cache verify): llm.usage rows carry `site` (loop-agent:<id> · steward-mail.chief) — filter by prefix.
+        if (opts.site !== undefined && !(typeof data.site === 'string' && data.site.startsWith(opts.site))) continue;
         if (row.category === 'session.compact' && row.event === 'fired') { compactions += 1; continue; }
         if (row.category !== 'llm.usage' || row.event !== 'llm-usage') continue;
         usageRows.push({

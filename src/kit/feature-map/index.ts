@@ -10,7 +10,7 @@
  * A: `featureContext(pr, deps, others?)` joins the three for this PR and its peer PRs (given, or the overlap map's edges
  *    through `deps.overlapPeers` — the pair search is that map's job, `eln land overlap`, never computed twice) and renders a
  *    compact English `block` for the ladder's LLM prompt and its card. There is no new store: everything is computed from the existing ledgers on
- *    every call. The train manager computes the map and supplies it on the landing side. The hand steward reads the same
+ *    every call. The train manager computes the map and supplies it on the landing side. DSP reads the same
  *    map at claim time (FEATURE-OVERLAP-AT-CLAIM, next PR).
  * Three faces: observation = the three ledgers read through their own doors · grounds for judgment = structured fields only
  *   (`cellIdFromBody`, the shared «칸:» parser, plus checklist fields), no wording heuristics · repair and handoff = an

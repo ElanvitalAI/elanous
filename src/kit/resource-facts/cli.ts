@@ -34,8 +34,8 @@ export function registerRouteCommands(program: Command): void {
   const route = program.command('route').description('Route work to resources from the world registry (no fixed lists)');
   route.command('host <purpose>').description('Pick one host for pregate · full-gate · tsc · test-run · ta-launch · hand-placement · review · burst')
     .option('--exclude <hosts>', 'comma-separated hosts to skip').option('--need-cpu <n>', 'minimum free cores')
-    .option('--list', 'print every eligible host (no probe)').option('--json')
-    .action(async (purpose: string, o: { exclude?: string; needCpu?: string; list?: boolean; json?: boolean }) => {
+    .option('--list', 'print every eligible host (no probe)').option('--no-record', 'do not record dispatch in burst spread ledger').option('--json')
+    .action(async (purpose: string, o: { exclude?: string; needCpu?: string; list?: boolean; record?: boolean; json?: boolean }) => {
       const r = await import('./route.js');
       if (!r.isRoutePurpose(purpose)) { console.error(`route host: unknown purpose ${purpose} (${r.ROUTE_PURPOSES.join(' · ')})`); process.exitCode = 2; return; }
       const exclude = (o.exclude ?? '').split(',').map(s => s.trim()).filter(Boolean);
@@ -47,7 +47,7 @@ export function registerRouteCommands(program: Command): void {
       }
       const needCpu = o.needCpu !== undefined ? Number(o.needCpu) : undefined;
       if (needCpu !== undefined && !Number.isFinite(needCpu)) { console.error('route host: --need-cpu must be a number'); process.exitCode = 2; return; }
-      const res = r.pickHost(purpose, { exclude, ...(needCpu !== undefined ? { needCpu } : {}) });
+      const res = r.pickHost(purpose, { exclude, ...(needCpu !== undefined ? { needCpu } : {}), ...(o.record === false ? { recordDispatch: false } : {}) });
       if (o.json) console.log(JSON.stringify(res));
       else { if (res.host) console.log(res.host); console.error(`route ${purpose}: ${res.why}`); }
       if (!res.host) process.exitCode = 1;

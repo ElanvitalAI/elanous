@@ -2,12 +2,18 @@ import { debug } from '../debug/log.js';
 
 export type GraphKind = 'harness' | 'workflow';
 
-/** Declarative body a workflow plugin kind reuses. */
+/** Declarative body a workflow or harness plugin kind reuses. */
 export type NodeKindRun =
   | { bash: string }
-  | { http: { method: string; url: string; body?: string } }
+  | { http: { method: string; url: string; headers?: Record<string, string>; body?: string; timeout_ms?: number } }
   | { skill: { name: string; prompt?: string } }
-  | { mcp: { server: string; tool: string; args?: Record<string, unknown> } };
+  | { mcp: { server: string; tool: string; args?: Record<string, unknown> } }
+  | { cft: { method: string; config?: Record<string, unknown> } }
+  | { kit: { name: string; action?: string } };
+
+export interface NodeKindEgressPolicy {
+  readonly hosts: readonly string[];
+}
 
 export interface NodeKindEntry {
   graph: GraphKind;
@@ -16,8 +22,12 @@ export interface NodeKindEntry {
   description: string;
   schema?: Record<string, unknown>;
   core: boolean;
-  /** Workflow kinds only. Absent on core kinds and on harness kinds. */
+  /** Declarative tool body for plugin kinds (both workflow and harness). Absent on core kinds. */
   run?: NodeKindRun;
+  /** Explicit egress host allowlist declared by the plugin node. */
+  egress?: NodeKindEgressPolicy;
+  /** Explicit secret names/env keys this plugin node may consume. */
+  secrets?: readonly string[];
 }
 
 export const HARNESS_CORE_KINDS = ['agent', 'gate', 'git', 'judge', 'observe', 'hitl', 'subgraph', 'prompt', 'classify', 'capability', 'memory'] as const;
@@ -41,8 +51,10 @@ export function registerNodeKind(entry: NodeKindEntry): { ok: true } | { ok: fal
   if (!entry.core && (!entry.plugin || !NAME.test(entry.plugin) || !NAME.test(entry.kind.split(':')[1] ?? '') || entry.kind !== `${entry.plugin}:${entry.kind.split(':')[1]}`)) {
     return { ok: false, reason: 'bad-name' };
   }
-  if (entry.core && (entry.plugin !== undefined || entry.run !== undefined || !(entry.graph === 'harness' ? HARNESS_CORE_KINDS : WORKFLOW_CORE_KINDS).some((kind) => kind === entry.kind))) return { ok: false, reason: 'bad-name' };
-  if (entry.run !== undefined && (entry.graph !== 'workflow' || !isNodeKindRun(entry.run))) return { ok: false, reason: 'bad-name' };
+  if (entry.core && (entry.plugin !== undefined || entry.run !== undefined || entry.egress !== undefined || entry.secrets !== undefined || !(entry.graph === 'harness' ? HARNESS_CORE_KINDS : WORKFLOW_CORE_KINDS).some((kind) => kind === entry.kind))) return { ok: false, reason: 'bad-name' };
+  if (entry.run !== undefined && !isNodeKindRun(entry.run)) return { ok: false, reason: 'bad-name' };
+  if (entry.egress !== undefined && !isNodeKindEgressPolicy(entry.egress)) return { ok: false, reason: 'bad-name' };
+  if (entry.secrets !== undefined && !isNodeKindSecretsList(entry.secrets)) return { ok: false, reason: 'bad-name' };
   if (existing) return { ok: false, reason: 'duplicate' };
   graphKinds.set(entry.kind, { ...entry });
   kinds.set(entry.graph, graphKinds);
@@ -65,12 +77,39 @@ export function unregisterPluginNodeKind(graph: GraphKind, kind: string, plugin:
   return true;
 }
 
+/** First-class built-in kit node kinds registered under `kit:<name>` (KIT-AS-NODE-KIND · zero shell). */
+export const BUILTIN_KIT_KINDS: readonly Readonly<{
+  readonly kind: string;
+  readonly kit: string;
+  readonly description: string;
+}>[] = [
+  { kind: 'kit:receipt', kit: 'receipt', description: 'Record or read pregate/gate/land receipts via src/kit/receipt (in-process, no shell)' },
+  { kind: 'kit:host-pick', kit: 'host-pick', description: 'Pick an eligible host for a purpose via src/kit/resource-facts pickHost (in-process, no shell)' },
+  { kind: 'kit:reap', kit: 'reap', description: 'Plan or execute exact-PID orphan reaping with receipt via src/kit/reap (in-process, no shell)' },
+  { kind: 'kit:mail-route', kit: 'mail-route', description: 'Route hand blocks/mail via src/kit/mail-route (in-process, no shell)' },
+  { kind: 'kit:trigger-lock', kit: 'trigger-lock', description: 'Acquire/verify exclusive O_EXCL PID-fenced tick lock via src/kit/tick-lock (in-process, no shell)' },
+  { kind: 'kit:secret-lease', kit: 'secret-lease', description: 'Evaluate host-lease policy and credential refresh metadata via src/kit/guard + src/kit/credential-keeper (no token values exposed)' },
+  { kind: 'kit:phase-guard', kit: 'phase-guard', description: 'Read or publish world.phase ledger fact and enforce graph phase-guard with logs.db audit (in-process, no shell)' },
+];
+
 export function registerCoreKinds(): void {
   for (const graph of ['harness', 'workflow'] as const) {
     const names = graph === 'harness' ? HARNESS_CORE_KINDS : WORKFLOW_CORE_KINDS;
     names.forEach((kind, index) => {
       if (!kinds.get(graph)?.has(kind)) registerNodeKind({ graph, kind, description: descriptions[graph][index]!, core: true });
     });
+    for (const item of BUILTIN_KIT_KINDS) {
+      if (!kinds.get(graph)?.has(item.kind)) {
+        registerNodeKind({
+          graph,
+          kind: item.kind,
+          plugin: 'kit',
+          description: item.description,
+          core: false,
+          run: { kit: { name: item.kit } },
+        });
+      }
+    }
   }
 }
 
@@ -91,26 +130,64 @@ export function getNodeKind(graph: GraphKind, kind: string): NodeKindEntry | und
   return entry ? { ...entry } : undefined;
 }
 
+const NODE_SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const CFT_METHOD_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const EGRESS_HOST_PATTERN = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[1-9]\d{0,4})?$/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNodeKindEgressPolicy(policy: NodeKindEgressPolicy): boolean {
+  if (!isPlainRecord(policy) || !Array.isArray(policy.hosts)) return false;
+  return policy.hosts.every((host) => typeof host === 'string' && EGRESS_HOST_PATTERN.test(host.trim().toLowerCase()));
+}
+
+function isNodeKindSecretsList(secrets: readonly string[]): boolean {
+  if (!Array.isArray(secrets)) return false;
+  return secrets.every((name) => typeof name === 'string' && NODE_SECRET_NAME.test(name));
+}
+
 function isNodeKindRun(run: NodeKindRun): boolean {
-  if (!run || typeof run !== 'object' || Array.isArray(run)) return false;
-  if ('bash' in run) return typeof run.bash === 'string' && run.bash.trim().length > 0 && !('prompt' in run) && !('http' in run) && !('skill' in run) && !('mcp' in run);
+  if (!isPlainRecord(run)) return false;
+  const keys = Object.keys(run);
+  if (keys.length !== 1) return false;
+  if ('bash' in run) return typeof run.bash === 'string' && run.bash.trim().length > 0;
   if ('http' in run) {
-    return !('prompt' in run) && !('skill' in run) && !('mcp' in run)
-      && typeof run.http === 'object' && run.http !== null
-      && typeof run.http.method === 'string' && run.http.method.trim().length > 0
-      && typeof run.http.url === 'string' && run.http.url.trim().length > 0
-      && (run.http.body === undefined || typeof run.http.body === 'string');
+    if (!isPlainRecord(run.http)) return false;
+    const spec = run.http;
+    const headersOk = spec.headers === undefined
+      || (isPlainRecord(spec.headers) && Object.entries(spec.headers).every(([k, v]) => k.trim().length > 0 && typeof v === 'string'));
+    const timeoutOk = spec.timeout_ms === undefined
+      || (typeof spec.timeout_ms === 'number' && Number.isFinite(spec.timeout_ms) && spec.timeout_ms > 0);
+    return typeof spec.method === 'string' && spec.method.trim().length > 0
+      && typeof spec.url === 'string' && spec.url.trim().length > 0
+      && (spec.body === undefined || typeof spec.body === 'string')
+      && headersOk && timeoutOk;
   }
-  if ('skill' in run) return !('prompt' in run) && !('mcp' in run)
-    && typeof run.skill === 'object' && run.skill !== null
-    && typeof run.skill.name === 'string' && run.skill.name.trim().length > 0
-    && (run.skill.prompt === undefined || typeof run.skill.prompt === 'string');
+  if ('skill' in run) {
+    return isPlainRecord(run.skill)
+      && typeof run.skill.name === 'string' && run.skill.name.trim().length > 0
+      && (run.skill.prompt === undefined || typeof run.skill.prompt === 'string');
+  }
   if ('mcp' in run) {
     const spec = run.mcp;
-    return !('prompt' in run) && typeof spec === 'object' && spec !== null && !Array.isArray(spec)
+    return isPlainRecord(spec)
       && typeof spec.server === 'string' && /^[a-z0-9_-]+$/.test(spec.server)
       && typeof spec.tool === 'string' && /^[a-z0-9_-]+$/.test(spec.tool)
-      && (spec.args === undefined || (typeof spec.args === 'object' && spec.args !== null && !Array.isArray(spec.args)));
+      && (spec.args === undefined || isPlainRecord(spec.args));
+  }
+  if ('cft' in run) {
+    const spec = run.cft;
+    return isPlainRecord(spec)
+      && typeof spec.method === 'string' && CFT_METHOD_NAME.test(spec.method)
+      && (spec.config === undefined || isPlainRecord(spec.config));
+  }
+  if ('kit' in run) {
+    const spec = run.kit;
+    return isPlainRecord(spec)
+      && typeof spec.name === 'string' && NAME.test(spec.name)
+      && (spec.action === undefined || (typeof spec.action === 'string' && /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(spec.action)));
   }
   return false;
 }

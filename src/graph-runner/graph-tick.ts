@@ -131,7 +131,7 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
     if (refusedAfterNotify) return refusedAfterNotify;
     // The run identity and executed bytes must agree with the ledger and the gate.
     if (current.graphId !== graphId) throw new Error(`graph id changed during tick: ${graphId} -> ${current.graphId}`);
-    const latest = leaseClaim.lease.runId === tickId && !priorBinding
+    const latest = leaseClaim.lease.runId === tickId && !priorBinding && !leaseClaim.existingBinding
       ? latestGraphRun(graphId, executionRoot)
       : listGraphRuns(executionRoot).runs.find(run => run.graphId === graphId && run.runId === leaseClaim.lease.runId) ?? null;
     if (options.resumeRunId && !latest) throw new Error(`graph run not found: ${graphId}/${options.resumeRunId}`);
@@ -152,7 +152,7 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
     } else if (latest?.status === 'running' || (latest?.status === 'awaiting-approval' && (latest.pending?.decision || growthDecided || legacyApprovalNeedsReissue)) || options.startIfIdle) {
       const resuming = latest?.status === 'running' || (latest?.status === 'awaiting-approval' && (latest.pending?.decision || growthDecided || legacyApprovalNeedsReissue));
       const runId = resuming ? latest!.runId : leaseClaim.lease.runId;
-      if (priorBinding && latest && !resuming && latest.status !== 'running' && latest.status !== 'awaiting-approval') {
+      if ((priorBinding || leaseClaim.existingBinding) && latest && !resuming && latest.status !== 'running' && latest.status !== 'awaiting-approval') {
         result = { action: 'idle', runId, status: latest.status };
       } else {
         let leaseOwned = true;

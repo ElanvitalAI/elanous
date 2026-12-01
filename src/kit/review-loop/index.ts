@@ -10,7 +10,8 @@
 //          past no_result_min → stop that run, retry once · again → incident to the L0. GLM is never a reviewer (refused here too).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ReviewDecision, Reviewer } from '../review-mix/index.js';
+import { REVIEWERS, type ReviewDecision, type Reviewer } from '../review-mix/index.js';
+import type { ReviewLedgerProjection } from '../stage-ledger/review.js';
 
 export { REVIEW_LOOP_POLICY_NAMES } from './policy-names.js';
 
@@ -26,8 +27,27 @@ export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy
     retryMax: pn('retry_max'), reviewWaitingMax: pn('review_waiting_max') };
 }
 
-/** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head). */
-export interface ReviewWait { readonly pr: number; readonly head: string; readonly since: string }
+/** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head) — or (JUD-KINGDOM-LOOP-TAKEOVER)
+ *  a landed head the judge butler asked a security-only judgment for (`scope: security-4` · `cell` = the cell it judges). */
+export interface ReviewWait { readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string }
+
+/** JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests in the ONE review ledger (scope security-4) that still need a
+ *  review — requested, or a result that reviewed nothing (failed · overload: the loop's retry/overload rules bound them) — oldest first. */
+export function judgeRequestWaits(proj: Pick<ReviewLedgerProjection, 'list'>): ReviewWait[] {
+  return proj.list
+    .filter(e => e.scope === 'security-4' && (e.state === 'requested' || (e.state === 'result' && !e.reviewed)))
+    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, scope: 'security-4', ...(e.cell ? { cell: e.cell } : {}) }))
+    .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
+}
+
+/** Land-graph waits ⊕ judge requests, one per PR×head (the land graph's row first — the same review serves both · a judge request on
+ *  the same PR×head lends its scope/cell, so the run still carries the security-only instruction). */
+export function mergeWaits(land: readonly ReviewWait[], judge: readonly ReviewWait[]): ReviewWait[] {
+  const byKey = new Map(judge.map(w => [runKey(w.pr, w.head), w] as const));
+  const merged = land.map(w => { const j = byKey.get(runKey(w.pr, w.head)); return j?.scope ? { ...w, scope: j.scope, ...(j.cell ? { cell: j.cell } : {}) } : w; });
+  const seen = new Set(land.map(w => runKey(w.pr, w.head)));
+  return [...merged, ...judge.filter(w => !seen.has(runKey(w.pr, w.head)))];
+}
 
 /** The land graph ledger rows → the PRs whose LATEST decision is review-required (same head), oldest wait first. */
 export function reviewWaitsFromLedger(rows: ReadonlyArray<{ at?: string; pr?: number; head?: string; event?: string; cls?: string }>): ReviewWait[] {
@@ -49,6 +69,8 @@ export const runKey = (pr: number, head: string): string => `${pr}@${head.slice(
 export interface RunRow {
   readonly pr: number; readonly head: string; readonly reviewer: Reviewer;
   readonly token: string | null; readonly pid: number | null; readonly startedAt: string; readonly attempt: number; readonly log: string;
+  /** JUD-KINGDOM-LOOP-TAKEOVER: a security-only judgment for the judge butler. */
+  readonly scope?: string;
 }
 export interface VerdictRow {
   readonly at: string; readonly pr: number; readonly head: string; readonly reviewer: string; readonly verdict: string;
@@ -108,7 +130,7 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
 }
 
 const FORBIDDEN = /glm|z-?ai|zhipu/iu;
-const KNOWN: readonly Reviewer[] = ['terra', 'claude-acp', 'grok'];
+const KNOWN: readonly Reviewer[] = REVIEWERS;
 
 /** Reviewers out for overload now: streak ≥ overload_streak_max and the last one inside overload_cool_min. */
 export function overloadedNow(s: Pick<ReviewLoopState, 'overload'>, policy: ReviewLoopPolicy, now: Date): Set<Reviewer> {
@@ -124,12 +146,10 @@ export interface ReviewerPick { readonly reviewer: Reviewer | null; readonly lin
  *  allows it (usage under its cap) and grok did not overload too; else none (→ 판정국 delta-waiver card). Never GLM. */
 export function pickReviewer(d: ReviewDecision, overloaded: ReadonlySet<Reviewer>): ReviewerPick {
   const why = (r: Reviewer) => d.blocked[r] ?? (overloaded.has(r) ? 'overloaded' : null);
-  const halves = (['terra', 'claude-acp'] as const);
-  const order = [d.primary, d.primary === 'terra' ? 'claude-acp' : 'terra'] as Reviewer[];
-  let reviewer: Reviewer | null = order.find(r => !why(r)) ?? null;
-  if (!reviewer && halves.every(r => why(r)) && !d.blocked.grok && !overloaded.has('grok')) reviewer = 'grok';
+  // The decision's order (weighted reviewers, or `when_blocked` when none can run) then its usable fallbacks — first not overloaded.
+  let reviewer: Reviewer | null = [...d.order, ...(d.fallback ?? [])].find(r => !why(r)) ?? null;
   if (reviewer && (!KNOWN.includes(reviewer) || FORBIDDEN.test(reviewer))) reviewer = null;
-  const skips = [...halves, 'grok' as const].flatMap(r => (why(r) && r !== reviewer ? [`${r} ${why(r)}`] : []));
+  const skips = REVIEWERS.flatMap(r => (why(r) && r !== reviewer ? [`${r} ${why(r)}`] : []));
   return { reviewer, line: `#${d.pr} primary ${d.primary} → ${reviewer ?? 'none (판정국 delta waiver)'}${skips.length ? ` · ${skips.join(' · ')}` : ''}` };
 }
 
@@ -153,7 +173,7 @@ export function triageReview(r: ReviewResultView): Triage {
 export const verdictClears = (verdict: string): boolean => ['pass', 'warn'].includes(verdict.toLowerCase());
 
 export type Step =
-  | { readonly action: 'review'; readonly target: string; readonly pr: number; readonly head: string; readonly reviewer: Reviewer; readonly why: string }
+  | { readonly action: 'review'; readonly target: string; readonly pr: number; readonly head: string; readonly reviewer: Reviewer; readonly why: string; readonly scope?: string }
   | { readonly action: 'settle'; readonly target: string; readonly run: RunRow; readonly state: Exclude<RunState, 'running'>; readonly why: string }
   | { readonly action: 'waiver-card'; readonly target: string; readonly pr: number; readonly head: string; readonly why: string };
 
@@ -166,7 +186,8 @@ export interface PlanInput {
   readonly hasResult: (pr: number, head: string) => boolean;
   /** Free review slots now (cap − occupied in the slot ledger) · null = unknown → no new review (fail closed). */
   readonly free: number | null;
-  readonly decide: (pr: number) => ReviewerPick;
+  /** The pick for a waiting PR (the wait carries the scope — the live side reads the author's families for independence). */
+  readonly decide: (pr: number, wait: ReviewWait) => ReviewerPick;
   readonly policy: ReviewLoopPolicy;
 }
 export interface Plan { readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[] }
@@ -187,12 +208,12 @@ export function planReviewTick(i: PlanInput): Plan {
       if (!i.state.incidents.includes(k)) incidents.push({ key: `review-loop:no-result:${k}`, detail: `#${w.pr} @${w.head.slice(0, 12)} — 결과 없는 리뷰 ${i.state.retries[k]}회(재시도 ${i.policy.retryMax}회 뒤) · 리뷰어·자원 확인` });
       waiting += 1; continue;
     }
-    const pick = i.decide(w.pr);
+    const pick = i.decide(w.pr, w);
     lines.push(pick.line);
     if (!pick.reviewer) { if (!i.state.waived.includes(k)) steps.push({ action: 'waiver-card', target: k, pr: w.pr, head: w.head, why: pick.line }); waiting += 1; continue; }
     if (free <= 0) { waiting += 1; continue; }
     free -= 1;
-    steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line });
+    steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line, ...(w.scope ? { scope: w.scope } : {}) });
   }
   if (i.free === null) lines.push('리뷰 슬롯 cap 을 읽지 못함 — 새 리뷰 0 (fail closed)');
   return { steps, waiting, lines, incidents };

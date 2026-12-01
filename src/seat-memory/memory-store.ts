@@ -17,8 +17,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { getAppliedGlobalTestRoot } from '../cli/test-flag.js';
-import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { memoryRoot } from '../memory.js';
 
 const SEAT_ID = /^[A-Z][A-Z0-9_-]{0,63}$/;
@@ -51,10 +49,9 @@ export interface MemoryStoreDeps {
   userRoot?: string;
 }
 
-/** 자리·프로젝트 저장소의 뿌리. 자리 세션(els 가 찍은 ELANOUS_STATE_DIR)과 셸 CLI(도장 없음 → 운영 집)가 같은 곳을 본다. */
+/** 자리·프로젝트·사용자 저장소의 단일 뿌리(MEMORY-STORE-ONE-PER-SCOPE · E-1). 자리 세션(els 가 찍은 ELANOUS_STATE_DIR)과 셸 CLI(도장 없음 → 운영 집)가 같은 곳을 본다. */
 export function memoryStoreBaseRoot(): string {
-  if (getAppliedGlobalTestRoot()) return memoryRoot();
-  return join(elanousStateRoot(), 'elanous', 'memory');
+  return memoryRoot();
 }
 
 /** ELANOUS_TRACK 의 자리 이름. 미션 꼬리표(`MISSION-<id>`)는 자리가 아니다. */

@@ -1,0 +1,633 @@
+# SETINTERVAL-HIDDEN-SCHED-RATCHET (0.4.3 · RFC-ONE-RUNTIME §10) — canonical inventory & registry of resident setInterval timers in src/.
+# Reader: scripts/ratchets/setinterval-hidden-sched.ts (enforced in pregate via test/rules-contract.test.ts).
+# New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
+version: 1
+entries:
+  - file: src/acp/background-manager.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 414) — migrate to trigger
+      registry or register
+  - file: src/acp/codex-app-server-agent.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 1134) — migrate to
+      trigger registry or register
+  - file: src/acp/core-turn-bridge.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 320) — migrate to trigger
+      registry or register
+  - file: src/acp/multi-llm-bridge.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 364) — migrate to trigger
+      registry or register
+  - file: src/acp/streaming-text-buffer.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 90) — migrate to trigger
+      registry or register
+  - file: src/agent-mission/driver.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 1965,2043) — migrate to
+      trigger registry or register
+  - file: src/agent-mission/mission-out.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 154) — migrate to trigger
+      registry or register
+  - file: src/auth/setup-link-tokens.fixture.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 16) — migrate to trigger
+      registry or register
+  - file: src/autopilot/build/integrity-gate.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 166) — migrate to trigger
+      registry or register
+  - file: src/autopilot/mission-engine.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 805) — migrate to trigger
+      registry or register
+  - file: src/capture/tui-self-report.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 496,655) — migrate to
+      trigger registry or register
+  - file: src/chat/index.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 430) — migrate to trigger
+      registry or register
+  - file: src/cli/codex-device-login-wait.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 67) — migrate to trigger
+      registry or register
+  - file: src/cli/els-cli.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 1600) — migrate to
+      trigger registry or register
+  - file: src/cli/pty-drive-cli.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 848) — migrate to trigger
+      registry or register
+  - file: src/cli/pwa-dev.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 232) — migrate to trigger
+      registry or register
+  - file: src/cli/setup-keys.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 326) — migrate to trigger
+      registry or register
+  - file: src/conv-dash/conversation-widget-live.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 57) — migrate to trigger
+      registry or register
+  - file: src/dashboard/index.ts
+    count: 6
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines
+      4033,4074,11979,11997,12052,14534) — migrate to trigger registry or
+      register
+  - file: src/dashboard/loop-scheduler.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 38) — migrate to trigger
+      registry or register
+  - file: src/debug/event-loop-watchdog-worker.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 31) — migrate to trigger
+      registry or register
+  - file: src/debug/event-loop-watchdog.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 85) — migrate to trigger
+      registry or register
+  - file: src/decisions/discord-decision-cards.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 121) — migrate to trigger
+      registry or register
+  - file: src/decisions/telegram-decision-cards.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 98) — migrate to trigger
+      registry or register
+  - file: src/discord.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 536,706) — migrate to
+      trigger registry or register
+  - file: src/dispatch/continuation-scheduler.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 70) — migrate to trigger
+      registry or register
+  - file: src/dispatch/opportunistic-launcher.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 113) — migrate to trigger
+      registry or register
+  - file: src/domains/schedule-runner.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 195,196) — migrate to
+      trigger registry or register
+  - file: src/els/attach-app.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 627,1602) — migrate to
+      trigger registry or register
+  - file: src/els/build-reporter.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 12) — migrate to trigger
+      registry or register
+  - file: src/els/ceo-ingress-wiring.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 265,266) — migrate to
+      trigger registry or register
+  - file: src/els/child-tabs.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 108) — migrate to trigger
+      registry or register
+  - file: src/els/http.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 303) — migrate to trigger
+      registry or register
+  - file: src/els/mcp-serve.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 445) — migrate to trigger
+      registry or register
+  - file: src/els/server.ts
+    count: 7
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines
+      985,985,2162,2185,2217,2219,2220) — migrate to trigger registry or
+      register
+  - file: src/els/stall-alert.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 181) — migrate to trigger
+      registry or register
+  - file: src/els/update-all.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 279) — migrate to trigger
+      registry or register
+  - file: src/feedback/perf-ticker.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 64) — migrate to trigger
+      registry or register
+  - file: src/fleet/cloud-burst-runtime.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 141) — migrate to trigger
+      registry or register
+  - file: src/graph-runner/graph-tick.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 163) — migrate to trigger
+      registry or register
+  - file: src/graph-runner/node-progress.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 94) — migrate to trigger
+      registry or register
+  - file: src/harness/harness-incidents-writer.fixture.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 16) — migrate to trigger
+      registry or register
+  - file: src/hooks/dispatch.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 70) — migrate to trigger
+      registry or register
+  - file: src/input/external-input-queue.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 135) — migrate to trigger
+      registry or register
+  - file: src/interactive-terminal-modal.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 266) — migrate to trigger
+      registry or register
+  - file: src/live-supply/collector.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 60) — migrate to trigger
+      registry or register
+  - file: src/llm.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 11755,11935) — migrate to
+      trigger registry or register
+  - file: src/loops/graph-trigger-dispatch.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 170) — migrate to trigger
+      registry or register
+  - file: src/loops/inbox-liveness.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 152) — migrate to trigger
+      registry or register
+  - file: src/loops/loop-scheduler.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 38) — migrate to trigger
+      registry or register
+  - file: src/loops/msg-wake.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 1222) — migrate to
+      trigger registry or register
+  - file: src/loops/orchestrator/tick.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 566) — migrate to trigger
+      registry or register
+  - file: src/loops/trigger-pulse.ts
+    count: 1
+    status: registered
+    reason: HOST-SCHEDULE-INTERNAL daemon beat — nexus runs the registered trigger tick every policy.everySec
+      (graphs/policies/trigger-clock.yaml) · unref'd · fail-open (the one crontab trigger-tick line stays the safety net)
+  - file: src/loops/train/worker-lifecycle.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 205) — migrate to trigger
+      registry or register
+  - file: src/msg/msg-post-office.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 118,159) — migrate to
+      trigger registry or register
+  - file: src/msg/msg-sse-server.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 230) — migrate to trigger
+      registry or register
+  - file: src/mss/logging/gate-correlation.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 94) — migrate to trigger
+      registry or register
+  - file: src/mss/logging/log-federation.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 259) — migrate to trigger
+      registry or register
+  - file: src/mss/logging/log-store.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 1432) — migrate to
+      trigger registry or register
+  - file: src/nexus/api/builds-api.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 75,92) — migrate to
+      trigger registry or register
+  - file: src/nexus/api/error-reports.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 97) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/events.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 87) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/grokbot-trigger-bot.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 195) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/inside-events.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 129,211) — migrate to
+      trigger registry or register
+  - file: src/nexus/api/intent-prediction.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 115) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/logs.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 129,130) — migrate to
+      trigger registry or register
+  - file: src/nexus/api/ops-api.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 216) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/personas.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 156) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/registry-resolved.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 108) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/share-summary-requests.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 197) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/showroom-layouts.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 237) — migrate to trigger
+      registry or register
+  - file: src/nexus/api/terminals.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 1386) — migrate to
+      trigger registry or register
+  - file: src/nexus/api/workflow-events.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 153) — migrate to trigger
+      registry or register
+  - file: src/nexus/apps/app-db-backup.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 412) — migrate to trigger
+      registry or register
+  - file: src/nexus/apps/dynamic-app-publish.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 192,548) — migrate to
+      trigger registry or register
+  - file: src/nexus/index.ts
+    count: 6
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines
+      2735,2750,2860,2882,3081,4303) — migrate to trigger registry or register
+  - file: src/nexus/members/cloud-secret-vault.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 332) — migrate to trigger
+      registry or register
+  - file: src/nexus/members/member-store.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 508) — migrate to trigger
+      registry or register
+  - file: src/nexus/supervisor/health.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 165) — migrate to trigger
+      registry or register
+  - file: src/notes/daily-reflection-scheduler.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 87) — migrate to trigger
+      registry or register
+  - file: src/ops-dashboard/retro-wiring.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 21) — migrate to trigger
+      registry or register
+  - file: src/ops/overview-cache.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 86) — migrate to trigger
+      registry or register
+  - file: src/panes/external-terminal-pane.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 89) — migrate to trigger
+      registry or register
+  - file: src/panes/terminal-pane.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 101) — migrate to trigger
+      registry or register
+  - file: src/panes/web-terminal-pane.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 132) — migrate to trigger
+      registry or register
+  - file: src/panes/widget-pane.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 72) — migrate to trigger
+      registry or register
+  - file: src/pty-shell/registry.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 995,1049) — migrate to
+      trigger registry or register
+  - file: src/pty-shell/tui-run-state.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 412) — migrate to trigger
+      registry or register
+  - file: src/pty-shell/watchdog.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 142) — migrate to trigger
+      registry or register
+  - file: src/relay/relay-cli.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 471) — migrate to trigger
+      registry or register
+  - file: src/relay/relay-server.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 2549) — migrate to
+      trigger registry or register
+  - file: src/release-loop/graph-event-adapters.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 126) — migrate to trigger
+      registry or register
+  - file: src/render.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 93,267) — migrate to
+      trigger registry or register
+  - file: src/repl/index.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 217) — migrate to trigger
+      registry or register
+  - file: src/resource-ledger/guardian-host-lease-heartbeat-worker.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 21) — migrate to trigger
+      registry or register
+  - file: src/resource-ledger/guardian-reconcile.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 172) — migrate to trigger
+      registry or register
+  - file: src/resource-ledger/lease-automation.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 14) — migrate to trigger
+      registry or register
+  - file: src/seat-loop/seat-loop.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 1278) — migrate to
+      trigger registry or register
+  - file: src/seat/seat-state-index.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 68) — migrate to trigger
+      registry or register
+  - file: src/self-implement/headless-elanous-driver.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 572) — migrate to trigger
+      registry or register
+  - file: src/session/s3-backup.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 102) — migrate to trigger
+      registry or register
+  - file: src/session/watch.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 145) — migrate to trigger
+      registry or register
+  - file: src/skills/tools/agent-spawn-guard.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 466) — migrate to trigger
+      registry or register
+  - file: src/statusline/sources/llm-usage.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 225) — migrate to trigger
+      registry or register
+  - file: src/storage/file-lock.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 167) — migrate to trigger
+      registry or register
+  - file: src/telegram.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 1251,1569) — migrate to
+      trigger registry or register
+  - file: src/thinking-line.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 234,314) — migrate to
+      trigger registry or register
+  - file: src/tty-foreground.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 152) — migrate to trigger
+      registry or register
+  - file: src/tui-client/next-mail-wake.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 289) — migrate to trigger
+      registry or register
+  - file: src/tui/board-terminal.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 66) — migrate to trigger
+      registry or register
+  - file: src/tui/entry.ts
+    count: 10
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines
+      1107,1331,2688,3425,3625,3733,4287,4419,4536,4584) — migrate to trigger
+      registry or register
+  - file: src/tui/event-watch-runner.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 121) — migrate to trigger
+      registry or register
+  - file: src/tui/graph-detail/controller.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 83) — migrate to trigger
+      registry or register
+  - file: src/tui/input-lag-probe.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 101) — migrate to trigger
+      registry or register
+  - file: src/tui/loop-watchdog-worker.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 32) — migrate to trigger
+      registry or register
+  - file: src/tui/loop-watchdog.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 81) — migrate to trigger
+      registry or register
+  - file: src/tui/publish-approval-session.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 144) — migrate to trigger
+      registry or register
+  - file: src/tui/seat-mail-arrival.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 322) — migrate to trigger
+      registry or register
+  - file: src/tui/sidetab/attach.ts
+    count: 2
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 194,242) — migrate to
+      trigger registry or register
+  - file: src/tui/work-pull-knock.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 70) — migrate to trigger
+      registry or register
+  - file: src/ux-sim/fault-nexus-stall.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 166) — migrate to trigger
+      registry or register
+  - file: src/ux-sim/real-target-sandbox.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 191) — migrate to trigger
+      registry or register
+  - file: src/ux-sim/sim-world/daily-regression/dr14-els-wheel.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 37) — migrate to trigger
+      registry or register
+  - file: src/web-terminal/preview-tap-registry.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 85) — migrate to trigger
+      registry or register
+  - file: src/workflow-runtime/triggers/scheduler.ts
+    count: 1
+    status: frozen-legacy
+    reason: existing resident setInterval inventory (lines 68) — migrate to trigger
+      registry or register

@@ -1,0 +1,43 @@
+# PRED-AB-CONSUMERS-RETIRE (0.4.2 P1):
+# Declarative migration manifest mapping the 4 remaining legacy cron/launchd absent·mismatch consumers
+# to their replacement trigger declarations under graphs/triggers/.
+version: 1
+consumers:
+  - id: loop-status-notify
+    graph_id: loop-status-notify-absent
+    trigger_file: graphs/triggers/loop-status-notify-absent.yaml
+    predicate_kind: absent
+    legacy_surface: cron
+    legacy_patterns:
+      - 'loop status --all --notify'
+      - 'loop status --notify'
+      - 'LOOP-CHECK1'
+    cutover_marker_rel: OP/tools/.graph-cutover/loop-status-notify-absent
+  - id: feed-sync
+    graph_id: feed-sync-absent
+    trigger_file: graphs/triggers/feed-sync-absent.yaml
+    predicate_kind: absent
+    legacy_surface: cron
+    legacy_patterns:
+      - 'feed-sync-1112.py'
+      - 'RES-FEED-SYNC'
+      - 'feed-sync'
+    cutover_marker_rel: OP/tools/.graph-cutover/feed-sync-absent
+  - id: queue-mirror
+    graph_id: queue-mirror-mismatch
+    trigger_file: graphs/triggers/queue-mirror-mismatch.yaml
+    predicate_kind: mismatch
+    legacy_surface: launchd
+    legacy_patterns:
+      - 'queue-mirror'
+      - 'com.elanous.queue-mirror'
+    cutover_marker_rel: OP/tools/.graph-cutover/queue-mirror-mismatch
+  - id: hq-input-sync
+    graph_id: hq-input-sync-mismatch
+    trigger_file: graphs/triggers/hq-input-sync-mismatch.yaml
+    predicate_kind: mismatch
+    legacy_surface: launchd
+    legacy_patterns:
+      - 'hq-input-sync'
+      - 'com.elanous.hq-input-sync'
+    cutover_marker_rel: OP/tools/.graph-cutover/hq-input-sync-mismatch

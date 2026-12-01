@@ -1,0 +1,20 @@
+# CLOUD-VM-IMAGE — golden cloud VM image management policy pack (SSOT, 내부 문서 `FEDERATION-SHARED-STATE` §3a).
+# Absorbs legacy CLOUD-VM / PR #40724: one image ledger mapping rail build sha -> golden image id,
+# single-flight bake on rail desired sha advance, pinned-image launch (0 mismatches), old image pruning, and bake cost cap.
+schema: 1
+
+bake:
+  max_concurrent_bakes: 1
+  max_daily_bake_cost_usd: 20
+  estimated_bake_cost_usd: 2
+  require_rail_desired_sha: true
+  verify_golden_contents: true
+
+launch:
+  require_pinned_image: true
+  forbid_sha_mismatch: true
+
+retention:
+  keep_pinned: true
+  keep_recent_count: 2
+  max_age_days: 7

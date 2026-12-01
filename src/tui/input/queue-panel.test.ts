@@ -57,7 +57,7 @@ test('keys: Tab toggles steer↔queue, refuses steering a slash or shell item, D
 });
 
 // ELS P0 (OP #127947 · #127912): the base screen's waiting rows — one per waiting user utterance.
-test('waiting rows: one row per waiting user utterance — original text (⏎ join), «나:» identity, «대기 i/n» mark, FIFO; notices and delivered excluded', () => {
+test('waiting rows: each waiting user utterance — original text (its lines as written), «나:» identity, «대기 i/n» mark, FIFO; notices and delivered excluded', () => {
   const waiting: QueuePanelItem[] = [
     item('n1', 1, { kind: 'notice', text: 'OP 우편 도착' }),
     item('q2', 2, { text: '첫째 줄\n둘째 줄' }),
@@ -69,7 +69,9 @@ test('waiting rows: one row per waiting user utterance — original text (⏎ jo
     // queued count lives on its own surface and must not cover these.
     '사람 대기 2개',
     '대기 1/2 · 나: 조향 원문',
-    '대기 2/2 · 나: 첫째 줄⏎둘째 줄',
+    // PERSON-UTTERANCE-FOLD (대표 12-01): a multi-line utterance shows its lines as written, continuation indented.
+    '대기 2/2 · 나: 첫째 줄',
+    '  둘째 줄',
   ]);
 });
 

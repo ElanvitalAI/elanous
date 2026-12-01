@@ -15,6 +15,14 @@
 //          (rdb · bm25 · cos · onto) ⊕ ticks/acts from the trigger registry and the agents' own case ledgers ·
 //          수복과 인계 = the report names keep/retire per cluster; retirement itself is a PR (never automatic).
 import { Database } from 'bun:sqlite';
+import {
+  checkRetireActCoverage,
+  detectMonthlyOneShotLaunchd,
+  evaluateLoopAgentLayerCheck,
+  type LoopAgentLayerCheck,
+  type OneShotLaunchdWarning,
+  type RetireBlockedCandidate,
+} from './act-cover.js';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { parse } from 'yaml';
@@ -346,7 +354,7 @@ const docText = (u: Unit, es: ReadonlyArray<[string, string, string]> = [], weig
 };
 
 export interface PairScore { a: string; b: string; rdb: number; bm25: number; cos: number; onto: number }
-export interface Cluster { id: number; target: string; units: string[]; keep: string; retire: string[]; pairs: PairScore[]; why: string; confirmed: string | null }
+export interface Cluster { id: number; target: string; units: string[]; keep: string; retire: string[]; retireBlocked?: RetireBlockedCandidate[]; pairs: PairScore[]; why: string; confirmed: string | null }
 export interface Family { signature: string; units: string[]; axes: string[]; lines: number }
 export interface StageFamily { family: string; stages: Record<string, number>; copies: number; lines: number; nearPairs: Array<{ a: string; b: string; cos: number }>; kit: string | null }
 export interface FamilyScore { family: string; units: string[]; missing: string[]; rdb: number; bm25: number; cos: number; onto: number; lines: number }
@@ -355,6 +363,8 @@ export interface Analysis {
   stageFamilies: StageFamily[]; copies: Array<Omit<StageCopy, 'body'>>; familyScores: FamilyScore[]; rows: UnitRow[]; confirmed: number;
   units: number; byKind: Record<string, number>; clusters: Cluster[]; families: Family[];
   dead: Array<{ unit: string; why: string }>; edgePolicies: Array<{ key: string; agents: number; value: string; readByCode: boolean }>;
+  oneShotLaunchdWarnings: OneShotLaunchdWarning[];
+  layerChecks: LoopAgentLayerCheck[];
 }
 
 const jac = (a: Set<string>, b: Set<string>): number => { if (!a.size && !b.size) return 0; let i = 0; for (const x of a) if (b.has(x)) i += 1; return i / (a.size + b.size - i); };
@@ -441,11 +451,46 @@ export async function analyze(db: Database, opts: { now?: Date; codeText?: strin
   const alive = (id: string) => { const u = unit(id); return KIND_RANK[u.kind] * 10 + Math.log10(1 + (u.ticks7d ?? 0)) * 3 + Math.log10(1 + (u.acts7d ?? 0)) * 5 + ((kpis.get(id)?.size ?? 0) ? 5 : 0); };
   const clusters: Cluster[] = [...groups.values()].filter(g => g.length > 1).map((g, n) => {
     const sorted = [...g].sort((x, y) => alive(y) - alive(x) || x.localeCompare(y));
+    const keep = sorted[0]!;
+    const keepOntoActs = set(keep, 'acts');
+    const keepRawActs = acts.get(keep) ?? new Set<string>();
+    const retire: string[] = [];
+    const retireBlocked: RetireBlockedCandidate[] = [];
+    for (const candidate of sorted.slice(1)) {
+      const cov = checkRetireActCoverage({
+        keep,
+        candidate,
+        keepOntoActs,
+        candidateOntoActs: set(candidate, 'acts'),
+        keepRawActs,
+        candidateRawActs: acts.get(candidate) ?? new Set<string>(),
+        forcedAbsorbOrShim: forced(keep, candidate),
+      });
+      if (cov.covered) {
+        retire.push(candidate);
+      } else {
+        retireBlocked.push({
+          unit: candidate,
+          uncoveredActs: cov.uncoveredActs,
+          reason: cov.reason ?? 'uncovered action edges',
+        });
+      }
+    }
     const t = new Map<string, number>(); for (const u of g) for (const w of set(u, 'watches')) t.set(w, (t.get(w) ?? 0) + 1);
     const target = [...t].sort((x, y) => y[1] - x[1])[0]?.[0] ?? '—';
     const fam = Object.entries(onto0.families ?? {}).find(([, us]) => g.some(u => us.includes(u)))?.[0];
     const conf = fam ? `family ${fam}` : (onto0.confirmed ?? []).find(c => g.some(u => u.startsWith(c.match)))?.verdict ?? null;
-    return { id: n + 1, target, units: sorted, keep: sorted[0]!, retire: sorted.slice(1), pairs: pairs.filter(p => g.includes(p.a)), why: `keep = most alive (kind · ticks · acts · KPI)`, confirmed: conf };
+    return {
+      id: n + 1,
+      target,
+      units: sorted,
+      keep,
+      retire,
+      ...(retireBlocked.length > 0 ? { retireBlocked } : {}),
+      pairs: pairs.filter(p => g.includes(p.a)),
+      why: `keep = most alive (kind · ticks · acts · KPI)`,
+      confirmed: conf,
+    };
   }).sort((x, y) => Number(y.units.some(u => !u.startsWith('script:'))) - Number(x.units.some(u => !u.startsWith('script:'))) || y.units.length - x.units.length || x.target.localeCompare(y.target));
   clusters.forEach((c, i) => { c.id = i + 1; });
   // Commonization families: the same shape once meta (numbers · kingdom · phase · quoted text · own id) is stripped.
@@ -498,12 +543,32 @@ export async function analyze(db: Database, opts: { now?: Date; codeText?: strin
   const rowsOut: UnitRow[] = units.map(u => {
     const c = clusters.find(x => x.units.includes(u.id)); const v = families.findIndex(f => f.units.includes(u.id));
     const fam = Object.entries(onto0.families ?? {}).find(([, us]) => us.includes(u.id))?.[0] ?? null;
-    const verdict = deadSet.has(u.id) ? 'dead' : c?.keep === u.id ? 'keep' : c ? 'retire' : v >= 0 ? 'variant' : '—';
+    const verdict = deadSet.has(u.id) ? 'dead' : c?.keep === u.id ? 'keep' : c?.retire.includes(u.id) ? 'retire' : c ? 'keep-uncovered' : v >= 0 ? 'variant' : '—';
     return { id: u.id, kind: u.kind, owner: u.owner, ticks7d: u.ticks7d, acts7d: u.acts7d, cluster: c?.id ?? null, variant: v >= 0 ? v + 1 : null, family: fam, verdict };
   }).sort((x, y) => x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));
+  // INDEX-RETIRE-NEEDS-ACT-COVER: recurring Day-without-Month one-shot launchd detection + daily loop-agent layer 3-checks.
+  const launchdRows = db.query("SELECT trigger_id AS id, spec FROM triggers WHERE kind = 'launchd'").all() as Array<{ id: string; spec: string }>;
+  const oneShotLaunchdWarnings: OneShotLaunchdWarning[] = [];
+  const seenOneShots = new Set<string>();
+  for (const lr of launchdRows) {
+    if (seenOneShots.has(lr.id)) continue;
+    const warn = detectMonthlyOneShotLaunchd(lr.id, lr.spec);
+    if (warn) { seenOneShots.add(lr.id); oneShotLaunchdWarnings.push(warn); }
+  }
+  const polByUnit = rows('policies', 'key');
+  const layerChecks: LoopAgentLayerCheck[] = units
+    .filter(u => u.kind === 'agent')
+    .map(u => evaluateLoopAgentLayerCheck({
+      unit: u.id,
+      kpis: kpis.get(u.id) ?? new Set<string>(),
+      rawActions: acts.get(u.id) ?? new Set<string>(),
+      ontoActions: set(u.id, 'acts'),
+      policyKeys: polByUnit.get(u.id) ?? new Set<string>(),
+      docText: docs.get(u.id) ?? '',
+    }));
   return { units: units.length, byKind, clusters, families, dead, edgePolicies, stageFamilies, familyScores, rows: rowsOut,
     copies: copies.map(({ body: _b, ...c }) => c).sort((x, y) => x.family.localeCompare(y.family) || x.stage.localeCompare(y.stage) || x.file.localeCompare(y.file) || x.line - y.line),
-    confirmed: clusters.filter(c => c.confirmed).length };
+    confirmed: clusters.filter(c => c.confirmed).length, oneShotLaunchdWarnings, layerChecks };
 }
 
 /** Which meta axes differ inside a family (threshold · kingdom · phase · text · target name) — the instance YAML parameters. */

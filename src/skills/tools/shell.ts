@@ -788,7 +788,7 @@ export function enqueueShellCompletionNotice(
 
 export async function dispatchRunShell(
   rawArgs: Record<string, unknown>,
-  opts: { signal?: AbortSignal; availableToolNames?: readonly string[]; sessionId?: string; onSpawn?: () => void; priorHumanApproval?: boolean; scriptGitRead?: boolean;
+  opts: { signal?: AbortSignal; availableToolNames?: readonly string[]; sessionId?: string; onSpawn?: () => void; onHandle?: (handle: ShellHandle) => void; priorHumanApproval?: boolean; scriptGitRead?: boolean;
     scriptApproval?: (command: string[], signal?: AbortSignal) => Promise<{ allowed: boolean; priorHumanApproval: boolean }>;
     /** RSEM-RAW-RECEIPT (OP #126921 · MOB-1 #126930) — 내부 script-step 재귀 호출임을 표시.
      * 마스킹 출구를 건너뛰어 runShellScript 가 원문 stdout로 지문·bytes·JSON.parse 하게 한다.
@@ -934,6 +934,7 @@ export async function dispatchRunShell(
       ...(watch ? { watch } : {}), signal: opts.signal, ownerSessionId: opts.sessionId,
       deps, rawInternal: opts.rawInternal === true,
       ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
+      ...(opts.onHandle ? { onHandle: opts.onHandle } : {}),
     });
     const result = withSearchParity(runnerResult, searchPlan, effectiveCwd);
     logShellDispatch(`runner.${result.outcome}`, { cwd: effectiveCwd, cwdSource }, argsTrace);
@@ -1083,6 +1084,7 @@ async function dispatchViaRunner(args: {
   deps: NonNullable<ReturnType<typeof getShellRunnerDeps>>;
   ownerSessionId?: string;
   onSpawn?: () => void;
+  onHandle?: (handle: ShellHandle) => void;
   rawInternal?: boolean;
   grant?: import('../../shell-primitive/spawn-gateway.js').RunShellGatewayGrant;
   sandboxed: boolean;
@@ -1099,12 +1101,13 @@ async function dispatchViaRunner(args: {
   };
   let handle: ShellHandle;
   try {
-    handle = runnerDispatch(req, args.deps, { ownerSessionId: args.ownerSessionId });
+    handle = runnerDispatch(req, args.deps, { ownerSessionId: args.ownerSessionId, capsuleOwnsBackground: Boolean(args.onSpawn) });
   } catch (error) {
     return { output: 'RunShell spawn failed', exitCode: null, outcome: 'spawn-error', elapsedMs: 0,
       stdout: '', stderr: error instanceof Error ? error.message : String(error), truncated: false,
       approvalKey: 'runner:spawn-error', sandboxed: args.sandboxed, sandboxTool: args.sandboxTool };
   }
+  try { args.onHandle?.(handle); } catch { /* observer must not prevent execution */ }
   try { args.onSpawn?.(); } catch { /* the capsule clock is advisory */ }
   if (args.mode === 'bg') {
     if (args.watch) {
@@ -1256,12 +1259,14 @@ export function dispatchRunShellCapsule(
   const policy = deps.policy ?? shellCapsulePolicy(deps.correlation);
   const { signal, ...rest } = opts;
   const command = Array.isArray(rawArgs.command) ? rawArgs.command.filter((part) => typeof part === 'string').join(' ') : '';
+  let handle: ShellHandle | undefined;
   return runShellCapsule<RunShellDispatchResult>({
     tool: 'RunShell', command, clockFromSpawn: true,
     ...(wantsBackground === true || (Array.isArray(rawArgs.command) && knownLongShellRunner(
       rawArgs.command.filter((part): part is string => typeof part === 'string')) !== null) ? { requestedBackground: true } : {}),
     ...(signal ? { turnSignal: signal } : {}),
-    start: (own, spawned) => dispatchRunShell(rawArgs, { ...rest, ...(own ? { signal: own } : {}), onSpawn: spawned }),
+    start: (own, spawned) => dispatchRunShell(rawArgs, { ...rest, ...(own ? { signal: own } : {}), onSpawn: spawned, onHandle: (value) => { handle = value; } }),
+    onDetach: () => { if (handle?.status === 'running') handle.background(); },
     describe: (result) => ({ status: runShellCapsuleStatus(result), output: runShellCapsuleNoticeText(result) }),
     started: runShellCapsuleStartedResult,
   }, { ...deps, policy });

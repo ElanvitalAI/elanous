@@ -79,7 +79,7 @@ function_kits:
 # a duplicate cluster that touches a family unit — or matches `confirmed` — counts as «확정» in the progress line (⑤).
 families:
   mail-sla: [graph:silence-watch-agent, code:guardian/post, code:src/kit/mail-route/dormant-watch.ts, code:src/supervision/silence-watch.ts, code:src/supervision/op-mail-coverage-watch.ts, graph:silence-watch, script:OP/idle-nudge.sh, script:TF/hq-wake-tick.py, code:src/loops/inbox-liveness.ts]
-  idle-hands: [agent:hand-steward, graph:steward-space, graph:board-steward, code:src/steward/space/tick.ts, code:src/steward/board/tick.ts, code:src/loops/throughput-controller.ts, code:src/supervision/seat-stall-watch.ts, graph:seat-stall-watch]
+  idle-hands: [agent:dsp, graph:steward-space, graph:board-steward, code:src/steward/space/tick.ts, code:src/steward/board/tick.ts, code:src/loops/throughput-controller.ts, code:src/supervision/seat-stall-watch.ts, graph:seat-stall-watch]
   orphans: [graph:macrophage-agent, code:guardian/macrophage, code:src/guardian-agent/reaper.ts, graph:harness-gc, graph:machine-sanitize, graph:machine-sanitize-daily, script:OP/hung-reaper.py, script:OP/host-tmp-reaper.py]
   heartbeats: [graph:watchers-check-agent, graph:watchers-check, code:guardian/pulse, code:src/guardian-agent/pulse.ts, code:src/guardian-agent/peers.ts, code:src/cli/watch-cli.ts, code:guardian/patrol, code:guardian/post, graph:resource-heartbeat-collect]
   run-health: [graph:run-supervisor-agent, agent:run-doctor, graph:autopsy-agent, code:guardian/patrol, code:src/self-dev/run-supervisor.ts, script:OP/autopsy-watch.sh, script:OP/long-run-doctor.sh]

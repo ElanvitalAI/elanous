@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-AGENT-MEMORY-5LAYER": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LOOP-AGENT-MEMORY (this PR)",
+      "reason": "5-layer loop agent memory v3.4 (working/episodic/semantic/procedural/directive) with agent.yaml memory:{subscribe_roles, lesson_to_policy_after, effect_window}, effect-based first action, skip ineffective 1, pre-act role directive refusal 1, 3x lesson -> policy YAML candidate cell, restart durability, 0 agent-specific TS (5 seeds · legacy+graph)"
+    },
+    "supervisors/LOOP-AGENT-MEMORY-FAULTS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 LOOP-AGENT-MEMORY (this PR)",
+      "reason": "Loop agent memory v3.4 fails closed on injected memory read failure and policy candidate write failure, and cleanly handles empty & large memory window boundaries (5 seeds · legacy+graph)"
+    }
+  }
+}

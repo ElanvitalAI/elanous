@@ -6,6 +6,38 @@ import { nexusRootDir } from '../paths.js';
 import { HANDLE_PATTERN, isReservedHandle, suggestAlternatives } from './member-handle-suggest.js';
 import { checkAppSlugName, type AppSlugNameVerdict } from './app-slug-name.js';
 import { createAppLifecycleEvent, validateAppLifecycleEvent, type AppLifecycleEvent } from '../apps/app-lifecycle-ledger.js';
+import {
+  createOrgLedger,
+  migrateOrgLedger,
+  type OrgCodeRedemptionResult,
+  type OrgCodeValidation,
+  type OrgLedgerMethods,
+  type OrgMemberRole,
+  type OrgMembershipRecord,
+  type OrgRecord,
+  type OrgSignupCodeRecord,
+  type OrgSignupRequestRecord,
+  type OrgSignupRequestStatus,
+  type OrgStatus,
+} from './org-ledger.js';
+
+export type {
+  OrgCodeRedemptionResult,
+  OrgCodeValidation,
+  OrgLedgerMethods,
+  OrgMemberRole,
+  OrgMembershipRecord,
+  OrgRecord,
+  OrgSignupCodeRecord,
+  OrgSignupRequestRecord,
+  OrgSignupRequestStatus,
+  OrgStatus,
+};
+
+export interface OrgSignupRequestInput {
+  readonly companyName: string;
+  readonly contactNote?: string;
+}
 
 export interface MemberSignupIntent {
   readonly consents: Readonly<Record<string, string>>;
@@ -15,6 +47,10 @@ export interface MemberSignupIntent {
   readonly legacyPublicId?: string;
   readonly referralCode?: string;
   readonly eventCode?: string;
+  /** Enterprise signup code entered explicitly at signup (joins org_memberships on completion). */
+  readonly orgCode?: string;
+  /** Enterprise space request when signing up without an org code (creates pending org_signup_requests row). */
+  readonly orgSignupRequest?: OrgSignupRequestInput;
   /** OAuth-only native return URI; it is carried inside the encrypted state cookie, never persisted on the member. */
   readonly appRedirectUri?: string;
   /** S256 challenge for the verifier retained by the native app, preventing custom-scheme interception. */
@@ -56,7 +92,12 @@ export interface MemberHandleAvailability { readonly status: 'ok' | 'taken' | 'r
 
 export interface MemberKeyInfo { readonly id: string; readonly name: string; readonly createdAt: string; readonly lastUsedAt: string | null }
 export interface IssuedMemberKey extends MemberKeyInfo { readonly key: string }
-export interface MemberRegistration extends MemberProfile { readonly initialKey?: IssuedMemberKey; readonly session: { readonly token: string; readonly expiresAt: string } }
+export interface MemberRegistration extends MemberProfile {
+  readonly initialKey?: IssuedMemberKey;
+  readonly orgMembership?: OrgMembershipRecord;
+  readonly orgSignupRequest?: OrgSignupRequestRecord;
+  readonly session: { readonly token: string; readonly expiresAt: string };
+}
 export interface MemberKeyMatch { readonly memberId: string; readonly keyId: string }
 export interface MemberAccessToken { readonly token: string; readonly memberId: string; readonly scopes: string[]; readonly expiresAt: string }
 export interface MemberAccessMatch extends MemberKeyMatch { readonly scopes: string[]; readonly audience: string | null }
@@ -95,11 +136,12 @@ export type MemberAppSlotRename =
 
 export type MemberCodeValidation =
   | { readonly valid: true; readonly kind: 'referral' | 'event'; readonly referredReward: 'none' | null; readonly benefit?: 'non-monetary'; readonly finalizesAt?: string }
+  | Extract<OrgCodeValidation, { readonly valid: true }>
   | { readonly valid: false; readonly reason: 'invalid' | 'inactive' | 'exhausted' };
 
 export type OwnerUnlockOutcome = 'claimed' | 'not-unlockable' | 'not-owner' | 'bad-code' | 'unavailable' | 'claim-failed';
 
-export interface MemberStore {
+export interface MemberStore extends OrgLedgerMethods {
   /** Persisted deletion state is authoritative for every new app credential or owner mutation. */
   activeForAuth(memberId: string): boolean;
   /** Serialize a synchronous issuer with DELETE's member-store transaction. */
@@ -119,7 +161,7 @@ export interface MemberStore {
   createAppAuthCode?(input: { readonly code: string; readonly state: string; readonly codeChallenge: string; readonly memberId: string; readonly appId: string; readonly expiresAt: string }, now?: string): void;
   consumeAppAuthCode?(code: string, state: string, codeVerifier: string, now?: string): MemberAppAuthCode | null;
   pruneExpiredAppAuthCodes?(now?: string): number;
-  validateCode(code: string, kind?: 'referral' | 'event', now?: string): MemberCodeValidation;
+  validateCode(code: string, kind?: 'referral' | 'event' | 'org', now?: string): MemberCodeValidation;
   register(identity: GoogleMemberIdentity, intent: MemberSignupIntent, now?: string, issueInitialKey?: boolean): MemberRegistration;
   publicIdForMember(memberId: string): string | null;
   memberForPublicId(publicId: string): string | null;
@@ -383,6 +425,7 @@ export function createMemberStore(options: { readonly path?: string; readonly no
     CREATE INDEX IF NOT EXISTS member_owner_unlock_attempts_member ON member_owner_unlock_attempts(member_id, at);
     DROP TABLE IF EXISTS member_signup_states;
   `);
+  migrateOrgLedger(db);
   // Old referral tables used NOCASE, which made each mixed-case secret accept many spellings.
   // Rebuild both linked tables once, preserving the exact bytes of every issued code and ledger row.
   const referralSchema = (db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'member_referral_codes'").get() as { sql: string }).sql;
@@ -599,9 +642,16 @@ export function createMemberStore(options: { readonly path?: string; readonly no
     return { appId, appSlug, memberId, templateSlug: KAIST_APP_TEMPLATE_SLUG, createdAt: at, lifecycleEvent };
   }
 
-  function validate(code: string, kind?: 'referral' | 'event', at = iso(nowMs())): MemberCodeValidation {
+  const orgLedger = createOrgLedger(db, {
+    assertOpen,
+    nowIso: () => iso(nowMs()),
+    activeForAuth,
+  });
+
+  function validate(code: string, kind?: 'referral' | 'event' | 'org', at = iso(nowMs())): MemberCodeValidation {
     const exact = code.trim();
     if (!exact || exact.length > 80) return { valid: false, reason: 'invalid' };
+    if (kind === 'org') return orgLedger.validateOrgCode(exact, at);
     if (kind !== 'event') {
       const referral = db.query('SELECT member_id FROM member_referral_codes WHERE code = ? COLLATE BINARY AND revoked_at IS NULL').get(exact) as { member_id: string } | null;
       if (referral) return { valid: true, kind: 'referral', referredReward: 'none' };
@@ -615,7 +665,8 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       if (Number(uses.count) >= Number(event.max_uses)) return { valid: false, reason: 'exhausted' };
       return { valid: true, kind: 'event', referredReward: null, benefit: 'non-monetary', finalizesAt: iso(Date.parse(at) + EVENT_FINALIZATION_MS) };
     }
-    return { valid: false, reason: 'invalid' };
+    if (kind === 'event') return { valid: false, reason: 'invalid' };
+    return orgLedger.validateOrgCode(exact, at);
   }
 
   function memberForPublicId(publicId: string): string | null {
@@ -761,6 +812,26 @@ export function createMemberStore(options: { readonly path?: string; readonly no
         || !consents.some(([policy, revision]) => policy === 'terms' && revision.trim())) throw new Error('privacy and terms consent required');
       db.exec('BEGIN IMMEDIATE');
       try {
+        // Resolve whether `?code=` (eventCode) or explicit `orgCode` targets an organization signup code.
+        let resolvedOrgValidation: Extract<MemberCodeValidation, { valid: true; kind: 'org' }> | undefined;
+        let resolvedOrgCode: string | undefined;
+        let effectiveEventCodeInput = intent.eventCode;
+        if (intent.orgCode) {
+          const check = orgLedger.validateOrgCode(intent.orgCode, at);
+          if (!check.valid) throw new Error(`org code ${check.reason}`);
+          resolvedOrgValidation = check;
+          resolvedOrgCode = intent.orgCode.trim().toUpperCase();
+        } else if (intent.eventCode) {
+          const eventCheck = validate(intent.eventCode, 'event', at);
+          if (!eventCheck.valid && eventCheck.reason === 'invalid') {
+            const orgCheck = orgLedger.validateOrgCode(intent.eventCode, at);
+            if (orgCheck.valid) {
+              resolvedOrgValidation = orgCheck;
+              resolvedOrgCode = intent.eventCode.trim().toUpperCase();
+              effectiveEventCodeInput = undefined;
+            }
+          }
+        }
         const existing = db.query('SELECT * FROM members WHERE google_sub = ?').get(identity.sub) as Record<string, unknown> | null;
         let row: Record<string, unknown>;
         let initialKey: IssuedMemberKey | undefined;
@@ -769,8 +840,8 @@ export function createMemberStore(options: { readonly path?: string; readonly no
           if (!activeForAuth(memberId)) throw new Error('member is not active for registration');
           if (intent.referralCode || intent.referrerMemberId || intent.legacyPublicId) throw new Error('existing member cannot accept another referral');
           let eventCode = existing.event_code == null ? null : String(existing.event_code);
-          if (intent.eventCode) {
-            const requestedCode = normalizeEventCode(intent.eventCode);
+          if (effectiveEventCodeInput) {
+            const requestedCode = normalizeEventCode(effectiveEventCodeInput);
             if (eventCode && eventCode !== requestedCode) throw new Error('member already used a different event code');
             if (!eventCode) {
               const validation = validate(requestedCode, 'event', at);
@@ -803,10 +874,10 @@ export function createMemberStore(options: { readonly path?: string; readonly no
             inviter = referrer?.member_id ?? null;
           }
           let eventCode: string | null = null;
-          if (intent.eventCode) {
-            const event = validate(intent.eventCode, 'event', at);
+          if (effectiveEventCodeInput) {
+            const event = validate(effectiveEventCodeInput, 'event', at);
             if (!event.valid) throw new Error(`event code ${event.reason}`);
-            eventCode = normalizeEventCode(intent.eventCode);
+            eventCode = normalizeEventCode(effectiveEventCodeInput);
           }
           const id = randomUUID();
           let ownCode = referralCode();
@@ -833,19 +904,40 @@ export function createMemberStore(options: { readonly path?: string; readonly no
             insertAppSlot(id, at);
           }
         }
+        const memberId = String(row.id);
+        let orgMembership: OrgMembershipRecord | undefined;
+        if (resolvedOrgValidation && resolvedOrgCode) {
+          orgMembership = orgLedger.joinOrgByValidatedCode(memberId, resolvedOrgValidation, resolvedOrgCode, at).membership;
+        }
+        let orgSignupRequest: OrgSignupRequestRecord | undefined;
+        if (intent.orgSignupRequest) {
+          const companyName = intent.orgSignupRequest.companyName.trim();
+          const contactNote = intent.orgSignupRequest.contactNote?.trim() || null;
+          if (!companyName || companyName.length > 120) throw new Error('invalid org signup request');
+          const requestId = `osr_${randomBytes(12).toString('hex')}`;
+          db.query(`INSERT INTO org_signup_requests (id, member_id, company_name, contact_note, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'pending', ?, ?)`).run(requestId, memberId, companyName, contactNote, at, at);
+          orgSignupRequest = { id: requestId, memberId, companyName, contactNote, status: 'pending', createdAt: at, updatedAt: at };
+        }
         for (const [policy, revision] of consents) {
           db.query(`INSERT INTO member_consents (member_id, policy, revision, accepted_at) VALUES (?, ?, ?, ?)
-            ON CONFLICT(member_id, policy, revision) DO NOTHING`).run(String(row.id), policy, revision, at);
+            ON CONFLICT(member_id, policy, revision) DO NOTHING`).run(memberId, policy, revision, at);
         }
         if (intent.newsletterPreference) {
           db.query(`INSERT INTO member_newsletter_preferences (member_id, choice, revision, updated_at)
             VALUES (?, ?, ?, ?) ON CONFLICT(member_id) DO UPDATE SET
             choice = excluded.choice, revision = excluded.revision, updated_at = excluded.updated_at`)
-            .run(String(row.id), intent.newsletterPreference.choice, intent.newsletterPreference.revision, at);
+            .run(memberId, intent.newsletterPreference.choice, intent.newsletterPreference.revision, at);
         }
-        const session = insertSession(String(row.id), at);
+        const session = insertSession(memberId, at);
         db.exec('COMMIT');
-        return { ...profile(row), ...(initialKey ? { initialKey } : {}), session };
+        return {
+          ...profile(row),
+          ...(initialKey ? { initialKey } : {}),
+          ...(orgMembership ? { orgMembership } : {}),
+          ...(orgSignupRequest ? { orgSignupRequest } : {}),
+          session,
+        };
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     publicIdForMember(memberId) {
@@ -1316,5 +1408,23 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     close() { if (!closed) { closed = true; clearInterval(appAuthCodeCleanupTimer); db.close(); } },
+    createOrg: orgLedger.createOrg,
+    getOrg: orgLedger.getOrg,
+    listOrgs: orgLedger.listOrgs,
+    updateOrgPlan: orgLedger.updateOrgPlan,
+    updateOrgStatus: orgLedger.updateOrgStatus,
+    issueOrgSignupCode: orgLedger.issueOrgSignupCode,
+    revokeOrgSignupCode: orgLedger.revokeOrgSignupCode,
+    listOrgSignupCodes: orgLedger.listOrgSignupCodes,
+    redeemOrgSignupCode: orgLedger.redeemOrgSignupCode,
+    listOrgsForMember: orgLedger.listOrgsForMember,
+    addOrgMember: orgLedger.addOrgMember,
+    setOrgMemberRole: orgLedger.setOrgMemberRole,
+    removeOrgMember: orgLedger.removeOrgMember,
+    listOrgMembers: orgLedger.listOrgMembers,
+    orgsForMember: orgLedger.orgsForMember,
+    createOrgSignupRequest: orgLedger.createOrgSignupRequest,
+    listOrgSignupRequests: orgLedger.listOrgSignupRequests,
+    updateOrgSignupRequestStatus: orgLedger.updateOrgSignupRequestStatus,
   };
 }

@@ -31,6 +31,8 @@ import type { LLMMessage, StreamWithToolsHandlers } from '../llm.js';
 import { debug, redactSecretText, withAmbientSessionScope } from '../debug/log.js';
 import { emitTurnLife } from '../debug/turn-life.js';
 import { applyDeferredTools } from '../session-runtime/tier-flip.js';
+import { isToolSearchCall } from '../skills/tools/tool-search-route.js';
+import { HYDRATED_TOOLS_KEY } from '../skills/tools/tool-search-spec.js';
 import { capsulePolicyKindForTool, capsuleRequestedBackground, createCapsulePolicy } from './capsule-policy.js';
 // CAPSULE-A1-POLICY — the junction policy reads the same raw `turn.syncCapMs` source as the A2
 // capsule host wirings (skills/tools/index.ts · skills/tools/shell.ts), fail-open when unreadable.
@@ -43,7 +45,7 @@ import { ensureResearchAnswerHasSourceUrl } from '../research/evidence-attributi
 import { MARKET_DATA_NO_SOURCE_LINE, MARKET_DATA_NUMBER_RULE, appendUnverifiedNumberWarning } from '../research/market-evidence.js';
 import { needsGroundingFirst, hasGroundingSources, isCitationGuardedQuestion, isExecutionOrLocalRequest, GROUNDING_UNAVAILABLE, GROUNDING_PARTIAL, groundingPartialHeader } from './grounding-first.js';
 import {
-  decideResearchRoute, logResearchRoute, obviousLocalCommand, RESEARCH_ROUTE_CATEGORY, RESEARCH_ROUTE_DEFAULT_OFF_EVENT, RESEARCH_ROUTE_WEB_TOOLS, settleUnconfirmedRoute,
+  decideResearchRoute, isUncertainRouteSkip, logResearchRoute, obviousLocalCommand, RESEARCH_ROUTE_CATEGORY, RESEARCH_ROUTE_DEFAULT_OFF_EVENT, RESEARCH_ROUTE_WEB_TOOLS, settleUnconfirmedRoute, UNCERTAIN_ROUTE_CITATION_HINT,
   type ResearchRouteDecision, type ResearchRouteFields,
 } from './research-route.js';
 import { CitationLedger, countVerifiedCitations, createCitationStreamFilter, sanitizeCitations } from './citation-guard.js';
@@ -518,6 +520,52 @@ export async function runCoreTurn(
     let finalPhaseAnswer = false;
     let enforceResearchToolAllowlist = false;
     let enforceResearchDocumentWrite = false;
+    // ELN-DESIGN-PROMPT-TOOLSEARCH-DROP: keep ToolSearch active on deep non-research turns and
+    // enforce generic search/skill suppression structurally at the dispatch & hydration boundary.
+    let constrainDeepNonResearchTools = false;
+    let explicitSkillToolRequest = false;
+    const isSuppressedDeepNonResearchTool = (toolName: string): boolean => {
+      if (!constrainDeepNonResearchTools) return false;
+      const lower = toolName.toLowerCase();
+      if (lower === 'skill_exec' && explicitSkillToolRequest) return false;
+      return DEEP_NON_RESEARCH_SEARCH_TOOLS.has(lower);
+    };
+    const filterDeepNonResearchHydration = (rawResult: unknown): unknown => {
+      if (!constrainDeepNonResearchTools || !rawResult || typeof rawResult !== 'object' || Array.isArray(rawResult)) {
+        return rawResult;
+      }
+      const bag = rawResult as Record<string, unknown>;
+      const hydrated = Array.isArray(bag[HYDRATED_TOOLS_KEY]) ? bag[HYDRATED_TOOLS_KEY] : undefined;
+      const matched = Array.isArray(bag.matched) ? bag.matched : undefined;
+      if (!hydrated && !matched) return rawResult;
+      const suppressed: string[] = [];
+      const keptHydrated = hydrated?.filter((entry) => {
+        const entryName = entry && typeof entry === 'object' && typeof (entry as { name?: unknown }).name === 'string'
+          ? (entry as { name: string }).name : '';
+        if (entryName && isSuppressedDeepNonResearchTool(entryName)) {
+          suppressed.push(entryName);
+          return false;
+        }
+        return true;
+      });
+      const keptMatched = matched?.filter((entry) => {
+        if (typeof entry === 'string' && isSuppressedDeepNonResearchTool(entry)) {
+          if (!suppressed.includes(entry)) suppressed.push(entry);
+          return false;
+        }
+        return true;
+      });
+      if (suppressed.length === 0) return rawResult;
+      debug.log('research.turn', 'deep-bloom-toolsearch-hydration-filtered', {
+        sessionId: ctx.sessionId,
+        suppressed,
+      });
+      return {
+        ...bag,
+        ...(keptHydrated !== undefined ? { [HYDRATED_TOOLS_KEY]: keptHydrated } : {}),
+        ...(keptMatched !== undefined ? { matched: keptMatched } : {}),
+      };
+    };
     const isAllowedResearchTool = (name: string): boolean => isResearchToolAllowed(name)
       || isResearchSeatMailTool(name, stallSeat)
       || (enforceResearchDocumentWrite && (RESEARCH_DOCUMENT_WRITE_TOOLS as readonly string[]).includes(name));
@@ -712,6 +760,13 @@ export async function runCoreTurn(
             }, { level: 'warn' });
             result = { error: 'Research tool budget reached. Answer with the evidence collected so far.' };
           }
+        } else if (isSuppressedDeepNonResearchTool(name)) {
+          debug.log('core.turn', 'deep-bloom-non-research-tool-denied', {
+            sessionId: ctx.sessionId,
+            tool: name,
+            dispatchCount: currentDispatchCount,
+          }, { level: 'warn' });
+          result = { error: 'This deep non-research turn does not dispatch generic search or skill tools; use an explicit domain capability or answer from available context.' };
         } else if (isDelegationTool(name)) {
           // TURN-GIVES-UP-NO-WORK ③: a delegation that throws or answers success:false (spawn guard, missing runtime,
           // unregistered folder) returns one structured failed result whose fallback is inline work in this same turn.
@@ -753,6 +808,9 @@ export async function runCoreTurn(
             ? { ...c, sessionId: ctx.sessionId, signal: ctx.signal, ...(ctx.userText ? { userText: ctx.userText } : {}) }
             : { callId: '', sessionId: ctx.sessionId, signal: ctx.signal, ...(ctx.userText ? { userText: ctx.userText } : {}) },
           );
+          if (isToolSearchCall(name)) {
+            result = filterDeepNonResearchHydration(result);
+          }
         }
         // WAKE-CAP-RECLAIM (OP 11-25 12:03:57): a tool that answers with an explicit refusal (`success:false`) did not
         // succeed — the capsule-exit line must not say success:true for a refused ScheduleWakeup.
@@ -935,7 +993,7 @@ export async function runCoreTurn(
   // The forced app pin decides on the skill-routed path too (#38215 REVIEW-2 ②): one verdict on every path.
   const groundingFirst = skillRouted ? legacyGroundingFirst && !forcedRoutePin && !seatSkip : groundingFirstRouted;
   const researchTurn = skillRouted ? legacyResearchTurn && !forcedRoutePin && !seatSkip : researchTurnRouted;
-  const explicitSkillToolRequest = namedExecutableSkill;
+  explicitSkillToolRequest = namedExecutableSkill;
   // Privacy gate (review #38087 r1·r2 must-fix): a default entry is not a CONFIRMED entry. Until the plan's structured
   // route says entered, no external search carries this turn's text — no q0, no axis searches, no search/fetch tool in
   // the fallback answer; a missing route or a failed plan keeps it that way (no timer, no fallback send). The one
@@ -955,17 +1013,12 @@ export async function runCoreTurn(
     researchIntent: researchTurn && !defaultResearchEntry,
     reasoningEffort: ctx.reasoningEffort,
   });
-  const constrainDeepNonResearchTools = deepBloomDecision.apply && !researchTurn;
-  // ToolSearch routes against the surface's full live pool, so hiding a tool
-  // from the model alone is insufficient. Remove the summoner from the
-  // model-visible tiered set while retaining original split stats/messages.
+  constrainDeepNonResearchTools = deepBloomDecision.apply && !researchTurn;
+  // ELN-DESIGN-PROMPT-TOOLSEARCH-DROP: keep ToolSearch in the model-visible pool so deferred
+  // plugin routes (e.g. gcp_architect_expand on prompts mentioning «설계»/«design») can hydrate.
+  // Generic search/skill tools stay structurally excluded both here and in ToolSearch hydration/dispatch.
   const bloomFilteredTools = constrainDeepNonResearchTools
-    ? tieredTools.filter((tool) => {
-      const name = tool.name.toLowerCase();
-      return name === 'skill_exec' && explicitSkillToolRequest
-        ? true
-        : name !== 'toolsearch' && !DEEP_NON_RESEARCH_SEARCH_TOOLS.has(name);
-    })
+    ? tieredTools.filter((tool) => !isSuppressedDeepNonResearchTool(tool.name))
     : tieredTools;
   if (constrainDeepNonResearchTools) {
     const suppressed = tieredTools.filter((tool) => !bloomFilteredTools.includes(tool)).map((tool) => tool.name);
@@ -1088,12 +1141,15 @@ export async function runCoreTurn(
     // FIRST-ANSWER-30S: a structured verdict that the turn needs fresh facts or citations makes the synthesis — the pass
     // AFTER the first answer — deep (Bloom L4·L5). It never touches the first answer.
     let routeDeepContinuation = false as boolean;
-    const settleStructuredRoute = (route: ResearchRouteDecision, hasModelReason?: boolean): void => {
+    const settleStructuredRoute = (route: ResearchRouteDecision, hasModelReason?: boolean, fields?: ResearchRouteFields): void => {
       if (!structuredRouteEligible || routePrefilter || skillRouted || structuredRoute) return;
       structuredRoute = route;
       routeDeepContinuation = !deepBloomDecision.apply && route.decision === 'entered' && route.by === 'structured'
         && (route.reason === 'fresh-facts' || route.reason === 'citations');
-      logResearchRoute(ctx.sessionId, route, hasModelReason === undefined ? {} : { hasModelReason });
+      logResearchRoute(ctx.sessionId, route, {
+        ...(hasModelReason === undefined ? {} : { hasModelReason }),
+        ...(fields ? { fields } : {}),
+      });
       if (route.decision === 'skipped') {
         abortResearchForRoute?.();
         // Only the plan's own verdict (by: structured) ends a provisional pass; a fallback skip keeps the pass + synthesis.
@@ -1105,7 +1161,7 @@ export async function runCoreTurn(
     const settleFallbackRoute = (reason: 'route-missing' | 'plan-failed' | 'budget'): void =>
       settleStructuredRoute(settleUnconfirmedRoute(decideResearchRoute(undefined, reason), requireConfirmedRoute));
     const onRoute = (fields: ResearchRouteFields | undefined): void =>
-      settleStructuredRoute(settleUnconfirmedRoute(decideResearchRoute(fields), requireConfirmedRoute), fields ? Boolean(fields.reason) : undefined);
+      settleStructuredRoute(settleUnconfirmedRoute(decideResearchRoute(fields), requireConfirmedRoute), fields ? Boolean(fields.reason) : undefined, fields);
     // GROUNDING-FIRST-ANSWER-30S: the first partial evidence with a structured source URL opens an early grounded
     // answer on a grounding-first turn. Without such evidence the turn stays status-only, as before.
     let resolvePartialEvidence: ((partial: ResearchPartialEvidence) => void) | undefined;
@@ -1633,9 +1689,15 @@ export async function runCoreTurn(
         if (researchResultPromise) await settleBeforeAbort(researchResultPromise.catch(() => null), researchDeadlineSignal ?? ctx.signal, timers);
         const shownEarly = accumulatedText.length > 0;
         const onReplaceText = ctx.callbacks?.onReplaceText;
-        const ordinary = await runCoreTurn(shownEarly && onReplaceText && ctx.callbacks
-          ? { ...ctx, callbacks: { ...ctx.callbacks, onText: () => { /* replaced as a whole below */ } } }
-          : ctx, { ...options, researchRouteOverride: route });
+        const ordinaryMessages = isUncertainRouteSkip(route)
+          ? [...ctx.messages, { role: 'system' as const, content: UNCERTAIN_ROUTE_CITATION_HINT }]
+          : ctx.messages;
+        const ordinaryCtx = {
+          ...ctx,
+          messages: ordinaryMessages,
+          ...(shownEarly && onReplaceText && ctx.callbacks ? { callbacks: { ...ctx.callbacks, onText: () => { /* replaced as a whole below */ } } } : {}),
+        };
+        const ordinary = await runCoreTurn(ordinaryCtx, { ...options, researchRouteOverride: route });
         if (shownEarly && onReplaceText) {
           try { onReplaceText(ordinary.finalText); } catch { /* presentation replace is fail-soft */ }
         }

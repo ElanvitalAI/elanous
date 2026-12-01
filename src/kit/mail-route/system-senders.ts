@@ -20,6 +20,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { oldAddressesOf, readMailAddressBook } from '../mail-door/addresses.js';
 
 const ADDRESS = /^[A-Z][A-Z0-9_-]{1,63}$/u;
 export const PACKAGE_ROOT = resolve(import.meta.dir, '../../..');
@@ -84,6 +85,10 @@ export function deriveSystemSenders(sources: SystemSenderSources, root: string =
   const out = new Set<string>();
   for (const d of sources.cards) for (const f of yamlFiles(join(root, d))) for (const a of cardAddresses(readYaml(f))) out.add(a);
   for (const d of sources.doors) for (const f of yamlFiles(join(root, d))) for (const a of doorSenders(readYaml(f))) out.add(a);
+  // DSP-RENAME: a declared unit's OLD addresses (kit/mail-door addresses.yaml forward rows — the one alias table) stay system
+  // senders, so its old ledger rows keep reading as machine mail (no agent.yaml carries the old name)
+  const book = readMailAddressBook();
+  for (const a of [...out]) for (const old of oldAddressesOf(a, book)) out.add(old);
   return out;
 }
 

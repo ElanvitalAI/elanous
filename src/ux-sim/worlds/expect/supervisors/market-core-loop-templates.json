@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MARKET-CORE-LOOP-TEMPLATES-STRICT4": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MARKET-CORE-LOOP-TEMPLATES",
+      "reason": "Three consumer loop agent templates (LLM Cost Guardian, Repo Quality Gatekeeper, Task Butler) render KPI cards, gate mutating channel prompts behind approval, and enforce all 4 strict product security defaults across 5 seeds x legacy+graph"
+    }
+  }
+}

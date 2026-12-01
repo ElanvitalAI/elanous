@@ -63,3 +63,25 @@ retro:
   promote_sources: [hand, block, judge, land]
   # crown topics are never a fixed answer (steward-mail.yaml blockAnswer.crownTopics — money · security · irreversible · scope)
   never_promote_codes: [money, security, irreversible, scope]
+# QA-RETRO-APPLY (대표 12-01 09:1x «OP 의 가장 큰 책임 = 조직·KPI 진단과 조정») — 회고 → 적용 폐로. 24h 실측(12-01): 질문 2366 · 착지 75 ·
+# 질문/착지 31.5 · 승격된 규칙 0 — 처방이 promotions.jsonl 과 «제안» 우편에서 멈췄다(적용하는 문이 없었다). 처방 적용 A = OP
+# (liaison-map rnr «qa-retro 처방 적용») · R = COS(이 몸). 원장 = <retro_dir>/<ledger_file>(승격·해제·칸·배달·신호 한 줄씩).
+apply:
+  ledger_file: applied.jsonl
+  # 고정 답 자동 승격 — 기계적 조건을 모두 만족할 때만(아니면 하루 회고 안건으로 OP 에):
+  #   같은 꼴 ≥ promote_min · 답한 행의 같은 표 규칙(rule = 패턴-행동) ≥ same_rule_share_min · 근거 id ≥ evidence_min ·
+  #   그 규칙의 답 문장이 표에 있음 · 같은 규칙이 이미 표에 없음 · 한 번 해제된 꼴은 다시 자동 승격하지 않음(OP 가 다시 정한다)
+  # 적용 = 우정 행정관 덮어쓰기 파일(<state>/msg/steward-mail.yaml)의 blockAnswerPromoted.rules — 원장에서 매 회고 다시 쓴다(원장이
+  # 정본) · 행정관은 내장 blockAnswer.rules 뒤에 붙여 읽는다(내장 규칙이 먼저 · src/kit/mail-route/steward-mail.ts).
+  # 해제 = `eln qa revoke <꼴> <이유>` → 같은 원장에 해제 행 → 덮어쓰기에서 빠짐.
+  same_rule_share_min: 0.9
+  evidence_min: 3
+  # 상류 칸 = 칸 문 검사(principles-lint cell-door) 통과 ⊕ 같은 id 가 판에 없을 때 활성 판에 자동 등록(기존 addItem 경로 ·
+  # origin generator qa-retro) → BRD 에 알림 한 줄(BRD 는 순번·범위만 정한다).
+  cell_priority: P1
+  # 조직·KPI 안건 = 하루 회고 때 OP 결정 대기열로 배달(우편 kind decision · wake-now) — 안건마다 참조 qa-agenda:<날짜>:<열쇠>.
+  # OP 의 결정 기록 = `eln decisions record-seat --seat OP --ref qa-agenda:…` (결정 원장 seat-recorded 행).
+  decision_kind: decision
+  # 배달 뒤 이 창 수(window_h 단위)를 넘겨 결정 기록이 없으면 OP KPI(반응·책임) 감점 신호 한 통 — 같은 안건은 한 번만 · 회고당 한 통.
+  overdue_windows: 2
+  op_kpi_signal_to: CLAUDE-OP      # OP 3축 평가(op-eval · 반응·책임)를 쓰는 자리

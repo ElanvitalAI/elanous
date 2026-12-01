@@ -1,6 +1,8 @@
 import { recordHandActivity, recordTurnStart } from '../fed-state/turn-writer.js';
+import { createDefunctReaper } from './defunct-reaper.js';
 import { createIdleSidetabTickGate } from '../kit/tui-idle-cpu/index.js';
 import { updateToolActivity, toolActivityLines, interleavedTurnLines, runningToolLabel, isToolRunLine, isToolActivityLine, TOOL_RUNNING_GLYPH, type ToolActivityRow } from './chat/tool-activity.js';
+import { isDelegationTool, sanitizeCapsuleTaskLabel, settledCapsuleHintLine, type TurnProgressStep } from './chat/turn-progress-capsule.js';
 import { keepBottomStatus } from './core/bottom-status.js';
 import { emitTurnLife } from '../debug/turn-life.js';
 import { CTRL_C_ARM_MS, resolveCtrlCInInput } from '../chat/ctrl-c-in-input.js';
@@ -131,7 +133,7 @@ import { displayNextPublicReplyText, projectUserReplyStatus, streamReplyProgress
 import { nextTuiPublicHistory, publicUserText, shownAnswerCount } from './core/public-history.js';
 import { foldExpandedIndexes, queueNoticeMeta, seatMailNoticeParts, toggleNoticePartFold, withNoticeOpenParts } from './chat/notice-fold.js';
 import { chatRowsOnScreen, createTranscriptVanishDetector, vanishPreview } from './core/transcript-vanish.js';
-import { logViewLines } from './chat/log-view.js';
+import { logViewLines, personUtteranceRows } from './chat/log-view.js';
 import { joinedSteerRows, liveSteerStatus } from './core/steer-status.js';
 import { hideLiveJoinedSteers, liveJoinedSteerIndexes, settledToolParts, steerJoinedFlowLines, type SteerJoinMark } from './core/steer-join-flow.js';
 // The common dispatch verdict lives in its own leaf so the entry chain can
@@ -139,7 +141,7 @@ import { hideLiveJoinedSteers, liveJoinedSteerIndexes, settledToolParts, steerJo
 import { noticeOneDispatch } from './external-event-one-verdict.js';
 import { createEntryTurnDoor, humanFirstDetail, internalWakeBuffer, nextDoorOpener, runDoorTurn, doorOutcomeOf, type DoorTurnKind, type EntryTurnDoor } from './turn-events/door-wire.js';
 import { createDraftKeyClock, isIdleDraft } from './input/draft-idle.js';
-import { createSeatMailAdapter, type SeatMailAdapter } from './turn-events/mail-adapter.js';
+import { createSeatMailAdapter, createSeatMailBusBridge, type SeatMailAdapter, type SeatMailBusBridge } from './turn-events/mail-adapter.js';
 import { createTurnEventBus } from './turn-events/bus.js';
 import { getAgentEventEmitter } from '../agent-events/emit.js';
 import { liveHandTitleReporter, createModelReporter } from '../seat/hand-tab-title.js';
@@ -452,6 +454,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const requested = options.resumeSessionId;
   let id = requested ? resolveSessionId(requested) : null;
   if (requested && !id) throw new Error(`session not found: ${requested}`);
+  // ELN-DEFUNCT-REAP (#40491 FU): snapshot & reap pre-execve or unowned <defunct> children by exact PID
+  // before the TUI spawns its own children, preserving RunShell/Bash/LocalChatSession exit-code ownership.
+  const defunctReaper = createDefunctReaper({
+    onReaped: (pids) => {
+      try { debug.log('tui.defunct-reaper', 'reaped', { pids, count: pids.length }); } catch { /* observation cannot fail */ }
+    },
+  });
+  defunctReaper.start();
   if (!id) {
     id = createSession({ source: 'tui', ...(simWorldId ? { title: `SIM-TUI ${simWorldId}` } : {}) }).id;
     setActiveSessionId(id);
@@ -541,8 +551,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const modelReport = agentEventSink ? createModelReporter({ model: liveModel, emit: (meta) => agentEventSink.meta(meta) }) : null;
   const refreshHandTitle = (reason: string): void => { setImmediate(() => { if (handTitle) void handTitle.refresh(reason); if (modelReport) void modelReport.refresh(); }); };
   refreshHandTitle('boot');
+  // ELN-BLOCKED-BANNER-STALE: clears matching «⏸ Blocked … a person is needed» rows from the TUI notice tray (bound once notices/render exist).
+  let clearBlockedNotices = (_causeKey?: string, _bannerLine?: string): boolean => false;
   // NEED-HUMAN-PUSH: the needs-person block is also pushed up the ladder (coordinator → OP → CEO card), one mail per block.
-  const needsHuman = createNeedsHumanPush(createNeedsHumanDeps({ cwd: process.cwd(), resumeWith: () => { agentEvents.resume(); goalContinue?.noteHumanTurn(); } }));
+  const needsHuman = createNeedsHumanPush(createNeedsHumanDeps({ cwd: process.cwd(), resumeWith: () => { agentEvents.resume(); goalContinue?.noteHumanTurn(); clearBlockedNotices(); } }));
   let outerElsArmed = false; // ELS-NESTING-RULE ③: the session already lives in an els pane; this eln closes and els takes the terminal
   let handoffExit = false;
   /** #38510 r1 MF1: every busy flip is a turn boundary the idle watchdog must see (set once it exists). */
@@ -570,7 +582,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     } catch { return null; }
   };
   const finishFirst = createQueueFinishFirst({ log: (category, event, data) => { debug.log(category, event, data); }, holdOnlyWhileBusy: seatPassiveFlush,
-    // OP-INBOX-PULSE-BATCH (대표 11-26) — the OP seat (same resolution as the seat-mail bell) batches non-P0 mail to the pulse.
+    // OP-INBOX-PULSE-BATCH (CEO 11-26) — the OP seat (same resolution as the seat-mail bell) batches non-P0 mail to the pulse.
     opBatch: detectSeat(process.cwd())?.seat === 'OP',
     // SEAT-QUEUE-PRIORITY-LANES — P1 joins at the next turn boundary (steward-mail.yaml lanes.p1JoinWithinSeconds).
     ...(() => { try { return { opBatchActionMaxMs: readStewardMailPolicy().lanes.p1JoinWithinMs }; } catch { return {}; } })() });
@@ -713,6 +725,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // ELN-QUEUE-ITEM-CONTROLS: per-item queue panel (Up on an empty composer while items wait).
   let queuePanel: { selected: number } | null = null;
   let queuePanelViewing: QueuePanelViewing | null = null;
+  // ELN-QUEUE-ITEM-CONTROLS: while an item popped via Enter is being edited in the composer,
+  // auto-drain is held and recorded so remaining queued items cannot preempt the edit on turn end.
+  let editingQueuedItem: { readonly id: string } | null = null;
   // NEXT-TUI-PROVIDER-PICKER-PLACEMENT: bare /provider opens this popup above the composer.
   let providerPicker: ReturnType<typeof import('./input/provider-picker.js').createProviderPickerPanel> | null = null;
   const isInternalWakeForeground = (): boolean => focus === 'input' && !sidetabFocused && !atFileInput.current?.isOpen
@@ -766,6 +781,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const activeShellCalls = new Map<string, NextTuiActiveShellCall>();
   const activeToolCalls = new Map<string, string>();
   let visibleToolActivity: ToolActivityRow[] = [];
+  // TURN-PROGRESS-CAPSULE — main chat screen shows one encapsulated English status row while running (0 tool lines until Ctrl+O).
+  let turnCapsuleLabel = 'request';
+  let turnDelegationFailed = false;
+  let turnStep: TurnProgressStep | undefined;
   /** TUI-STEER-ECHO-BELOW-LATEST-TOOL — the running turn's joined person lines and what the flow showed when each joined. */
   let steerJoinMarks: SteerJoinMark[] = [];
   /** Log view: where the running turn's next MessageBlocks anchor — the turn start, then each joined person row. */
@@ -952,8 +971,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   let pendingEcho: SerializedMessage | null = null;
   /** Expanded texts of submissions that held a paste chip (bounded · consumed when their turn starts). */
   const pastedSubmissions = new Set<string>();
+  // Keyed by the trimmed text: a queued line replays through the composer, which trims what it submits.
   const rememberPastedSubmission = (text: string): void => {
-    pastedSubmissions.add(text);
+    pastedSubmissions.add(text.trim());
     while (pastedSubmissions.size > 16) pastedSubmissions.delete(pastedSubmissions.values().next().value!);
   };
   let echoView: { messages: readonly SerializedMessage[]; echo: SerializedMessage; view: readonly SerializedMessage[] } | null = null;
@@ -995,6 +1015,19 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // leaves one item per settle. A200: a chat line is also handed to the running turn as a steer (joins the
   // next model request); Esc leaves what is still queued as the next turn by itself, not back in the prompt.
   const queue = createNextTuiQueue({ turnLifeLog: emitTurnLife });
+  /** PASTE-QUEUE-EXPAND (CEO 12-01 09:5x): a person's line that waits — queue · steer · urgent steer · restart mirror —
+   *  holds the paste's ORIGINAL text, never the composer chip. Expanding a chip releases its original (paste-fold
+   *  `expand`), so a chip left in the queue row reached the model, the joined-steer ledger row and the drained turn as
+   *  «[Paste #N · +K lines · full text]» alone (live: «只有占位符，未收到实际七行内容»). Expanded once, here, when the
+   *  line is committed; every later reader (drain · interrupt · steer echo · mirror) reads the original. */
+  const committedPersonText = (submitted: string): string => {
+    const full = input.expandSubmission(submitted, [input.editor.text, ...queue.pendingTexts]);
+    if (PASTE_CHIP.test(submitted)) {
+      rememberPastedSubmission(full);
+      debug.log('tui.paste', 'queue-expanded', { chars: full.length, lines: full.split('\n').length });
+    }
+    return full;
+  };
   if (seatPassiveFlush) queue.setSeatIdle(!busy);
   // ELN-AGENT-EVENT-PROTOCOL residual (0.3.34 P0 · OP 결정 #136151): main wired only the busy flip — notice production
   // never reached the bridge (the cell's JUD-B HOLD note). Every producer funnels into queue.enqueueNotice, so one
@@ -1058,7 +1091,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       return result;
     });
   })();
-  // SEAT-INPLACE-UPDATE (대표 11-25 20:4x): a coordinator/leader seat moves to a new install in this pane at an idle turn
+  // SEAT-INPLACE-UPDATE (CEO 11-25 20:4x): a coordinator/leader seat moves to a new install in this pane at an idle turn
   // boundary (no rail pane close/new); volatile state rides a carry file, durable files are diffed after the switch.
   // FU: caps carried across an in-place update land here first; their owners read them when they are declared.
   const carriedCaps: Record<string, number> = {};
@@ -1156,7 +1189,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // person-first gate alone kept it idle forever. The gate also opens after any finished turn, or — hand seats
   // only — once 90 s pass after ready with no person key. Leader/OP/human-led seats keep the person-first rule.
   const seatGateReadyAt = Date.now();
-  // HUMAN-INPUT-FIRST ① (대표 P0 11-30): the person-first steer hold is a BOOT-WINDOW rule only — after it a person's line
+  // HUMAN-INPUT-FIRST ① (CEO P0 11-30): the person-first steer hold is a BOOT-WINDOW rule only — after it a person's line
   // steers the running auto turn (live 11:51: the hold never lifted on the auto-driven OP seat and lines waited minutes).
   const personSteerHeldByBoot = (): boolean => bootGuardHolds({ personTurnStarted, turnCompletedSinceBoot,
     readyAt: seatGateReadyAt, now: Date.now() });
@@ -1206,7 +1239,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // the watchdog reads «idle ∧ queued» itself and wakes the same door key, with an event, after N seconds.
   const queueIdleWatchdog = createQueueIdleWatchdog({
     now: () => performance.now(),
-    idle: () => !busy && !tuiClosed && queuePanel === null && doorHumanFirst() === null,
+    idle: () => !busy && !tuiClosed && queuePanel === null && editingQueuedItem === null && doorHumanFirst() === null,
     // 11-25 OP deaf: held mail on an IDLE seat is a stall too — the watchdog releases it as one digest (releaseHeld).
     queued: () => queue.autoDispatchCount + heldNotices.length,
     releaseHeld: () => finishFirst.forceRelease(),
@@ -1367,7 +1400,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         const { sweepLoopHandSla } = require('../kit/mail-route/dormant-watch.js') as typeof import('../kit/mail-route/dormant-watch.js');
         withLedger((store) => sweepLoopHandSla(store, { nowMs: now, hq: ladder.hq, parentOf: ladder.parentOf, involving: seat, log: (event, data) => { debug.log('msg', event, data); } }));
       } catch (error) { debug.log('msg', 'msg.loop-hand-sla', { phase: 'tui-sweep-failed', error: String(error).slice(0, 200) }); }
-      // HAND-RAISE-SEMANTICS ② (대표 11-30 16:3x) — a latched block whose ✋ the ledger shows answered (resolved · rejected · replied
+      // HAND-RAISE-SEMANTICS ② (CEO 11-30 16:3x) — a latched block whose ✋ the ledger shows answered (resolved · rejected · replied
       // on any row of its chain) resumes the seat here and the answer goes in through the seat-mail door. HAND-02 11-30: RESOLVED by
       // TC · COS, the seat still «⏸ Blocked» — the in-memory reply match was the only door back. One answer resumes once.
       try {
@@ -1377,7 +1410,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           const answer = withLedger((store) => br.answerToBlockedSeat(store, { seat, mailIds: needsHuman.activeMailIds(), sinceMs: latch.at, notBeforeId: lastBlockAnswerId }));
           if (answer) {
             lastBlockAnswerId = answer.answerId;
-            needsHuman.resumed(); agentEvents.resume(); goalContinue?.noteHumanTurn();
+            needsHuman.resumed(); agentEvents.resume(); goalContinue?.noteHumanTurn(); clearBlockedNotices();
             const line = br.blockAnswerLine(answer);
             queue.enqueueNotice(line, 'seat-mail', { urgent: true, mailClass: 'P0', mailIntent: 'decision' });
             pushNotice(line);
@@ -1476,6 +1509,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   };
   // SEAT-MAIL-FLOOD (Q9) meter — one per seat TUI; the diverted feed hands it G's folds too (RAIL30 ②).
   const seatFloodMeter = (() => { const seat = detectSeat(process.cwd())?.seat; return seat ? createFloodMeter(seat, (event, data) => { debug.log('msg.flood', event, data); }) : null; })();
+  let seatMailBusBridge: SeatMailBusBridge | null = null; // INBOX-1E-A — wired below once the turn-event bus exists
   const seatMailWatcher = createSeatMailArrivalWatcher(process.cwd(), queue, {
     senderAbove: senderAboveOf,
     delegation,
@@ -1490,6 +1524,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     onArrived: ((inner) => (arrivals?: Parameters<typeof inner>[0]) => { noteRetractions(arrivals); needsHuman.noteArrivals(arrivals); try { noteHandArrivals(arrivals); } catch { /* fail-open */ } noteAutopilotMail(arrivals);
       const kept = mailTriage.filterArrivals(arrivals);
       if (arrivals !== undefined && arrivals.length > 0 && kept !== undefined && kept.length === 0) return; // all absorbed: no knock
+      // INBOX-1E-A — kept arrivals ride the turn-event bus (dedupeKey mail:<msgId>); the queue's deliveryOrder stays the only ordering path.
+      if (!busy) for (const arrival of kept ?? []) if (arrival.msgId !== undefined) seatMailBusBridge?.arrive({ msgId: arrival.msgId, text: arrival.text, urgent: (arrival as { urgent?: boolean }).urgent === true });
       inner(kept); })(seatMailOnArrived({
       busy: () => busy, injectKey: () => { idleWakeDoor.knock('seat-mail'); }, queueWake,
       // SEAT-MAIL-FLOOD (Q9) — seats only: > 10 turn-opening mails in 10 min → only crown · human · ✋ · alert · P0 open a turn.
@@ -1705,6 +1741,17 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   });
   const pushNotice = (line: string): void => {
     notices = nextNoticeRows(notices, { kind: 'notice', line: safeStatusText(line) }, noticeGate);
+  };
+  clearBlockedNotices = (causeKey?: string, bannerLine?: string): boolean => {
+    const next = nextNoticeRows(
+      notices,
+      { kind: 'unblocked', ...(causeKey ? { causeKey } : {}), ...(bannerLine ? { bannerLine: safeStatusText(bannerLine) } : {}) },
+      noticeGate,
+    );
+    if (next.length === notices.length && next.every((row, index) => row === notices[index])) return false;
+    notices = next;
+    render();
+    return true;
   };
   const pushInternalNotice = (line: string): void => {
     internalNotices = [...internalNotices, safeStatusText(line)].slice(-3);
@@ -2063,7 +2110,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const bgFast = backgroundJobs.snapshot();
       if (inputLineFastFrame.sig === inputLineFastSig(columns, rows, chatColumns, status, messages.length,
         notices.join('·'), internalNotices.join('·'), activity.join('·'), queue.count, queue.items.length,
-        bgFast?.running ?? -1, bgFast?.pending ?? -1, welcomePending ? 1 : 0, `${executionModelBadge ?? ''}│${autopilotPins.join('·')}`)) {
+        bgFast?.running ?? -1, bgFast?.pending ?? -1, welcomePending ? 1 : 0, `${executionModelBadge ?? ''}│${autopilotPins.join('·')}│${toolRunsExpanded ? 1 : 0}`)) {
         const promptFast = composerViewport(input.editor, { columns: chatColumns, maxRows: inputLineFastFrame.promptMaxRows });
         if (promptFast.lines.length === inputLineFastFrame.promptLineCount) {
           const linesFast = [...inputLineFastFrame.before, ...promptFast.lines, ...inputLineFastFrame.after];
@@ -2406,12 +2453,17 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     ] : [];
     // NEXT-TUI-TOOL-LOG-NOT-PINNED: tool rows and streamed text form one chronological flow.
     // TUI-STEER-ECHO-BELOW-LATEST-TOOL — in the chat view a joined person line sits in this flow at its join point.
+    // TURN-PROGRESS-CAPSULE — in basicChat when not expanded (Ctrl+O), keep tool rows encapsulated inside the single status line (0 tool lines).
+    const capsuleCollapsed = basicChat && !toolRunsExpanded;
     const flowMarks = basicChat && busy ? steerJoinMarks : [];
+    // PERSON-UTTERANCE-FOLD/COLOR — a joined person line draws like its saved row: banded, first lines then «… +N줄».
+    const joinedPersonRows = (text: string): string[] => personUtteranceRows(text, chatColumns);
+    const visibleFlowTools = capsuleCollapsed ? [] : liveToolRows;
     const displayActivity = withNodeLivenessToolRow(streamingReply
-      ? [...agentLines, ...steerJoinedFlowLines(liveToolRows, toolTextOffsets, previewText!, flowMarks, (partRows, partOffsets, partText) =>
-        interleavedTurnLines(partRows, partOffsets, partText, performance.now(), (chunk) => streamReplyLines(chunk, chatColumns), { expanded: toolRunsExpanded }))]
-      : [...steerJoinedFlowLines(liveToolRows, toolTextOffsets, '', flowMarks, (partRows) =>
-        toolActivityLines(partRows, performance.now(), { expanded: toolRunsExpanded })), ...agentLines, ...activity],
+      ? [...agentLines, ...steerJoinedFlowLines(visibleFlowTools, toolTextOffsets, previewText!, flowMarks, (partRows, partOffsets, partText) =>
+        interleavedTurnLines(partRows, partOffsets, partText, performance.now(), (chunk) => streamReplyLines(chunk, chatColumns), { expanded: toolRunsExpanded }), joinedPersonRows)]
+      : [...steerJoinedFlowLines(visibleFlowTools, toolTextOffsets, '', flowMarks, (partRows) =>
+        toolActivityLines(partRows, performance.now(), { expanded: toolRunsExpanded }), joinedPersonRows), ...agentLines, ...(capsuleCollapsed ? [] : activity)],
     TOOL_RUNNING_GLYPH, livenessView, Date.now());
     // GRAPH-VIEW-TRIGGER: the live block sits under the turn's flow and above the working row, updated in place.
     if (busy && id === telemetrySessionId && graphViewShowsBlock(graphViewMode) && graphView.events.length > 0) {
@@ -2422,13 +2474,17 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     // The footer hint already carries the liveness row in the hint modes; inline-only shows it under the block.
     const livenessRow = graphViewShowsHint(graphViewMode) ? undefined : nodeLivenessProgressRow(livenessView, chatColumns);
     if (livenessRow) displayActivity.push(livenessRow);
-    // NEXT-TUI-WORKING-ROW: right under the streamed text, above the prompt — the turn is running.
+    // NEXT-TUI-WORKING-ROW / TURN-PROGRESS-CAPSULE: right under the streamed text, above the prompt — one status row while running.
     if (busy && id === telemetrySessionId) {
       const runningTool = runningToolLabel(liveToolRows);
       // TUI-STATUS-3ROW: the turn's tokens (↑in ↓out) ride on this row now, not on the bottom status.
+      const phase = capsuleCollapsed
+        ? { kind: 'capsule' as const, summary: turnCapsuleLabel, ...(turnStep ? { step: turnStep } : {}), fallbackDirect: turnDelegationFailed }
+        : runningTool ? { kind: 'tool' as const, ...runningTool }
+          : streamingReply ? { kind: 'responding' as const }
+            : (streamedOutputChars ?? 0) > 0 ? { kind: 'responding' as const } : { kind: 'thinking' as const };
       displayActivity.push(progressRowLine({
-        phase: runningTool ? { kind: 'tool', ...runningTool } : streamingReply ? { kind: 'responding' }
-          : (streamedOutputChars ?? 0) > 0 ? { kind: 'responding' } : { kind: 'thinking' },
+        phase,
         elapsedMs: turnElapsedMs ?? 0, queued: queue.count,
         inputTokens: measuredUsage?.inputTokens, outputTokens: measuredUsage?.outputTokens,
         estimatedOutputTokens: (streamedOutputChars ?? 0) > 0 ? Math.ceil(streamedOutputChars! / 4) : undefined,
@@ -2444,7 +2500,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const settledEntries: [number, string[]][] = [];
     let heldInserted = false;
     for (const { anchor, userContent, rows, graph } of settledTurnTools.get(id ?? '') ?? []) {
-      const toolLines = toolActivityLines(shownToolRows(rows), performance.now(), { expanded: toolRunsExpanded });
+      const shownRows = shownToolRows(rows);
+      const toolLines = capsuleCollapsed
+        ? (shownRows.length > 0 ? [settledCapsuleHintLine(chatColumns)] : [])
+        : toolActivityLines(shownRows, performance.now(), { expanded: toolRunsExpanded });
       // A finished loop stays in the transcript as its folded line (a failed one keeps the failed node open).
       const graphLines = graph && graphViewShowsBlock(graphViewMode)
         ? graphViewTurnLines(graph, chatColumns, Number.POSITIVE_INFINITY, Date.now()) : [];
@@ -2538,7 +2597,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       inputLineFastFrame = {
         sig: inputLineFastSig(columns, rows, chatColumns, status, messages.length,
           notices.join('·'), internalNotices.join('·'), activity.join('·'), queue.count, queue.items.length,
-          bgSlow?.running ?? -1, bgSlow?.pending ?? -1, welcomePending ? 1 : 0, `${executionModelBadge ?? ''}│${autopilotPins.join('·')}`),
+          bgSlow?.running ?? -1, bgSlow?.pending ?? -1, welcomePending ? 1 : 0, `${executionModelBadge ?? ''}│${autopilotPins.join('·')}│${toolRunsExpanded ? 1 : 0}`),
         refs: { messages, agents, streamPreview: streamPreview ?? null, visibleToolActivity, healthSnapshot: healthSnapshot ?? null },
         at: performance.now(), promptMaxRows, promptLineCount: promptLines.length, promptRow,
         before: lines.slice(0, promptRow - 1), after: lines.slice(promptRow - 1 + promptLines.length),
@@ -2687,6 +2746,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       if (process.env.ELANOUS_REMOTE_SIDETAB === '1') void refreshRemoteSidetabRows();
       sidetabRefreshTimer = setInterval(() => {
         if (!sidetabOpen || !sidetabApi) return;
+        if (!sidetabIdleGate.shouldPoll(Date.now(), busy)) return;
         const changed = refreshSidetabRows();
         void tickElsSidetab();
         if (process.env.ELANOUS_REMOTE_SIDETAB === '1') void refreshRemoteSidetabRows();
@@ -2738,12 +2798,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     return { do: (address, text, from) => federation.do(address, text, from), read: (address) => federation.read(address),
       from: process.env.ELANOUS_TRACK?.trim() || process.env.ELANOUS_SEAT?.trim() || 'sidetab' };
   };
+  let elsSubscribeMod: typeof import('./sidetab/els-subscribe.js') | null = null;
+  const loadElsSubscribe = async () => (elsSubscribeMod ??= await import('./sidetab/els-subscribe.js'));
   const stopElsFeed = (): void => { elsFeed?.stop(); elsFeed = null; };
   // One panel tick for the els section: follow the server's push (subscribe op); poll `ls` only when the push is not live
   // (no server / older server / dropped) or on the slow heartbeat for the federated part. A feed that cannot be built polls.
   const tickElsSidetab = async (): Promise<void> => {
     try {
-      const subscribe = await import('./sidetab/els-subscribe.js');
+      const subscribe = await loadElsSubscribe();
       if (!sidetabOpen) return;
       elsFeed ??= subscribe.realElsFeed(() => { void refreshElsSidetabRows().then(() => { if (sidetabOpen) render(); }); });
       if (!elsFeed.tick().poll) return;
@@ -2756,7 +2818,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (elsSidetabRefreshPending) return;
     elsSidetabRefreshPending = true;
     try {
-      const subscribe = await import('./sidetab/els-subscribe.js');
+      const subscribe = await loadElsSubscribe();
       const next = await subscribe.fetchElsSidetabRows(subscribe.realElsSubscribeDeps());
       if (JSON.stringify(next) !== JSON.stringify(elsSidetabRows)) {
         elsSidetabRows = next;
@@ -2824,7 +2886,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     backgroundJobs.setSessionId(targetId);
     const statusSources = await import('../tui-client/local-chat-turn.js');
     observeSession(targetId, statusSources.onLocalChatBackgroundStatus, statusSources.onLocalChatSelfHealthStatus);
-    goalContinue?.noteHumanTurn(); agentEvents.resume(); needsHuman.resumed();
+    goalContinue?.noteHumanTurn(); agentEvents.resume(); needsHuman.resumed(); clearBlockedNotices();
     lastResumeRows = null;
     expandedToolBlocks.clear();
     activity = [];
@@ -2948,8 +3010,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       return 'push-now';
     }
     const candidate = `steer-${++steerSerial}`;
-    const expandedDraft = draftSteerable
-      ? input.expandSubmission(draft, [input.editor.text, ...queue.pendingTexts, draft]).trim() : '';
+    const draftFull = draftSteerable ? committedPersonText(draft) : '';
+    const expandedDraft = draftFull.trim();
     const steerText = [...waiting.map((item) => item.text), ...(expandedDraft ? [expandedDraft] : [])].join('\n\n');
     const earlier = waiting.flatMap((item) => (item.steerId === undefined ? [] : [item.steerId]));
     if (earlier.length > 0) steerRetract.current?.(earlier);
@@ -2962,7 +3024,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       rememberPrompt(draft);
       resetScroll('submit');
       atFileInput.current?.close();
-      const row = queue.enqueue(draft, sent ? candidate : undefined);
+      const row = queue.enqueue(draftFull, sent ? candidate : undefined);
       if (sent) urgentPersonIds.add(row.id);
       input.setText('');
     }
@@ -3032,12 +3094,22 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // Enter would read as a panel action) and the stopped state stays on screen.
         status = `응답 중단됨 · 큐 ${result.count}건은 패널에 남음`;
         debug.log('tui.next', 'queue-resubmit-held-by-panel', { count: result.count });
+      } else if (editingQueuedItem) {
+        status = 'Editing queued item · drain held until Enter';
+        debug.log('tui.next', 'queue-drain-held-by-edit', { editingId: editingQueuedItem.id, count: result.count, cause: 'resubmit' });
       } else {
         status = `응답 취소됨 · 대기 ${result.count}건 다음 턴으로 자동 제출`;
         debug.log('tui.next', 'queue-resubmit-after-interrupt', { count: result.count });
         injectKey(queueWake);
       }
-    } else if (result.kind === 'wake') injectKey(queueWake);
+    } else if (result.kind === 'wake') {
+      if (editingQueuedItem) {
+        status = 'Editing queued item · drain held until Enter';
+        debug.log('tui.next', 'queue-drain-held-by-edit', { editingId: editingQueuedItem.id, count: queue.count, cause: 'turn-complete' });
+      } else injectKey(queueWake);
+    } else if (editingQueuedItem) {
+      debug.log('tui.next', 'queue-drain-held-by-edit', { editingId: editingQueuedItem.id, count: queue.count, cause: 'turn-complete' });
+    }
   };
 
   /** CAPSULE-C2: one notice through the door — kept (not opened) if a person takes the door during the import. */
@@ -3345,7 +3417,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const [ap, { isCoordinatorSeat }, { join }, { homedir }, { existsSync, appendFileSync }] = await Promise.all([
         import('../session-autopilot/autopilot.js'), import('../seat/seat-role.js'), import('node:path'), import('node:os'), import('node:fs')]);
       const seat = detectSeat(process.cwd())?.seat ?? null;
-      // HAND-PULL-FIRST (대표 11-25 17:1x) — a hand seat whose cell closed (or that has none) pulls `eln work next` itself.
+      // HAND-PULL-FIRST (CEO 11-25 17:1x) — a hand seat whose cell closed (or that has none) pulls `eln work next` itself.
       // Guard: only when the installed `eln work next --help` succeeds (#40096) — probed at most every 10 min; cells cached 60 s.
       const handPull = seat && !isCoordinatorSeat(seat) ? (() => {
         // The probe runs in the background (never on the turn-end path): until it answers, no hand pull.
@@ -3450,13 +3522,17 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       debug.log('tui.next', 'queue-dispatch-held-by-panel', { queued: queue.count });
       return;
     }
+    if (editingQueuedItem) {
+      debug.log('tui.next', 'queue-dispatch-held-by-edit', { editingId: editingQueuedItem.id, queued: queue.count });
+      return;
+    }
     if (queue.count > 0 && queue.autoDispatchCount === 0 && heldNotices.length === 0) {
       openLateWakeup();
       return;
     }
     // QUEUE-FINISH-FIRST — while the seat's own work is open, the continuation goes before ordinary (P1/P2) mail.
     // The verdict is the leaf's (decideIdleQueue); here it is only followed. A person's line / P0 still starts now.
-    // HUMAN-INPUT-FIRST (대표 11-30) — a person's line at the head starts now: no continuation or held digest goes first.
+    // HUMAN-INPUT-FIRST (CEO 11-30) — a person's line at the head starts now: no continuation or held digest goes first.
     const personHead = queue.peekActionableKind() === 'user';
     const finishVerdict = heldNotices.length === 0 && !personHead ? finishFirst.decide(queuedForFinishFirst()) : { kind: 'pass' as const };
     if (finishVerdict.kind === 'hold') { render(); return; }
@@ -3536,7 +3612,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     // A queued person's line replays Enter, which takes the door as a person.
     door.releaseIfUnstarted(reservation);
     // 대기열에서 나가는 것도 사람이 쳐 둔 턴이다 — 골 이어가기의 연속·지문을 비운다(r3 must-fix).
-    goalContinue?.noteHumanTurn(); agentEvents.resume(); needsHuman.resumed();
+    goalContinue?.noteHumanTurn(); agentEvents.resume(); needsHuman.resumed(); clearBlockedNotices();
     finishFirst.noteHumanTurn();
     noteAutopilotHuman();
     personTurnStarted = true;
@@ -3664,6 +3740,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     activeShellCalls.clear();
     activeToolCalls.clear();
     visibleToolActivity = [];
+    turnCapsuleLabel = sanitizeCapsuleTaskLabel(turnText);
+    turnDelegationFailed = typeof banner === 'string' && /delegat(?:ed work directly|ion-fallback)/iu.test(banner);
+    const stepMatch = typeof banner === 'string' ? /(\d+)\/(\d+)/u.exec(banner) : null;
+    turnStep = stepMatch ? { current: Number(stepMatch[1]), total: Number(stepMatch[2]) } : undefined;
     steerJoinMarks = [];
     turnBlockAnchor = null;
     toolTextOffsets.clear();
@@ -3695,6 +3775,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const noticeSource = noticeTurn?.source ?? null;
     const noticeMeta = noticeTurn ? noticeHeadMeta.get(noticeTurn.id) : undefined;
     if (noticeTurn) noticeHeadMeta.delete(noticeTurn.id);
+    // INBOX-1E-A — the seat turn carrying these msgIds takes its bus events now (bus receipt turn-life:event-dequeued).
+    if (noticeTurn && noticeSource === 'seat-mail') {
+      const labelEventId = turnStartLabel?.eventId;
+      const busMsgIds = noticeMeta?.msgIds ?? noticeMeta?.parts?.map((part) => part.msgId) ?? (labelEventId !== undefined ? [Number(labelEventId)] : []);
+      seatMailBusBridge?.turnStarted(busMsgIds.filter((msgId) => Number.isFinite(msgId)));
+    }
     pendingNoticeTurn = null;
     const replacementContextLine = replacementContextFor !== null && turnText.trim() === replacementContextFor.text
       ? replacementContextFor.line
@@ -3707,16 +3793,17 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     try {
       const label = turnStartLabel;
       const matched = label !== null && label.text === turnText.trim();
+      const resolvedSource = matched ? (label!.source ?? noticeSource ?? label!.door) : (noticeSource ?? 'human');
       emitTurnLife('turn-life:turn-start', {
         door: matched ? label!.door : 'human',
-        ...(matched && label!.source !== undefined ? { source: label!.source } : {}),
+        source: resolvedSource,
         ...(matched && label!.itemId !== undefined ? { itemId: label!.itemId } : {}),
         ...(matched && label!.eventId !== undefined ? { eventId: label!.eventId } : {}), // 출처: TC #92565 — 라벨 세터의 itemId 규칙 그대로 eventId 일치
         turnSessionId,
       });
       try { recordTurnStart(matched ? label!.door : 'human', matched ? label!.source : undefined); } catch { /* fed-state fail-open */ }
       vanishTurnDoor = matched ? label!.door : 'human';
-      vanishTurnSource = matched ? label!.source : undefined;
+      vanishTurnSource = resolvedSource;
       if (matched) turnStartLabel = null;
     } catch { /* observability is fail-open */ }
     lastTurnEndStatus = null;
@@ -3763,7 +3850,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const messagesAtTurnStart = messages.length;
     // BULK-TRIAGE — a person's long compound ask (≥ 400 chars · ≥ 3 asks) gets the triage card at its head; the
     // person's own text follows untouched (never dropped). Notice turns already carry their bundle card.
-    const pastedDocument = pastedSubmissions.delete(turnText);
+    const pastedDocument = pastedSubmissions.delete(turnText.trim());
     const modelTurnText = !noticeTurn && !pastedDocument && (from === undefined || from.kind === 'human') ? triageHumanText(turnText).text : turnText;
     const turn = startNextTuiTurn({ sessionId: turnSessionId, text: modelTurnText }, {
       run: async ({ sessionId, text, signal }, onDelta, onCompact, onNotice, onAgent, onStatus, onMessageBlock) => {
@@ -3889,6 +3976,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             // Child stdout orders deltas and tool events; flush the throttled preview so the offset matches.
             if (event.phase !== 'finish') turn.flushPreview();
             visibleToolActivity = updateToolActivity(visibleToolActivity, event, performance.now());
+            if (event.phase === 'finish' && event.failed === true && isDelegationTool(event.name)) {
+              turnDelegationFailed = true;
+            }
             const textAt = streamPreview?.sessionId === turnSessionId ? streamPreview.text.length : 0;
             for (const callId of event.phase === 'snapshot' ? event.calls.map((call) => call.id) : event.phase === 'start' ? [event.id] : [])
               if (!toolTextOffsets.has(callId)) toolTextOffsets.set(callId, textAt);
@@ -4016,6 +4106,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // OBSERVE-TURN-EVENT-LIFECYCLE — 턴 종료(stalled 는 stall 감시 판정 · toolMsMax 는 여기서 모른다 → 생략).
         try {
           emitTurnLife('turn-life:turn-end', {
+            door: vanishTurnDoor ?? 'human',
+            source: vanishTurnSource ?? vanishTurnDoor ?? 'human',
+            turnSessionId,
             reason: turnStallHandled ? 'stalled' : outcome.goalStopReason === 'max_turns' ? 'max_turns' : outcome.kind,
             elapsedMs: Math.round(turnElapsedMs ?? 0),
             responded: turnResponded,
@@ -4127,6 +4220,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           }
         }
         visibleToolActivity = [];
+        turnDelegationFailed = false;
+        turnStep = undefined;
         steerJoinMarks = [];
         turnBlockAnchor = null;
         turnAbort = null;
@@ -4138,6 +4233,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // C3: the adapter settles by the real outcome (cancelled/stopped = at once · failed = back-off) — D10.
         if (seatMailAdapter) seatMailWatcher.noteTurnFinished(turnResponded, doorOutcomeOf(doorTurnKind));
         else seatMailWatcher.noteTurnFinished(turnResponded);
+        seatMailBusBridge?.turnEnded(doorOutcomeOf(doorTurnKind)); // INBOX-1E-A — failed → bus back-off · responded → done
         if (noticeTurn) {
           const finishNotice = noticeTurn.finish;
           const noticeTurnOk = outcome.kind === 'completed';
@@ -4167,8 +4263,27 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         let continuationOpenedAtEnd = false;
         let requirementPending = false;
         let waitingReplyTo: number[] = [];
-        if (goalContinue && auto === 'complete') goalContinue.noteGoalCompleted();
+        if (goalContinue && auto === 'complete') {
+          try {
+            goalContinue.reconcileBlockedTurn?.({
+              lines: dashboardRuntime.replyLinesOfThisTurn(messages, outcome.compacted ? 'after-last-user' : messagesAtTurnStart),
+              failed: outcome.kind === 'failed',
+              ...(outcome.planOutcome ? { plan: outcome.planOutcome } : {}),
+              rows: dashboardRuntime.rowsOfThisTurn(messages, outcome.compacted ? 'after-last-user' : messagesAtTurnStart),
+              goalComplete: true,
+            });
+          } catch { /* banner reconciliation never blocks turn settlement */ }
+          goalContinue.noteGoalCompleted();
+        }
         if (goalContinue && auto === 'yield') {
+          try {
+            goalContinue.reconcileBlockedTurn?.({
+              lines: dashboardRuntime.replyLinesOfThisTurn(messages, outcome.compacted ? 'after-last-user' : messagesAtTurnStart),
+              failed: outcome.kind === 'failed',
+              ...(outcome.planOutcome ? { plan: outcome.planOutcome } : {}),
+              rows: dashboardRuntime.rowsOfThisTurn(messages, outcome.compacted ? 'after-last-user' : messagesAtTurnStart),
+            });
+          } catch { /* banner reconciliation never blocks turn settlement */ }
           debug.log('tui.proactive', 'yield-user-input', { queued: queue.count, bufferedChars: input.editor.text.length });
         }
         // RESOURCE-OPT-HOURLY: every turn end (yield or not) records which matching-table rows this turn closed.
@@ -4179,7 +4294,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               // One branch: the goal controller is created with the wakeup door, so it is always here.
               // Self-pull runs in this same branch only when goalContinue.check() opened nothing.
               try {
-                goalContinue.noteTurnEnded({ lines: dashboardRuntime.replyLinesOfThisTurn(messages, outcome.compacted ? 'after-last-user' : messagesAtTurnStart), failed: outcome.kind === 'failed', ...(outcome.goalStopReason ? { stopReason: outcome.goalStopReason } : {}), ...(outcome.planOutcome ? { plan: outcome.planOutcome } : {}),
+                goalContinue.noteTurnEnded({ lines: dashboardRuntime.replyLinesOfThisTurn(messages, outcome.compacted ? 'after-last-user' : messagesAtTurnStart), failed: outcome.kind === 'failed', ...(outcome.goalStopReason ? { stopReason: outcome.goalStopReason } : {}), ...(outcome.planOutcome ? { plan: outcome.planOutcome } : {}), ...(outcome.processWait ? { processWait: outcome.processWait } : {}),
                   rows: dashboardRuntime.rowsOfThisTurn(messages, outcome.compacted ? 'after-last-user' : messagesAtTurnStart) });
                 const settled = await settleSeatPullTurnEnd({
                   auto,
@@ -4286,6 +4401,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     void tickElsSidetab();
     sidetabRefreshTimer = setInterval(() => {
       if (!sidetabApi || !sidetabOpen) return;
+      if (!sidetabIdleGate.shouldPoll(Date.now(), busy)) return;
       const changed = refreshSidetabRows();
       void tickElsSidetab();
       if (changed) render();
@@ -4351,6 +4467,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       // source: late wakes now publish TurnEvents. No switch — always on. CC-2 will wire the first consumer
       // to this same bus handle.
       const turnEventBus = createTurnEventBus();
+  // INBOX-1E-A — seat mail rides the bus: arrival → publish · the turn that carries the msgIds → take · turn end → ack.
+  seatMailBusBridge = createSeatMailBusBridge({ bus: turnEventBus });
       wakeup = createNextTuiWakeup({
         isTurnRunning: () => busy,
     turnLifeLog: emitTurnLife,
@@ -4380,7 +4498,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         ...pulseDep,
         // OP-INBOX-PULSE-BATCH — the pulse turn opened: the held OP batch goes at the next idle boundary.
         onPulseOpened: () => { finishFirst.notePulse(); },
-        // OP-WAKE-COMMIT-BATCH (대표 11-26) — on the OP seat a due self-wake joins the held batch (one pulse digest turn).
+        // OP-WAKE-COMMIT-BATCH (CEO 11-26) — on the OP seat a due self-wake joins the held batch (one pulse digest turn).
         ...(finishFirst.opBatch() ? { holdScheduledWake: (text: string) => { queue.enqueueNotice(text, 'scheduled-wake', { occurredAt: Date.now() }); render(); return true; } } : {}),
       });
       // ⭐ OP-CRON-PROMPTS O2 — TUI 재기동해도 예약 깨움이 살게 파일에 저장·시작 복원한다(대화가 바뀌면 다시 묶는다).
@@ -4480,8 +4598,19 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         notify: (line) => { pushNotice(line); render(); },
         // SEAT-STATE-ENUM: the block goes to els as a code (BLOCKED + one reason), never as the notice sentence.
         onBlocked: (reason, detail, text, cause) => { agentEvents.blocked(reason, detail); needsHuman.blocked(reason, text || detail, cause); },
-        // NEED-HUMAN chain: the plan moved again after a block (a coordinator's mail answered it) → the ✋ mark and the ladder end.
-        onUnblocked: () => { agentEvents.resume(); needsHuman.resumed(); },
+        // NEED-HUMAN chain & ELN-BLOCKED-BANNER-STALE: the plan moved again or the blocked cause re-verified cleanly →
+        // clear the ✋ mark, stop the escalation ladder, and remove the stale «⏸ Blocked … a person is needed» TUI banner.
+        onUnblocked: (info) => {
+          agentEvents.resume();
+          needsHuman.resumed();
+          const bannerRemoved = clearBlockedNotices(info?.causeKey, info?.bannerLine);
+          debug.log('tui.blocked-banner', 'unblocked-applied', {
+            causeKey: info?.causeKey ?? null,
+            resolution: info?.resolution ?? null,
+            resolvedTools: info?.resolvedTools ?? [],
+            bannerRemoved,
+          });
+        },
         // GOAL-BLOCK-NOT-HUMAN ⊕ HAND-PULL-ON-BLOCK (rail 31) — a hand's blocked/waiting plan = its cell waits on another seat:
         // no ✋; the runtime opens one internal turn (block the cell · `eln work next`), at most once per 10 min.
         ...handBlockPullDeps(),
@@ -4667,6 +4796,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         render();
         continue;
       }
+      if (key === queueWake && editingQueuedItem) {
+        debug.log('tui.next', 'queue-wake-held-by-edit', { editingId: editingQueuedItem.id, queued: queue.count });
+        render();
+        continue;
+      }
       if (key === queueWake) {
         if (options.queueWakeBarrierForTest) {
           const seen: QueueWakeBarrierState = { busy, queued: queue.count, pendingKeys: tuiPendingKeyCount(),
@@ -4795,9 +4929,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         if (sidetabAttachments?.hasRemoteView()) sidetabAttachments.showMain();
         await toggleSidetab();
       }
-      // TOOL-RUN-FOLD — ctrl+o opens every folded tool run into its per-call rows, and folds them again (display only).
+      // TOOL-RUN-FOLD / TURN-PROGRESS-CAPSULE — ctrl+o opens every folded tool run into its per-call rows, and folds them again (display only).
       if (key.ctrl && !key.shift && !key.alt && (key.name === 'o' || key.name === 'ㅐ')) {
         toolRunsExpanded = !toolRunsExpanded;
+        inputLineFastFrame = null;
         render();
         continue;
       }
@@ -5293,9 +5428,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               if (row?.steerId) steerRetract.current?.([row.steerId]);
               queue.cancel(action.id, 'edited');
               input.setText(action.text);
+              editingQueuedItem = { id: action.id };
               queuePanel = null;
               queuePanelViewing = null;
               status = 'Editing queued item · Enter sends it again';
+              debug.log('tui.next', 'queue-edit-started', { id: action.id, queued: queue.count });
             }
           } catch (error) {
             if (!(error instanceof NextTuiQueueConflictError)) throw error;
@@ -5330,7 +5467,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         && input.editor.text.trim().startsWith('/')
         && isNextTuiSlashCommandDraft(input.editor.text, await loadNextTuiRouteRegistry());
       if (busy && !slashCommandEnter) {
-        // HUMAN-INPUT-FIRST ③ (대표 11-30 «Ctrl+Enter = 인터럽트 and 입력 · Claude Code 방식») — while a turn runs,
+        // HUMAN-INPUT-FIRST ③ (CEO 11-30 «Ctrl+Enter = 인터럽트 and 입력 · Claude Code 방식») — while a turn runs,
         // Ctrl+Enter (or Alt+Enter — kitty CSI-u / modifyOtherKeys) sends the draft ⊕ every waiting person chat line as
         // ONE urgent steer: the model stream stops now, finished tool results stay in the session, and the person's
         // words are the next model request. A terminal that cannot tell Ctrl+Enter from Enter (legacy: Ctrl+Enter = CR ·
@@ -5452,7 +5589,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           // (after the current tool results); the queue row stays as «조향 대기» until the child confirms.
           // ELN-QUEUE-SUPERSEDE: same target ⊕ correction word → a «대체 후보» hint (no status change, §6 inv. 10).
           // The steer carries its one model-context line; the queue records the hint at enqueue.
-          const replacementPreview = queue.previewReplacementCandidate(pending.submitted);
+          const pendingFull = committedPersonText(pending.submitted);
+          const replacementPreview = queue.previewReplacementCandidate(pendingFull);
           const replacementOld = replacementPreview.kind === 'candidate' ? queue.get(replacementPreview.candidateFor) : undefined;
           let steerId: string | undefined;
           // HUMAN-INPUT-FIRST ① — the SEAT-NOTICE-BOOT-RACE hold applies inside the boot window only.
@@ -5466,15 +5604,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           }
           if (steerRequest.current && !heldByBoot && isTurnTypeaheadSteerable(pending.submitted)) {
             const candidate = `steer-${++steerSerial}`;
-            const expanded = input.expandSubmission(pending.submitted,
-              [input.editor.text, ...queue.pendingTexts, pending.submitted]).trim();
+            const expanded = pendingFull.trim();
             const steerLine = replacementPreview.kind === 'candidate' && replacementOld
               ? replacementCandidateContextLine(replacementPreview, replacementOld.text, replacementOld.status)
               : null;
             const steerText = expanded && steerLine ? withReplacementCandidateContext(expanded, steerLine) : expanded;
             if (steerText && steerRequest.current(candidate, steerText, false, undefined, steerAttachmentsFor(steerText))) steerId = candidate;
           }
-          const enqueued = queue.enqueue(pending.submitted, steerId);
+          const enqueued = queue.enqueue(pendingFull, steerId);
           const detected = queue.replacementCandidate(enqueued.id);
           const detectedOld = detected ? queue.get(detected.candidateFor) : undefined;
           if (detected && detectedOld) {
@@ -5538,6 +5675,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           // composer text, so the popups that text opened (at picker · / picker) and its navigation state
           // (slashNavigated) must close with it — the same cleanup the common cancel path below does for
           // submit/cancel/quit. Otherwise the next Tab/Enter can fire an already-cancelled candidate.
+          if (editingQueuedItem) {
+            const finishedId = editingQueuedItem.id;
+            editingQueuedItem = null;
+            debug.log('tui.next', 'queue-edit-ended', { id: finishedId, reason: 'clear-input', queued: queue.count });
+            if (!busy && queue.count > 0) injectKey(queueWake);
+          }
           atFileInput.current?.close();
           slashPicker = null;
           slashNavigated = false;
@@ -5549,9 +5692,21 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const result = input.applyKey(key, queue.pendingTexts);
       input.noteAction(result.action);
       if (result.action === 'edit') {
+        if (editingQueuedItem && input.editor.text.trim() === '') {
+          const finishedId = editingQueuedItem.id;
+          editingQueuedItem = null;
+          debug.log('tui.next', 'queue-edit-ended', { id: finishedId, reason: 'cleared', queued: queue.count });
+          if (!busy && queue.count > 0) injectKey(queueWake);
+        }
         await refreshAtPicker();
         await refreshSlashPicker();
       } else if (result.action === 'submit' || result.action === 'cancel' || result.action === 'quit') {
+        if (editingQueuedItem) {
+          const finishedId = editingQueuedItem.id;
+          editingQueuedItem = null;
+          debug.log('tui.next', 'queue-edit-ended', { id: finishedId, reason: result.action, queued: queue.count });
+          if (!busy && queue.count > 0 && result.action === 'cancel') injectKey(queueWake);
+        }
         atFileInput.current?.close();
         slashPicker = null;
         slashNavigated = false;
@@ -5699,7 +5854,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           let manualCompactStatus: string | null = null;
           setBusy(true);
           // OBSERVE-TURN-EVENT-LIFECYCLE — 채팅 턴 밖의 busy(압축): internal 문 관측.
-          try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: id, eventId: id }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
+          try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: id, eventId: id, source: 'slash:compact' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
           status = 'Compacting';
           turnAbort = null;
           turnDone = Promise.all([import('./slash/compact.js'), import('../tui-client/local-chat-turn.js')])
@@ -5820,7 +5975,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           activity = ['provider 목록 조회 중'];
           setBusy(true);
           // OBSERVE-TURN-EVENT-LIFECYCLE — 채팅 턴 밖의 busy(provider): provider 문 관측.
-          try { emitTurnLife('turn-life:turn-start', { door: 'provider', turnSessionId: id, eventId: id }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
+          try { emitTurnLife('turn-life:turn-start', { door: 'provider', turnSessionId: id, eventId: id, source: 'slash:model' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
           status = 'provider 조회 중 · Esc 취소';
           const abort = new AbortController();
           turnAbort = abort;
@@ -5881,7 +6036,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           activity = [safeStatusText(branch.nextTuiHarnessStartLine(request))];
           setBusy(true);
           // OBSERVE-TURN-EVENT-LIFECYCLE — 채팅 턴 밖의 busy(하니스): harness 문 관측.
-          try { emitTurnLife('turn-life:turn-start', { door: 'harness', turnSessionId: id, eventId: id }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
+          try { emitTurnLife('turn-life:turn-start', { door: 'harness', turnSessionId: id, eventId: id, source: 'slash:harness' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
           status = '하니스 진행 중 · Esc 취소';
           const abort = new AbortController();
           turnAbort = abort;
@@ -5942,7 +6097,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           activity = ['현재 맥락 조회 중…'];
           setBusy(true);
           // OBSERVE-TURN-EVENT-LIFECYCLE — 채팅 턴 밖의 busy(now 분기): internal 문 관측.
-          try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: id, eventId: id }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
+          try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: id, eventId: id, source: 'slash:now' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
           status = '현재 맥락 조회 중 · Esc 취소';
           const abort = new AbortController();
           turnAbort = abort;
@@ -6141,7 +6296,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // A person's turn: an internal turn opened but not yet run gives way, and the door's «last turn» moves.
         wakeup?.gate.port.declined?.('human-turn');
         wakeup?.gate.noteHumanTurn();
-        goalContinue?.noteHumanTurn(); agentEvents.resume(); needsHuman.resumed();
+        goalContinue?.noteHumanTurn(); agentEvents.resume(); needsHuman.resumed(); clearBlockedNotices();
         finishFirst.noteHumanTurn();
         noteAutopilotHuman();
         humanTurnKeyAt = tuiLastHumanKeyAt();
@@ -6231,12 +6386,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     capsuleActivitySubscription.stop?.();
     backgroundSubscription.stop?.();
     healthSubscription.stop?.();
-    if (id) {
-      const { closeLocalChatSession } = await import('../tui-client/local-chat-turn.js');
-      const closing = closeLocalChatSession(id);
-      if (humanQuitRequested) void closing.catch(() => {});
-      else await closing;
-    }
+    defunctReaper.stop();
+    const localChat = await import('../tui-client/local-chat-turn.js');
+    const closing = localChat.closeAllLocalChatSessions
+      ? localChat.closeAllLocalChatSessions()
+      : (id ? localChat.closeLocalChatSession(id) : Promise.resolve());
+    if (humanQuitRequested) void closing.catch(() => {});
+    else await closing;
     process.stdout.off('resize', render);
     closeTui();
   }

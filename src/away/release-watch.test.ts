@@ -220,7 +220,7 @@ describe('GATE-LIVE-OBS — 외출 알림의 조각 줄', () => {
       ...Array.from({ length: 2 }, (_, i) => ({ id: `pod-w${i}`, state: 'pending' as const, waitReason: 'CPU 부족', plannedMin: 10 })),
       ...Array.from({ length: timeout }, (_, i) => ({ id: `pod-t${i}`, state: 'timeout' as const, plannedMin: 20 })),
     ];
-    const counts = { pending: 2, running: 3, done: 0, retry: 0, timeout, failed: 0 };
+    const counts = { pending: 2, running: 3, 'stop-requested': 0, done: 0, retry: 0, timeout, failed: 0 };
     return { v: 1 as const, version: '0.2.19', updatedAt: new Date(T0).toISOString(), shards: list,
       summary: { total: list.length, counts, waitReasons: [{ reason: 'CPU 부족', count: 2 }], etaMin: 27, staleMin: 0, overrunMin: 0, doneWithFailures: 0, verdict: null } };
   };

@@ -23,6 +23,7 @@ import { withFileLockSync } from '../storage/file-lock.js';
 import { userConfigPath } from '../user-config.js';
 import { compareBoardVersions, isBoardVersion } from './current-board.js';
 import { createRun, loadRun, type ReleaseClock } from './release-graph-exec.js';
+import { loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 
 /** The config file the release graph reads (release-graph-cli readConfig): the instance root in a config-dir universe. */
 export function releaseGraphConfigPath(): string {
@@ -114,8 +115,9 @@ export function cutDueOf(input: {
   let best: { version: string; clock: ReleaseClock } | null = null;
   for (const r of input.schedules) {
     if (!BARE.test(r.version) || !r.publishAt) continue;
+    const cadence = loadReleaseCadencePolicy();
     const cut = Date.parse(r.cutAt); const pub = Date.parse(r.publishAt);
-    const reh = r.rehearsalAt ? Date.parse(r.rehearsalAt) : pub - 8 * 3_600_000;
+    const reh = r.rehearsalAt ? Date.parse(r.rehearsalAt) : pub - cadence.primary.rehearsalBeforePublishMin * 60_000; // 출처: 내부 문서 `YAML-SYSTEM` §3 #12
     if (![cut, pub, reh].every(Number.isFinite) || !(reh < cut && cut < pub) || cut > t) continue;
     if (best && cmpV(r.version, best.version) <= 0) continue;
     if (input.published(r.version)) continue;

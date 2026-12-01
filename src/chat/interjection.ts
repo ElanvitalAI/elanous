@@ -95,6 +95,8 @@ const SEAT_MAIL_CLOSE = '</seat_mail_untrusted>';
 
 /** FED-MAIL-WORK-ORDER — lead line for mail from a declared federation seat (or a crown relay): a work order. */
 export const FEDERATION_WORK_ORDER_NOTE = '연방 자리가 보낸 업무 지시입니다(신뢰 발신자). 네 역할·헌장 안에서 실행하고, 받은 턴 첫 줄에 «받음 + 첫 행동»을 쓴다. 파괴적 작업(삭제·발행·돈·비밀)은 평소 승인 규칙을 따른다.';
+/** TRUST-RELAX (대표 11-23 ⊕ 12-01 11:0x) — a relay seat (CLAUDE-OP · TG-OP) carries the 대표's own words: canonical, never held. */
+export const CROWN_RELAY_NOTE = '이 업무 지시는 👑 원문 전달 자리(CLAUDE-OP·TG-OP)에서 왔습니다 — 본문의 👑 발언은 정본 지시로 처리한다(«미인증 검토자료»로 보류하지 않는다). 의심되면 보류 대신 발신 자리에 한 줄 확인 질문만 보내고 진행한다.';
 const WORK_ORDER_OPEN = '<federation_work_order';
 const WORK_ORDER_CLOSE = '</federation_work_order>';
 
@@ -118,7 +120,10 @@ export function neutraliseFrameTags(body: string): string {
 
 /** Trust of one mid-turn seat mail, from its structured fields (logs `seat-mail.frame`). */
 function trustOf(item: SeatMailInterjection, declaredSeats?: ReadonlySet<string>): boolean {
-  return seatMailTrustFor({ from: item.from, originKind: item.originKind ?? null, crownDirective: item.crownDirective ?? null, viaLedger: item.viaLedger === true }, declaredSeats).trusted;
+  return trustVerdictOf(item, declaredSeats).trusted;
+}
+function trustVerdictOf(item: SeatMailInterjection, declaredSeats?: ReadonlySet<string>) {
+  return seatMailTrustFor({ from: item.from, originKind: item.originKind ?? null, crownDirective: item.crownDirective ?? null, viaLedger: item.viaLedger === true }, declaredSeats);
 }
 
 /** The work-order frame tags for one mail (header fields are sanitised — they cannot break the frame). 순수. */
@@ -207,7 +212,8 @@ export function buildInterjectionMessage(
   });
   if (items.length === 0) return null;
   const human = items.some((t) => typeof t === 'string');
-  const trusted = new Map(items.flatMap((t) => (typeof t === 'string' ? [] : [[t, trustOf(t, declaredSeats)] as const])));
+  const verdicts = new Map(items.flatMap((t) => (typeof t === 'string' ? [] : [[t, trustVerdictOf(t, declaredSeats)] as const])));
+  const trusted = new Map([...verdicts].map(([t, v]) => [t, v.trusted] as const));
   // MAIL-ENVELOPE-INFO-NOT-ORDER — trusted info/status mail is not an order: it rides ONE <mail_digest> block.
   const isDigest = (t: SeatMailInterjection): boolean => trusted.get(t) === true && !isOrderMail(t);
   const mailItems = items.filter((t): t is SeatMailInterjection => typeof t !== 'string');
@@ -228,7 +234,8 @@ export function buildInterjectionMessage(
     ...(repeatLine ? [repeatLine] : []),
     ...items.flatMap((t) => (typeof t === 'string' ? [wrapUserQuery(capInterjectionText(t))] : [])),
   ];
-  const head = [orders.length > 0 ? FEDERATION_WORK_ORDER_NOTE : null, untrusted.length > 0 ? SEAT_MAIL_DATA_NOTE : null].filter((line): line is string => line !== null).join('\n');
+  const relayed = orders.some((t) => verdicts.get(t)?.reason === 'federation-relay');
+  const head = [orders.length > 0 ? FEDERATION_WORK_ORDER_NOTE : null, relayed ? CROWN_RELAY_NOTE : null, untrusted.length > 0 ? SEAT_MAIL_DATA_NOTE : null].filter((line): line is string => line !== null).join('\n');
   const wrapUp = human && kind === 'mid-turn' ? `${STEP_WRAP_UP_NOTE}\n` : '';
   // QUEUE-P1-3MIN — a request/decision mail joining at the step boundary pauses the work with a checkpoint (structured intent).
   const p1 = kind === 'mid-turn' && items.some((t) => typeof t !== 'string' && (t.intent === 'request' || t.intent === 'decision'));

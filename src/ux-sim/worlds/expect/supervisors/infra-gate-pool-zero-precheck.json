@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-INFRA-GATE-POOL-ZERO-PRECHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Gate precheck measures live Pods via kubectl, rejects entry on 1 residual Pod despite podTarget=0, fails closed on probe errors, and appends ledger reasons"
+    }
+  }
+}

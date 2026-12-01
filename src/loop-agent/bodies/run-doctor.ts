@@ -14,6 +14,7 @@
 //          infra-class REDs (timeouts · fetch/checkout/install) are re-run on another admitted host. Content REDs go to
 //          the author through the card; if the ratio stays low the KPI breach is carded to TC. Repeated classes
 //          (`changed-tsc-timeout@minim5`, `interference-ratchet`) become candidate lessons.
+import { renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subject } from '../runtime.js';
@@ -22,6 +23,17 @@ import { admittedPregateHosts, pregateLane, readJsonlFile, scanPregateLane, scan
 import { pn } from '../policy-context.js';
 import { LOOP_CASE_DOMAIN, liveLoopDeps, loopCardBody, loopCardKey, loopDecision, loopFactLine, loopTarget, reconcileLoopCases, type LoopExceptionDeps, type LoopFault } from './loop-exceptions.js';
 import { attemptsOf, moveCase, readCases, type Case } from '../../kit/case-ledger/index.js';
+import { questionIncidentKey, questionVerdict, repromptIncidentKey, repromptVerdict, type HandQuestion, type HandReprompt, type InFlightWork } from '../../kit/stuck-hands/index.js';
+import { alertRow, appendHotRow, doctorAlerts, hotRecords, readHotRows, type HotRow, type OverlapAlert } from '../../kit/feature-overlap/hot-record.js';
+import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, readHandStallPolicy, stallCardKey, stallMarkKey, stallStep, type ApprovalRequest, type HandStall, type HandStallPolicy, type HandView } from '../../kit/hand-stall/index.js';
+import {
+  evaluateDoctorCoachingAndRecovery,
+  type CoachKnowledge,
+  type DoctorCoachingPorts,
+  type RunDoctorHintsPolicy,
+  type StructuredFailureEvent,
+  type StuckHandContext,
+} from '../../kit/run-doctor-hints/index.js';
 
 
 export interface RedGate {
@@ -51,7 +63,45 @@ export interface RunDoctorDeps {
   recordRetry(r: RetryRow): void;
   /** LOOP-EXCEPTION-WATCH (순찰대 · loop-exceptions.ts): trigger exceptions — retry once · card the owner. Absent = lane off. */
   loops?: LoopExceptionDeps | null;
+  /** HAND-QUESTION-AUTO-CONTINUE + STUCK-HAND-REPROMPT: hands whose turn ended on a question or reprompt request
+   *  (kit/stuck-hands live · local and remote panes) ⊕ the policy minutes before safe auto-continue. Absent = lane off. */
+  handQuestions?(now: Date): Promise<{
+    questions: readonly HandQuestion[];
+    afterMin: number;
+    reprompts?: readonly HandReprompt[];
+    repromptAfterMin?: number;
+  } | null>;
+  /** Type one line into the hand's pane (els federation do · local or remote host) — the result line. */
+  continueHand?(address: string, text: string): Promise<{ ok: boolean; line: string }>;
+  /** LAND-SMART-MERGE-NOT-REFUSE ③(b) (kit/feature-overlap/hot-record): the ONE overlap record DSP wrote at assignment ⊕ the
+   *  land graph's actual files — a hand whose real files overlap an earlier in-flight PR gets one line. Absent = lane off. */
+  hot?: { rows(): HotRow[]; append(row: HotRow): void; post(seat: string, body: string): number | string | null | false } | null;
+  /** RUN-DOCTOR-HAND-STALL-OWNER (대표 12-01 «손이 멈춰 있는 것은 누가 확인? 런닥터»): every hand's view (kit/hand-stall/live) ⊕ the
+   *  policy · the approval door (OP receipt on the seat TUI's request mail — never keys) · the deadline card post · the ledger.
+   *  Absent = lane off. */
+  handStall?: {
+    policy(): HandStallPolicy;
+    views(now: Date): Promise<readonly HandView[] | null>;
+    recheck(req: ApprovalRequest): Promise<{ ok: boolean; why: string }>;
+    approve(req: ApprovalRequest, rule: string): Promise<{ ok: boolean; line: string }>;
+    post(key: string, to: string, body: string): number | string | null | false;
+    record(row: HandStallRow): void;
+    /** Atomic snapshot consumed by agent.yaml kpi.from.file (missing/unwritable remains unknown, never a false zero). */
+    recordKpi?(row: { readonly at: string; readonly p50Min: number | null; readonly over10: number | null; readonly total: number | null; readonly byKind: Readonly<Record<string, number>> }): { readonly ok: boolean; readonly line: string };
+  } | null;
+  /** RUN-DOCTOR-HINTS: implementation coach hints + same-cause failure burst clustering -> op-phase RECOVERY. Absent = lane off. */
+  coaching?: {
+    stuckHands(now: Date): readonly StuckHandContext[];
+    failures(now: Date): readonly StructuredFailureEvent[];
+    knowledge(): CoachKnowledge;
+    resolvedCauses?(now: Date): readonly { readonly cause: string; readonly retro: string }[];
+    policy?(): RunDoctorHintsPolicy;
+    ports: DoctorCoachingPorts;
+  } | null;
 }
+
+/** One hand-stall ledger row (<stateRoot>/loop-agents/run-doctor/hand-stall.jsonl): every action, and its outcome. */
+export interface HandStallRow { readonly at: string; readonly seat: string; readonly kind: string; readonly action: string; readonly ok: boolean; readonly line: string; readonly owner?: string; readonly mailId?: number }
 
 const INFRA_STAGES = new Set(['fetch-main', 'fetch-head', 'fetch-base', 'checkout', 'frozen-install', 'pwa-frozen-install', 'baseline-install']);
 
@@ -161,6 +211,70 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR'): RunDoctorDe
     },
     recordRetry: r => append(retryPath, r),
     // the owner card goes through the runtime's post port (dedupe · from = this agent's seat), built lazily
+    async handQuestions(now) {
+      try {
+        const live = await import('../../kit/stuck-hands/live.js');
+        const policy = live.readStuckHandsPolicy();
+        const r = await live.liveStuckHands({ now: now.getTime() });
+        return {
+          questions: r.questions,
+          afterMin: policy.questionAutoContinueMin,
+          reprompts: r.reprompts,
+          repromptAfterMin: policy.repromptAutoContinueMin,
+        };
+      } catch { return null; }
+    },
+    async continueHand(paneAddress, text) {
+      try {
+        const cli = await import('../../cli/els-cli.js');
+        return await cli.federationDo(paneAddress, text, address);
+      } catch (e) { return { ok: false, line: String(e).slice(0, 160) }; }
+    },
+    hot: {
+      rows: () => readHotRows(stateRoot),
+      append: row => appendHotRow(stateRoot, row),
+      post(seatTo, body) {
+        const { livePorts } = require('../live.js') as typeof import('../live.js');
+        const { loadCard } = require('../card.js') as typeof import('../card.js');
+        return livePorts({ ...loadCard('run-doctor'), address }, { stateRoot, llm: false }).post(`hot-overlap:${seatTo}:${body.slice(0, 80)}`, seatTo, body, 'info');
+      },
+    },
+    handStall: (() => {
+      let posting: ((key: string, to: string, body: string, kind?: string) => number | string | null) | null = null;
+      let policyCache: HandStallPolicy | null = null;
+      const policy = (): HandStallPolicy => (policyCache ??= readHandStallPolicy());
+      return {
+        policy,
+        async views(now) {
+          try { const live = await import('../../kit/hand-stall/live.js'); return (await live.liveHandStall({ now: now.getTime(), lookbackMin: policy().safe.lookbackMin })).views; }
+          catch { return null; }
+        },
+        async recheck(req) { const live = await import('../../kit/hand-stall/live.js'); return live.recheckApproval(req, policy().safe.lookbackMin); },
+        async approve(req, rule) { const live = await import('../../kit/hand-stall/live.js'); return live.approveRequest(req, rule); },
+        post(key, to, body) {
+          if (!posting) {
+            const { livePorts } = require('../live.js') as typeof import('../live.js');
+            const { loadCard } = require('../card.js') as typeof import('../card.js');
+            posting = livePorts({ ...loadCard('run-doctor'), address }, { stateRoot, llm: false }).post;
+          }
+          return posting(key, to, body, 'request');
+        },
+        record: row => append(join(home, 'hand-stall.jsonl'), row),
+        recordKpi(row) {
+          const target = join(home, 'hand-stall-kpi.json');
+          const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
+          try {
+            fs.mkdirSync(home, { recursive: true });
+            fs.writeFileSync(temp, `${JSON.stringify(row)}\n`, { flag: 'wx' });
+            renameSync(temp, target);
+            return { ok: true, line: `hand-stall-kpi p50=${row.p50Min ?? '?'}m over10=${row.over10 ?? '?'} total=${row.total ?? '?'}` };
+          } catch (e) {
+            try { fs.unlinkSync(temp); } catch { /* no temp */ }
+            return { ok: false, line: `hand-stall-kpi 기록 실패 — ${e instanceof Error ? e.message : String(e)}` };
+          }
+        },
+      };
+    })(),
     loops: liveLoopDeps(stateRoot, (() => {
       let posting: LoopExceptionDeps['post'] | null = null;
       return (key, to, body, kind) => {
@@ -180,7 +294,108 @@ const retryKey = (g: Pick<RedGate, 'pr' | 'head'>): string => `${g.pr ?? 'x'}-${
 export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stateRoot, env.card.address)): AgentBody {
   // the last observation's loop exceptions (an action only touches what observe just saw)
   let loops = new Map<string, LoopFault>(); let railAt: number | null = null; let cases: Case[] = [];
-  const observe = (ctx: BodyCtx): Observation => {
+  let hotAlerts = new Map<string, OverlapAlert>();
+  /** RUN-DOCTOR-HAND-STALL-OWNER — the last observation's hand verdicts (an action only touches what observe just saw). */
+  let stalls = new Map<string, HandStall>();
+  const observeStalls = async (ctx: BodyCtx, facts: string[]): Promise<Subject[]> => {
+    stalls = new Map();
+    if (!deps.handStall) return [];
+    let views: readonly HandView[] | null = null; let policy: HandStallPolicy;
+    try { policy = deps.handStall.policy(); } catch (e) { facts.push(`hand-stall.yaml 읽기 실패 — ${String(e).slice(0, 80)}`); return []; }
+    try { views = await deps.handStall.views(ctx.now); } catch { views = null; }
+    if (!views) {
+      const kpi = deps.handStall.recordKpi?.({ at: ctx.now.toISOString(), p50Min: null, over10: null, total: null, byKind: {} });
+      facts.push('손 상태 읽기 실패(모름)', kpi?.line ?? 'hand-stall-kpi 기록 장치 없음(미측정)');
+      return [];
+    }
+    const all = views.map(v => classifyHand(v, ctx.now.getTime(), policy)).filter((s): s is HandStall => s !== null);
+    const sum = handStallSummary(all, policy);
+    const waiting = all.filter(s => s.kind !== 'working' && (s.kind !== 'idle' || s.hasWork === true));
+    const mins = waiting.map(s => s.minutes).sort((a, b) => a - b);
+    const p50Min = mins.length === 0 ? 0 : mins[Math.floor((mins.length - 1) / 2)]!;
+    const byKind = Object.fromEntries(Object.keys(policy.labels).map(k => [k, waiting.filter(s => s.kind === k && s.minutes >= 10).length]));
+    const kpi = deps.handStall.recordKpi?.({ at: ctx.now.toISOString(), p50Min, over10: waiting.filter(s => s.minutes >= 10).length, total: waiting.length, byKind });
+    facts.push(sum.summaryLine, ...sum.lines.slice(0, 12), kpi?.line ?? 'hand-stall-kpi 기록 장치 없음(미측정)');
+    const subjects: Subject[] = [];
+    for (const s of all) {
+      if (s.kind === 'working') continue;
+      stalls.set(`stall:${s.seat}`, s);
+      subjects.push({ id: `stall:${s.seat}`, kind: `stall-${s.kind}`, summary: `${s.seat} ${policy.labels[s.kind]}${s.owner ? ` · 주인 ${s.owner}` : ''} · ${s.minutes}분 · ${s.why}`, ageMin: s.minutes });
+    }
+    return subjects;
+  };
+  /** HAND-QUESTION-AUTO-CONTINUE — plain question past afterMin → «추천 1안으로 진행 · 끝나면 eln work next» typed once per
+   *  question (mark = questionIncidentKey) · a security/destructive approval question → incident to OP (never auto-continued). */
+  const answerQuestions = async (ctx: BodyCtx, facts: string[]): Promise<{ key: string; owner: string; detail: string; refs: string[] }[]> => {
+    if (!deps.handQuestions) return [];
+    let read: Awaited<ReturnType<NonNullable<RunDoctorDeps['handQuestions']>>> = null;
+    try { read = await deps.handQuestions(ctx.now); } catch { read = null; }
+    if (!read) { facts.push('질문으로 멈춘 손 읽기 실패(모름)'); return []; }
+    // work in flight elsewhere (the feature-overlap hot records not landed) — option 1 must not duplicate it
+    const inFlight: InFlightWork[] = (() => { try { return [...hotRecords(deps.hot?.rows() ?? []).values()].filter(r => !r.closed).map(r => ({ cell: r.cell, pr: r.pr, seat: r.seat, files: r.actual ?? r.predicted })); } catch { return []; } })();
+    const marks: Record<string, string> = ctx.state ? (ctx.state.marks ??= {}) : {};
+    const cards: { key: string; owner: string; detail: string; refs: string[] }[] = []; const done: string[] = [];
+    for (const q of read.questions) {
+      const v = questionVerdict(q, ctx.now.getTime(), read.afterMin, inFlight);
+      const key = questionIncidentKey(q.seat, q.line);
+      if (v.kind === 'card') { cards.push({ key, owner: 'OP', detail: `${q.seat} 가 질문으로 멈춤 — ${v.why} · «${q.line.slice(0, 160)}» · OP 결정 후 답: els send ${q.address} "<답>"`, refs: [`loop:run-doctor`, `seat:${q.seat}`] }); continue; }
+      if (v.kind !== 'continue' || marks[key] || !deps.continueHand) continue;
+      const r = await deps.continueHand(q.address, v.text).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) }));
+      if (r.ok) marks[key] = ctx.now.toISOString();
+      done.push(`${q.seat} ${r.ok ? (v.overlap ? `work next(1안 겹침 ${v.overlap.cell})` : '재개') : `실패(${r.line.slice(0, 60)})`}`);
+    }
+    if (read.questions.length) facts.push(`질문으로 멈춘 손 ${read.questions.length} — 자동 진행 ${done.length ? done.join(' · ') : '0'} · OP 카드 ${cards.length} (hand-question-auto-continue)`);
+    const reprompts = read.reprompts ?? [];
+    const repromptAfterMin = read.repromptAfterMin ?? read.afterMin;
+    const repromptDone: string[] = []; let repromptCards = 0;
+    for (const rep of reprompts) {
+      const v = repromptVerdict(rep, ctx.now.getTime(), repromptAfterMin);
+      const key = repromptIncidentKey(rep.seat, rep.line);
+      if (v.kind === 'card') {
+        repromptCards += 1;
+        cards.push({ key, owner: 'OP', detail: `${rep.seat} 가 다시 불러 달라며 멈춤 — ${v.why} · «${rep.line.slice(0, 160)}» · OP 결정 후 답: els send ${rep.address} "<답>"`, refs: ['loop:run-doctor', `seat:${rep.seat}`] });
+        continue;
+      }
+      if (v.kind !== 'continue' || marks[key] || !deps.continueHand) continue;
+      const r = await deps.continueHand(rep.address, v.text).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) }));
+      if (r.ok) marks[key] = ctx.now.toISOString();
+      repromptDone.push(`${rep.seat} ${r.ok ? '재개' : `실패(${r.line.slice(0, 60)})`}`);
+    }
+    if (reprompts.length) facts.push(`다시 불러 달라며 멈춘 손 ${reprompts.length} — 자동 이어가기 ${repromptDone.length ? repromptDone.join(' · ') : '0'} · OP 카드 ${repromptCards} (stuck-hand-reprompt)`);
+    return cards;
+  };
+  const observe = async (ctx: BodyCtx): Promise<Observation> => {
+    const asked: string[] = [];
+    const questionCards = await answerQuestions(ctx, asked);
+    const stallFacts: string[] = [];
+    const stallSubjects = await observeStalls(ctx, stallFacts);
+    const coachFacts: string[] = [];
+    if (deps.coaching) {
+      try {
+        const coach = evaluateDoctorCoachingAndRecovery(
+          {
+            stateRoot: env.stateRoot,
+            now: ctx.now,
+            stuckHands: deps.coaching.stuckHands(ctx.now),
+            failures: deps.coaching.failures(ctx.now),
+            knowledge: deps.coaching.knowledge(),
+            ...(deps.coaching.resolvedCauses ? { resolvedCauses: deps.coaching.resolvedCauses(ctx.now) } : {}),
+            ...(deps.coaching.policy ? { policy: deps.coaching.policy() } : {}),
+          },
+          deps.coaching.ports,
+        );
+        const rate = coach.kpi.adoptionRatePct !== null ? `${coach.kpi.adoptionRatePct}%` : 'n/a';
+        coachFacts.push(
+          `코치 힌트 ${coach.hintsSent.length}건 · 폭증 군집 ${coach.clusters.length} · RECOVERY ${coach.recoveryTriggered.length} · 힌트 채택률 ${rate} (${coach.kpi.adopted}/${coach.kpi.tracked})`,
+        );
+      } catch (e) {
+        coachFacts.push(`코치·폭증 진단 실패 — ${String(e).slice(0, 80)}`);
+      }
+    }
+    const obs = observeSync(ctx);
+    return { ...obs, subjects: [...obs.subjects, ...stallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...coachFacts], ...(questionCards.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...questionCards] } : {}) };
+  };
+  const observeSync = (ctx: BodyCtx): Observation => {
     const nowMs = ctx.now.getTime();
     const reds = deps.redGates(ctx.now);
     const greens = deps.greens(ctx.now);
@@ -241,6 +456,17 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         subjects.push({ id: c.id, kind: 'loop-exception', summary: `${graphId} 미정상화 사건 SLA ${c.slaMin}분 초과 (${c.state})`, ageMin: (nowMs - Date.parse(c.detectedAt)) / 60_000 });
       }
     }
+    // ③(b) overlap while implementing: the record's real files vs the earlier in-flight PRs (kit/feature-overlap/hot-record).
+    hotAlerts = new Map();
+    if (deps.hot) {
+      try {
+        for (const a of doctorAlerts(deps.hot.rows())) {
+          hotAlerts.set(`hot:${a.cell}`, a);
+          subjects.push({ id: `hot:${a.cell}`, kind: 'hot-overlap', summary: `${a.cell}${a.seat ? ` @${a.seat}` : ''} × ${a.lead ? `#${a.lead}` : a.other} · ${a.files.join(' · ')}` });
+        }
+        if (hotAlerts.size) facts.push(`핫파일 겹침 ${hotAlerts.size} (겹침 기록)`);
+      } catch { facts.push('겹침 기록 읽기 실패(모름)'); }
+    }
     // patterns: one per class per tick (the runtime counts ticks, not rows)
     const seen = new Set<string>();
     return { kpi, subjects, facts, patterns: patterns.filter(p => (seen.has(p.key) ? false : (seen.add(p.key), true))) };
@@ -251,7 +477,16 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const retried = new Set(deps.retries().map(r => r.key));
     const reds = new Map((deps.redGates(ctx.now) ?? []).map(g => [`red:${g.id}`, g] as const));
     const repairs: PlannedAction[] = []; const cards: PlannedAction[] = [];
+    const marks: Record<string, string> = ctx.state?.marks ?? {};
+    let stallPolicy: HandStallPolicy | null = null;
+    try { stallPolicy = deps.handStall?.policy() ?? null; } catch { stallPolicy = null; }
     for (const s of obs.subjects) {
+      if (s.kind.startsWith('stall-')) {
+        const st = stalls.get(s.id);
+        const step = st && stallPolicy ? stallStep(st, ctx.now.getTime(), stallPolicy, marks) : null;
+        if (step) (step.action === 'safe-approve' || step.action === 'retarget-hand' ? repairs : cards).push({ action: step.action, target: s.id, why: step.why });
+        continue;
+      }
       if (s.kind === 'loop-exception') {
         const f = loops.get(s.id);
         const d = f ? loopDecision(f, cases.find(c => c.id === s.id) ?? null, cases, railAt, ctx.now.getTime()) : 'wait';
@@ -259,6 +494,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         else if (d === 'card') cards.push({ action: 'card-loop-owner', target: s.id, why: `${s.summary} — 다시 돌려도 실패했거나 정책 밖: 주인(L0)에게 이유와 함께` });
         continue;
       }
+      if (s.kind === 'hot-overlap') { repairs.push({ action: 'overlap-notice', target: s.id, why: `${s.summary} — 착지 전에 손이 알게` }); continue; }
       if (s.kind === 'red-infra') {
         const g = reds.get(s.id as `red:${string}`);
         if (g && !retried.has(retryKey(g)) && (s.ageMin ?? 0) <= pn('retry_max_age_h') * 60) {
@@ -271,7 +507,62 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     return [...repairs, ...cards];
   };
 
+  /** Mark a hand-stall step done for this wait (once per hand × kind × since × action) and write the ledger row. */
+  const stallDone = (ctx: BodyCtx, s: HandStall, action: Parameters<typeof stallMarkKey>[1], r: { ok: boolean; line: string }, extra: { owner?: string; mailId?: number } = {}): void => {
+    if (r.ok && ctx.state) (ctx.state.marks ??= {})[stallMarkKey(s, action)] = ctx.now.toISOString();
+    try { deps.handStall?.record({ at: ctx.now.toISOString(), seat: s.seat, kind: s.kind, action, ok: r.ok, line: r.line.slice(0, 200), ...extra }); } catch { /* fail-soft: the journal row stays */ }
+  };
   const actions: AgentBody['actions'] = {
+    'safe-approve': {
+      describe: '승인 창 손: 자리 TUI 의 «[승인 요청]» 우편 명령이 안전(hand-stall.yaml safe_approval · 임시 경로만 지우는 보류)이면 OP 대신 accepted 영수 — 키 입력 없음 · 직전 재확인(결정 영수 없음 · 그 자리 가장 새 요청 · 상태 WAITING_APPROVAL) · 되돌림 없음(승인된 명령은 돈다 — 그래서 안전 목록만)',
+      async run(target, ctx): Promise<ActionResult> {
+        const s = stalls.get(target);
+        if (!s || s.kind !== 'approval' || !s.approval || !deps.handStall) return { ok: false, line: `${target}: 방금 관측에서 승인 요청이 아니다` };
+        const v = approvalVerdict(s.approval.command, s.approval.reason, deps.handStall.policy());
+        if (!v.ok) { const r = { ok: false, line: `${s.seat} #${s.approval.mailId} 자동 승인 거부 — ${v.why}` }; stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId }); return r; }
+        const again = await deps.handStall.recheck(s.approval).catch((e: unknown) => ({ ok: false, why: String(e).slice(0, 80) }));
+        if (!again.ok) { const r = { ok: false, line: `${s.seat} #${s.approval.mailId} 재확인 실패 — ${again.why} · 영수 안 함` }; stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId }); return r; }
+        const r = await deps.handStall.approve(s.approval, v.rule);
+        stallDone(ctx, s, 'safe-approve', r, { mailId: s.approval.mailId, owner: 'OP' });
+        return { ok: r.ok, line: `${s.seat} ${r.line}`, ref: `msg:${s.approval.mailId}`, ...(r.ok ? { undo: '없음 — 승인된 명령은 이미 돈다(안전 목록만 자동) · 다음 관측에서 승인 창이 닫혔는지 확인' } : {}) };
+      },
+    },
+    'retarget-hand': {
+      describe: '판정·착지·pregate·의존 대기(또는 일감 있는 유휴) 손에 한 줄(els 1급 문 federation do · 바쁘면 줄 서기): «주차 확인 → eln work next» — 같은 대기에 한 번 · 되돌림 없음(안내 한 줄)',
+      async run(target, ctx): Promise<ActionResult> {
+        const s = stalls.get(target);
+        if (!s || !deps.handStall || !deps.continueHand) return { ok: false, line: `${target}: 방금 관측에서 멈춘 손이 아니다` };
+        if (s.kind === 'approval') return { ok: false, line: `${target}: 승인 창에는 입력하지 않는다` };
+        const r = await deps.continueHand(s.address, deps.handStall.policy().retargetText).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) }));
+        stallDone(ctx, s, 'retarget-hand', r);
+        return { ok: r.ok, line: `${s.seat} 대상 바꾸기 — ${r.line}`, ref: target, ...(r.ok ? { undo: '없음 — 안내 한 줄' } : {}) };
+      },
+    },
+    'deadline-card': {
+      describe: '멈춘 손의 결정 주인(✋ 받는 자리 · block on · 승인 = OP · 무출력 = DSP)에게 기한 카드 한 장(대기당 1회 · 멱등 키) — 기한 넘으면 escalate-stall',
+      run(target, ctx): ActionResult {
+        const s = stalls.get(target);
+        if (!s || !deps.handStall) return { ok: false, line: `${target}: 방금 관측에서 멈춘 손이 아니다` };
+        const policy = deps.handStall.policy();
+        const to = s.owner ?? policy.ladder[s.kind]?.owner ?? policy.escalateTo;
+        const id = deps.handStall.post(stallCardKey(s, to), to, deadlineCardBody(s, ctx.now.getTime(), policy));
+        const r = { ok: id !== false, line: id === false ? `${s.seat} → ${to} 기한 카드 우편 실패` : `${s.seat} → ${to} 기한 카드${id === null ? '(이미 보냄)' : ` #${id}`}` };
+        stallDone(ctx, s, 'deadline-card', r, { owner: to });
+        return { ...r, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(r.ok ? { undo: '없음 — 카드 한 장(멱등 키)' } : {}) };
+      },
+    },
+    'escalate-stall': {
+      describe: '기한 카드의 기한을 넘긴 멈춘 손을 사람(escalate_to · OP)에게 한 번 올린다',
+      run(target, ctx): ActionResult {
+        const s = stalls.get(target);
+        if (!s || !deps.handStall) return { ok: false, line: `${target}: 방금 관측에서 멈춘 손이 아니다` };
+        const policy = deps.handStall.policy();
+        const id = deps.handStall.post(`${stallCardKey(s, policy.escalateTo)}:escalate`, policy.escalateTo, `[RUN-DOCTOR · 멈춘 손 기한 넘김] ${s.seat} ${policy.labels[s.kind]} ${s.minutes}분 · 주인 ${s.owner ?? '?'} 이 기한 안에 풀지 않음 — ${s.why} · 손 주소 ${s.address}`);
+        const r = { ok: id !== false, line: id === false ? `${s.seat} → ${policy.escalateTo} 올림 실패` : `${s.seat} → ${policy.escalateTo} 올림${id === null ? '(이미 보냄)' : ` #${id}`}` };
+        stallDone(ctx, s, 'escalate-stall', r, { owner: policy.escalateTo });
+        return { ...r, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(r.ok ? { undo: '없음 — 카드 한 장' } : {}) };
+      },
+    },
     'retry-loop': {
       describe: '정상화: 예외로 끝난 루프(트리거) 창을 레지스트리로 다시 무장하고 한 번 돌린다(eln loop trigger tick --only) — ① 레일 재기동 창·첫 실패 ② 이유를 잡은 두 번째까지(loop_normalize_attempts) · 정상(done)은 다음 관측에서 확인 · 되돌릴 것 없음(깨움)',
       run(target, ctx): ActionResult {
@@ -294,6 +585,16 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'escalated', { by: env.card.address, why: `escalated to ${f.owner}${typeof id === 'number' || typeof id === 'string' ? ` #${id}` : ''} — ${c && attemptsOf(c) ? `ladder exhausted (${attemptsOf(c)} normalize)` : 'out of policy or SLA'}${f.tail ? '' : ' · no-reason'}` }, ctx.now);
         const noReason = f.tail ? '' : ' · no-reason(관측 결함: 노드가 실패 이유를 남기지 않음)';
         return { ok: true, line: `${f.graphId} 예외 → ${f.owner} 카드${id === null ? '(이미 보냄)' : ` #${id}`}${noReason}`, ref: id === null ? `loop:${f.graphId}` : `msg:${id}`, undo: '없음 — 알림 한 장(창당 멱등 키)' };
+      },
+    },
+    'overlap-notice': {
+      describe: '구현 중 손의 실제 변경 파일이 먼저 착지할 진행 PR 과 겹치면(겹침 기록 · kit/feature-overlap/hot-record) 그 손에 한 줄 — «등록부는 추가만 · #N 먼저 착지 예정 · 착지 전 origin/main 병합» · 칸×상대 1회(기록에 alert 행) · 되돌림 없음(알림 한 줄)',
+      run(target, ctx): ActionResult {
+        const a = hotAlerts.get(target);
+        if (!a || !deps.hot) return { ok: false, line: `${target}: 방금 관측에서 겹침이 아니다` };
+        const id = a.seat ? deps.hot.post(a.seat, a.line) : null;
+        deps.hot.append(alertRow(a, ctx.now));
+        return { ok: true, line: `${a.cell} → ${a.seat ?? '(손 모름 · 기록만)'}: ${a.line}`, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, undo: '없음 — 알림 한 줄(기록의 alert 행으로 1회)' };
       },
     },
     diagnose: {

@@ -1,0 +1,77 @@
+// JUD-KINGDOM-LOOP-TAKEOVER — the review mix's independence rule (review-mix.yaml `independence`) ⊕ the judge butler's security-only
+// request (judge-standards.yaml security4.review_request) ⊕ the review loop's ledger waits. Literal expectations (rule 11).
+import { expect, test } from 'bun:test';
+import { decideStanding, loadJudgeStandards } from '../judge-standards/index.js';
+import { judgeRequestWaits, mergeWaits } from '../review-loop/index.js';
+import { memoryReviewLedgerStore, parseReviewStagePolicy, projectReviewLedger, recordReviewResult, requestReview, type ReviewIo } from '../stage-ledger/review.js';
+import { authorFamilies, decideReviewer, loadReviewMixPolicy, parseReviewMixPolicy, type ReviewSignals } from './index.js';
+import { parse } from 'yaml';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { llmPackView } from '../resource-facts/llm-pack.js';
+
+const policy = loadReviewMixPolicy();
+const ok: ReviewSignals = { codexLevel: 'L0', grokUsable: true, geminiBlocked: null, claude: { account: 'a', home: '/h/a', looked: [], unmeasured: false } };
+
+test('author families: branch patterns read the head branch only · trailers read the commits only (several = all) · nothing = unknown', () => {
+  expect(authorFamilies({ branch: 'hand-7/fix', commits: 'fix: a\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>' }, policy)).toEqual(['claude']);
+  expect(authorFamilies({ branch: 'hand-agy-1/jud-loop-e4', commits: 'feat: x' }, policy)).toEqual(['gemini']);
+  expect(authorFamilies({ branch: 'tc/codex-fix', commits: '🤖 Generated with [Claude Code](https://claude.com/claude-code)' }, policy)).toEqual(['claude', 'codex']);
+  // a reviewer named in a commit message or a branch word inside a commit is not the author
+  expect(authorFamilies({ branch: 'hand-06/jud-loop-standards', commits: 'fix: route to gemini-acp · see hand-agy-1/x' }, policy)).toEqual([]);
+});
+
+test('the author family never reviews its own PR — the other half, then when_blocked, then none', () => {
+  // 46006 even → primary claude-acp · a Claude-authored PR goes to gemini-acp
+  const a = decideReviewer({ pr: 46006, policy, signals: ok, authorFamilies: ['claude'] });
+  expect([a.primary, a.reviewer, a.blocked['claude-acp']]).toEqual(['claude-acp', 'gemini-acp', 'independence: author claude']);
+  expect(a.fingerprint.endsWith(' · author=claude')).toBe(true);
+  // 46007 odd → primary gemini-acp · an agy-authored PR goes to claude-acp
+  expect(decideReviewer({ pr: 46007, policy, signals: ok, authorFamilies: ['gemini'] }).reviewer).toBe('claude-acp');
+  // both halves are the author's → when_blocked (grok)
+  expect(decideReviewer({ pr: 46007, policy, signals: ok, authorFamilies: ['claude', 'gemini'] }).reviewer).toBe('grok');
+  // unknown author → the mix as is (and the line says so) · not asked → no author mark
+  const u = decideReviewer({ pr: 46006, policy, signals: ok, authorFamilies: [] });
+  expect([u.reviewer, u.fingerprint.endsWith(' · author=unknown')]).toEqual(['claude-acp', true]);
+  expect(decideReviewer({ pr: 46006, policy, signals: ok }).fingerprint.includes('author=')).toBe(false);
+});
+
+test('independence block: a bad row is refused · no block = no rule', () => {
+  const doc = llmPackView('review-mix');
+  const { independence: _drop, ...without } = doc;
+  expect(parseReviewMixPolicy(without).independence).toBeUndefined();
+  expect(() => parseReviewMixPolicy({ ...doc, independence: { ...(doc.independence as object), rule: 'anything' } })).toThrow('independence.rule');
+  expect(() => parseReviewMixPolicy({ ...doc, independence: { ...(doc.independence as object), author_signals: [{ family: 'claude', in: 'branch', re: '(' }] } })).toThrow('not a regex');
+});
+
+test('an unreviewed security-4 cell → a security-only request to the review loop (the author mail is the fallback only)', () => {
+  const std = loadJudgeStandards();
+  const d = decideStanding({ kind: 'security', cell: 'C-1', pr: 46006, owner: 'TC', findings: [], terraVerdict: null }, std);
+  expect(d).toMatchObject({ act: 'review', to: 'TC', command: 'elanous self review 46006', loop: { to: 'REVIEW-LOOP', scope: 'security-4' } });
+  expect(std.security4.reviewRequest?.context.startsWith('보안 전용 판정')).toBe(true);
+});
+
+test('the review ledger carries the judge request (scope · cell · who asked) and the loop waits on it until a result reviews it', () => {
+  const pol = parseReviewStagePolicy(parse(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/stage-ledger/review.yaml'), 'utf8')));
+  if (!pol.policy) throw new Error(pol.errors.join(' · '));
+  const store = memoryReviewLedgerStore();
+  const io: ReviewIo = { store, policy: pol.policy };
+  const H = 'ab'.repeat(20); const T = new Date('2026-12-01T00:00:00Z');
+  // the land graph asked first (unscoped) and then the PR landed — the judge's scoped request still records the scope
+  expect(requestReview(io, { pr: 46006, head: H, actor: 'REVIEW-LOOP', via: 'review-loop' }, T).ok).toBe(true);
+  expect(judgeRequestWaits(projectReviewLedger(store.rows)).length).toBe(0);
+  expect(requestReview(io, { pr: 46006, head: H, actor: 'JUDGE-BUTLER', via: 'judge', scope: 'security-4', cell: 'C-1' }, T).ok).toBe(true);
+  // asked again next tick: idempotent (no new row)
+  const n = store.rows.length;
+  expect([requestReview(io, { pr: 46006, head: H, actor: 'JUDGE-BUTLER', via: 'judge', scope: 'security-4', cell: 'C-1' }, T).ok, store.rows.length]).toEqual([true, n]);
+  const waits = judgeRequestWaits(projectReviewLedger(store.rows));
+  expect(waits).toEqual([{ pr: 46006, head: H, since: '2026-12-01T00:00:00.000Z', scope: 'security-4', cell: 'C-1' }]);
+  // a land-graph row for the same PR×head comes first (one review serves both)
+  expect(mergeWaits([{ pr: 46006, head: H, since: 'x' }], waits)).toEqual([{ pr: 46006, head: H, since: 'x', scope: 'security-4', cell: 'C-1' }]);
+  // a failed result keeps it waiting · a reviewed result ends the wait
+  recordReviewResult(io, { pr: 46006, head: H, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'gemini-acp', reviewed: false, verdict: null, failed: true, failureReason: 'failed' }, T);
+  expect(judgeRequestWaits(projectReviewLedger(store.rows)).length).toBe(1);
+  recordReviewResult(io, { pr: 46006, head: H, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: 'gemini-acp', reviewed: true, verdict: 'PASS', disposition: 'clear', must: [], edge: [], rejected: [], securityFindings: [] }, T);
+  const e = projectReviewLedger(store.rows).list[0]!;
+  expect([judgeRequestWaits(projectReviewLedger(store.rows)).length, e.scope, e.cell, e.requestedBy]).toEqual([0, 'security-4', 'C-1', 'JUDGE-BUTLER']);
+});

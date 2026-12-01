@@ -1,0 +1,46 @@
+# LOOP-AGENT-ADMISSION-GATE — admission gate policy for promoting/installing a loop agent via `plugin add`.
+# One YAML SSOT read by src/plugins/install/loop-agent-admission.ts (no copy of thresholds in src/).
+# Five required criteria before a loop agent is admitted; failing any criterion rejects registration and recommends
+# implementing or demoting the capability as a trigger graph or shared kit.
+schema: 1
+
+criteria:
+  # 1) KPI drives behavior: at least one KPI declared and bound to action/branch routing or breach handling.
+  require_kpi_drives_action: true
+  # 2) Selectable actions >= 2: an agent with only 0 or 1 action is a plain script/trigger, not a loop agent.
+  min_actions: 2
+  # 3) Lesson feedback into next action: reflect/learn-knowhow + plan/fallback or knowhow memory wired.
+  require_lesson_in_next_action: true
+  # 4) Four-index overlap (RDB · BM25 · vector cos · ontology) must be 0 against other existing units.
+  max_four_index_overlaps: 0
+  # 5) Evidence a kit/graph alone cannot do it: supervises a graph family (D18) or declares supervisor authority / beyond_kit_graph proof.
+  require_beyond_kit_graph_evidence: true
+
+overlap_thresholds:
+  rdb: 0.7
+  bm25: 0.6
+  cos: 0.7
+  onto: 0.75
+
+on_reject:
+  recommendation: demote-to-graph-or-kit
+  message: "loop-agent admission gate rejected candidate — implement as trigger graph or shared kit instead"
+
+# Historical 14-agent cohort re-evaluation roster (6 retained core supervisors + 8 demote-recommended).
+historical_cohort:
+  retained_expected:
+    - guardian
+    - dsp
+    - judge-butler
+    - release-rocket
+    - run-doctor
+    - train-manager
+  demote_expected:
+    - silence-watch
+    - macrophage
+    - watchers-check
+    - run-supervisor
+    - autopsy
+    - land-steward
+    - fed-analyst
+    - supervisor-auditor

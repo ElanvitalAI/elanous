@@ -1,0 +1,19 @@
+# ELS-MASTER-TABS (대표 12-01 13:0x «Claude OP 와 OP 는 스페이스에서 제일 앞으로 보내주고 마스터 표시를 해주세요»).
+#
+# S: OP's tab and Claude OP's tab sat wherever they were opened — after a restart or a new tab they drifted behind hand tabs,
+#    and nothing on screen said «this is the seat that runs the federation».
+# A: the seats below are the space's MASTER tabs — first in their space (this order) on every client (`els ls` order · the
+#    tab row · the agents panel) and marked with the badge. The order is derived from this list on every listing, so it holds
+#    after a restart or a new tab without writing the journal. The tab label itself is never changed (seat identity).
+# Read by src/els/master-tabs.ts. Change the list here, not in TypeScript.
+version: 1
+
+# Matched against a tab's label and its pane's seat (case-insensitive, whole word). First = leftmost.
+master_seats: [OP, CLAUDE-OP]
+
+# The badge drawn after a master tab's name (plain text: it takes the terminal theme's own colours, dark or light).
+badge: "★ master"
+
+# How long the els server keeps a «this socket peer is the Claude OP session» verdict per process (pid ⊕ start). The proof
+# walks the process tree with ps/lsof; repeating it on every line would stall the server's main loop. 0 = prove every time.
+master_peer_cache_sec: 30

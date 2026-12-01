@@ -1,0 +1,61 @@
+#!/bin/sh
+# Bundled HQ fence binary (HQ-HOST-AGNOSTIC-CONFIG · 0.4.3 P1)
+# Host-agnostic: resolves sibling elanous.mjs, unified config dir (~/.elanous vs ~/.elanous-hqcfg), and bun.
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PKG_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+ENTRY="$PKG_DIR/bin/elanous.mjs"
+
+resolve_config_dir() {
+  if [ -n "${HQ_FENCE_CONFIG_DIR:-}" ]; then
+    echo "$HQ_FENCE_CONFIG_DIR"
+    return 0
+  fi
+  if [ -f "$HOME/.elanous/config.json" ] && grep -q '"hq"' "$HOME/.elanous/config.json" 2>/dev/null; then
+    echo "$HOME/.elanous"
+    return 0
+  fi
+  if [ -f "$HOME/.elanous-hqcfg/config.json" ]; then
+    echo "$HOME/.elanous-hqcfg"
+    return 0
+  fi
+  echo "$HOME/.elanous"
+}
+
+resolve_bun() {
+  for b in "${HQ_FENCE_BUN:-}" "$HOME/.bun/bin/bun" /opt/homebrew/bin/bun /usr/local/bin/bun; do
+    if [ -n "$b" ] && [ -x "$b" ]; then
+      echo "$b"
+      return 0
+    fi
+  done
+  if command -v bun >/dev/null 2>&1; then
+    command -v bun
+    return 0
+  fi
+  return 1
+}
+
+if [ $# -lt 1 ] || [ -z "$1" ]; then
+  echo "hq-fence: role required" >&2
+  exit 2
+fi
+ROLE=$1
+shift
+
+CONFIG_DIR=$(resolve_config_dir)
+if [ ! -f "$ENTRY" ] || [ ! -r "$ENTRY" ]; then
+  echo "hq-fence: installed entrypoint missing: $ENTRY" >&2
+  exit 1
+fi
+
+BUN=$(resolve_bun) || { echo "hq-fence: bun missing or not executable" >&2; exit 127; }
+
+cd "$PKG_DIR" || exit 1
+if [ -f "$CONFIG_DIR/hq/lease-cache" ] && [ -f "$PKG_DIR/scripts/hq/hq-fence-wrapper.sh" ]; then
+  . "$PKG_DIR/scripts/hq/hq-fence-wrapper.sh"
+  exit 1
+fi
+
+exec "$BUN" "$ENTRY" --config-dir "$CONFIG_DIR" hq fence --role "$ROLE" -- /bin/sh -c "$*"

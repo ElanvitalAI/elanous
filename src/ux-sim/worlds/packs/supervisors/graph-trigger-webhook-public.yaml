@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUP-GRAPH-TRIGGER-WEBHOOK-PUBLIC
+    module: src/ux-sim/sim-world/supervisors/graph-trigger-webhook-public.ts

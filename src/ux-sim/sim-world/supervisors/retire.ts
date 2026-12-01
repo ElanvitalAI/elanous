@@ -6,10 +6,10 @@
 //                      named for the trigger registry (it refires · LOOP-AGENTS-AS-PLUGINS P1 — the keeper wakes nobody), the
 //                      retired checker's own stale beat is history (no subject).
 //   SUP-ROLE-KEPT:     FEDERATION-ORG §4 «역할 은퇴 0» — the two retired shadow watchers' roles live on with their keepers
-//                      (silence-watch graph · KPI kept by guardian supervises — LOOP-AGENT-DEMOTE · hand-steward absorbs) and their event is caught there: an OP request nobody judged → silence-watch rings OP · a
-//                      stalled seat next to an unowned ready P0 → hand-steward assigns it.
+//                      (silence-watch graph · KPI kept by guardian supervises — LOOP-AGENT-DEMOTE · dsp absorbs) and their event is caught there: an OP request nobody judged → silence-watch rings OP · a
+//                      stalled seat next to an unowned ready P0 → dsp assigns it.
 //   SUP-RETIRE-FAULTS: failure paths of the absorb — a garbled `absorbs` refuses the registration loudly · an absorb of a
-//                      graph this install never had retires nothing · an agent.yaml (hand-steward) asking for executor @4 is refused.
+//                      graph this install never had retires nothing · an agent.yaml (dsp) asking for executor @4 is refused.
 // Literal expectations (OPS-RULES 11); real registry (temp sqlite) · real shell (tickAgent) · fake beats.
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -129,10 +129,10 @@ async function faults(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
     out.unknown = `${r.row.stage} retired=${r.retired.length}`;
   } finally { db.close(); }
   // (c) executor version mismatch → lint refuses loudly (the install runs loop-agent@3) — on a loop agent still shipped
-  cpSync(join(REPO, 'graphs', 'loop-agents', 'hand-steward'), join(tree, 'loop-agents', 'hand-steward'), { recursive: true });
-  const agentYaml = join(tree, 'loop-agents', 'hand-steward', 'agent.yaml');
+  cpSync(join(REPO, 'graphs', 'loop-agents', 'dsp'), join(tree, 'loop-agents', 'dsp'), { recursive: true });
+  const agentYaml = join(tree, 'loop-agents', 'dsp', 'agent.yaml');
   writeFileSync(agentYaml, readFileSync(agentYaml, 'utf8').replace('executor: loop-agent@3', 'executor: loop-agent@4'));
-  const lint = lintAgentDir(join(tree, 'loop-agents', 'hand-steward'));
+  const lint = lintAgentDir(join(tree, 'loop-agents', 'dsp'));
   out.executor = lint.ok ? 'ok' : lint.errors.find(e => e.includes('executor')) ?? lint.errors.join(' · ');
   ctx.recorder.event('faults', { seed: ctx.seed, ...out });
   if (out.garbled !== 'trigger watchers-check-agent: loop.absorbs must be a list of other graph ids') return fail('garbled-absorbs', out.garbled);
@@ -149,7 +149,7 @@ async function roleKept(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   // LOOP-AGENT-DEMOTE (대표 11-29): silence-watch is a demoted graph body — its role (the SLA KPI) is kept by the owner supervisor
   // guardian through `supervises:` (the graph's supervisors: names loop:guardian@1 back)
   const kept = (doc('guardian').supervises ?? []).filter(r => r.graph === 'silence-watch-agent').map(r => `${r.graph}:${r.kpis.join(',')}`);
-  const decl = { silence: kept, hand: rows('hand-steward') };
+  const decl = { silence: kept, hand: rows('dsp') };
   if (JSON.stringify(decl.silence) !== '["silence-watch-agent:unanswered_mail_past_sla"]') return fail('silence-supervises', decl.silence);
   if (JSON.stringify(decl.hand) !== '["seat-stall-watch:role:idle_hands_with_ready_cells:supervisor"]') return fail('hand-absorbs', decl.hand);
   const port = (root: string, id: string): AgentPorts => ({ memory: fileAgentMemory(root, id, 'OP'), post: () => 1, beat: () => {}, speak: () => {}, llm: null });
@@ -164,8 +164,8 @@ async function roleKept(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   // ③ seat-stall's event: a seat idle 40 min next to an unowned ready P0 → assigned (pull hint)
   const w = hsWorld({});
   const rootB = mkdtempSync(join(tmpdir(), `la-role-b-${ctx.seed}-`));
-  const hc = loadCard('hand-steward');
-  const rb = await tickAgent(hc, handStewardBody({ stateRoot: rootB, card: hc }, w.deps), port(rootB, 'hand-steward'), new Date(HS_NOW));
+  const hc = loadCard('dsp');
+  const rb = await tickAgent(hc, handStewardBody({ stateRoot: rootB, card: hc }, w.deps), port(rootB, 'dsp'), new Date(HS_NOW));
   ctx.recorder.event('role-kept', { seed: ctx.seed, decl, silence: { kpi: ra.kpi, acted: ra.acted, rung }, hand: { kpi: rb.kpi, acted: rb.acted } });
   if (ra.kpi !== 1 || JSON.stringify(rung) !== '["OP:9001"]') return fail('op-mail-coverage-role', { kpi: ra.kpi, rung });
   if (!rb.acted.includes('assign:ELS-SIM-12@UX-H7')) return fail('seat-stall-role', rb.acted);
@@ -174,7 +174,7 @@ async function roleKept(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'SUP-RETIRE-ABSORB', title: 'wave-1: the watchers-check graph (demoted · loop.absorbs) absorbs the old watchers-check graph — retired in the registration · no second retire · no fire at the old window · one shipped trigger', run: absorb },
-  { id: 'SUP-ROLE-KEPT', title: 'wave-1 «역할 은퇴 0»: op-mail-coverage · seat-stall roles are kept by guardian supervises (the silence-watch graph · its SLA KPI) · hand-steward absorbs (KPI · L0) and their events are caught there', run: roleKept },
+  { id: 'SUP-ROLE-KEPT', title: 'wave-1 «역할 은퇴 0»: op-mail-coverage · seat-stall roles are kept by guardian supervises (the silence-watch graph · its SLA KPI) · dsp absorbs (KPI · L0) and their events are caught there', run: roleKept },
   { id: 'SUP-RETIRE-FAULTS', title: 'wave-1 failure paths: garbled absorbs refuses the registration · an unknown absorb retires nothing · executor @4 is refused by lint', run: faults },
   { id: 'SUP-RETIRE-BEAT', title: 'wave-1: the keeper carries the retired job — a DEAD supervisor counted (KPI 1 · the registry refires it, the keeper wakes nobody) · the retired checker\'s stale beat is no subject', run: beat },
 ];

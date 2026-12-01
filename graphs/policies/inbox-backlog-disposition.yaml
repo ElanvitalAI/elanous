@@ -1,0 +1,35 @@
+# COS-INBOX-BACKLOG — loop-agent own-inbox backlog disposition policy
+# Informational & expired notices are auto-disposed; same-shape requests fold to the newest representative;
+# remaining unread stays at or below unread_cap with a full JSONL disposition ledger (reversible undo · 0 deletes).
+version: 1
+unread_cap: 50
+stale_door_after_h: 6
+max_per_run: 5000
+keep_per_shape: 1
+info_kinds:
+  - info
+  - notice
+  - status
+  - report
+  - board-notice
+  - reply
+  - coord
+  - receipt
+  - ack
+request_kinds:
+  - request
+  - question
+  - decision
+voice_fold_refs:
+  - voice:folded
+  - voice-folded
+  - budget:folded
+voice_fold_markers:
+  - "목소리 접힘"
+  - "예산 초과"
+  - "voice folded"
+  - "[seat-surge]"
+crown_refs:
+  - crown
+  - crown-directive
+  - delegated-by-crown

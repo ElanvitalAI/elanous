@@ -286,16 +286,16 @@ async function wakeRepeat(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     for (const mm of [m - 1, m]) {                                      // the registry ticks every 2 min; the doors move every minute
       if (mm < 0 || (mm === m - 1 && m === 0)) continue;
       u.set(mm);
-      if (mm === 0) doorWake(u, 'HAND-STEWARD', 'OTHER-SEAT', id0 + 9);
+      if (mm === 0) doorWake(u, 'DSP', 'OTHER-SEAT', id0 + 9);
       if (mm === 1) u.see(id0 + 9);
-      if (mm === 0 || mm === 10 || mm === 20) doorWake(u, 'HAND-STEWARD', seat, id0 + mm / 10);
+      if (mm === 0 || mm === 10 || mm === 20) doorWake(u, 'DSP', seat, id0 + mm / 10);
       await walk(mm);
     }
     u.set(m);
   });
   ctx.recorder.event('outcome:repeat', { fires, sent: u.sent });
   const want = [
-    `readback:wake:${seat}:msg:${id0}:HAND-STEWARD:P1`,                  // 1st failure → the waker
+    `readback:wake:${seat}:msg:${id0}:DSP:P1`,                  // 1st failure → the waker
     `readback:wake:${seat}:msg:${id0 + 1}:OP:P1`,                        // 2nd → the waker's coordinator (OP) — «2회 = 상위»
     `readback:wake:${seat}:msg:${id0 + 2}:OP:P1`,
   ];
@@ -305,7 +305,7 @@ async function wakeRepeat(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   if (absent.length !== 1 || !absent[0]!.endsWith(':OPC:P0')) return fail('path-incident', rows);
   // the wake path: ≥ 3 failed (the 3rd at +30) and no wake met in 30 min (the last met was issued at 00) → +30
   if (!same(fires, [30])) return fail('path-fire-minute', fires);
-  if (!same(u.sent.filter(s => s.kind === 'mail').map(s => `${s.m}:${s.to}`).slice(0, 4), ['10:HAND-STEWARD', '20:OP', '30:OP', '30:OPC'])) return fail('mail-order', u.sent);
+  if (!same(u.sent.filter(s => s.kind === 'mail').map(s => `${s.m}:${s.to}`).slice(0, 4), ['10:DSP', '20:OP', '30:OP', '30:OPC'])) return fail('mail-order', u.sent);
   return { ok: true };
 }
 

@@ -51,7 +51,7 @@ terminal_nodes: [cleanup, stopped, needs-human, decision-card]
 # Runner-provided inputs are declared here so contract-flow can distinguish them from undeclared gaps.
 runner_inputs: [ask_text, goal, worktree, branch, review-intent, head-sha, base-branch]
 
-# ⚠️⛔⭐⭐ **`recipe:` 는 «오늘» 아무것도 «몰지» 않는다 — 문서다** (2026-09-09 실측 · 🅢 152차)
+# ✅ IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e): 모든 비-subgraph 노드는 실행 가능한 `handler:` 레시피를, subgraph 노드는 `call:` 유닛을 선언한다(문서용 recipe 0).
 #   📏 사다리를 끝까지 내려간 결과:
 #     ① YAML 이 선언한다                              ✅ (이 파일의 모든 노드)
 #     ② 파서가 읽는다                                  ✅ `src/self-implement/graph-yaml.ts:116`
@@ -77,7 +77,7 @@ nodes:
     group: author
     journey_stage: author
     kind: agent
-    recipe: goal-author
+    recipe: 'handler:goal-author'
     max_visits: 2
     progress: [authoring]
     terminal_stages: []
@@ -90,7 +90,7 @@ nodes:
     group: author
     journey_stage: author
     kind: agent
-    recipe: harness-plan-rfc
+    recipe: 'handler:harness-plan-rfc'
     max_visits: 2
     progress: [planning]
     terminal_stages: []
@@ -103,7 +103,7 @@ nodes:
     group: author
     journey_stage: author
     kind: judge
-    recipe: fabric-decompose-adapter
+    recipe: 'handler:fabric-decompose-adapter'
     max_visits: 12
     progress: [decomposing]
     terminal_stages: []
@@ -116,7 +116,7 @@ nodes:
     group: build
     journey_stage: run
     kind: agent
-    recipe: headless-goal-loop        # seams.implement → 자식 PTY
+    recipe: 'handler:si-implement'        # seams.implement → 자식 PTY
     max_visits: 12
     # 📏 2026-09-09 실측(런 79·중앙값 2.0·관측 최대 10·초과 런 9) — 초과 런의 완주율이 이내 런과 «같아» 병리가 아니다.
     #    ⛔ 이 수를 인용하지 말고 `bun scripts/measure-graph-visit-budget-drift.ts` 로 그때 다시 재라.
@@ -131,7 +131,7 @@ nodes:
     group: verify
     journey_stage: run
     kind: gate
-    recipe: gate-baseline              # 변경 파일 «범위» · 새 회귀만
+    recipe: 'handler:si-gate'              # 변경 파일 «범위» · 새 회귀만
     max_visits: 11
     # 📏 2026-09-09 실측(런 73·중앙값 3.0·관측 최대 9·초과 런 2) — 초과 런의 완주율이 이내 런과 «같아» 병리가 아니다.
     #    ⛔ 이 수를 인용하지 말고 `bun scripts/measure-graph-visit-budget-drift.ts` 로 그때 다시 재라.
@@ -146,7 +146,7 @@ nodes:
     group: verify
     journey_stage: run
     kind: judge
-    recipe: pr-reviewer                # agent-substrate/pr-reviewer
+    recipe: 'handler:si-review'                # agent-substrate/pr-reviewer
     max_visits: 11
     # 📏 2026-09-09 실측(런 73·중앙값 2.0·관측 최대 9·초과 런 1) — 초과 런의 완주율이 이내 런과 «같아» 병리가 아니다.
     #    ⛔ 이 수를 인용하지 말고 `bun scripts/measure-graph-visit-budget-drift.ts` 로 그때 다시 재라.
@@ -161,7 +161,7 @@ nodes:
     group: verify
     journey_stage: run
     kind: agent
-    recipe: headless-goal-loop         # 같은 루프의 다음 라운드
+    recipe: 'handler:si-rework'         # 같은 루프의 다음 라운드
     max_visits: 10
     # 📏 2026-09-09 실측(런 52·중앙값 2.0·관측 최대 8·초과 런 4) — 초과 런의 완주율이 이내 런과 «같아» 병리가 아니다.
     #    ⛔ 이 수를 인용하지 말고 `bun scripts/measure-graph-visit-budget-drift.ts` 로 그때 다시 재라.
@@ -176,7 +176,7 @@ nodes:
     group: land
     journey_stage: land
     kind: git
-    recipe: seams-git-merge-main       # LLM 충돌해결 포함
+    recipe: 'handler:si-main-sync'       # LLM 충돌해결 포함
     max_visits: 2
     progress: [gating, merge-conflict]
     terminal_stages: [merge-conflict]
@@ -189,7 +189,7 @@ nodes:
     group: land
     journey_stage: land
     kind: gate
-    recipe: gate-baseline              # 충돌해결 «뒤» 재-gate
+    recipe: 'handler:si-regate'              # 충돌해결 «뒤» 재-gate
     max_visits: 2
     progress: [gating]
     terminal_stages: [gate-failed]
@@ -202,7 +202,7 @@ nodes:
     group: land
     journey_stage: land
     kind: git
-    recipe: seams-gh-open-pr
+    recipe: 'handler:si-open-pr'
     # 📏 실측 2026-09-08 (원장 30일 · 전 우주 · 걸음 191개 소급 계산):
     #   이 노드를 «두 번» 밟은 걸음이 3개 있었다(재시도는 «정상»이다).
     #   🩸 옛 선언 `1` 은 그 3개를 「예산 초과」로 만들었다 — ***선언이 실물보다 좁았다***.
@@ -219,7 +219,7 @@ nodes:
     group: land
     journey_stage: land
     kind: git
-    recipe: seams-gh-merge-squash
+    recipe: 'handler:si-merge'
     # 📏 실측 2026-09-08 (원장 30일 · 전 우주 · 걸음 191개 소급 계산):
     #   이 노드를 «두 번» 밟은 걸음이 3개 있었다(재시도는 «정상»이다).
     #   🩸 옛 선언 `1` 은 그 3개를 「예산 초과」로 만들었다 — ***선언이 실물보다 좁았다***.
@@ -238,7 +238,7 @@ nodes:
     group: entry
     journey_stage: entry
     kind: observe
-    recipe: harness-entrance            # src/harness/harness-cli-command.ts (say · ask · TUI /harness)
+    recipe: 'handler:harness-entrance'            # src/harness/harness-cli-command.ts (say · ask · TUI /harness)
     max_visits: 1
     terminal_stages: []
     contract:
@@ -250,7 +250,7 @@ nodes:
     group: entry
     journey_stage: entry
     kind: gate
-    recipe: harness-queue               # src/harness/harness-queue.ts (directSay 플래그 · 기본 끔 → 건너뜀)
+    recipe: 'handler:harness-queue'               # src/harness/harness-queue.ts (directSay 플래그 · 기본 끔 → 건너뜀)
     max_visits: 1
     terminal_stages: []
     contract:
@@ -262,7 +262,7 @@ nodes:
     group: entry
     journey_stage: entry
     kind: gate
-    recipe: pre-launch-gate             # harness-cli-command.ts preLaunchGate (예산 · 같은 골 활성 런)
+    recipe: 'handler:pre-launch-gate'             # harness-cli-command.ts preLaunchGate (예산 · 같은 골 활성 런)
     max_visits: 1
     terminal_stages: []
     contract:
@@ -274,7 +274,7 @@ nodes:
     group: dispatch
     journey_stage: dispatch
     kind: judge
-    recipe: harness-substrate-select    # resolveLaunchSubstrate → substrate = local | pod
+    recipe: 'handler:harness-substrate-select'    # resolveLaunchSubstrate → substrate = local | pod
     max_visits: 2
     terminal_stages: []
     contract:
@@ -287,7 +287,7 @@ nodes:
     group: dispatch-pod
     journey_stage: dispatch
     kind: gate
-    recipe: pod-pool-admission          # src/task-orchestrator/surfaces/self-implement-pod.ts (입장 · 멤버 슬롯 · 메모리 등급)
+    recipe: 'handler:pod-pool-admission'          # src/task-orchestrator/surfaces/self-implement-pod.ts (입장 · 멤버 슬롯 · 메모리 등급)
     max_visits: 4
     terminal_stages: []
     contract:
@@ -299,7 +299,7 @@ nodes:
     group: dispatch-pod
     journey_stage: dispatch
     kind: gate
-    recipe: pod-pool-image-sync         # src/task-orchestrator/surfaces/pod-pool.ts syncPoolImages (멤버별 · pack 한 번)
+    recipe: 'handler:pod-pool-image-sync'         # src/task-orchestrator/surfaces/pod-pool.ts syncPoolImages (멤버별 · pack 한 번)
     max_visits: 4
     terminal_stages: []
     contract:
@@ -311,7 +311,7 @@ nodes:
     group: dispatch-pod
     journey_stage: dispatch
     kind: gate
-    recipe: pod-credential-prerefresh   # self-implement-pod.ts podCodexCredentialWithPrerefresh
+    recipe: 'handler:pod-credential-prerefresh'   # self-implement-pod.ts podCodexCredentialWithPrerefresh
     max_visits: 4
     terminal_stages: []
     contract:
@@ -324,7 +324,7 @@ nodes:
     group: land
     journey_stage: land
     kind: gate
-    recipe: landing-freeze-admission    # src/self-implement/frozen-merges.ts admitLandingMerge (병합 직전 한 곳)
+    recipe: 'handler:landing-freeze-admission'    # src/self-implement/frozen-merges.ts admitLandingMerge (병합 직전 한 곳)
     max_visits: 4
     terminal_stages: []
     contract:
@@ -336,7 +336,7 @@ nodes:
     group: land
     journey_stage: land
     kind: hitl
-    recipe: frozen-merge-queue          # frozen-merges.ts queueFrozenMerge → sweepFrozenMerges 가 해제 뒤 재개
+    recipe: 'handler:frozen-merge-queue'          # frozen-merges.ts queueFrozenMerge → sweepFrozenMerges 가 해제 뒤 재개
     max_visits: 4
     terminal_stages: []
     contract:
@@ -348,7 +348,7 @@ nodes:
     group: land
     journey_stage: land
     kind: git
-    recipe: post-merge-cleanup          # src/self-implement/orchestrator.ts (워크트리 ⊕ 브랜치 회수)
+    recipe: 'handler:post-merge-cleanup'          # src/self-implement/orchestrator.ts (워크트리 ⊕ 브랜치 회수)
     max_visits: 1
     terminal_stages: []
     contract:
@@ -361,7 +361,7 @@ nodes:
     group: recover
     journey_stage: recover
     kind: observe
-    recipe: pod-failure-reason          # src/task-orchestrator/surfaces/pod-failure-reason.ts
+    recipe: 'handler:pod-failure-reason'          # src/task-orchestrator/surfaces/pod-failure-reason.ts
     max_visits: 4
     terminal_stages: []
     contract:
@@ -373,7 +373,7 @@ nodes:
     group: recover
     journey_stage: recover
     kind: git
-    recipe: salvage-branch              # salvage/si-task-<job>/… (Pod Job 이 push · salvage-branches.ts 가 읽는다)
+    recipe: 'handler:salvage-branch'              # salvage/si-task-<job>/… (Pod Job 이 push · salvage-branches.ts 가 읽는다)
     max_visits: 4
     terminal_stages: []
     contract:
@@ -387,7 +387,7 @@ nodes:
     group: recover
     journey_stage: recover
     kind: judge
-    recipe: heal-intake                 # src/self-implement/heal-intake.ts (호스트에서만)
+    recipe: 'handler:heal-intake'                 # src/self-implement/heal-intake.ts (호스트에서만)
     max_visits: 4
     terminal_stages: []
     contract:
@@ -399,7 +399,7 @@ nodes:
     group: recover
     journey_stage: recover
     kind: judge
-    recipe: task-agent-judge            # src/task-agent/judge.ts (판단부 → 실행부)
+    recipe: 'handler:task-agent-judge'            # src/task-agent/judge.ts (판단부 → 실행부)
     max_visits: 4
     terminal_stages: []
     contract:
@@ -411,7 +411,7 @@ nodes:
     group: end
     journey_stage: end
     kind: observe
-    recipe: journey-stopped             # 거절·포기 — 종결
+    recipe: 'handler:journey-stopped'             # 거절·포기 — 종결
     max_visits: 1
     terminal_stages: []
     contract:
@@ -426,7 +426,7 @@ nodes:
     group: author
     journey_stage: author
     kind: judge
-    recipe: ask-auto-reauthor          # ask-launch-flow.ts — 대상 경로 후보 검색 → 한 번 더 저작
+    recipe: 'handler:ask-auto-reauthor'          # ask-launch-flow.ts — 대상 경로 후보 검색 → 한 번 더 저작
     max_visits: 1                      # ⛔ 두 번째 not-grounded 는 여기로 «안» 온다 — needs-human
     terminal_stages: []
     contract:
@@ -438,7 +438,7 @@ nodes:
     group: end
     journey_stage: end
     kind: hitl
-    recipe: launch-preflight-blocked   # ask-launch-flow.ts resolveBlockedInteractively — 근거 카드(막힘 이름·사유) 동반
+    recipe: 'handler:launch-preflight-blocked'   # ask-launch-flow.ts resolveBlockedInteractively — 근거 카드(막힘 이름·사유) 동반
     max_visits: 1
     terminal_stages: []
     contract:
@@ -451,7 +451,7 @@ nodes:
     group: recover
     journey_stage: recover
     kind: hitl
-    recipe: task-agent-decision-card   # src/task-agent/judge.ts move 'decision-card' → 결정 카드 발신
+    recipe: 'handler:task-agent-decision-card'   # src/task-agent/judge.ts move 'decision-card' → 결정 카드 발신
     max_visits: 1
     terminal_stages: []
     contract:
@@ -478,7 +478,7 @@ nodes:
     group: land
     journey_stage: land
     kind: gate
-    recipe: none                      # 후보 선언만; LAND-REFUSAL-EXEC 전까지 실행 모듈 없음
+    recipe: 'handler:land-ready-gate'                      # 후보 선언만; LAND-REFUSAL-EXEC 전까지 실행 모듈 없음
     max_visits: 1
     terminal_stages: []
     contract:
@@ -490,7 +490,7 @@ nodes:
     group: land
     journey_stage: land
     kind: gate
-    recipe: none                      # 후보 선언만; LAND-REFUSAL-EXEC 전까지 실행 모듈 없음
+    recipe: 'handler:land-pr-head-checkout'                      # 후보 선언만; LAND-REFUSAL-EXEC 전까지 실행 모듈 없음
     max_visits: 1
     terminal_stages: []
     contract:

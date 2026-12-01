@@ -1,0 +1,130 @@
+# TC 슈퍼 에이전트 (tc-super-agent · 주소 TC-SUPER-AGENT) — LOOP-AGENT v3 YAML plugin definition
+# (TC-SUPER-AGENT · 대표 18:0x «12월 안 TC 도 루프 에이전트로» · OP #247606 · TC #247797).
+#
+# A pure YAML plugin using ONLY shared executor node kinds (에이전트별 TS 0):
+#   - 0.3.40 / 0.4.2 scope: shadow mode (`levels.start: shadow`) — non-executing judgment mirror for
+#     TC's technical, landing, and repair decisions compared against >=30 historical TC decisions.
+#   - Assignment ownership belongs solely to DSP (OP #247606 / TC #247797); assignment rows are
+#     attributed to DSP and excluded from TC shadow agreement numerator/denominator.
+#   - Capsule scale-out runs through the shared `loop-scale-out.dispatch` kind (`kit/loop-scale-out`).
+apiVersion: elanous/loop-agent@3
+manifest:
+  name: tc-super-agent
+  version: 1.0.0
+  description: "TC 슈퍼 에이전트 그림자 판정 루프(기술·착지·수리 판단 그림자 일치율 ≥90% 측정판 ⊕ 임대 캡슐 스케일아웃 · 배정은 DSP 단일 주인)"
+  requires:
+    executor: loop-agent@3.2
+    kits: [kpi, loop-scale-out]
+    node_kinds: [loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro]
+    facts: []
+  provides:
+    agent: tc-super-agent
+    kpis: [shadow_agreement_pct, capsule_reassignments]
+    nodes: []
+identity:
+  id: tc-super-agent
+  address: TC-SUPER-AGENT
+  rank: sub-coordinator
+  soul: soul.md
+supervisor:
+  duty: escalation-parent
+space: TC
+goal: "TC 기술·착지·수리 판단 그림자 일치율 ≥90%(30건 이상 대조)를 측정하고, 임대 캡슐 5건 배정·죽음 시 재배정 1건을 공용 스케일아웃으로 보장한다"
+policies:
+  shadow_agreement_min_pct: 90
+  shadow_min_samples: 30
+  capsule_reassignments_max: 5
+  cost_act: 1
+  max_per_tick: 5
+  cooldown_min: 5
+  escalate_after_min: 60
+  heartbeat_every_min: 10
+  # v3 smartness hooks
+  act_grace_min: 15
+  lesson_repeat_min: 2
+  reflect_window_min: 60
+  lesson_cap: 12
+  knowhow_promote_min: 2
+  knowhow_cap: 5
+  plan_ambiguity_margin: 0.05
+  unacted_penalty: 0.25
+  plan_llm_per_hour: 4
+  retro_every_h: 6
+  # LOOP-AGENT-SCALE-OUT parameters
+  scale_queue_age_target_min: 10
+  scale_max_parallel: 5
+  scale_per_host: 3
+  scale_lease_ttl_min: 2
+scale:
+  queue_age_target_min: $policies.scale_queue_age_target_min
+  max_parallel: $policies.scale_max_parallel
+  per_host: $policies.scale_per_host
+  shard_by: cell+head
+  lease_ttl_min: $policies.scale_lease_ttl_min
+kpis:
+  - { name: shadow_agreement_pct, at_least: $policies.shadow_agreement_min_pct, unit: "%" }
+  - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건" }
+never_auto: &never
+  - "칸 배정·강제 회수(배정의 단일 주인은 DSP — OP #247606)"
+  - "실제 pane 전환·OAuth 자격 발급/회수(독립 선행 계약 CLI-WORKER-ADAPTER 경계)"
+  - "그림자 단계(0.3.40/0.4.2)에서의 직접 PR 머지 또는 체크리스트 초록 서명"
+soul:
+  purpose: "TC 의 기술·착지·수리 판단을 그림자 모드로 대조해 ≥90% 일치 근거를 쌓고, 공용 스케일아웃으로 임대 캡슐 생애주기를 검증한다"
+  values:
+    - "에이전트별 TS 0 — 공용 kind 와 YAML 선언만으로 동작한다"
+    - "배정은 DSP 단일 주인 — TC 그림자 비교 분자·분모에서 배정 항목을 제외한다"
+    - "실가동(0.3.45)은 30건 이상 실측 일치율 ≥90% 와 선행 계약 충족 뒤에만 연다"
+  do_not: *never
+  voice: "짧고 사실 중심 한국어 · 표본 수 · 일치율 · 제외(DSP 귀속) · 캡슐 상태만 보고한다"
+  serves:
+    - "TC (기술·착지·수리 판단 그림자 대조)"
+    - "OP (실가동 승격 판단 근거)"
+wake:
+  registered_as: tc-super-agent
+  owner: TC
+  trigger:
+    condition:
+      predicate:
+        kind: state-changed
+        parts:
+          - { file: '{stateRoot}/land-graph/ledger.jsonl' }
+          - { file: '{stateRoot}/release/features.sqlite' }
+      cooldown_min: 2
+      max_wait_min: 10
+      on_max_wait: fire
+  failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }
+body:
+  entry_node: dispatch
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: dispatch, kind: loop-scale-out.dispatch, max_visits: 1 }
+    - { node_id: act, kind: loop-agent.act, max_visits: 1 }
+    - { node_id: learn, kind: loop-agent.learn, max_visits: 1 }
+    - { node_id: judge, kind: loop-agent.judge, max_visits: 1 }
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: reflect, kind: reflect, optional: true }
+    - { node_id: plan, kind: plan, optional: true }
+    - { node_id: learn_kh, kind: learn-knowhow, optional: true }
+    - { node_id: retro, kind: retro, optional: true }
+    - { node_id: done, kind: gate }
+  edges:
+    - { from: dispatch, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
+    - { from: act, on: outcome, map: { ok: learn } }
+    - { from: learn, on: outcome, map: { ok: judge } }
+    - { from: judge, on: outcome, map: { ok: finish } }
+    - { from: finish, on: outcome, map: { ok: done } }
+actions:
+  - { id: record-shadow, channel: self, target: self, serves: [shadow_agreement_pct], cost: $policies.cost_act, default: true }
+  - { id: scale-dispatch, channel: self, target: self, serves: [capsule_reassignments], cost: $policies.cost_act }
+voice:
+  channel: loop:tc-super-agent
+  speak_on: [kpi-breach]
+  mail: l0-only
+  per_hour_max: 4
+memory:
+  knowhow: knowhow.md
+budget:
+  llm_turns_per_hour: 8
+levels:
+  start: shadow
+  values: [shadow, L1, live, off]

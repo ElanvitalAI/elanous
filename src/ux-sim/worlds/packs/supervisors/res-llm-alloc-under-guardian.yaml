@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RES-LLM-ALLOC-SHIFT, module: src/ux-sim/sim-world/supervisors/res-llm-alloc-under-guardian.ts }
+  - { id: RES-LLM-ALLOC-FAULTS, module: src/ux-sim/sim-world/supervisors/res-llm-alloc-under-guardian.ts }

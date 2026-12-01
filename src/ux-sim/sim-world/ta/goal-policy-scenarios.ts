@@ -66,10 +66,10 @@ const gp1: SimWorldScenario = {
   },
 };
 
-/** TA-GP2 · CORE first: a goal over 8 target paths is stopped with a «split CORE first · rest to FU» reason; ≤ 8 passes. */
+/** TA-GP2 · CORE first: a goal over 8 target paths is stopped with a «split CORE first · edge stays evidence line (no FU cell)» reason; ≤ 8 passes. */
 const gp2: SimWorldScenario = {
   id: 'TA-GP2',
-  title: 'over-wide goal (> 8 target paths) is stopped with «CORE 먼저 · 나머지 FU»; the CORE-only split passes',
+  title: 'over-wide goal (> 8 target paths) is stopped with «CORE 먼저 · 엣지 근거 줄(FU 금지)»; the CORE-only split passes',
   async run(ctx) {
     const misses: string[] = [];
     for (let i = 0; i < SEEDS_PER_SCENARIO; i += 1) {
@@ -79,7 +79,7 @@ const gp2: SimWorldScenario = {
       const doc = (targets: string) => `대상 경로: ${targets}\n- GoalType: implement\n\n${v.cell} — 기능\n\n완료선:\n- bun test ${v.test}\n\n범위 밖=FU: ${v.cell}-EDGE\n\n## PROBLEM\n- x\n`;
       const wideResult = precheckGoalDocument(doc(wide));
       const coreResult = precheckGoalDocument(doc(`${v.source} · ${v.test}`));
-      if (wideResult.verdict !== 'needs-rewrite' || wideResult.reasons[0] !== `대상 경로 ${extra}개 > 8 — CORE 먼저 한 골로 쪼개고 나머지는 FU 칸으로`) misses.push(`${v.cell}: wide → ${wideResult.verdict} ${JSON.stringify(wideResult.reasons)}`);
+      if (wideResult.verdict !== 'needs-rewrite' || wideResult.reasons[0] !== `대상 경로 ${extra}개 > 8 — CORE 먼저 한 골로 쪼개고 엣지는 근거 줄로 남긴다(FU 칸 생성 금지)`) misses.push(`${v.cell}: wide → ${wideResult.verdict} ${JSON.stringify(wideResult.reasons)}`);
       if (coreResult.verdict !== 'pass') misses.push(`${v.cell}: core split → ${coreResult.verdict} ${JSON.stringify(coreResult.reasons)}`);
     }
     ctx.recorder.event('ta-gp2', { seeds: SEEDS_PER_SCENARIO, misses: misses.length });

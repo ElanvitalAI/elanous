@@ -31,7 +31,7 @@ export const runShellRuntime: ToolRuntime<Record<string, unknown>, RunShellDispa
       ctx.surface === 'dashboard' && req.sandbox === undefined
         ? { ...req, sandbox: 'auto' }
         : req;
-    // CAPSULE-A2 — past the 10s sync cap (turn.capsuleMode on) the call continues as a shell capsule.
+    // CAPSULE-A2 — past the 10s sync cap the call continues as a shell capsule (single default path).
     return dispatchRunShellCapsule(effectiveReq, {
       signal: ctx.signal,
       sessionId: ctx.sessionId ?? ctx.parentSessionId,

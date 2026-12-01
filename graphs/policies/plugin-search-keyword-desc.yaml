@@ -1,0 +1,16 @@
+# PLUGIN-SEARCH-KEYWORD-DESC declarative policy (0.4.12)
+# Manifest keywords, description, and capability search across installed and marketplace plugins.
+schema: 1
+minTokenLength: 2
+maxResultsDefault: 20
+weights:
+  exactIdMatch: 40
+  exactCapabilityMatch: 35
+  exactKeywordMatch: 25
+  partialIdMatch: 18
+  partialCapabilityMatch: 15
+  partialKeywordMatch: 12
+  descriptionTokenMatch: 8
+  whenToUseTokenMatch: 8
+  exampleTokenMatch: 5
+  installedBonus: 3

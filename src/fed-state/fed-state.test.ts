@@ -130,4 +130,33 @@ describe('fed-state land truth from main (OP 11-26 · KPI read 0/h while main to
     ], new Date('2026-11-25T20:30:00Z'), new Date('2026-11-25T21:00:00Z'));
     expect(k.landed).toBe(2);
   });
+
+  test('HAND-RAISE-ZERO-BY-DESIGN: handsPerLand KPI from audit ledger facts', () => {
+    const lands = Array.from({ length: 10 }, (_, i) => ({
+      ts: at(31 + i),
+      type: 'land' as const,
+      ref: `40${100 + i}`,
+    }));
+    const start = new Date(at(30));
+    const end = new Date(at(60));
+    const ok = computeFedKpi([
+      ...lands,
+      { ts: at(45), type: 'decision', state: 'raise', seat: 'HAND-01', cell: 'C1' },
+    ], start, end);
+    expect(ok.handRaises).toBe(1);
+    expect(ok.handsPerLand).toBe(0.1);
+
+    const breach = computeFedKpi([
+      ...lands,
+      { ts: at(45), type: 'decision', state: 'raise', seat: 'HAND-01', cell: 'C1' },
+      { ts: at(46), type: 'mail', state: 'post', kind: 'hand', from: 'HAND-02', to: 'TC' },
+    ], start, end);
+    expect(breach.handRaises).toBe(2);
+    expect(breach.handsPerLand).toBe(0.2);
+
+    const zeroLand = computeFedKpi([
+      { ts: at(45), type: 'decision', state: 'raise', seat: 'HAND-01', cell: 'C1' },
+    ], start, end);
+    expect(zeroLand.handsPerLand).toBeNull();
+  });
 });

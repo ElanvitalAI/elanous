@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: VM-BUDGET-MONTHLY-CAP-JUDGE, module: src/ux-sim/sim-world/supervisors/vm-budget-monthly-cap.ts }

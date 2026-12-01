@@ -1,5 +1,5 @@
 # Tick shim for the loop agent admin (YAML-SUPERVISORS-RUNTIME · ADMIN-STEWARD-LOOP). The trigger — wake (condition: the ledger
-# link changed ⊕ max_wait 1440 min) · failure · owner (L0 by duty) · goal — is defined ONLY in graphs/loop-agents/admin/agent.yaml
+# link changed ⊕ landed-count ⊕ max_wait 60 min) · failure · owner (L0 by duty) · goal — is defined ONLY in graphs/loop-agents/admin/agent.yaml
 # `wake:`; the trigger registry builds it from there (src/loop-agent/v3/agent-trigger.ts). This file only names the agent and runs
 # one tick. Do not add loop.trigger here.
 graph_id: admin-agent

@@ -9,6 +9,7 @@ import { classifyBoardRequirements, judgeLlmRoute, readJudgeLlmPolicy } from '..
 import { assessCriterionForSign, citedMustGap, loadJudgingSignPolicy } from '../kit/requirement-judge/sign-decision.js';
 import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/judge-criterion.js';
 import { simWorldScenarios as simScenes } from '../ux-sim/sim-world/supervisors/judge-sim-receipt.js';
+import { simWorldScenarios as prDiffScenes } from '../ux-sim/sim-world/supervisors/judge-scene-from-pr.js';
 import { assessSimEvidence, diffScenesOf, loadSimEvidencePolicy, scenesNamed, simSceneIndex, simTestsInReceipt } from '../kit/requirement-judge/sim-evidence.js';
 import { receiptNameBindsPrHead } from '../land-graph/pr-binding.js';
 import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
@@ -178,6 +179,15 @@ describe('sim / synthetic-event receipts — the kit (judging.yaml sim_evidence)
       + 'diff --git a/src/ux-sim/sim-world/supervisors/x.ts b/src/ux-sim/sim-world/supervisors/x.ts\n--- a/src/ux-sim/sim-world/supervisors/x.ts\n+++ b/src/ux-sim/sim-world/supervisors/x.ts\n-  id: \'JB-SIM-E4\',';
     expect(diffScenesOf(own, new Map([['JB-CRIT-EMPTY', 'supervisors'], ['JB-DECLARED', 'supervisors'], ['JB-SIM-E4', 'supervisors']]), { scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'] })).toEqual(['JB-CRIT-EMPTY', 'JB-SIM-E4']);
   });
+  test('diffScenesOf scopes world files to their own world (RECALL-QUALITY-LIVE: const C2 in memory does not bind capsule-events/C2)', () => {
+    const own = 'diff --git a/src/ux-sim/sim-world/memory/recall-jev-live.ts b/src/ux-sim/sim-world/memory/recall-jev-live.ts\n'
+      + '+const C2 = \'0000c002-0000-4000-8000-000000000032\';\n'
+      + '+  { id: \'MEM-RECALL-QUALITY-LIVE\', title: \'recall quality\', run: quality },\n'
+      + 'diff --git a/src/ux-sim/worlds/sim-world-memory.yaml b/src/ux-sim/worlds/sim-world-memory.yaml\n'
+      + '+  - id: MEM-RECALL-QUALITY-LIVE\n';
+    const index = new Map([['C2', 'capsule-events'], ['MEM-RECALL-QUALITY-LIVE', 'memory']]);
+    expect(diffScenesOf(own, index, { scenePaths: ['src/ux-sim/worlds/', 'src/ux-sim/sim-world/'] })).toEqual(['MEM-RECALL-QUALITY-LIVE']);
+  });
 });
 
 describe('sim world — supervisors/JB-SIM-* (5 seeds · legacy + graph)', () => {
@@ -194,6 +204,36 @@ describe('sim world — supervisors/JB-SIM-* (5 seeds · legacy + graph)', () =>
       expect(await simScenes.find(s => s.id === id)!.run(ctxOf(id, engine, events))).toEqual({ ok: true });
       expect(events.filter(e => e.kind === 'judge-sim:scene').length).toBe(1);
       expect(events.filter(e => e.kind.startsWith('judge-sim:') && e.kind !== 'judge-sim:scene').length).toBe(5);
+    });
+  }
+});
+
+describe('sim world — supervisors/JB-SCENE-* fail-closed (5 seeds · legacy + graph)', () => {
+  const ids = ['JB-SCENE-FROM-PR-DIFF', 'JB-SCENE-NONE-ONE-MAIL', 'JB-SIM-TEST-IN-RECEIPT', 'JB-SCENE-RERUN-ON-BUILD', 'JB-SCENE-FAIL-CLOSED'];
+  const ctxOf = (id: string, engine: 'legacy' | 'graph', events: Array<{ kind: string; data: unknown }>): SimWorldScenarioContext => ({
+    world: 'supervisors', scenarioId: id, seed: 1, engine, universeRoot: tmp(`${id}-${engine}`),
+    recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } },
+    random: () => 0.5, device: () => { throw new Error('no device'); },
+  }) as unknown as SimWorldScenarioContext;
+  test('scenes registered', () => { expect(prDiffScenes.map(s => s.id)).toEqual(ids); });
+  test('assessSimEvidence distinguishes PR diff read failure from empty diff (0 false signs)', () => {
+    const H = 'ab'.repeat(20);
+    const index = new Map([['JB-CRIT-EMPTY', 'supervisors']]);
+    expect(assessSimEvidence(
+      { cellId: 'C', criterion: '합성 이벤트 주입 시 1회', e4Line: null, prs: [{ pr: 40700, head: H, scenes: [], diffScenes: [], diffReadFailed: true }] },
+      { summaries: [], index },
+    )).toEqual({
+      need: 'missing',
+      why: '완료조건이 시뮬/합성 사건 꼴(«합성 이벤트») — 같은 칸 E4 실행 영수 또는 장면 id 를 적은 sim world 영수 없음 · PR diff 읽기 실패 · 같은 head 영수 focused 에 PR 의 시뮬 시험 파일 없음',
+      request: 'eln release checklist evidence run C',
+    });
+  });
+  for (const id of ids) for (const engine of ['legacy', 'graph'] as const) {
+    test(`${id} · ${engine}`, async () => {
+      const events: Array<{ kind: string; data: unknown }> = [];
+      expect(await prDiffScenes.find(s => s.id === id)!.run(ctxOf(id, engine, events))).toEqual({ ok: true });
+      expect(events.filter(e => e.kind === 'scene-from-pr:scene').length).toBe(1);
+      expect(events.filter(e => e.kind.startsWith('scene-from-pr:') && e.kind !== 'scene-from-pr:scene').length).toBe(5);
     });
   }
 });

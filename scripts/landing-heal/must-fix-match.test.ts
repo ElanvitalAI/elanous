@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseGraphTemplateYaml } from '../../src/self-implement/graph-yaml.js';
-import { listLoops } from '../../src/loops/registry.js';
 import type { DecisionEvent } from '../../src/live/detail-switch.js';
 import { classifyReviewRounds, matchMustFix } from './must-fix-match.js';
 import { format } from '../../src/agent-substrate/pr-comment-meta.js';
@@ -171,26 +170,29 @@ test('#21699 final patch touch does not prove the requested recovery', () => {
   expect(matchMustFix(sample.mustFix, swallowedError)).toBe('unknown');
 });
 
-test('landing graph is registered but not scheduled; all commands are observation-only', () => {
+test('landing graph = the repair lane (one acting node · trigger registry) ⊕ the observation half (REPAIR-LANE 12-01)', () => {
   const yaml = readFileSync(join(root, 'graphs/landing/landing-heal.yaml'), 'utf8');
   const parsed = parseGraphTemplateYaml(yaml, 'landing-heal.yaml');
   expect(parsed.errors).toEqual([]);
   expect(parsed.template?.nodes.map((node) => [node.nodeId, node.kind])).toEqual([
-    ['collect', 'observe'], ['must-fix-match', 'judge'], ['verify-needed', 'observe'], ['clean-checkout', 'observe'], ['report', 'observe'], ['done', 'gate'], ['failed', 'gate'],
+    ['repair', 'agent'], ['collect', 'observe'], ['must-fix-match', 'judge'], ['verify-needed', 'observe'], ['clean-checkout', 'observe'], ['report', 'observe'], ['done', 'gate'], ['failed', 'gate'],
   ]);
-  expect(parsed.template?.nodes.slice(0, 5).map((node) => node.recipe)).toEqual([
-    'cmd:collect', 'cmd:must-fix-match', 'cmd:verify-needed', 'cmd:clean-checkout', 'cmd:report',
+  expect(parsed.template?.nodes.slice(0, 6).map((node) => node.recipe)).toEqual([
+    'cmd:repair', 'cmd:collect', 'cmd:must-fix-match', 'cmd:verify-needed', 'cmd:clean-checkout', 'cmd:report',
   ]);
-  expect(parsed.template?.edges.map((edge) => [edge.from, edge.map?.ok])).toEqual([
-    ['collect', 'must-fix-match'], ['must-fix-match', 'verify-needed'], ['verify-needed', 'clean-checkout'], ['clean-checkout', 'report'], ['report', 'done'],
+  // a repair-lane failure never stops the observation half
+  expect(parsed.template?.edges.map((edge) => [edge.from, edge.map?.ok, edge.map?.fail])).toEqual([
+    ['repair', 'collect', 'collect'], ['collect', 'must-fix-match', 'failed'], ['must-fix-match', 'verify-needed', 'failed'], ['verify-needed', 'clean-checkout', 'failed'], ['clean-checkout', 'report', 'failed'], ['report', 'done', 'failed'],
   ]);
-  const loop = listLoops({ root, schedules: [], stateRoot: join(root, '.elanous-test') }).find((item) => item.id === 'landing-heal');
-  expect(loop?.trigger).toEqual({ cron: '*/30 * * * *', events: ['card'] });
-  expect(loop?.enabled).toBe(false);
+  expect(yaml).toContain('managed_by: trigger-registry');
+  expect(yaml).toContain("ref: 'loop:train-manager@1'");
   const recipes = readFileSync(join(root, 'graphs/landing/recipes.yaml'), 'utf8');
-  expect(recipes).not.toMatch(/gh pr (?:merge|comment)|git push/);
-  expect(recipes.match(/command:/g)).toHaveLength(5);
-  expect(recipes.match(/bun scripts\/landing-heal\/run-mission\.ts/g)).toHaveLength(5);
+  // the only acting command is the repair lane's door (plain push inside kit/smart-merge) · the rest observe
+  expect(recipes).not.toMatch(/gh pr (?:merge|comment)|git push|--force/);
+  expect(recipes.match(/command:/g)).toHaveLength(6);
+  // trigger-registry runs are cwd-independent: every command is rooted at $ELANOUS_GRAPH_DIR
+  expect(recipes).toContain(`command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land repair run --json'`);
+  expect(recipes.match(/bun "\$ELANOUS_GRAPH_DIR\/\.\.\/\.\.\/scripts\/landing-heal\/run-mission\.ts"/g)).toHaveLength(5);
   const runner = readFileSync(join(root, 'scripts/landing-heal/run-mission.ts'), 'utf8');
   expect(runner).not.toMatch(/(?:spawnSync|run)\(['"](?:git|bun)['"],/);
   expect(runner).not.toMatch(/\b(?:writeFileSync|appendFileSync|unlinkSync|mkdirSync)\b/);

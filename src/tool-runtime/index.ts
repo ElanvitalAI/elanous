@@ -8,6 +8,7 @@ import { terminalInjectRuntime } from './terminal-inject-runtime.js';
 import { bashRuntime } from './bash-runtime.js';
 import { apiCallRuntime } from './api-call-runtime.js';
 import { runShellRuntime } from './run-shell-runtime.js';
+import { elsControlRuntime } from './els-control-runtime.js';
 import { runTestsRuntime } from './run-tests-runtime.js';
 import { dashboardStateRuntime } from './dashboard-state-runtime.js';
 import { ALL_CONTEXT_RUNTIMES } from './context-runtime.js';
@@ -96,6 +97,7 @@ export function registerAllDefaultToolRuntimes(opts: RegisterAllDefaultToolRunti
   registerToolRuntime(bashRuntime);
   registerToolRuntime(apiCallRuntime);
   registerToolRuntime(runShellRuntime);
+  registerToolRuntime(elsControlRuntime);
   // OH8 follow-up (PR-1) — multi-filter run_tests: reports unmatchedFilters so a
   // typo filter (0 files, exit 0) can no longer false-pass as a clean test run.
   registerToolRuntime(runTestsRuntime);

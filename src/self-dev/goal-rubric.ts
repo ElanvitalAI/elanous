@@ -18,6 +18,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { security4Hits } from '../judge-butler/done-when.js';
+import { principlesLiveMarkers } from '../kit/principles-lint/index.js';
 
 export type RubricVerdict = 'launch' | 'split' | 'probe-first' | 'hand';
 export type RubricTier = 'luna' | 'terra' | 'sol';
@@ -90,7 +91,7 @@ export function parseGoalRubric(text: string): GoalRubric {
     behaviors: { maxCore: posInt(a('behaviors').max_core, 'axes.behaviors.max_core'), nonBehaviorMarkers: strList(a('behaviors').non_behavior_markers, 'axes.behaviors.non_behavior_markers') },
     blastRadius: { maxModules: posInt(a('blast_radius').max_modules, 'axes.blast_radius.max_modules'), hotFileCommits7d: posInt(a('blast_radius').hot_file_commits_7d, 'axes.blast_radius.hot_file_commits_7d') },
     uncertainty: { markers: strList(a('uncertainty').markers, 'axes.uncertainty.markers') },
-    verificationCost: { markers: strList(a('verification_cost').markers, 'axes.verification_cost.markers') },
+    verificationCost: { markers: a('verification_cost').markers === undefined ? [...principlesLiveMarkers()] : strList(a('verification_cost').markers, 'axes.verification_cost.markers') },
     size: { maxTargetPaths: posInt(a('size').max_target_paths, 'axes.size.max_target_paths'), maxNewFiles: posInt(a('size').max_new_files, 'axes.size.max_new_files') },
     dependencies: { markers: strList(a('dependencies').markers, 'axes.dependencies.markers') },
     securityOverSpec: { markers: strList(a('security_over_spec').markers, 'axes.security_over_spec.markers'), keepMarkers: strList(a('security_over_spec').keep_markers, 'axes.security_over_spec.keep_markers'), scopeWideningMarkers: strList(a('security_over_spec').scope_widening_markers, 'axes.security_over_spec.scope_widening_markers') },

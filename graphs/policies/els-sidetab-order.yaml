@@ -1,0 +1,6 @@
+# SIDETAB-STABLE-ORDER — Active only hysteresis after a pane transitions working -> idle.
+# Read by src/els/active-idle-grace.ts. Change the window here, not in TypeScript.
+version: 1
+
+# How long (ms) an idle pane remains visible in the Active-only filter after an observed working -> idle transition.
+active_idle_grace_ms: 60000

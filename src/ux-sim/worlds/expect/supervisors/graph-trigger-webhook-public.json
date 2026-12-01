@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-GRAPH-TRIGGER-WEBHOOK-PUBLIC": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Public webhook trigger ingress enforces sliding-window rate limiting, redelivery idempotency, and rotating HMAC secrets with bounded grace windows"
+    }
+  }
+}

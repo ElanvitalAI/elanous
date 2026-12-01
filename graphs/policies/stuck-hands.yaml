@@ -1,0 +1,51 @@
+# STUCK-HAND-DETECTION (대표 12-01) — the only numbers & declarative rules of kit/stuck-hands (src/kit/stuck-hands/live.ts & src/els/pane-status.ts read them).
+block_lookback_h: 24          # an open work block older than this is history (a parked cell on an old board), not a hand waiting now
+read_concurrency: 8           # hand screens read at once (local socket reads are cheap · remote = one HTTP read each)
+question_auto_continue_min: 2 # a hand whose turn ended on a plain question this long → «추천 1안으로 진행 · 끝나면 eln work next» (run-doctor)
+reprompt_auto_continue_min: 2 # a hand whose turn ended asking to be re-prompted this long → safe continue line (run-doctor)
+# STUCK-HAND-REPROMPT (0.4.2 P1 · msg:253930 · #41126): declarative phrases that mean a hand stopped its turn asking a caller to re-prompt it.
+reprompt_phrases:
+  - "re-prompt me"
+  - "reprompt me"
+  - "next check 다시 불러"
+  - "다시 불러 주"
+  - "다시 불러주"
+  - "다시 불러줘"
+  - "다시 불러 달라"
+  - "다시 불러달라"
+  - "다시 호출해"
+  - "다시 말 걸어"
+  - "다시 깨워"
+  - "ping me when"
+  - "ping me to continue"
+  - "ping me back"
+  - "call me back"
+  - "poke me when"
+  - "poke me to continue"
+  - "prompt me again"
+  - "message me again"
+  - "let me know when to continue"
+  - "let me know when you want me to continue"
+  - "let me know when ready"
+  - "say continue when"
+  - "tell me when to continue"
+  - "확인 후 다시"
+  - "필요할 때 다시"
+# Lines that show a real timer/schedule/background wakeup is already armed — never classify as stuck reprompt.
+reprompt_scheduled_exclusions:
+  - "schedule("
+  - "scheduled wakeup"
+  - "scheduled timer"
+  - "timer armed"
+  - "timer set"
+  - "cron armed"
+  - "auto-wakeup"
+  - "자동 재개 예약"
+  - "타이머 예약"
+  - "타이머 설정"
+  - "알림 예약"
+  - "스케줄 등록"
+  - "예약됨"
+  - "will wake automatically"
+  - "automatically resume"
+  - "wake up automatically"

@@ -11,7 +11,10 @@ const withDir = (fn: (dir: string) => void): void => {
   try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
 };
 const card = (dir: string, name: string, until: string): void => {
-  saveSeatMemory({ name, description: `지시 · 대상 MK · 만료 ${until}`, type: 'feedback', body: `${name} body` }, dir, 'OP');
+  saveSeatMemory({ name, description: `지시 · 대상 MK · 만료 ${until}`, type: 'feedback', body: `${name} body` }, dir, 'OP', {
+    origin: 'test.index-hygiene',
+    meta: { kind: '교정', scope: 'seat', sourceEventId: `decision:${name}`, reason: 'test directive' },
+  });
 };
 const filler = (n: number): string => Array.from({ length: n }, (_, i) => `- [old-${i}](old-${i}.md) — ${'o'.repeat(40)}`).join('\n');
 

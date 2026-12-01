@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
-import { runWorkflowToCompletion } from '../executor.js';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../../graph-unify/wf-graph-native.js';
 import { setElanousConfigDir, resetElanousConfigDir } from '../../elanous-config-dir.js';
 import { setWorkflowPin } from '../pin-data.js';
 import { registerNodeKind } from '../../graph-kinds/registry.js';

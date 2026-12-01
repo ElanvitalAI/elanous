@@ -12,3 +12,5 @@ scenarios:
   - { id: J8, module: src/ux-sim/sim-world/judging/scenarios.ts }
   - { id: J9, module: src/ux-sim/sim-world/judging/scenarios.ts }
   - { id: J10, module: src/ux-sim/sim-world/judging/scenarios.ts }
+  - { id: J-GOAL-SPEC-CORRECTION, module: src/ux-sim/sim-world/judging/goal-spec-correction.ts }
+  - { id: J-JUD-GREEN-CREDENTIAL, module: src/ux-sim/sim-world/judging/jud-green-credential.ts }

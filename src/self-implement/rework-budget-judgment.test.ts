@@ -1,6 +1,6 @@
 import { formatGateFailedId } from './premise-review.js';
 import { describe, expect, it } from 'bun:test';
-import { runWorkflowToCompletion } from '../workflow-runtime/executor.js';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../graph-unify/wf-graph-native.js';
 import type { JudgmentContext, RunWorkflowOpts, WorkflowDeps } from '../workflow-runtime/types.js';
 import { applyReworkBudgetDecision } from './rework-policy.js';
 import {

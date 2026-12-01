@@ -33,6 +33,7 @@ import { requirePosixShell } from '../platform/default-shell.js';
 import { shellChildEnv } from './child-env.js';
 import { debug } from '../debug/log.js';
 import { terminateTree, TERMINATE_TREE_GRACE_MS, TERMINATE_TREE_KILL_WAIT_MS } from '../shell-primitive/terminate-tree.js';
+import { registerOwnedChildPid } from '../tui/defunct-reaper.js';
 import {
   type ChildProcessWithoutNullStreams,
   type SpawnOptions,
@@ -126,6 +127,7 @@ function startRun(req: ShellRequest, ctx: RunCtx, opts: FileEngineOpts): ShellHa
 
   const unsubs: Unsubscribe[] = [];
   const child = spawnChild(req, spawnFn);
+  unsubs.push(registerOwnedChildPid(child.pid));
   let exitCode: number | undefined;
   let failureReason: string | undefined;
 

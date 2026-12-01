@@ -1,10 +1,155 @@
 import { appendFileSync, mkdirSync, readSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
-import { defaultSshRunner, localShellRunner, parseLease, sshLeaseStore, type LeaseStore, type SshRunner } from './lease.js';
-import { promoteHq, type PromoteResult } from './promote.js';
+import { defaultSshRunner, localShellRunner, parseLease, sshLeaseStore, type LeaseRecord, type LeaseStore, type SshRunner } from './lease.js';
+import { checkPromotionMirror, hostNamesFor, promoteHq, type PromoteResult } from './promote.js';
+import { cronFenceVerdict } from './fence-audit.js';
+
+/** HQ-LEASE-DRIVES-SERVICES (0.4.3 P0): launchd services driven strictly by HQ lease ownership (start order; bootout runs in reverse). */
+export const hqLeaseDrivenServices = [
+  'com.elanous.postoffice',
+  'com.elanous.nexus',
+  'com.elanous.train-manager',
+  'com.elanous.telegram',
+] as const;
+
+export type HqManagedServiceLabel = (typeof hqLeaseDrivenServices)[number];
+export type HqServiceAction = 'bootstrap' | 'bootout' | 'noop';
+
+export interface HqServiceReconcileItem {
+  readonly label: string;
+  readonly desired: 'running' | 'stopped';
+  readonly action: HqServiceAction;
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
+export interface HqServiceReconcileResult {
+  readonly ok: boolean;
+  readonly host: string;
+  readonly holdsLease: boolean;
+  readonly generation: number | null;
+  readonly items: readonly HqServiceReconcileItem[];
+  readonly measurement: string;
+}
+
+export interface HqServiceController {
+  isLoaded(host: string, label: string): boolean;
+  bootstrap(host: string, label: string, plistPath: string): { ok: boolean; detail: string };
+  bootout(host: string, label: string): { ok: boolean; detail: string };
+  plistExists?(host: string, label: string): boolean;
+}
+
+export function defaultServicePlistPath(label: string): string {
+  return `$HOME/Library/LaunchAgents/${label}.plist`;
+}
+
+const VALID_LAUNCHD_LABEL = /^[A-Za-z0-9._-]+$/;
+
+/** Production launchctl controller over an injected SSH/local runner (bootout keeps plist intact per HQ-STANDBY-SWITCH §3 A3-1). */
+export function sshServiceController(run: SshRunner = defaultSshRunner): HqServiceController {
+  const assertLabel = (label: string) => {
+    if (!VALID_LAUNCHD_LABEL.test(label)) throw new Error(`invalid launchd label: ${label}`);
+  };
+  return {
+    isLoaded(host, label) {
+      assertLabel(label);
+      const r = run(host, `launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1`);
+      return r.status === 0;
+    },
+    plistExists(host, label) {
+      assertLabel(label);
+      const r = run(host, `test -f "$HOME/Library/LaunchAgents/${label}.plist"`);
+      return r.status === 0;
+    },
+    bootstrap(host, label, plistPath) {
+      assertLabel(label);
+      const resolvedPlist = plistPath === defaultServicePlistPath(label)
+        ? `"$HOME/Library/LaunchAgents/${label}.plist"`
+        : shellQuote(plistPath);
+      const r = run(host, `plist=${resolvedPlist}; test -f "$plist" || { echo "plist missing: ${label}" >&2; exit 2; }; launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1 || launchctl bootstrap "gui/$(id -u)" "$plist"`);
+      return { ok: r.status === 0, detail: (r.stderr || r.stdout).trim() || (r.status === 0 ? 'bootstrapped' : `exit=${r.status}`) };
+    },
+    bootout(host, label) {
+      assertLabel(label);
+      const r = run(host, `if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then launchctl bootout "gui/$(id -u)/${label}"; else echo "already-stopped"; fi`);
+      return { ok: r.status === 0, detail: (r.stderr || r.stdout).trim() || (r.status === 0 ? 'booted-out' : `exit=${r.status}`) };
+    },
+  };
+}
+
+export interface ReconcileHqLeaseServicesInput {
+  readonly host: string;
+  readonly hostNames?: readonly string[];
+  readonly lease: LeaseRecord | null;
+  readonly now: number;
+  readonly controller: HqServiceController;
+  readonly services?: readonly string[];
+}
+
+/**
+ * Drive HQ launchd services from the arbiter lease:
+ *  - Lease held & unexpired → bootstrap in dependency order (postoffice → nexus → train-manager → telegram).
+ *    Fail-closed: if an earlier dependency fails to start, later services (including telegram) are NOT started.
+ *  - Lease absent / expired / released / held elsewhere → bootout in reverse order (telegram first to prevent double polling).
+ */
+export function reconcileHqLeaseServices(input: ReconcileHqLeaseServicesInput): HqServiceReconcileResult {
+  const names = input.hostNames ?? hostNamesFor(input.host);
+  const services = input.services ?? hqLeaseDrivenServices;
+  const lease = input.lease;
+  const holdsLease = Boolean(
+    lease
+    && lease.renewedAt !== 0
+    && lease.renewedAt + lease.ttlSeconds >= input.now
+    && names.includes(lease.holder),
+  );
+  const generation = holdsLease && lease ? lease.generation : null;
+  const ordered = holdsLease ? [...services] : [...services].reverse();
+  const desired: 'running' | 'stopped' = holdsLease ? 'running' : 'stopped';
+  const items: HqServiceReconcileItem[] = [];
+  let abortedStart = false;
+
+  for (const label of ordered) {
+    if (holdsLease && abortedStart) {
+      items.push({ label, desired, action: 'noop', ok: false, detail: 'skipped: prerequisite service bootstrap failed' });
+      continue;
+    }
+    let loaded = false;
+    try {
+      loaded = input.controller.isLoaded(input.host, label);
+    } catch (error) {
+      items.push({ label, desired, action: 'noop', ok: false, detail: error instanceof Error ? error.message : String(error) });
+      if (holdsLease) abortedStart = true;
+      continue;
+    }
+    if (holdsLease) {
+      if (loaded) {
+        items.push({ label, desired, action: 'noop', ok: true, detail: 'already-running' });
+      } else {
+        const res = input.controller.bootstrap(input.host, label, defaultServicePlistPath(label));
+        items.push({ label, desired, action: 'bootstrap', ok: res.ok, detail: res.detail });
+        if (!res.ok) abortedStart = true;
+      }
+    } else if (!loaded) {
+      items.push({ label, desired, action: 'noop', ok: true, detail: 'already-stopped' });
+    } else {
+      const res = input.controller.bootout(input.host, label);
+      items.push({ label, desired, action: 'bootout', ok: res.ok, detail: res.detail });
+    }
+  }
+
+  const ok = items.every((item) => item.ok);
+  const started = items.filter((item) => item.action === 'bootstrap' && item.ok).length;
+  const stopped = items.filter((item) => item.action === 'bootout' && item.ok).length;
+  const failed = items.filter((item) => !item.ok).map((item) => `${item.label}(${item.detail})`);
+  const measurement = ok
+    ? `host=${input.host} holdsLease=${holdsLease} gen=${generation ?? 'none'} started=${started} stopped=${stopped} total=${items.length}`
+    : `host=${input.host} holdsLease=${holdsLease} failed=${failed.join(',')}`;
+  return { ok, host: input.host, holdsLease, generation, items, measurement };
+}
 
 type Direction = 'promote' | 'handback';
 export interface TransferStep { step: string; status: 'done' | 'failed' | 'ready'; measurement: string }
@@ -16,10 +161,95 @@ export interface TransferDeps {
   promote: (host: string) => PromoteResult;
   journalDir: string;
   reallocatePools: (fromHost: string, toHost: string) => number | null;
+  /** Home HQ ssh alias (default mshq since the 11-11 move · the mbp-era default is gone). */
+  home?: string;
+  /** Standby ssh alias (default node-b). */
+  standby?: string;
+  /** Promote only: read-only mirror freshness on the target before the home HQ releases (default: promote runbook stage ②). */
+  mirrorCheck?: (host: string) => { ok: boolean; measurement: string };
+  /** Handback only: write-freeze, tier-1 snapshot on the standby and restore on the home HQ (default: through `run`). */
+  returnSync?: (fromHost: string, toHost: string) => { ok: boolean; measurement: string };
+  /** HQ-LEASE-DRIVES-SERVICES: optional launchd service controller; bootouts source before lease release and bootstraps target after acquire. */
+  services?: HqServiceController;
 }
 
-const aliases: Record<string, string[]> = { 'mbp': ['mbp', 'MacBookProM5'], 'node-b': ['node-b', 'MacStudioB1'] };
-const valid = (alias: string, holder: string) => aliases[alias]?.includes(holder) ?? false;
+/** The standby a planned transfer moves to (hq.standby · default node-b). */
+export const transferStandby = (): string => getUserConfig().hq?.standby ?? 'node-b';
+
+const valid = (alias: string, holder: string) => hostNamesFor(alias).includes(holder);
+
+// 1등급 = hq-survival-backup.sh T1_SQLITE / T1_PATHS (seat-state/OP/tools · CEO 12-01 «로스터 최우선»).
+export const TIER1_DATABASES = ['release/features.sqlite', 'msg/messages.db', 'msg/wake-claims.db', 'msg/work-claims.db', 'claims/claims.sqlite'];
+export const TIER1_PATHS = ['federation.yaml', 'federation', 'stage-ledger', 'decisions', 'decision-bus', 'hold-ledger', 'crown-directives', 'hitl-log.jsonl', 'commitments', 'msg/inbox', 'msg/diverted'];
+
+/** On the standby: stop the nexus the promotion started (exact pid · never pkill), then `.backup` tier 1 into a return folder. */
+export const returnSnapshotScript = `set -u
+state="$HOME/.elanous-hqstate"; ts="$HQ_RETURN_TS"; out="$HOME/.elanous-hqstate-return/$ts"
+test -d "$state" || { echo "no promoted HQ state: $state" >&2; exit 1; }
+pidf="$state/nexus-promote.pid"
+if [ -f "$pidf" ]; then
+  pid=$(tr -cd '0-9' < "$pidf")
+  if [ -n "$pid" ] && ps -o command= -p "$pid" 2>/dev/null | grep -q 'nexus run'; then
+    kill "$pid"; n=0
+    while ps -p "$pid" >/dev/null 2>&1 && [ "$n" -lt 20 ]; do n=$((n+1)); sleep 0.5; done
+    if ps -p "$pid" >/dev/null 2>&1; then echo "nexus $pid still running after 10s: writes not frozen" >&2; exit 1; fi
+  fi
+  rm -f "$pidf"
+fi
+mkdir -p "$out" || exit 1
+dbs=0; paths=0
+for f in ${TIER1_DATABASES.join(' ')}; do
+  [ -f "$state/$f" ] || continue
+  mkdir -p "$out/$(dirname "$f")" && sqlite3 "$state/$f" ".backup '$out/$f'" && sqlite3 "$out/$f" 'pragma journal_mode=delete' >/dev/null || { echo "backup failed: $f" >&2; exit 1; }
+  dbs=$((dbs+1))
+done
+for p in ${TIER1_PATHS.join(' ')}; do
+  [ -e "$state/$p" ] || continue
+  mkdir -p "$out/$(dirname "$p")" && cp -R "$state/$p" "$out/$p" || { echo "copy failed: $p" >&2; exit 1; }
+  paths=$((paths+1))
+done
+echo "return-snapshot=$ts dbs=$dbs paths=$paths"`;
+
+/** On the home HQ: pull the return folder, check integrity, keep .pre-return-<ts> copies, then restore (SQLite backup API · no file copy over a live WAL). */
+export const returnInstallScript = `set -u
+ts="$HQ_RETURN_TS"; src="$HQ_RETURN_SOURCE"; stage="$HOME/.elanous-hq-return/$ts"; state="\${ELANOUS_STATE_DIR:-$HOME/.elanous}"
+mkdir -p "$stage" && rsync -a "$src" "$stage/" || { echo "pull failed: $src" >&2; exit 1; }
+for f in ${TIER1_DATABASES.join(' ')}; do
+  [ -f "$stage/$f" ] || continue
+  [ "$(sqlite3 -readonly "$stage/$f" 'pragma quick_check' 2>&1 | head -1)" = ok ] || { echo "quick_check failed: $f: $(sqlite3 -readonly "$stage/$f" 'pragma quick_check' 2>&1 | head -1)" >&2; exit 1; }
+done
+dbs=0; paths=0
+for f in ${TIER1_DATABASES.join(' ')}; do
+  [ -f "$stage/$f" ] || continue
+  mkdir -p "$state/$(dirname "$f")" || exit 1
+  if [ -f "$state/$f" ]; then sqlite3 "$state/$f" ".backup '$state/$f.pre-return-$ts'" || { echo "pre-return copy failed: $f" >&2; exit 1; }; fi
+  sqlite3 "$state/$f" ".restore '$stage/$f'" || { echo "restore failed: $f" >&2; exit 1; }
+  dbs=$((dbs+1))
+done
+for p in ${TIER1_PATHS.join(' ')}; do
+  [ -e "$stage/$p" ] || continue
+  if [ -e "$state/$p" ]; then cp -R "$state/$p" "$state/$p.pre-return-$ts" || exit 1; fi
+  mkdir -p "$state/$(dirname "$p")" && rsync -a "$stage/$p" "$state/$(dirname "$p")/" || { echo "path restore failed: $p" >&2; exit 1; }
+  paths=$((paths+1))
+done
+echo "return-sync=$ts dbs=$dbs paths=$paths"`;
+
+const returnStamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+
+/** CEO 12-01 «복귀 = node-b→본부 1등급 역동기 후 lease 반납»: standby snapshot → home restore, both through the SSH runner. */
+export function returnSyncThroughRunner(fromHost: string, toHost: string, run: SshRunner,
+  source: (fromHost: string, ts: string) => string = (from, ts) => `${from}:.elanous-hqstate-return/${ts}/`, ts = returnStamp()): { ok: boolean; measurement: string } {
+  if (!/^\d{8}-\d{6}$/.test(ts)) return { ok: false, measurement: `invalid return stamp: ${ts}` };
+  const from = source(fromHost, ts);
+  if (!/^[A-Za-z0-9./:_-]+$/.test(from)) return { ok: false, measurement: 'invalid return source' };
+  const snap = run(fromHost, `HQ_RETURN_TS=${ts} bash -c ${shellQuote(returnSnapshotScript)}`);
+  if (snap.status !== 0 || !/^return-snapshot=\S+ dbs=\d+ paths=\d+$/m.test(snap.stdout)) return { ok: false, measurement: `snapshot on ${fromHost}: ${(snap.stderr || snap.stdout).trim() || `exit=${snap.status}`}` };
+  const install = run(toHost, `HQ_RETURN_TS=${ts} HQ_RETURN_SOURCE=${from} bash -c ${shellQuote(returnInstallScript)}`);
+  if (install.status !== 0 || !/^return-sync=\S+ dbs=\d+ paths=\d+$/m.test(install.stdout)) return { ok: false, measurement: `restore on ${toHost}: ${(install.stderr || install.stdout).trim() || `exit=${install.status}`}` };
+  return { ok: true, measurement: `${snap.stdout.trim().split('\n').at(-1)} → ${install.stdout.trim().split('\n').at(-1)}` };
+}
+
+const shellQuote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 const leaseCommand = (action: 'release' | 'acquire', expected?: { holder: string; generation: number }) =>
   `elanous hq lease ${action}${expected ? ` --expected-holder '${expected.holder}' --expected-generation ${expected.generation}` : ''} --json`;
 const identityCommand = `python3 - <<'PY'
@@ -49,7 +279,7 @@ export function defaultTransferDeps(): TransferDeps {
     store: sshLeaseStore(arbiter, arbiter === 'local' ? localShellRunner : defaultSshRunner),
     run: defaultSshRunner,
     confirm: (question) => {
-      if (!process.stdin.isTTY) return false;
+      // A piped literal TRANSFER (echo TRANSFER | eln hq promote --partial --planned --apply) is the same typed consent; EOF is a refusal.
       process.stderr.write(`${question}\nType TRANSFER to continue: `);
       const buffer = Buffer.alloc(128);
       const count = requireRead(buffer);
@@ -58,6 +288,12 @@ export function defaultTransferDeps(): TransferDeps {
     promote: (host) => promoteHq(host, true),
     journalDir: join(getElanousConfigDir(), 'hq', 'transfers'),
     reallocatePools: (fromHost, toHost) => reallocatePoolsThroughRunner(fromHost, toHost, defaultSshRunner),
+    // Tier 1 is ~100 MB (features · mail): the 30 s lease runner is too short for a snapshot and pull.
+    returnSync: (fromHost, toHost) => returnSyncThroughRunner(fromHost, toHost, (host, script) => {
+      const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `bash -c ${shellQuote(script)}`], { encoding: 'utf8', timeout: 600_000 });
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? String(r.error ?? '') };
+    }),
+    services: sshServiceController(defaultSshRunner),
   };
 }
 
@@ -78,8 +314,10 @@ function requireReadByte(buffer: Buffer, offset: number): number {
 }
 
 export function transferHq(direction: Direction, apply = false, deps: TransferDeps = defaultTransferDeps()): TransferResult {
-  const from = direction === 'promote' ? 'mbp' : 'node-b';
-  const to = direction === 'promote' ? 'node-b' : 'mbp';
+  const home = deps.home ?? 'mshq';
+  const standby = deps.standby ?? transferStandby();
+  const from = direction === 'promote' ? home : standby;
+  const to = direction === 'promote' ? standby : home;
   const runId = randomUUID();
   const journal = apply ? join(deps.journalDir, `${runId}.jsonl`) : null;
   const steps: TransferStep[] = [];
@@ -124,12 +362,11 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       if (index < 0) throw new Error(`${host}: missing cron audit`);
       const cron = inventory.slice(0, index);
       const audit = JSON.parse(inventory.slice(index + marker.length)) as unknown;
-      const live = cron.split('\n').filter(line => line.trim() && !line.trimStart().startsWith('#'));
-      if (!Array.isArray(audit) || audit.length > 0 || !live.some(line => /hq heartbeat\b/.test(line)) || !live.some(line => /hq fence --role cron\b/.test(line))) {
-        record(`③ cron fence ${host}`, 'failed', `unfenced=${Array.isArray(audit) ? audit.length : 'invalid'} heartbeat=${live.some(line => /hq heartbeat\b/.test(line))} fenced=${live.some(line => /hq fence --role cron\b/.test(line))}`);
-        return result(false);
-      }
-      record(`③ cron fence ${host}`, 'done', `unfenced=0 heartbeat=true fenced=true`);
+      // HOST-SCHEDULE-INTERNAL: the registry tick line (self-fenced HQ share) counts as fenced — see cronFenceVerdict.
+      if (!Array.isArray(audit)) { record(`③ cron fence ${host}`, 'failed', 'unfenced=invalid'); return result(false); }
+      const verdict = cronFenceVerdict(cron, audit);
+      if (!verdict.ok) { record(`③ cron fence ${host}`, 'failed', verdict.measurement); return result(false); }
+      record(`③ cron fence ${host}`, 'done', verdict.measurement);
     }
     const oldFence = remote(from, fenceCommand);
     const newFence = remote(to, fenceCommand);
@@ -138,6 +375,13 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       return result(false);
     }
     record('④ pre-transfer fence', 'done', `source=allowed generation=${before.current.generation} target=skipped`);
+    if (direction === 'promote') {
+      // CEO 12-01: a mirror older than 30 minutes is refused before anything moves (final sync first).
+      let mirror: { ok: boolean; measurement: string };
+      try { mirror = (deps.mirrorCheck ?? ((host) => checkPromotionMirror(host)))(to); }
+      catch (error) { mirror = { ok: false, measurement: error instanceof Error ? error.message : String(error) }; }
+      if (!record('④ mirror freshness', mirror.ok ? 'done' : 'failed', mirror.measurement)) return result(false);
+    }
     if (!apply) {
       record('⑤ human confirmation', 'ready', 'dry-run: no writes; --apply requires interactive TRANSFER confirmation');
       return result(true);
@@ -152,6 +396,17 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       record('⑥ release old lease', 'failed', 'lease changed before release');
       return result(false);
     }
+    if (deps.services) {
+      // HQ-LEASE-DRIVES-SERVICES (A3-1 · R-2): bootout source launchd services (telegram first) before releasing lease → 0 double-write, 0 double-poll.
+      const stopped = reconcileHqLeaseServices({
+        host: from,
+        hostNames: [source, ...hostNamesFor(from)],
+        lease: null,
+        now: deps.store.read().now,
+        controller: deps.services,
+      });
+      if (!record('⑤b bootout source services', stopped.ok ? 'done' : 'failed', stopped.measurement)) return result(false);
+    }
     let released: { ok?: boolean; record?: { holder?: string; generation?: number } };
     try { released = JSON.parse(remote(from, leaseCommand('release', { holder: source, generation: before.current.generation }))); }
     catch (error) {
@@ -163,6 +418,17 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       return result(false);
     }
     record('⑥ release old lease', 'done', `holder=${source} generation=${released.record.generation} released=true`);
+    if (direction === 'handback') {
+      // No holder now: the standby's fenced writers already skip, so the snapshot sees its last write (이중 쓰기 0 · 손실 0).
+      let synced: { ok: boolean; measurement: string };
+      try { synced = (deps.returnSync ?? ((a, b) => returnSyncThroughRunner(a, b, deps.run)))(from, to); }
+      catch (error) { synced = { ok: false, measurement: error instanceof Error ? error.message : String(error) }; }
+      if (!synced.ok) {
+        record('⑥ return sync', 'failed', `${synced.measurement}; no holder — re-acquire on ${from} (\`elanous hq lease acquire\`) to resume there, or retry handback`);
+        return result(false);
+      }
+      record('⑥ return sync', 'done', synced.measurement);
+    }
     const acquired = JSON.parse(remote(to, leaseCommand('acquire'))) as { ok?: boolean; record?: { holder?: string; generation?: number } };
     const current = lease().current;
     if (acquired.ok !== true || acquired.record?.holder !== target || acquired.record.generation !== before.current.generation + 1 || current?.holder !== target || current.generation !== acquired.record.generation) {
@@ -180,6 +446,22 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
         return result(false);
       }
       record('⑧ resource pool reallocation', 'done', `pools=${reassigned} ${from}→${to}`);
+    }
+    if (deps.services) {
+      // HQ-LEASE-DRIVES-SERVICES (A3-5 · R-5): confirm zero running services on old holder before bootstrapping target services.
+      const sourceStillRunning = hqLeaseDrivenServices.filter((label) => deps.services!.isLoaded(from, label));
+      if (sourceStillRunning.length > 0) {
+        record('⑧b bootstrap target services', 'failed', `source ${from} still running: ${sourceStillRunning.join(',')}`);
+        return result(false);
+      }
+      const started = reconcileHqLeaseServices({
+        host: to,
+        hostNames: [target, ...hostNamesFor(to)],
+        lease: current,
+        now: deps.store.read().now,
+        controller: deps.services,
+      });
+      if (!record('⑧b bootstrap target services', started.ok ? 'done' : 'failed', started.measurement)) return result(false);
     }
     const sourceAfter = remote(from, fenceCommand);
     const targetAfter = remote(to, fenceCommand);

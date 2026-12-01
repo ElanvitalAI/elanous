@@ -26,3 +26,61 @@ incident:
 # or touched it with content that is not any recent main version of the file (a stale copy restores an old blob).
 deletion_lines:
   history_depth: 30       # main versions of the file a stale copy is compared against
+
+# Registry files (LAND-SMART-MERGE-NOT-REFUSE ② · 대표 12-01 05:4x «핫파일 · 거절까지 하면서 해야 할까요»): a JSON object/array ·
+# YAML list · index that PRs only ADD entries to. Merged by key (registry-merge.ts): different keys = union, every untouched
+# line kept · the same key with different values = a semantic conflict → the author's rework case (the only refusal left).
+# Every JSON file already merges this way; YAML only when listed here. auto_candidates = the JSON / YAML files among the
+# `top` files by commits on origin/main in the last `window_days` days (recomputed once per process).
+registry_files:
+  paths:
+    - src/ux-sim/worlds/expect/supervisors.json
+    - src/ux-sim/worlds/sim-world-supervisors.yaml
+  # Keyed lists (SIMWORLD-SCENARIOS-MERGE · 0.4.3 P0 · 대표 12-01 «랜딩 20개 목표를 위한 병목들이 다 제거»): a list whose items
+  # all carry one of these fields merges PER ID — one side renaming / editing an item and the other adding items is a union,
+  # not a whole-list clash (12-01: #41243 renamed SUP-HAND-STEWARD → SUP-DSP on main → 7 PRs refused on `.scenarios`).
+  # The same id with two different bodies stays a clash (the author's rework case). Missing → lists merge as sets.
+  list_keys: [id]
+  auto_candidates:
+    window_days: 7
+    top: 20
+
+# REPAIR-LANE (landing-heal · 대표 12-01 08:5x «수리 레인 · 새너타이징» · 09:0x «그림자 없이 시뮬로 검증하고 바로 실가동») — read by
+# repair-lane.ts (loadRepairPolicy). Missing / malformed section → the lane repairs nothing (fail-closed · no options or flags).
+repair_lane:
+  refusals_min: 2        # churn refusals (or semantic-conflict refresh rows) on the CURRENT head inside window_h → a target
+  # REPAIR-ONE-CONFLICT (대표 12-01 14:4x «게이트 거부 빠르게 같이 트리아지 해서 없애주세요 · 구조 문제도 같이 개선»): 14:37 the land graph
+  # held 48 merge-conflict refusals · 43 never entered this lane (one refusal per head · < stale_behind) · a hand smart-merge of 64
+  # refused PRs merged 20 mechanically. A merge-conflict needs a main merge, not a second refusal → one is enough.
+  # main-moved-overlap stays at refusals_min (an intended serial wait · SLOT-CONFLICT-EXCLUDE-SERIAL).
+  refusals_min_by_class:
+    merge-conflict: 1
+    stale-base-revert: 1
+  window_h: 2
+  stale_behind: 300      # commits behind origin/main (local git) → a target even without refusals
+  # REPAIR-THROUGHPUT (대표 12-01 10:2x «틱당 상한은 당연히 올려야 · 틱을 올리고 처리 속도를 올릴 방안을 같이»): 10:02 the first tick
+  # measured 147 waiting at 3 per */30 tick = 6/h (a day+). Now: */10 tick · 12 per tick · 6 at once · focused tests remote.
+  per_tick_max: 12       # repairs per tick (vanished / semantic heads never take one — the pre-sort settles them without a repair)
+  parallel: 6            # repairs at once = 3 test-run hosts × gate-remote host_cap 2 (each its own worktree ⊕ child · the HQ host only merges and pushes)
+  focused_route: test-run   # kit/resource-facts route purpose of the focused-test hosts (HQ never · under guardian scale_headroom)
+  land_wait_alarm_per_cap: 3   # «repaired → waiting for a land slot» over land slot cap × 3 → one case to GUARDIAN (land_slot_wait_p50)
+  max_failures: 3        # failed repairs (focused RED · guard · generator) on one PR·head → unrepairable (off the land line)
+  rework_owner_fallback: DSP   # a semantic conflict with no writer seat → DSP re-assigns it
+  # generated files: main's copy wins on conflict (the generators below re-derive them from the merged sources)
+  take_main:
+    - bun.lock
+    - src/version/packed-revision.json
+  # main deleted a path the PR still edits: the deletion wins only under these (classic TUI = delete-only · .rules classic-tui-retired)
+  main_deletion_wins:
+    - src/retired/**
+    - src/dashboard/**
+  # JSON keys both sides changed where main's value is the truth (the release line's version) — any other clash = the author's
+  main_wins_keys:
+    package.json: [.version]
+    server.json: [.version, .packages]
+    integrations/acp-registry/elanous/agent.json: [.version, .distribution.npx.package]
+  # re-derive a generated file when the repair resolved one of its `when` paths (argv · run in the repair worktree)
+  generators:
+    - { name: bun-lock, when: [package.json, bun.lock], run: [bun, install, --lockfile-only, --ignore-scripts] }
+  # mechanical format fixes after the merge (argv) — none yet: the land graph's AUTOFIX lane fixes the ratchets' mechanical reds
+  fix: []

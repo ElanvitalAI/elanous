@@ -349,4 +349,26 @@ test('steer excludes slash commands and ! shell lines (§6: slash and shell are 
   expect(isTurnTypeaheadSteerable('!git status')).toBe(false);
   expect(isTurnTypeaheadSteerable('  !ls')).toBe(false);
   expect(isTurnTypeaheadSteerable('   ')).toBe(false);
+  expect(isTurnTypeaheadSteerable('!pwd')).toBe(false);
+});
+
+describe('HAND-MODEL-ENFORCE — 명령 줄은 턴 안 주입(steer)이 되지 않는다(실측 «Steer applied» 수리)', () => {
+  test('drainTurnTypeaheadQueue 는 슬래시/!셸 줄을 큐에 남긴다 — 턴 종료 FIFO(dequeue → composer)로만 나간다', () => {
+    const state = { buffer: 'draft', queuedSubmissions: ['첫째', '/model or-glm', '!git status', '둘째'] };
+    const drained = drainTurnTypeaheadQueue(state);
+    expect(drained.drained).toEqual(['첫째', '둘째']);
+    expect(drained.state.queuedSubmissions).toEqual(['/model or-glm', '!git status']);
+    expect(drained.state.buffer).toBe('draft');
+    const handoff = dequeueTurnTypeaheadHandoff(drained.state);
+    expect(handoff.handoff).toEqual({ kind: 'submit', text: '/model or-glm' });
+    expect(handoff.state.queuedSubmissions).toEqual(['!git status']);
+  });
+
+  test('명령 줄이 없는 큐는 옛 계약 그대로 통째로 비운다', () => {
+    const state = { buffer: 'draft', queuedSubmissions: ['첫째', '둘째'] };
+    expect(drainTurnTypeaheadQueue(state)).toEqual({
+      state: { buffer: 'draft', queuedSubmissions: [] },
+      drained: ['첫째', '둘째'],
+    });
+  });
 });

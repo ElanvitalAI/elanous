@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-MKT-CHAIN-STEWARD-AGENT": {
+      "expect": "green",
+      "greenSince": "2026-12-01 MKT-CHAIN-STEWARD-AGENT",
+      "reason": "Declarative agent.yaml v3 market-chain-steward (0 agent TS) emits 1 L1 re-measurement proposal on 3x diverging streak and 1 promotion freeze on regime shift"
+    }
+  }
+}

@@ -9,7 +9,7 @@ import { replyMatch } from '../msg/msg-wait-contract.js';
 import { createNextTuiQueue } from './core/queue.js';
 import { coordQuestionPolicyFrom, isCoordQuestion, readCoordQuestionPolicy, sweepCoordQuestionSla, type CoordSenders } from './coord-question-lane.js';
 
-const SENDERS: CoordSenders = { subCoordinators: new Set(['TC', 'BRD', 'JUD', 'UX', 'MK']), loopAgents: new Set(['GUARDIAN', 'HAND-STEWARD']) };
+const SENDERS: CoordSenders = { subCoordinators: new Set(['TC', 'BRD', 'JUD', 'UX', 'MK']), loopAgents: new Set(['GUARDIAN', 'DSP']) };
 
 describe('policy', () => {
   test('the shipped file: hq OP · sla 10 min · window 120 min · reply sender OP-QUEUE · COS extra', () => {

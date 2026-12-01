@@ -28,8 +28,14 @@ probes:
     error_is_fail: true
   # ③ the land graph stopped ticking (wake max_wait 10 min ⊕ one slow tick)
   - id: land-tick-age
-    what: "minutes since the land graph's last tick (land-steward last-tick.json at)"
-    read: { file: '{stateRoot}/loop-agents/land-steward/last-tick.json', json: { age_of: at } }
+    # LAND-STEWARD-TICK-RECORD (TRAIN-MANAGER-ABSORBS-LAND-STEWARD): the land graph's REAL valid execution time (stamped when a tick takes
+    # the lock and updated on completion; skipped/failed/locked/record-failed ticks NEVER advance `at`), not the end-of-tick report that can
+    # stall tens of minutes (11-30 20:17 false rollback). Prevents false rollback while in-flight and detects real stalls or repeated skips/failures.
+    # LAND-TICK-PROGRESS (12-01 21:1x–12-02 00:1x: 6 healthy builds rolled back in a row — land ticks run 30–34 min, so `at` = the
+    # tick START read a working tick as «26 > 25» at its tail): read progressAt — advanced while the tick keeps deciding/landing
+    # (one write per minute); a hung await · a dead trigger · repeated skips/failures still age it (skips restore it to the last valid fire).
+    what: "minutes since the land graph last made progress (land-graph fired.json progressAt · in-flight progress or completion)"
+    read: { file: '{stateRoot}/land-graph/fired.json', json: { age_of: progressAt } }
     fail_if: { over: 25 }
   # ④ a seat's GitHub budget hit 300/300 (GH-BUDGET-GOVERNOR ledger · budget from graphs/policies/gh-governor.yaml)
   - id: op-gh-budget

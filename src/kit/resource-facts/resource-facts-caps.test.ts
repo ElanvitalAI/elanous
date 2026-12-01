@@ -25,10 +25,10 @@ afterEach(() => {
 });
 const policy = (caps: Record<string, number>) => { writeFileSync(process.env.RESOURCE_FACTS_POLICY!, JSON.stringify({ caps })); resetResourceFactsCache(); };
 
-test('defaults keep the old literals (accountCap 0.95 · fuelLow 0.9 · grok weekly 70 %)', () => {
+test('defaults keep the old literals (accountCap 0.95 · fuelLow 0.9 · grok weekly 80 % · CEO 12-01 23:2x)', () => {
   expect([accountCap(), fuelLow(), fuelExhausted()]).toEqual([0.95, 0.9, 0.95]);
-  expect(grokQuotaFromUsageSnapshot({ windows: [{ kind: 'weekly', remainingPercent: 31 }] })).toBe('usable');
-  expect(grokQuotaFromUsageSnapshot({ windows: [{ kind: 'weekly', remainingPercent: 30 }] })).toBe('exhausted');
+  expect(grokQuotaFromUsageSnapshot({ windows: [{ kind: 'weekly', remainingPercent: 21 }] })).toBe('usable');
+  expect(grokQuotaFromUsageSnapshot({ windows: [{ kind: 'weekly', remainingPercent: 20 }] })).toBe('exhausted'); // CEO 12-01 23:2x cut 80 %
 });
 
 test('a policy edit moves the hand-model tier-down cap without code change', () => {

@@ -1,0 +1,39 @@
+# 미등록 운영 스크립트 탐지 (OPS-SCRIPTS-TO-GRAPHS «인지될 때마다» · 대표 12-01 12:5x · 세계 원장 원칙 «미등록 실행 = 이상»).
+# crontab · launchd · 프로세스 표에서 seat-state/*/tools 스크립트를 찾아, 원장(그래프 머리 ops.replaces ⊕ 허용 목록)에 없는 것마다 사건
+# unregistered-ops-script:<path>(주인 GUARDIAN · 구독 OP · 한 틱 상한 ops-work.yaml census.incident.max_per_tick). 등록되면 다음 틱에 해소.
+# 등록(운영 · 이 PR 밖)은 OP — 처음 등록하면 190여 개가 차례로 열린다(틱당 상한 · 사건 flood 가드) → 이전 순서는 재고표 묶음 순.
+graph_id: ops-script-census
+version: 1
+ops:
+  owner: GUARDIAN
+  purpose: 원장에 없는 운영 스크립트가 crontab·launchd·프로세스로 돌면 사건 하나 → 제안 주인이 1단계(host-schedule-run 등록) → 2단계(그래프)
+  replaces: []
+  effect: 미등록 운영 스크립트 실행 수(사건 열린 수)가 주마다 줄어든다 · 0 이 목표
+# KPI-OWNERS: the registry refuses a detector nobody owns — GUARDIAN is accountable for what this census sees. This is not an ARG
+# supervisor (ops.supervisor is absent: a fixed one-node graph, no structure change).
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [hitl] }
+loop:
+  title: Unregistered ops script census
+  root: 자원국
+  description: >-
+    One tick reads crontab, LaunchAgents ProgramArguments and the process table, subtracts every path an ops header replaces,
+    and raises unregistered-ops-script:<path> for the rest (≤ max_per_tick) with the proposed owner; open census incidents whose
+    path is now registered (or gone) are resolved. Read-only on the host — it never edits crontab or stops a process.
+  owner: OP
+  trigger:
+    cron: '23 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/cases/incident.jsonl'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+entry_node: census
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: census, kind: agent, recipe: 'cmd:ops-script-census', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: census, on: outcome, map: { ok: done, partial: done, fail: failed, error: failed } }

@@ -7,19 +7,19 @@ signals:
   - { source: top-blocker, match: "green-judge" }
   - { source: top-blocker, match: "judge-queue" }
   - { source: anomaly, match: "judge-queue" }
-words: ["초록", "서명", "green", "JUD"]
+words: ["초록", "서명", "green", "판정"]
 check:
   - "eln pulse throughput"
   - "eln release checklist green-triage --version <v>"
 device:
   state: present
-  name: "throughput-controller L-GREEN-BATCH (JUD 카드)"
+  name: "throughput-controller L-GREEN-BATCH (판정 집사 카드 · verified-signable 만)"
   evidence: "src/loops/throughput-controller.ts"
 manual:
-  - "green-triage (a) 칸(같은 head 영수 ⊕ focused 0 ⊕ 병합) 을 한 묶음으로 JUD 에 서명 요청"
-owner: "JUD"
+  - "green-triage 의 verified-signable 칸(같은 head 영수 ⊕ focused 0 ⊕ 병합)을 한 묶음으로 판정 집사에 서명 요청"
+owner: "JUDGE-BUTLER (판정 집사)"
 lesson: "초록이 안 오르면 판정 묶음이 먼저 — 착지를 더 하는 것은 줄만 늘린다"
 source:
   date: "2026-11-26"
-  refs: ["#40321"]
+  refs: ["#40321", "#41059 GREEN-TRIAGE-READY-SEMANTICS"]
   absorbed: "docs/conductor/FEATURE-SHIP-ACCELERATION.md §1c 지렛대 표"

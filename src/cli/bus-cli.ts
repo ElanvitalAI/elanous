@@ -4,11 +4,32 @@
 // writes only as CLAUDE-OP; CEO lines come from CEO surfaces (captureCeoLine), never from this CLI.
 import type { Command } from 'commander';
 import {
-  BUS_DEFAULT_SPACE, BUS_TYPES, busAck, busDigest, busPost, busSince, readBus, watchBus, type BusItem, type BusType,
+  BUS_DEFAULT_SPACE, BUS_TYPES, classifyPollutedDirective, busAck, busDigest, busPost, busSince, readBus, watchBus, type BusItem, type BusType,
 } from '../op-context-bus/bus.js';
 import { busSearch, recordCeoRequestMemory } from '../op-context-bus/seat-turn.js';
 import { BUS_HQ_SPACE, busKnownSpace, busOwnSpace, busSpacesForSeat } from '../op-context-bus/spaces.js';
 import type { OrgMap } from '../org/org-map.js';
+import { isScheduledPrompt, readTrustDefaults } from '../msg/trust-defaults.js';
+
+/** Who typed a ceo-request line: a person (`human`) or the seat's own machinery (`scheduled` · `subagent` · …). */
+export const CEO_LINE_ORIGINS = ['human', 'scheduled', 'subagent'] as const;
+
+/**
+ * TRUST-RELAX (대표 12-01 11:0x) — a bus ceo-request is the 대표's own line only when a person typed it. Scheduled prompts
+ * (trust-defaults.yaml `scheduled_prompt_prefixes` or the poster's `--origin scheduled`) and subagent / harness / review
+ * prompts (the bus pollution classifier) are not: they are stored as `status`. A clean line posted by a relay seat
+ * (trust-defaults `federation_relays`) or OP carries verified human provenance, so OP can treat it as canonical. Pure.
+ */
+export function classifyCeoLine(input: { body: string; seat: string; origin?: string; source?: string },
+  policy: { relays: ReadonlySet<string>; prefixes: readonly string[] }): { kind: 'human'; verified: boolean } | { kind: 'machine'; reason: string } {
+  const origin = (input.origin ?? 'human').trim().toLowerCase();
+  if (origin !== 'human') return { kind: 'machine', reason: `origin:${origin}` };
+  if (isScheduledPrompt(input.body, policy.prefixes)) return { kind: 'machine', reason: 'origin:scheduled' };
+  const polluted = classifyPollutedDirective({ text: input.body, origin: input.source ?? null });
+  if (polluted) return { kind: 'machine', reason: polluted };
+  const seat = input.seat.trim().toUpperCase();
+  return { kind: 'human', verified: seat === 'OP' || policy.relays.has(seat) };
+}
 
 export interface BusCliDeps {
   readonly out?: (line: string) => void;
@@ -84,12 +105,13 @@ export function registerBusCommands(program: Command, deps: BusCliDeps = {}): vo
     .requiredOption('--type <type>', BUS_TYPES.join('|'))
     .option('--ref <ref>', 'a ref, repeatable (cell:<id> · pr:<n> · msg:<id> · rail:<name>)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--source <surface>', 'ceo-request: the surface the words came from (telegram · tui · web · …)')
+    .option('--origin <who>', `ceo-request: who typed it (${CEO_LINE_ORIGINS.join(' · ')}) — only a person's line stays a ceo-request`)
     .option('--owner <seat>', 'commitment: who owns it')
     .option('--due <when>', 'commitment: due')
     .option('--done-when <line>', 'commitment: done when')
     .option('--space <space>', `bus space (default: the writer's own space · ${BUS_HQ_SPACE} = every coordinator · <SEAT> = a handoff to that seat)`)
     .option('--json', 'print the result as JSON')
-    .action((body: string[], o: { as: string; type: string; ref?: string[]; source?: string; owner?: string; due?: string; doneWhen?: string; space?: string; json?: boolean }) => {
+    .action((body: string[], o: { as: string; type: string; ref?: string[]; source?: string; origin?: string; owner?: string; due?: string; doneWhen?: string; space?: string; json?: boolean }) => {
       const c = claim(o.as);
       if (!c.ok) { fail(c.line); return; }
       const space = spaceOf(o.space, c.seat);
@@ -97,8 +119,19 @@ export function registerBusCommands(program: Command, deps: BusCliDeps = {}): vo
       let known = true;
       try { known = busKnownSpace(space, org(), c.seat); } catch { known = true; }
       if (!known) { fail(`bus post: no seat reads space ${space} — use ${BUS_HQ_SPACE} (every coordinator), your own space, or a seat id (\`eln bus spaces --for <seat>\`)`); return; }
+      // TRUST-RELAX — a machine prompt never becomes the 대표's words; a person's line through a relay seat is verified.
+      let type = o.type as BusType;
+      let refs = o.ref ?? [];
+      let humanProvenance: { verified: boolean; actorKind: 'human'; surface?: string } | undefined;
+      if (type === 'ceo-request') {
+        const policy = readTrustDefaults();
+        const line = classifyCeoLine({ body: body.join(' '), seat: c.seat, ...(o.origin ? { origin: o.origin } : {}), ...(o.source ? { source: o.source } : {}) },
+          { relays: policy.federationRelays, prefixes: policy.scheduledPromptPrefixes });
+        if (line.kind === 'machine') { type = 'status'; refs = [...refs, `not-ceo:${line.reason}`]; }
+        else if (line.verified) humanProvenance = { verified: true, actorKind: 'human', ...(o.source ? { surface: o.source } : {}) };
+      }
       try {
-        const r = busPost(stateRoot(), { type: o.type as BusType, from: c.seat, body: body.join(' '), ...(o.ref?.length ? { refs: o.ref } : {}),
+        const r = busPost(stateRoot(), { type, from: c.seat, body: body.join(' '), ...(refs.length ? { refs } : {}), ...(humanProvenance ? { humanProvenance } : {}),
           ...(o.source ? { source: o.source } : {}), ...(o.owner ? { owner: renamed(o.owner) } : {}), ...(o.due ? { due: o.due } : {}), ...(o.doneWhen ? { doneWhen: o.doneWhen } : {}) },
           { space, ...(deps.now ? { now: deps.now() } : {}) });
         // BUS-SEAT-TURN ③ — the CEO's words stay recallable (`eln self recall` · `eln self utterances`) · text-deduped.

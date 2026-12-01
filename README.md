@@ -113,7 +113,18 @@ elanous harness ask 내부 문서 `MY-ASK`                        # a written go
 See the [Quickstart](https://docs.elanous.ai/getting-started/quickstart/).
 ## Try the Guardian plugin safely
 
-From a source checkout with Bun and dependencies installed, run this single command. It creates an isolated test universe, runs the Guardian plugin scenario, installs the bundled plugin only if the scenario passes, and displays its trigger registration:
+Run one command to verify, install, and activate the bundled Guardian plugin inside an isolated sandbox without touching your normal installation:
+
+```sh
+elanous plugin try guardian
+```
+
+It runs three steps in under a minute:
+1. **Simulate** — verifies the Guardian plugin scenario in an isolated sandbox (`PASS` required before install).
+2. **Install** — installs the bundled plugin into the isolated sandbox.
+3. **Enable live mode** — confirms the Guardian trigger is registered in `"stage":"live"` inside that sandbox.
+
+From a source checkout with Bun and dependencies installed, you can also run the individual steps directly:
 
 ```sh
 ( set -e; state="$(mktemp -d)"; printf '{}\n' > "$state/config.json"; echo "Test state: $state"; bun bin/elanous.mjs --test-state-dir "$state" sim world run supervisors --seed 42 --only SUP-PLUGIN-GUARDIAN; bun bin/elanous.mjs --test-state-dir "$state" plugin add plugins/guardian --yes; bun bin/elanous.mjs --test-state-dir "$state" loop trigger list --json )

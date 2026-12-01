@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-NEXUS-OP-RESCUE-SIGNAL": {
+      "expect": "green",
+      "greenSince": "2026-12-01",
+      "reason": "Nexus OP rescue detector evaluates 1m heartbeats, triggers self-heal signals on approval/turn/heartbeat/mail stalls, escalates to ELS-HQ-ACTING, and logs recovery"
+    }
+  }
+}

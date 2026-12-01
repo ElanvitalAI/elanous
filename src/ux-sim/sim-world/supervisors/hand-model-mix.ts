@@ -13,7 +13,7 @@
 //   each phase: the directive file names the cell's tier · the same session switches at its next turn · the claim event carries
 //   runtime eln ⊕ model <provider>/<model> · review picks (every tier) never GLM.
 // Literal expectations (OPS-RULES 11) · placeholder seats only · LLM 0 · no ssh · no mail. Seeds move only the usage noise.
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Fact } from '../../../fed-state/ledger.js';
@@ -24,6 +24,7 @@ import { applySeatModelDirective, claimModelDirective, pickHandModel, readSeatMo
 import type { BoardCell } from '../../../steward/space/work-next.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../../tui-client/session-provider.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { llmAccountsViewYaml } from '../../../kit/resource-facts/llm-pack.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
@@ -54,7 +55,7 @@ function packEnv(dir: string): () => void {
   const keys = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_STATE_DIR'] as const;
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]] as const));
   mkdirSync(join(dir, 'policy'), { recursive: true });
-  copyFileSync(join(repo, 'graphs', 'policies', 'llm-accounts.yaml'), join(dir, 'policy', 'pack.yaml'));
+  writeFileSync(join(dir, 'policy', 'pack.yaml'), llmAccountsViewYaml());
   writeFileSync(join(dir, 'policy', 'overlay.yaml'), '');
   process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'policy', 'pack.yaml'); process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(dir, 'policy', 'overlay.yaml');
   process.env.RESOURCE_FACTS_LEDGER = join(dir, 'policy', 'events.jsonl'); process.env.ELANOUS_STATE_DIR = join(dir, 'elanous-state');

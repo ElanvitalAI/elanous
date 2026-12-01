@@ -5,6 +5,7 @@ import { canonicalMessageAddress, defaultMsgStorePath, openMsgStore, type Messag
 import { formatReceiptClockStatus, getReceipt } from '../hq/msg-receipt-clocks.js';
 import { recordReceiptClock } from '../hq/msg-receipt-clock-sink.js';
 import { readQueryCache } from '../storage/short-lived-read-cache.js';
+import { receiptConsumes } from '../kit/mail-importance/consume.js';
 
 interface MessageListOptions { to?: string; thread?: string; after?: string; limit?: string; all?: boolean; json?: boolean }
 
@@ -33,7 +34,9 @@ function readAckStates(store: MsgStore, messages: Message[], recipient: string):
   for (const message of messages) {
     try {
       const status = store.messageStatus(recipient, message.id);
-      states.set(message.id, status === 'acked' || status === 'done' ? status : status === 'delivered' ? 'unread' : 'unknown');
+      // MAIL-INFO-AUTO-CONSUME — an acked row of a consume-on-delivery kind (info · report · bulletin …) was consumed, not acked.
+      const acked = status === 'acked' && receiptConsumes(message, 'delivered') ? 'consumed' : status;
+      states.set(message.id, acked === 'acked' || acked === 'done' || acked === 'consumed' ? acked : status === 'delivered' ? 'unread' : 'unknown');
     } catch { states.set(message.id, 'unknown'); }
   }
   return states;
@@ -78,7 +81,7 @@ export function registerMsgListCommand(msg: Command, deps: {
   const open = deps.openStore ?? (() => openMsgStore());
   const out = deps.out ?? console;
   const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
-  msg.command('list').description('List messages for one recipient or one thread without acknowledging them')
+  msg.command('list').description('List messages for one recipient or one thread without acknowledging them — information (info · report · bulletin …) is consumed on delivery and listed with --all')
     .option('--to <seat>').option('--thread <id>', 'request ID (or host:id — a remote ledger\'s number, e.g. <host>:3440); list it and its replies, regardless of recipient')
     .option('--after <id>', 'exclusive message ID (default: acknowledged cursor for a recipient, 0 for a thread); includes acknowledged mail')
     .option('--all', 'include acknowledged mail from the first message, with each row\'s ack state')
@@ -142,6 +145,8 @@ export function registerMsgListCommand(msg: Command, deps: {
         });
         const nextAfter = messages.at(-1)?.id ?? after ?? cursor ?? 0;
         const remaining = to === undefined ? null : store.unreadCountAfter(to, nextAfter);
+        // MAIL-INFO-AUTO-CONSUME ② — consumed information is out of the default view (its delivery receipt wrote the ack row) and
+        // in --all as `consumed`. A plain kindless post is conversation, so undelivered information stays listed — never hidden.
         // [seat-mail #14 wiring] 상태 열은 수신자 모드에서만 — 스토어가 살아있는 동안 읽는다(thread 모드는 기존 양식).
         const clockStatuses = to === undefined ? undefined : readClockStatuses(store, messages, to);
         const ackStates = to === undefined || !history ? undefined : readAckStates(store, messages, to);

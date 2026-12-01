@@ -1,0 +1,51 @@
+# PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — replaces the legacy `queue-mirror` cron/launchd poller.
+# Condition `mismatch`: source queue head/count != mirror queue head/count for 3 consecutive evaluations.
+graph_id: queue-mirror-mismatch
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: queue mirror drift — source queue != mirror queue for 3 consecutive evaluations (mismatch · replaces queue-mirror)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Condition `mismatch`: `{stateRoot}/loops/queue-source.json` count != `{stateRoot}/loops/queue-mirror.json` count for
+    3 consecutive evaluations. Replaces legacy `queue-mirror` cron/launchd with a declarative trigger and cutover marker.
+  owner: OP
+  trigger:
+    condition:
+      predicate:
+        kind: mismatch
+        name: queue-mirror-drift
+        a: { json: '{stateRoot}/loops/queue-source.json', field: count }
+        b: { json: '{stateRoot}/loops/queue-mirror.json', field: count }
+        for: 3
+      cooldown_min: 15
+  goal:
+    kind: ledger-line
+    path: '{stateRoot}/loops/absent-mismatch.jsonl'
+    contains: '"window":"{window}"'
+  failure:
+    goal_deadline_min: 5
+    max_attempts: 2
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/queue-mirror-mismatch'
+entry_node: wake
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: wake
+    kind: agent
+    recipe: 'cmd:trigger-wake'
+    max_visits: 1
+    input:
+      from: trigger-mismatch
+      to: RES
+      kind: alert
+      receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
+      body: '[불일치 · queue-mirror 3회 연속 어긋남] 원본 대기열과 미러 대기열이 일치하지 않는다 — eln loop trigger list 의 queue-mirror-mismatch 줄 확인.'
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: wake, on: outcome, map: { ok: done, fail: failed, error: failed } }

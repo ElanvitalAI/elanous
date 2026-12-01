@@ -1,0 +1,27 @@
+# HQ-MAINT-EVENT-TRIGGER (0.4.3 P0 · GUARDIAN):
+# Event-driven HQ unhealthy/maintenance policy (topic: hq.unhealthy, scope: host, owner: GUARDIAN).
+# - marker `maint-drill` -> automatic TRANSFER (full A3 promote -> maintenance -> handback)
+# - unmarked real failure -> emergency TRANSFER only after arbiter dual-detection reaches confirm_count (3)
+# - unmarked short latency / single-source blip -> 0 promotions (ignore)
+schema: 1
+owner: GUARDIAN
+scope: host
+topic: hq.unhealthy
+primary_role: hq-primary
+standby_role: hq-standby
+drill_marker: maint-drill
+emergency:
+  arbiter_confirm_count: 3
+  require_dual_detection: true
+  max_blip_consecutive: 2
+a3_full_promote:
+  standby_federation_up: true
+  stop_primary_seat_tabs: true
+maintenance:
+  clean_worktrees: true
+  clean_git_refs: true
+  protect_open_prs: true
+  protect_active_runs: true
+handback:
+  verify_primary_lease: true
+  require_zero_data_loss: true

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { debug } from '../debug/log.js';
 import { setElanousConfigDir, resetElanousConfigDir } from '../elanous-config-dir.js';
 import { getUserConfig } from '../user-config.js';
-import { runWorkflowToCompletion } from '../workflow-runtime/executor.js';
+import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from './wf-graph-native.js';
+import { setWorkflowPin } from '../workflow-runtime/pin-data.js';
 import { join } from 'node:path';
 import { parseWorkflowYaml } from '../workflow-runtime/parser.js';
 import { workflowToGraph, walkWorkflowGraph } from './wf-to-graph.js';
@@ -160,12 +161,18 @@ test('graph compatibility preserves fromNode and onlyNode selection and upstream
   } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('unsafe parallel/error routing cannot be projected as a serial graph', () => {
-  expect(workflowToGraph({ ...workflow([{ id: 'a', bash: 'a' }]), concurrency: 2 })).toEqual({ ok: false, reason: 'concurrency > 1' });
-  expect(workflowToGraph(workflow([{ id: 'a', bash: 'a', on_error: 'b' }, { id: 'b', bash: 'b' }])).ok).toBe(false);
+test('parallelism and error routes are retained as workflow recipes', () => {
+  // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — workflow concurrency 1~8 · 2 는 «>1» 최소값.
+  const parallel = workflowToGraph({ ...workflow([{ id: 'a', bash: 'a' }]), concurrency: 2 });
+  expect(parallel.ok).toBe(true);
+  // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — projection keeps the workflow concurrency it was given.
+  if (parallel.ok) expect(parallel.graph.concurrency).toBe(2);
+  const routed = workflowToGraph(workflow([{ id: 'a', bash: 'a', on_error: 'b' }, { id: 'b', bash: 'b' }]));
+  expect(routed.ok).toBe(true);
+  if (routed.ok) expect(routed.graph.recipes.a?.on_error).toBe('b');
 });
 
-test('concurrent workflows fall back with a reason and preserve overlapping execution', async () => {
+test('concurrent workflows use the graph cursor and preserve overlapping execution', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf2g-concurrency-'));
   const configDir = join(dir, 'config');
   let active = 0;
@@ -177,6 +184,7 @@ test('concurrent workflows fall back with a reason and preserve overlapping exec
     active--;
     return { stdout: body, stderr: '', exitCode: 0 };
   } };
+  // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — workflow concurrency 1~8 · 2 는 «>1» 최소값.
   const definition = { ...workflow([{ id: 'a', bash: 'a' }, { id: 'b', bash: 'b' }]), concurrency: 2 };
   try {
     setElanousConfigDir(configDir);
@@ -186,12 +194,11 @@ test('concurrent workflows fall back with a reason and preserve overlapping exec
     expect(Object.keys(result.outputs)).toEqual(['a', 'b']);
     expect(peak).toBe(2);
     const logs = debug.events(100).filter(event => event.category === 'graph.unify' && event.event === 'wf-fallback');
-    expect(logs).toHaveLength(before + 1);
-    expect(logs.at(-1)?.data).toMatchObject({ file: definition.name, reason: 'concurrency > 1' });
+    expect(logs).toHaveLength(before);
   } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('runWorkflow always converts to the graph (workflowGraphEnabled removed), logs unsupported conversion, and retains wf event/output shape', async () => {
+test('parallel and error-route executions retain workflow event/output shape without fallback', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wf2g-'));
   const configDir = join(dir, 'config');
   const calls: string[] = [];
@@ -200,6 +207,7 @@ test('runWorkflow always converts to the graph (workflowGraphEnabled removed), l
     return { stdout: body, stderr: '', exitCode: 0 };
   } };
   const supported = workflow([{ id: 'first', bash: 'one' }, { id: 'last', bash: '$first.output', depends_on: ['first'] }]);
+  // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — workflow concurrency 1~8 · 2 는 «>1» 최소값.
   const unsupported = { ...supported, concurrency: 2 };
   try {
     setElanousConfigDir(configDir);
@@ -212,15 +220,15 @@ test('runWorkflow always converts to the graph (workflowGraphEnabled removed), l
     const fallback = await run(unsupported);
     expect(fallback.ok).toBe(true);
     expect(fallback.events.map(event => event.type)).toEqual(graph.events.map(event => event.type));
-    expect(debug.events(100).filter(event => event.category === 'graph.unify' && event.event === 'wf-fallback').length).toBe(before + 1);
+    // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — wf-fallback 로그 창(최근 100건) · concurrency>1 은 이제 변환 대상.
+    expect(debug.events(100).filter(event => event.category === 'graph.unify' && event.event === 'wf-fallback').length).toBe(before);
     const onError = workflow([{ id: 'failed', bash: 'broken', on_error: 'recover' }, { id: 'recover', bash: 'recovered' }]);
     const failureDeps: WorkflowDeps = { ...deps, runBash: async body => ({ stdout: body, stderr: '', exitCode: body === 'broken' ? 1 : 0 }) };
     const recover = () => runWorkflowToCompletion({ workflow: onError, arguments: '', artifactsDir: dir }, failureDeps);
     const recovered = await recover();
     expect(recovered.outputs.recover?.output).toBe('recovered');
-    expect(debug.events(100).filter(event => event.category === 'graph.unify' && event.event === 'wf-fallback').at(-1)?.data)
-      .toMatchObject({ file: onError.name, reason: 'error routing' });
-    expect(debug.events(100).filter(event => event.category === 'graph.unify' && event.event === 'wf-fallback').length).toBe(before + 2);
+    // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — wf-fallback 로그 창(최근 100건) · concurrency>1 은 이제 변환 대상.
+    expect(debug.events(100).filter(event => event.category === 'graph.unify' && event.event === 'wf-fallback').length).toBe(before);
     expect(calls).toEqual(Array(4).fill('one'));
   } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
 });
@@ -241,4 +249,68 @@ test('all 21 repository workflow YAML files have a measured conversion rate', ()
     if (!result.converted?.ok) continue;
     expect(walkWorkflowGraph(result.converted.graph)).toHaveLength(result.converted.graph.template.nodes.length);
   }
+});
+
+
+test('six trigger recipes execute through projection with their workflow output intact', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf2g-triggers-'));
+  try {
+    setElanousConfigDir(join(dir, 'config'));
+    const nodes = [
+      { id: 'schedule', scheduleTrigger: { type: 'cron', cron: '0 8 * * *' } },
+      { id: 'webhook', webhookTrigger: { method: 'POST', path: '/hook' } },
+      { id: 'discord', discordTrigger: { kind: 'message' } },
+      { id: 'telegram', telegramTrigger: { kind: 'message' } },
+      { id: 'manual', manualTrigger: {} },
+      { id: 'chat', chatTrigger: { path: '/chat' } },
+    ] as WorkflowDefinition['nodes'];
+    // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — workflow concurrency 1~8 · 2 는 «>1» 최소값.
+    const definition = { ...workflow(nodes), concurrency: 2 };
+    const projection = workflowToGraph(definition);
+    expect(projection.ok).toBe(true);
+    const result = await runWorkflowToCompletion({ workflow: definition, arguments: '{"value":1}', artifactsDir: dir },
+      { callLLM: async () => '', runBash: async () => ({ stdout: '', stderr: '', exitCode: 0 }) });
+    expect(result.ok).toBe(true);
+    for (const id of ['schedule', 'webhook', 'discord', 'telegram', 'manual', 'chat']) {
+      expect(result.outputs[id]?.output).toMatchObject({ kind: id });
+    }
+    expect(result.outputs.webhook?.output).toMatchObject({ body: { value: 1 } });
+  } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('pins bypass execution in projected concurrent workflows and flow downstream', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf2g-pin-'));
+  try {
+    setElanousConfigDir(join(dir, 'config'));
+    // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — workflow concurrency 1~8 · 2 는 «>1» 최소값.
+    const definition = { ...workflow([{ id: 'a', bash: 'do-not-run' }, { id: 'b', bash: '$a.output', depends_on: ['a'] }]), concurrency: 2 };
+    expect(setWorkflowPin(definition.name, 'a', 'pinned').ok).toBe(true);
+    const calls: string[] = [];
+    const result = await runWorkflowToCompletion({ workflow: definition, arguments: '', artifactsDir: dir },
+      { callLLM: async () => '', runBash: async body => { calls.push(body); return { stdout: body, stderr: '', exitCode: 0 }; } });
+    expect(result.ok).toBe(true);
+    expect(result.outputs.b?.output).toBe('pinned');
+    expect(calls).toEqual(['pinned']);
+  } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('projected error handler runs only after failure, and is skipped after success', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wf2g-error-'));
+  try {
+    setElanousConfigDir(join(dir, 'config'));
+    // 출처: 내부 문서 `RFC-graph-workflow-unification-2026-10-08` — workflow concurrency 1~8 · 2 는 «>1» 최소값.
+    const definition = { ...workflow([{ id: 'source', bash: 'source', on_error: 'handler' }, { id: 'handler', bash: 'handler' }]), concurrency: 2 };
+    for (const fails of [true, false]) {
+      const calls: string[] = [];
+      const result = await runWorkflowToCompletion({ workflow: definition, arguments: '', artifactsDir: dir }, {
+        callLLM: async () => '', runBash: async body => {
+          calls.push(body);
+          return { stdout: body, stderr: '', exitCode: body === 'source' && fails ? 1 : 0 };
+        },
+      });
+      expect(result.ok).toBe(true);
+      expect(calls).toEqual(fails ? ['source', 'handler'] : ['source']);
+      if (!fails) expect(result.events.some(e => e.type === 'node_skipped' && e.nodeId === 'handler')).toBe(true);
+    }
+  } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
 });

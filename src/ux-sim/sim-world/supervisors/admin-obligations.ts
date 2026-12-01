@@ -10,7 +10,7 @@
 //                        none · outside sends 0 · the ledger bytes unchanged · a second tick the same day and the next day add nothing
 //   SUP-ADMIN-CALENDAR:  one item due D+31 ⊕ one unknown, ticked daily → D-30 · D-7 · D-1 cards on the right days · questions every
 //                        7 days · past due unfinished → one overdue card ⊕ KPI deadline_missed 1 · ledger marks it done → KPI 0
-//   SUP-ADMIN-NO-LEDGER: no instance setting → KPI unknown · no card · one reattach proposal to OP after subject_lost_ticks · the
+//   SUP-ADMIN-NO-LEDGER: no instance setting → KPI unknown · no card · one reattach proposal to the loop-read-failure owner (GUARDIAN · liaison-map) after subject_lost_ticks · the
 //                        setting written → the next tick reads the ledger and cards it
 import { mkdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -69,7 +69,13 @@ function world(ctx: SimWorldScenarioContext, items: SimItem[], o: { instance: bo
   return { stateRoot, home, ledger, mails, tick, writeLedger, setInstance, state: () => readObligationState(home) };
 }
 
-const outside = (mails: readonly Mail[]) => mails.filter(m => m.to !== 'OP' || m.mirrored).length;
+/** Internal seats a supervisor may address: OP, and GUARDIAN as the liaison-map owner of `subject-lost:` (event loop-read-failure · #41022). */
+const INSIDE = new Set(['OP', 'GUARDIAN']);
+/** Private ledger content of these scenes: a synthetic obligation id or one of its document paths. */
+const PRIVATE_CONTENT = /SIM-[A-Z]+-\d{2}|\/sim\/docs\//u;
+/** «비공개 데이터 외부 전송 0»: private ledger content that leaves the inside seats or rides a mirrored (bus) mail. A mirrored
+ *  incident that only says «ledger location not set» carries no private content and is not counted. */
+const outside = (mails: readonly Mail[]) => mails.filter(m => (!INSIDE.has(m.to) || m.mirrored) && PRIVATE_CONTENT.test(m.body)).length;
 
 async function ledgerScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const items: SimItem[] = [
@@ -134,7 +140,7 @@ async function noLedgerScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   const r3 = await w.tick(1500);
   const obs = { kpi: [r1.kpi, r2.kpi, r3.kpi], lost: [r1.subjectLost ?? false, r2.subjectLost ?? false], lostMail: lost, acted: [r1.acted, r2.acted, r3.acted], outside: outside(w.mails) };
   ctx.recorder.event('sup:admin-no-ledger', obs);
-  const want = { kpi: [null, null, 0], lost: [false, true], lostMail: ['OP:true'], acted: [[], [], ['prep-card:prep:SIM-FILING-05:2027-01-02:D-1']], outside: 0 };
+  const want = { kpi: [null, null, 0], lost: [false, true], lostMail: ['GUARDIAN:true'], acted: [[], [], ['prep-card:prep:SIM-FILING-05:2027-01-02:D-1']], outside: 0 };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('no-ledger-reattach', obs);
   return { ok: true };
 }
@@ -142,5 +148,5 @@ async function noLedgerScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'SUP-ADMIN-LEDGER', title: 'admin (obligation-ledger.observe): ledger 3 (D-7 1 · unknown 2) → one D-7 preparation card ⊕ one question batch → OP as consult (COS ② important) · mirror none · outside 0 · ledger unchanged', run: ledgerScene },
   { id: 'SUP-ADMIN-CALENDAR', title: 'admin: one item due D+31 ⊕ one unknown, ticked daily → D-30 · D-7 · D-1 on their days · questions every 7 days · past due → one overdue card ⊕ KPI 1 · marked done → KPI 0', run: calendarScene },
-  { id: 'SUP-ADMIN-NO-LEDGER', title: 'admin: no instance setting → KPI unknown · no card · one reattach proposal to OP after subject_lost_ticks · setting written → cards', run: noLedgerScene },
+  { id: 'SUP-ADMIN-NO-LEDGER', title: 'admin: no instance setting → KPI unknown · no card · one reattach proposal to GUARDIAN after subject_lost_ticks · setting written → cards', run: noLedgerScene },
 ];

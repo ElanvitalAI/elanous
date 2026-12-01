@@ -1,0 +1,58 @@
+# 자원 문 (GUARDIAN-CAPACITY-DOOR · 0.4.3 P0 · 대표 12-01 «머신 수리 현황은 수호자가 바로 답을 줘야하고, 요구사항을 던지면 늘려줘야 합니다 ·
+# 머신 현황도 알고 있어야 하고요» · «수호자가 자원 관리 책임을 지고 답을 할 수 있도록 해주세요»).
+# S: liaison-map 은 자원 A = GUARDIAN 인데 GUARDIAN 수신함엔 자기 사건 우편만 있었다 — OP·Claude OP 는 머신 요구를 직접 `eln res lease …`
+#    로 쳤고(주인 = 요청자), 현황은 catalog·lease list·hosts util 을 손으로 대조했다. 답할 수 있는 문이 없었다.
+# C: 수호자 목소리(LLM)는 이미 조율자 행동권(graphs/policies/agent-rights/coordinator.yaml)으로 eln 을 칠 수 있다 — 빠진 것은 «정해진
+#    요구엔 LLM 없이 같은 틱에 집행하고 영수로 답한다» 는 문 하나 ⊕ 돈 상한.
+# Q: 요구·현황 우편이 5분 안에 집행·답장되려면?
+# A: 이 문 = 우편 ref(구조화 필드 · 본문 정규식 아님) → 의도 → argv 단계(조율자 프로필로 검사·원장) → 한 장 답. 읽는 곳 = src/kit/mail-act-door
+#    (범용 · 에이전트 전용 TS 0) · 다는 곳 = agent.yaml `doors:`. ref 없는 우편은 그대로 목소리(행동권)가 답한다.
+# 세 얼굴: 관측 = 답장(근거 msg:<id>) ⊕ <stateRoot>/agent-rights/exec.jsonl 한 줄/단계 ⊕ lease receipts / 판단 근거 = 이 파일 ⊕ res-budget.yaml /
+#   수복과 인계 = 단계 실패 = 답에 rc·마지막 줄 · 예산 넘음·모름 = 집행 0 ⊕ OP 결정 카드 한 장.
+door:
+  id: resource
+  owner: GUARDIAN
+  sla_min: 5
+  # 돈: 새 머신을 켤 수 있는 의도(budget: true)는 «지금 지출 + 이 요청의 최악 예상(대수 × 시간당 요금 상한 × ttl)» 이 상한 아래일 때만
+  # 집행 — 넘거나 못 재면 집행 0 ⊕ over_to 결정 카드. 집행할 때는 남은 여유(USD)를 플래너 --budget 으로 넘겨 플래너도 그 안에서만 고른다
+  # (넘으면 플래너 needs-ceo rc 3 → 같은 카드). 리뷰 #41374 mustFix: 상한 직전 res:gate:200 → 100대 요청을 막는다.
+  budget:
+    spend: [eln, res, spend, --json]
+    field: estKrw
+    cap_field: capKrw
+    fx_field: usdKrw              # 원/달러 (res-budget.yaml usd_krw · spend JSON 에 실림)
+    unit_usd_per_h: 1.0           # 최악 예상용 대당 시간당 요금 상한(카탈로그 클라우드 $0.3~0.7/h 위로 넉넉히)
+    over_to: OP
+  intents:
+    status:
+      ref: 'res:status'
+      describe: "자원 현황 한 장 — 호스트·임대·부하·게이트 슬롯·월 지출"
+      run:
+        - { label: 호스트, argv: [eln, res, catalog] }
+        - { label: 임대, argv: [eln, res, lease, list] }
+        - { label: 부하·슬롯, argv: [eln, hosts, util] }
+        - { label: 월 지출, argv: [eln, res, spend] }
+    gate:
+      ref: 'res:gate:'            # res:gate:<n> = 게이트(pregate) 슬롯 n 개 더
+      arg: count
+      per: 2                      # 임대 한 대 = pregate 슬롯 2 (graphs/triggers/res-burst-lease.yaml register 기본)
+      max_units: 4                # 한 우편 최대 4대(슬롯 8) — 넘으면 집행 0 ⊕ OP 카드
+      ttl_h: 4                    # 아래 argv --ttl 과 같다(최악 예상 계산)
+      budget: true
+      describe: "게이트 슬롯 늘리기 — 임대 요청(플래너: 로컬 → 준비된 클라우드 → 가장 싼 클라우드) · 활성화되면 pregate 호스트로 편입"
+      run:
+        - { label: 임대 요청, argv: [eln, res, lease, request, --ram, 16G, --count, '{units}', --ttl, 4h, --budget, '{room_usd}', --requester, '{from}', --reason, '{reason}'] }
+    need:
+      ref: 'res:need'
+      budget: true
+      max_units: 1                # 사전 예상은 1대 × ttl_h · 실제 대수·시간은 플래너가 --budget(남은 여유) 안에서만 고른다(넘으면 needs-ceo → 카드)
+      ttl_h: 4
+      describe: "머신 요구(자연어 «128GB 머신 하나 4시간») — 구조화 판정 → 플래너"
+      run:
+        - { label: 임대 요청, argv: [eln, res, lease, ask, --budget, '{room_usd}', --requester, '{from}', --reason, '{reason}', '{line}'] }
+    release:
+      ref: 'res:release:'         # res:release:<host|leaseId>
+      arg: target
+      describe: "반납 — 요청자 끝 → 그래프가 비우고 끈다(시작 전이면 즉시 취소)"
+      run:
+        - { label: 반납, argv: [eln, res, lease, stop, '{arg}'] }

@@ -27,7 +27,15 @@ import { runCompactPipeline, isHumanUserMessage } from '../compact/pipeline.js';
 import { queueNoticeHead } from '../chat/interjection.js';
 import { getDefaultCompactProvider, type CompactProvider } from '../compact/provider.js';
 import type { ChatAutoCompactConfig } from '../user-config/chat.js';
-import { loadSession, rewriteSessionMessages, type SerializedMessage } from './index.js';
+import {
+  loadSession,
+  rewriteSessionMessages,
+  sessionRoot,
+  withSessionLock,
+  SessionLockTimeoutError,
+  type SerializedMessage,
+  type SessionLockOpts,
+} from './index.js';
 
 export interface CompactSessionOpts {
   /** Active model id — drives context-window inference + summarizer
@@ -54,6 +62,8 @@ export interface CompactSessionOpts {
   prepareOnly?: boolean;
   /** Internal — this call is the one retry after the store's prefix changed under a summary. */
   storeChangedRetry?: boolean;
+  /** Optional bounded per-session lock timings for the commit critical section. */
+  lockOpts?: SessionLockOpts;
 }
 
 export interface CompactSessionResult {
@@ -187,28 +197,40 @@ const ZERO = (before: number, reason: string, usedTokens = 0, ratio = 0): Compac
  *  disabled, or when the pipeline produces no reduction. Never throws
  *  on LLM failure — the overflow guard + pipeline fallbacks fail open,
  *  leaving the original history untouched. */
-/** OP-LONG-SESSION-COMPACT — the write after an async summary never overwrites rows that arrived in
- *  the meantime. The store is re-read in the same synchronous section as the write (no await between
- *  them; in-process only — cross-process safety is the follow-up cell OP-LONG-SESSION-COMPACT-LOCK):
+/** OP-LONG-SESSION-COMPACT-LOCK — the write after an async summary never overwrites rows that
+ *  arrived in the meantime, even across processes. The re-read, prefix check, and atomic rewrite
+ *  all run inside the cross-process per-session lock (no unlocked fallback on timeout):
  *  - unchanged, or only grown by appends (the snapshot is still its prefix): write the compacted
  *    history followed by every appended row, in order;
- *  - prefix changed (a row edited or the store rewritten): write nothing and report it. */
-type StoreWrite = 'written' | 'prefix-changed' | 'missing';
+ *  - prefix changed (a row edited or the store rewritten): write nothing and report it;
+ *  - lock timeout: fail closed — write nothing and report `lock-timeout`. */
+type StoreWrite = 'written' | 'prefix-changed' | 'missing' | 'lock-timeout';
 
 function writeKeepingAppends(
   sessionId: string,
   snapshot: readonly SerializedMessage[],
   rewritten: readonly SerializedMessage[],
   root: string | undefined,
+  lockOpts?: SessionLockOpts,
 ): { outcome: StoreWrite; written: SerializedMessage[] } {
-  const current = loadSession(sessionId, root)?.messages;
-  if (!current) return { outcome: 'missing', written: [] };
-  const prefixIntact = current.length >= snapshot.length
-    && snapshot.every((row, i) => JSON.stringify(row) === JSON.stringify(current[i]));
-  if (!prefixIntact) return { outcome: 'prefix-changed', written: [] };
-  const written = [...rewritten, ...current.slice(snapshot.length)];
-  rewriteSessionMessages(sessionId, written, root, 'compaction');
-  return { outcome: 'written', written };
+  const effectiveRoot = root ?? sessionRoot();
+  try {
+    return withSessionLock(sessionId, effectiveRoot, () => {
+      const current = loadSession(sessionId, effectiveRoot)?.messages;
+      if (!current) return { outcome: 'missing' as const, written: [] };
+      const prefixIntact = current.length >= snapshot.length
+        && snapshot.every((row, i) => JSON.stringify(row) === JSON.stringify(current[i]));
+      if (!prefixIntact) return { outcome: 'prefix-changed' as const, written: [] };
+      const written = [...rewritten, ...current.slice(snapshot.length)];
+      rewriteSessionMessages(sessionId, written, effectiveRoot, 'compaction');
+      return { outcome: 'written' as const, written };
+    }, lockOpts);
+  } catch (err) {
+    if (err instanceof SessionLockTimeoutError) {
+      return { outcome: 'lock-timeout', written: [] };
+    }
+    throw err;
+  }
 }
 
 export async function compactSessionHistory(
@@ -285,21 +307,26 @@ export async function compactSessionHistory(
   const ts = new Date().toISOString();
   const rewritten = rewriteKeepingAuditRows(stubbed, workingRows, result, ts);
   // Deferred commit (codex request-size guard): the same append-keeping write; a changed prefix
-  // skips the commit and leaves the store as it is.
+  // or lock timeout skips the commit and leaves the store as it is.
   const commit = () => {
-    const { outcome } = writeKeepingAppends(sessionId, rows, rewritten, opts.root);
+    const { outcome } = writeKeepingAppends(sessionId, rows, rewritten, opts.root, opts.lockOpts);
     if (outcome !== 'written') debug.log('session.compact', 'skipped', { sessionId, reason: `commit-${outcome}` }, { level: 'warn' });
   };
   if (!opts.prepareOnly) {
-    const { outcome, written } = writeKeepingAppends(sessionId, rows, rewritten, opts.root);
+    const { outcome, written } = writeKeepingAppends(sessionId, rows, rewritten, opts.root, opts.lockOpts);
     if (outcome === 'prefix-changed' && !opts.storeChangedRetry) {
       // One retry from a fresh snapshot.
       debug.log('session.compact', 'retry', { sessionId, reason: 'store-prefix-changed' }, { level: 'warn' });
       return compactSessionHistory(sessionId, { ...opts, storeChangedRetry: true });
     }
     if (outcome !== 'written') {
-      debug.log('session.compact', 'skipped', { sessionId, reason: outcome === 'prefix-changed' ? 'store-changed' : 'store-missing' }, { level: 'warn' });
-      return { ...ZERO(before, outcome === 'prefix-changed' ? 'store-changed' : 'store-missing', decision.usedTokens, decision.ratio), overflowRetries };
+      const skipReason = outcome === 'prefix-changed'
+        ? 'store-changed'
+        : outcome === 'lock-timeout'
+          ? 'lock-timeout'
+          : 'store-missing';
+      debug.log('session.compact', 'skipped', { sessionId, reason: skipReason }, { level: 'warn' });
+      return { ...ZERO(before, skipReason, decision.usedTokens, decision.ratio), overflowRetries };
     }
     return {
       fired: true,
@@ -351,15 +378,15 @@ function rewriteKeepingAuditRows(
     const preservedAt = new Set(preserved
       .map(pos => workingRows[pos])
       .filter((row): row is number => row !== undefined));
-    // Shown replies sit after the summary beside the preserved user rows, in their stored order, so the
-    // transcript still reads question → answer; tool/interim audit rows keep their place before the summary.
+    // Keep display and audit rows together in their original relative order after the summary.
+    // Separating tool rows from user/reply rows reorders mid-turn interjections on reload.
     const keptHead: SerializedMessage[] = [];
     const afterSummary: SerializedMessage[] = [];
     rows.slice(0, tailStart).forEach((row, i) => {
       if (anchors.includes(i)) keptHead.push(row);
       else if (isShownReplyRow(row)) afterSummary.push(row.compactedReply === true ? row : { ...row, compactedReply: true });
       else if (preservedAt.has(i)) afterSummary.push(row);
-      else if (isAuditRow(row)) keptHead.push(row);
+      else if (isAuditRow(row)) afterSummary.push(row);
     });
     const keptReplies = afterSummary.filter(row => row.role === 'assistant').length;
     if (keptReplies > 0) debug.log('compact.session', 'replies-kept', { keptReplies });

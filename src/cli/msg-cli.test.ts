@@ -13,6 +13,7 @@ import { drainControlInbox, enqueueControlMemo, enqueueSoftStop, inspectControlI
 import { runSelfImplement } from '../self-implement/orchestrator.js';
 import { seams } from '../self-implement/test-seams.js';
 import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../self-implement/run-ledger.js';
+import { busBodySha256, busPost } from '../op-context-bus/bus.js';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -1931,7 +1932,7 @@ describe('MSG-FILTERS-RELAX — msg post accepts and stores instead of refusing'
     await f.run('post', '⏰ 13:20 check', '--from', 'OP', '--to', 'OP', '--kind', 'notice', '--json');
     expect(JSON.parse(f.stdout.at(-1)!)).toEqual({ diverted: 'self-wake', to: 'OP', kind: 'notice', needsReply: false, line: 'self-mail → scheduled wake for OP (not a mailbox row)' });
     await f.run('post', 'board', '--from', 'CLAUDE-OP', '--to', 'OP', '--kind', 'coach');
-    expect(f.stdout.at(-1)).toBe('msg post: coach injection → coach note for OP (one line per 30 min in its next turn · not mail)');
+    expect(f.stdout.at(-1)).toBe('msg post: coach injection → coach note for OP (coach-note 로 전달됨 · one line per 30 min in its next turn · not mail)');
     await f.run('post', 'decide?', '--from', 'CLAUDE-OP', '--to', 'OP', '--kind', 'decision', '--json');
     expect(JSON.parse(f.stdout.at(-1)!)).toMatchObject({ id: 2, from: 'CLAUDE-OP', kind: 'decision', needsAck: true });
     const store = f.store();
@@ -2024,4 +2025,85 @@ test('MSG-ADDRESS-DID-YOU-MEAN: a near-miss undeclared address is refused with a
   expect(f.stderr.some(line => line.includes('did you mean CLAUDE-OP'))).toBe(true);
   const store = f.store();
   try { expect(store.list('OP-CLAUDE')).toEqual([]); } finally { store.close(); }
+});
+
+describe('CROWN-RELAY-VERIFIABLE — CLI --crown-directive bus ID & fail-closed checks', () => {
+  test('verified bus ID posts with linked crown-directive/crown-bus/crown-sha refs; unauthorized, tampered, quarantined & missing-DB bus IDs fail closed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'msg-cli-crown-relay-'));
+    dirs.push(dir);
+    const stateDir = join(dir, 'state');
+    const prevState = process.env.ELANOUS_STATE_DIR;
+    process.env.ELANOUS_STATE_DIR = stateDir;
+    try {
+      const f = fixture();
+      // 1) Missing DB + bus ID → fail closed (0 messages stored).
+      await f.run('post', 'missing db relay', '--from', 'CLAUDE-OP', '--to', 'OP', '--crown-directive', 'b-0000000001-abcdef', '--json');
+      expect(f.exits.at(-1)).not.toBe(0);
+      expect(f.stderr.some(line => line.includes('--crown-directive 거부'))).toBe(true);
+
+      // 2) Create directives.db + bus entries (one verified, one unverified seat-name-only).
+      const verifiedText = '\u{1F451} 릴레이 검증 통과 원문';
+      const verifiedBus = busPost(stateDir, {
+        type: 'ceo-request',
+        from: 'CLAUDE-OP',
+        source: 'claude-code',
+        body: verifiedText,
+        humanProvenance: { verified: true, actorKind: 'human', surface: 'claude-code', sessionId: 'cli-op-1' },
+      });
+      const unverifiedBus = busPost(stateDir, {
+        type: 'ceo-request',
+        from: 'OP',
+        source: 'claude-code',
+        body: '\u{1F451} 증명 없이 자리 이름만 쓴 요청',
+      });
+      if (verifiedBus.kind !== 'posted' || unverifiedBus.kind !== 'posted') throw new Error('expected posted');
+
+      mkdirSync(join(stateDir, 'directives'), { recursive: true });
+      const db = new Database(join(stateDir, 'directives', 'directives.db'));
+      db.exec(`CREATE TABLE directives (
+        ts TEXT NOT NULL, agent TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT,
+        track TEXT, released TEXT, dev TEXT, codename TEXT, text TEXT NOT NULL,
+        source_file TEXT NOT NULL, line_no INTEGER NOT NULL, PRIMARY KEY(source_file, line_no));
+        CREATE TABLE directive_crown_meta (
+        directive_rowid INTEGER PRIMARY KEY, bus_id TEXT, body_sha256 TEXT, provenance TEXT,
+        dedupe_key TEXT, quarantine_reason TEXT, quarantined_at TEXT)`);
+      const verifiedSha = busBodySha256(verifiedText);
+      db.prepare(`INSERT INTO directives(ts,agent,session_id,text,source_file,line_no)
+        VALUES ('2026-11-30T12:00:00Z','claude-code','cli-op-1',?, 'bus:OP', 1)`).run(verifiedText);
+      db.prepare(`INSERT INTO directive_crown_meta(directive_rowid,bus_id,body_sha256,provenance) VALUES (1,?,?,?)`)
+        .run(verifiedBus.entry.id, verifiedSha, JSON.stringify(verifiedBus.entry.provenance));
+      db.prepare(`INSERT INTO directives(ts,agent,session_id,text,source_file,line_no)
+        VALUES ('2026-11-30T12:01:00Z','claude-code','acp-1','You are reviewing an opened PR #41100','legacy.jsonl',1)`).run();
+      db.prepare(`INSERT INTO directive_crown_meta(directive_rowid,quarantine_reason,quarantined_at)
+        VALUES (2,'acp-review-prompt','2026-11-30T12:02:00Z')`).run();
+      db.prepare(`INSERT INTO directives(ts,agent,session_id,text,source_file,line_no)
+        VALUES ('2026-11-30T12:02:00Z','claude-code','tamper-1','변조된 본문','tamper.jsonl',1)`).run();
+      db.prepare(`INSERT INTO directive_crown_meta(directive_rowid,body_sha256) VALUES (3,?)`).run(busBodySha256('원래 본문'));
+      db.close();
+
+      // 3) Verified bus ID succeeds and attaches crown-directive:1 + crown-bus:<id> + crown-sha:<sha12>.
+      f.exits.length = 0; f.stderr.length = 0; f.stdout.length = 0;
+      await f.run('post', '대표 지시 전달', '--from', 'CLAUDE-OP', '--to', 'OP', '--crown-directive', verifiedBus.entry.id, '--json');
+      expect(f.exits).toEqual([]);
+      const posted = JSON.parse(f.stdout.at(-1)!) as { crownDirective: string; refs: string[] };
+      expect(posted.crownDirective).toBe(verifiedBus.entry.id);
+      expect(posted.refs).toContain('crown-directive:1');
+      expect(posted.refs).toContain(`crown-bus:${verifiedBus.entry.id}`);
+      expect(posted.refs).toContain(`crown-sha:${verifiedSha.slice(0, 12)}`);
+
+      // 4) Unverified bus ID (seat name OP alone), quarantined rowid 2, and tampered rowid 3 all fail closed.
+      for (const badRef of [unverifiedBus.entry.id, '2', '3']) {
+        f.exits.length = 0; f.stderr.length = 0;
+        await f.run('post', `bad ${badRef}`, '--from', 'CLAUDE-OP', '--to', 'OP', '--crown-directive', badRef, '--json');
+        expect(f.exits.at(-1)).not.toBe(0);
+        expect(f.stderr.some(line => line.includes('--crown-directive 거부'))).toBe(true);
+      }
+
+      const store = f.store();
+      try { expect(store.list('OP').length).toBe(1); } finally { store.close(); }
+    } finally {
+      if (prevState === undefined) delete process.env.ELANOUS_STATE_DIR;
+      else process.env.ELANOUS_STATE_DIR = prevState;
+    }
+  });
 });

@@ -87,7 +87,9 @@ export function unansweredAsk(rows: readonly MailRow[], seatRaw: string, to: rea
   const asks = rows.filter(r => up(r.sender) === seat && up(r.recipient) !== seat && (!set || set.has(up(r.recipient))) && ['coord', 'request', 'question'].includes(r.kind ?? '')
     && age(r) >= minAgeMin * 60_000 && age(r) < maxAgeMin * 60_000).sort((a, b) => b.id - a.id);
   for (const r of asks) {
-    if (rows.some(x => up(x.sender) === up(r.recipient) && up(x.recipient) === seat && x.replyTo === r.id)) continue;
+    // answered = a reply to this mail reached the hand — from the addressee or the address it forwards to (an old address's ask
+    // is answered by its current owner · DSP-RENAME)
+    if (rows.some(x => x.replyTo === r.id && up(x.recipient) === seat && up(x.sender) !== seat)) continue;
     return { id: r.id, to: up(r.recipient), ageMin: Math.round(age(r) / 60_000) };
   }
   return null;

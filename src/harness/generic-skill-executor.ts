@@ -95,6 +95,12 @@ export interface ComposedSkillDeps {
   enhance?: boolean;
   /** 진입 클래스(§6e) — enhance mode-gating. 기본 elanous-apparatus(하니스=elanous 가 프롬프트 prep). 중첩/외부는 external-verbatim. */
   entry?: IngestionEntry;
+  /** MEMORY-NO-USE-WIRING — structured per-task opt-out (`'off'` / `false` → recall 0 · never inferred from objective text). */
+  memory?: 'on' | 'off' | boolean;
+  /** Optional env seam for `ELANOUS_TASK_MEMORY=off` propagation in harness children. */
+  env?: NodeJS.ProcessEnv;
+  /** Optional memory recall seam (default `recallMemoryContext`). */
+  recallMemory?: (query: string, opts: { limit?: number; memory?: 'on' | 'off' | boolean; env?: NodeJS.ProcessEnv }) => Promise<string>;
 }
 
 /**
@@ -137,10 +143,16 @@ export function buildGenericSkillExecute(deps: ComposedSkillDeps): DomainExecute
     } else observe('enhance', { active: false, reason: 'capability-gated' });
     let compass = enhancedBase;
     if (caps.has('memory')) try {
-      const { recallMemoryContext } = await import('../agent-substrate/execution/memory-context.js');
-      const mem = await recallMemoryContext(objective.slice(0, 300), { limit: 5 });
-      if (mem) { compass = `${compass}\n\n${mem}`; observe('memory', { injected: true, chars: mem.length }); }
-      else observe('memory', { injected: false });
+      const { resolveTaskMemoryMode } = await import('../seat-memory/seat-memory-layers.js');
+      const taskMem = resolveTaskMemoryMode(deps.memory, deps.env);
+      if (taskMem === 'off') {
+        observe('memory', { injected: false, reason: 'memory-off' });
+      } else {
+        const recall = deps.recallMemory ?? (await import('../agent-substrate/execution/memory-context.js')).recallMemoryContext;
+        const mem = await recall(objective.slice(0, 300), { limit: 5, memory: taskMem, ...(deps.env ? { env: deps.env } : {}) });
+        if (mem) { compass = `${compass}\n\n${mem}`; observe('memory', { injected: true, chars: mem.length }); }
+        else observe('memory', { injected: false });
+      }
     } catch (e) { observe('memory-failed', { error: errStr(e) }); }
 
     // 1) 발견(luna) — 후보 스킬(이름+설명). ⚠️ 원문 objective 로(enhanced 는 fenced verbose→키워드 신호 희석).
